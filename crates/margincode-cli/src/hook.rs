@@ -27,12 +27,11 @@ const POST_EDIT_SECS: u64 = 5;
 /// `STOP_TIMEOUT_MARGIN` with the footprint scans (`AV_FOOTPRINT_SECS`, twice).
 const STOP_SECS: u64 = 10;
 
-/// After a hook gave up on a daemon it had waited for, the read and edit hooks on this machine
-/// send it nothing for this long, so a hung daemon costs one budget per period, not one per tool
-/// call. Session start and stop still ask: a pack skipped is not sent again.
+/// After a hook gave up because the daemon did not answer in time, the read and edit hooks on
+/// this machine send it nothing for this long, so a hung daemon costs one budget per period, not
+/// one per tool call. Session start and stop still ask: a pack skipped is not sent again. A
+/// refused connection or an HTTP error leaves no mark.
 const SKIP_SECS: u64 = 30;
-/// A refused connection fails in milliseconds and leaves no mark.
-const WAITED: Duration = Duration::from_secs(1);
 
 fn skip_file() -> PathBuf {
     crate::local::av_home().join("hooks-unreachable.json")
@@ -64,13 +63,29 @@ fn budgeted(
         client.give_up();
     }
     hook(&client);
-    if client.gave_up_after(WAITED) {
-        let mark = json!({"url": client.base(), "at": now_ms() / 1000});
-        let file = skip_file();
-        let _ = file
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&file, mark.to_string()));
+    if client.timed_out() {
+        mark_unreachable(client.base());
+    }
+}
+
+/// Written whole or not at all, so another hook never reads half a mark.
+fn mark_unreachable(base: &str) {
+    let file = skip_file();
+    let Some(dir) = file.parent() else { return };
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or_default();
+    let tmp = dir.join(format!(
+        ".hooks-unreachable.{}.{nanos}.tmp",
+        std::process::id()
+    ));
+    let mark = json!({"url": base, "at": now_ms() / 1000}).to_string();
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(&tmp, mark))
+        .and_then(|()| std::fs::rename(&tmp, &file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 

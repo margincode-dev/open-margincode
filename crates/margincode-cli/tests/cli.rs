@@ -14,6 +14,22 @@ use tokio::sync::oneshot;
 /// The one bound on any wait in a test: past it, the test hung.
 const HANG: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// The av home of the commands these tests run, so a mark the hooks left in the real one
+/// (`hooks-unreachable.json`) cannot make a test's hook skip its daemon.
+fn test_av_home() -> &'static Path {
+    static HOME: std::sync::OnceLock<TempDir> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| TempDir::new().unwrap()).path()
+}
+
+/// Budgets no busy test machine runs a hook out of; set on every command, so the runner's own
+/// `AV_HOOK_*_SECS` cannot reach a test.
+const ROOMY_BUDGETS: [(&str, &str); 4] = [
+    ("AV_HOOK_SESSION_START_SECS", "60"),
+    ("AV_HOOK_PRE_READ_SECS", "60"),
+    ("AV_HOOK_POST_EDIT_SECS", "60"),
+    ("AV_HOOK_STOP_SECS", "60"),
+];
+
 fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
         .current_dir(dir)
@@ -130,10 +146,8 @@ fn av_with(url: &str, cwd: &Path, args: &[&str]) -> Output {
         .env_remove("AV_TOKEN")
         // the Stop hook's keep-busy wait is off unless a test turns it on
         .env("AV_HOOK_WAIT_SECS", "0")
-        // a busy test machine must not run a hook out of its budget
-        .env("AV_HOOK_SESSION_START_SECS", "60")
-        .env("AV_HOOK_PRE_READ_SECS", "60")
-        .env("AV_HOOK_POST_EDIT_SECS", "60")
+        .envs(ROOMY_BUDGETS)
+        .env("AV_HOME", test_av_home())
         // so is the footprint (it scans $HOME), and no hook writes the real session's env file
         .env("AV_FOOTPRINT", "off")
         .env_remove("CLAUDE_ENV_FILE")
@@ -2158,14 +2172,16 @@ fn av_stdin_env(url: &str, cwd: &Path, env: &[(&str, &str)], args: &[&str], stdi
         .env_remove("GROK_HOOK_EVENT")
         .env_remove("GROK_SESSION_ID")
         .env("AV_HOOK_WAIT_SECS", "0")
-        .env("AV_HOOK_SESSION_START_SECS", "60")
-        .env("AV_HOOK_PRE_READ_SECS", "60")
-        .env("AV_HOOK_POST_EDIT_SECS", "60")
+        .envs(ROOMY_BUDGETS)
         .env_remove("AV_HOOK_MAX_CONTINUES")
         .env("AV_FOOTPRINT", "off")
         .env_remove("CLAUDE_ENV_FILE")
         .env_remove("AV_FOOTPRINT_ROOTS")
         .env_remove("AV_WS_ROOT");
+    // a test that gives the command a home of its own keeps its av home there
+    if !env.iter().any(|(k, _)| *k == "HOME" || *k == "AV_HOME") {
+        cmd.env("AV_HOME", test_av_home());
+    }
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -8880,6 +8896,12 @@ enum Fake {
     Slow(std::time::Duration, &'static str),
     /// Answers the first `n` requests with `body`, then hangs.
     AnswersThenHangs(usize, &'static str),
+    /// Sends a 200's headers, then nothing: the body never comes.
+    HeadersThenHangs,
+    /// Answers the first request with `body` after `delay`, then stops listening (refused).
+    SlowOnceThenRefuses(std::time::Duration, &'static str),
+    /// Answers request `i` with `bodies[i]` (the last one from then on), each after `delay`.
+    SlowInTurn(std::time::Duration, &'static [&'static str]),
 }
 
 fn answer(conn: &mut std::net::TcpStream, status: u16, body: &str) {
@@ -8902,6 +8924,27 @@ fn fake_daemon(fake: Fake) -> String {
         for (i, conn) in listener.incoming().enumerate() {
             let Ok(mut conn) = conn else { continue };
             match fake.clone() {
+                Fake::HeadersThenHangs => {
+                    use std::io::{Read as _, Write as _};
+                    let mut buf = [0u8; 65536];
+                    let _ = conn.read(&mut buf);
+                    let _ = conn.write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{",
+                    );
+                    held.push(conn);
+                }
+                Fake::SlowOnceThenRefuses(delay, body) => {
+                    std::thread::sleep(delay);
+                    answer(&mut conn, 200, body);
+                    return;
+                }
+                Fake::SlowInTurn(delay, bodies) => {
+                    let body = bodies[i.min(bodies.len() - 1)];
+                    std::thread::spawn(move || {
+                        std::thread::sleep(delay);
+                        answer(&mut conn, 200, body);
+                    });
+                }
                 Fake::Hang => held.push(conn),
                 Fake::AnswersThenHangs(n, _) if i >= n => held.push(conn),
                 Fake::AnswersThenHangs(_, body) => answer(&mut conn, 200, body),
@@ -8961,6 +9004,17 @@ fn hook_payload(hook: &str, ws: &Path) -> String {
 /// `av hook HOOK` in `fixture`'s workspace against `url`; fails the test when it still runs after
 /// `HANG` (and stops it). The Stop hook's wait for work is on (600 s) unless `env` says otherwise.
 fn run_hook(url: &str, fixture: &Path, hook: &str, env: &[(&str, &str)]) -> Output {
+    let payload = hook_payload(hook, &fixture.join("ws"));
+    run_hook_with(url, fixture, hook, &payload, env)
+}
+
+fn run_hook_with(
+    url: &str,
+    fixture: &Path,
+    hook: &str,
+    payload: &str,
+    env: &[(&str, &str)],
+) -> Output {
     use std::io::Write as _;
     let ws = fixture.join("ws");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_av"));
@@ -8995,11 +9049,7 @@ fn run_hook(url: &str, fixture: &Path, hook: &str, env: &[(&str, &str)]) -> Outp
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let _ = child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(hook_payload(hook, &ws).as_bytes());
+    let _ = child.stdin.take().unwrap().write_all(payload.as_bytes());
     let started = std::time::Instant::now();
     while child.try_wait().unwrap().is_none() {
         if started.elapsed() > HANG {
@@ -9105,6 +9155,44 @@ fn the_stop_hook_gives_up_when_the_daemon_hangs_during_the_wait_for_work() {
 }
 
 #[test]
+fn each_look_of_the_stop_hooks_wait_gets_the_whole_budget() {
+    // each look takes 1.5 s of the 2 s budget; the first finds nothing, the second, after the
+    // 15 s sleep, finds work
+    let url = fake_daemon(Fake::SlowInTurn(
+        std::time::Duration::from_millis(1500),
+        &[
+            r#"{"would":null}"#,
+            r#"{"would":{"title":"Queued meanwhile"}}"#,
+        ],
+    ));
+    let fixture = hook_fixture();
+    let ws = fixture.path().join("ws");
+    let payload = serde_json::json!({
+        "hook_event_name": "Stop", "session_id": "cc-1", "stop_hook_active": true, "cwd": ws,
+    })
+    .to_string();
+    let started = std::time::Instant::now();
+    let o = run_hook_with(
+        &url,
+        fixture.path(),
+        "stop",
+        &payload,
+        &[("AV_AGENT", "claude-code"), ("AV_HOOK_STOP_SECS", "2")],
+    );
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        out(&o).contains("Queued meanwhile"),
+        "{} / {}",
+        out(&o),
+        err(&o)
+    );
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(15),
+        "no poll sleep between the looks"
+    );
+}
+
+#[test]
 fn the_stop_hooks_wait_for_work_outlasts_its_budget() {
     let (d, ws, scratch) = started();
     let o = std::thread::scope(|s| {
@@ -9147,9 +9235,10 @@ fn after_a_hook_gave_up_the_next_hooks_skip_the_daemon_for_a_while() {
         &url,
         fixture.path(),
         "pre-read",
-        &[("AV_HOOK_PRE_READ_SECS", "1")],
+        &[("AV_HOOK_PRE_READ_SECS", "2")],
     );
     assert_let_through("pre-read", &first);
+    assert!(mark_file(fixture.path()).exists());
     // given an hour each, these would still wait at HANG unless they skip the daemon
     for hook in ["pre-read", "post-edit"] {
         let o = run_hook(&url, fixture.path(), hook, &every_budget("3600"));
@@ -9187,8 +9276,81 @@ fn the_skip_names_one_daemon_and_ends_by_itself() {
     )
     .unwrap();
     assert!(out(&pre_read()).contains("slow answer"));
+    std::fs::write(home.join("hooks-unreachable.json"), "{\"url\": \"").unwrap();
+    assert!(out(&pre_read()).contains("slow answer"));
     // session start and stop still ask the daemon while the read and edit hooks skip it
     mark(&url, 0);
     let start = run_hook(&url, fixture.path(), "session-start", &[]);
     assert!(out(&start).contains("slow answer"), "{}", out(&start));
+    let stop = run_hook(&url, fixture.path(), "stop", &[("AV_HOOK_WAIT_SECS", "0")]);
+    assert!(
+        out(&stop).contains("\"decision\":\"block\""),
+        "{}",
+        out(&stop)
+    );
+}
+
+fn mark_file(fixture: &Path) -> PathBuf {
+    fixture.join("av-home/hooks-unreachable.json")
+}
+
+#[test]
+fn a_refused_connection_leaves_no_mark() {
+    let refused = refused_url();
+    std::thread::scope(|s| {
+        for hook in HOOKS {
+            let refused = &refused;
+            s.spawn(move || {
+                let fixture = hook_fixture();
+                assert_let_through(hook, &run_hook(refused, fixture.path(), hook, &[]));
+                assert!(!mark_file(fixture.path()).exists(), "{hook}");
+            });
+        }
+    });
+    // refused after a first answer that took longer than a refused connect ever does
+    let url = fake_daemon(Fake::SlowOnceThenRefuses(
+        std::time::Duration::from_millis(1500),
+        r#"{"markdown":"slow answer"}"#,
+    ));
+    let fixture = hook_fixture();
+    let o = run_hook(&url, fixture.path(), "session-start", &[]);
+    assert!(out(&o).contains("slow answer"), "{} / {}", out(&o), err(&o));
+    assert!(!mark_file(fixture.path()).exists());
+}
+
+#[test]
+fn hooks_give_up_on_a_daemon_that_sends_headers_and_then_hangs() {
+    let url = fake_daemon(Fake::HeadersThenHangs);
+    std::thread::scope(|s| {
+        for hook in HOOKS {
+            let url = &url;
+            s.spawn(move || {
+                let fixture = hook_fixture();
+                let o = run_hook(url, fixture.path(), hook, &every_budget("2"));
+                assert_let_through(hook, &o);
+                assert!(mark_file(fixture.path()).exists(), "{hook}: {}", err(&o));
+            });
+        }
+    });
+}
+
+#[test]
+fn a_hooks_requests_share_its_budget() {
+    // the pack and the task lookup, 5 s each: 6 s in all with one budget, 10 s if each request
+    // had the whole 6 s
+    let url = fake_daemon(Fake::Slow(std::time::Duration::from_secs(5), "{}"));
+    let fixture = hook_fixture();
+    let started = std::time::Instant::now();
+    let o = run_hook(
+        &url,
+        fixture.path(),
+        "session-start",
+        &[("AV_HOOK_SESSION_START_SECS", "6")],
+    );
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "{:?}",
+        started.elapsed()
+    );
 }

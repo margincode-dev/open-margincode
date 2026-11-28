@@ -7,6 +7,22 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-11-28: a hook in a remote checkout waits for the checkout's lock without a limit
+
+- **Where.** `crates/margincode-cli/src/remote.rs`, `lock` (`slots::wait_for` on `.git/av-lock`,
+  every 100 ms, no deadline), taken by `checkpoint` and `pull`; the `post-edit` and `stop` hooks
+  checkpoint a remote checkout through it.
+- **Seen.** In a container, with a real daemon and a checkout made by `av task start --checkout`:
+  while another process held `.git/av-lock/slot-0.lock` for 20 s, `av hook post-edit` took
+  19.1 s (it started 1 s into the hold) and then checkpointed. Its 5 s budget did not apply: the
+  wait is local, before any request. A command that holds the lock while it waits on a hung
+  daemon (`av checkpoint`, `av pull`: 300 s per request) would hold the hook as long.
+- **Ruled out.** The hook budgets count time spent on requests only, by design, so local steps
+  come on top; the change that added them kept to the hook path and did not touch `remote.rs`.
+- **Guess.** A deadline for `lock` in the hook path (try for the hook's budget, then skip the
+  checkpoint with one line on stderr); the next edit's hook checkpoints the same changes.
+- **Status.** Open.
+
 ## 2026-11-28: `av-wrap.sh` waits up to 300 s twice on a daemon that does not answer
 
 - **Where.** `integrations/generic/av-wrap.sh`, which runs `av context` before the agent command and

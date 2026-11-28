@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # audit.sh BIN_DIR OUT_FILE [CONDS] : times every hook under every failure condition, in parallel.
+# Columns: condition, wrapper, hook, seconds, exit code, stdout (start), stderr lines, stderr.
 # Runs inside the build container only. Never touches 127.0.0.1:7420.
 set -u
 bin=$1; outf=$2; conds=${3:-"refused hang drop 500 401 slow"}
@@ -48,8 +49,8 @@ one() { # cond wrapper hook
   t1=$(date +%s.%N)
   local o e
   o=$(head -c 160 "$d/out" | tr '\n' ' ')
-  e=$(head -n1 "$d/err" | cut -c1-140)
-  printf '%s\t%s\t%s\t%.1f\t%s\t%s\t%s\n' "$c" "$w" "$h" "$(echo "$t1 - $t0" | bc -l 2>/dev/null || python3 -c "print($t1-$t0)")" "$code" "$o" "$e" >>"$outf"
+  e=$(sed 's/$/ | /' "$d/err" | tr -d '\n' | cut -c1-600)
+  printf '%s\t%s\t%s\t%.1f\t%s\t%s\t%s\t%s\n' "$c" "$w" "$h" "$(echo "$t1 - $t0" | bc -l 2>/dev/null || python3 -c "print($t1-$t0)")" "$code" "$o" "$(grep -c . "$d/err")" "$e" >>"$outf"
 }
 : >"$outf"
 for c in $conds; do

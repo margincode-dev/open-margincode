@@ -2081,19 +2081,21 @@ opens with a warning naming the culprit merge.
   **When the daemon does not answer.** Each hook waits on the daemon for at most its budget, all its
   requests together: `session-start` 15 s (`AV_HOOK_SESSION_START_SECS`), `pre-read` 3 s
   (`AV_HOOK_PRE_READ_SECS`), `post-edit` 5 s (`AV_HOOK_POST_EDIT_SECS`) and `stop` 10 s
-  (`AV_HOOK_STOP_SECS`), whole seconds. The Stop hook's budget covers what it asks before the wait
-  for work, and starts over for each later look at the backlog, so the wait itself is not cut short.
-  Past the budget, or on a refused connection, an HTTP error or a wrong token, the hook exits 0 with
-  nothing on stdout and one line on stderr, and the agent's tool call goes on. A hook that waited at
-  least 1 s and then gave up writes `hooks-unreachable.json` (the daemon's URL and the time) into
-  av's home: for the next 30 s the `pre-read` and `post-edit` hooks of every session on the machine
-  send that daemon nothing, so a hung daemon costs one budget per 30 s instead of one per tool call.
-  `session-start` and `stop` always ask (a pack skipped is not sent again). The mark ends by itself;
-  a daemon that is back is used again within 30 s. A refused connection fails in milliseconds and
-  leaves no mark. The budgets count waiting on the daemon only: the footprint scans
-  (`AV_FOOTPRINT_SECS`) and a remote checkout's local git steps come on top. The defaults are about
-  twice the slowest answers with 100 agents at once (`bench/results/2026-10-30-e2-overlay/tokio/report.md`:
-  pack 7.5 s, checkpoint 1.9 s).
+  (`AV_HOOK_STOP_SECS`), whole seconds, with no other cap per request. The budget is the time its
+  requests take (connecting, sending, the answer and its body); local work between them, such as
+  the footprint scans (`AV_FOOTPRINT_SECS`) or a remote checkout's git steps, comes on top. The Stop
+  hook's budget covers what it asks before the wait for work, and starts over for each later look
+  at the backlog, so the wait itself is not cut short. Past the budget, or on a refused connection,
+  an HTTP error or a wrong token, the hook exits 0 with nothing from the daemon on stdout and a line
+  on stderr for each step that failed, and the agent's tool call goes on. A hook that gave up
+  because the daemon did not answer in time writes `hooks-unreachable.json` (the daemon's URL and
+  the time) into av's home: for the next 30 s the `pre-read` and `post-edit` hooks of every session
+  on the machine send that daemon nothing, so a hung daemon costs one budget per 30 s instead of
+  one per tool call. `session-start` and `stop` always ask (a pack skipped is not sent again). The
+  mark ends by itself; a daemon that is back is used again within 30 s. A refused connection
+  (however long the system takes to refuse it) and an HTTP error leave no mark. The defaults are
+  about twice the slowest answers with 100 agents at once
+  (`bench/results/2026-10-30-e2-overlay/tokio/report.md`: pack 7.5 s, checkpoint 1.9 s).
 - **Any `mcpServers` JSON client** (Muse, Windsurf, Cline, …): `av --agent NAME init --for mcp-json --path FILE`
   merges `mcpServers.av` into that file (`type` `http`, the `/mcp` URL, `X-Av-Agent` set to `NAME`) and
   keeps the rest. With `AV_TOKEN` set, the header is `Bearer ${AV_TOKEN}`, which the client expands.

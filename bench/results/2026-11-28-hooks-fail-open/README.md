@@ -18,7 +18,7 @@ Conditions (`audit.sh`):
 
 Wrappers: **cli** is `av hook NAME` with the host's JSON on stdin; **claude** is the command
 `av init` installs for Claude Code (`command -v av >/dev/null 2>&1 && av hook NAME; exit 0`),
-which Grok's hooks use too; **opencode** is `integrations/opencode/av.js` under the plugin harness
+which Grok's session-start and stop hooks use too (Grok installs no read or edit hook); **opencode** is `integrations/opencode/av.js` under the plugin harness
 (`crates/margincode-cli/tests/opencode/harness.mjs`, node 20), timing the plugin's whole hook.
 
 ## Seconds per hook, before -> after
@@ -39,15 +39,19 @@ which Grok's hooks use too; **opencode** is `integrations/opencode/av.js` under 
 | slow (10 s) | opencode | 22.3 -> 15.3 | 10.3 -> 3.3 | 10.3 -> 5.3 | 20.3 -> 10.2 |
 
 The cli and claude rows were within 0.1 s of each other in every cell; the table shows the cli
-number. The after column was run again on the branch's final head (the skip narrowed to read and
-edit hooks) and every cell agreed within 0.2 s. Every run, before and after, exited 0. stdout was empty in every failure run except
+number. The after column was run twice more: once with the skip narrowed to read and edit hooks,
+and once after the budget became the time spent on requests and the mark only follows a timeout
+(review of the pull request). Every cell agreed with the table within 0.2 s both times. Every run, before and after, exited 0. stdout was empty in every failure run except
 **slow** session-start, which got the context answer (`{}`, an empty pack) and printed the line
 that asks for records before the final message, before and after: that is an answer, not a
-failure. stderr was one line (`av: hook NAME: …`). Under OpenCode every plugin hook returned
+failure. stderr, counted in full on the last run (`audit.sh` read only its first line before):
+one `av: hook NAME: …` line for session-start, pre-read and post-edit, two for stop (the
+checkpoint, then the task lookup or the look at the backlog), none for the slow session-start,
+which got its answer; the claude wrapper the same. Under OpenCode every plugin hook returned
 without throwing, so the tool call, prompt or turn went on; its log got one `av plugin: …` line.
 
-Before, a hung daemon held a Claude Code or Grok read or edit for the CLI's 300 s overall timeout,
-a session start for 614 s (the pack and the task lookup, 300 s each, then the health check;
+Before, a hung daemon held a Claude Code read or edit for the CLI's 300 s overall timeout, a
+Claude Code or Grok session start for 614 s (the pack and the task lookup, 300 s each, then the health check;
 longer than the 600 s Claude Code allows a hook by default) and a stop for 612 s (the checkpoint
 and the task lookup, 300 s each; its own timeout is the wait + 60 s, 660 s), and an OpenCode hook for the plugin's 60 s.
 A stopped daemon (refused) never cost more than 0.3 s.
@@ -58,7 +62,7 @@ hang 623.9 s (see `docs/backlog.md`, 2026-11-28).
 ## A session against a hung daemon (`session.sh`)
 
 One `session-start`, then 30 times a `pre-read` and a `post-edit` 2 s apart, then a `stop`, in one
-`HOME` (about 75 s of session), after the change on the final head: 28.7 s in hooks in all
+`HOME` (about 75 s of session), after the change: 28.7 s in hooks (28.8 s again after the review's changes) in all
 (session-start 15.2 s and stop 10.2 s, which never skip; one `pre-read` at 3.2 s when the 30 s
 skip ran out; the other 59 read and edit hooks 4 ms or less each). Without the skip
 the same session would pay every budget: 15 + 30 x 3 + 30 x 5 + 10 = 265 s; before the change

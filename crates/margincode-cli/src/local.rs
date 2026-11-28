@@ -432,7 +432,7 @@ fn git_root() -> Result<PathBuf> {
 fn our_command(hook: &Value) -> bool {
     hook["command"]
         .as_str()
-        .is_some_and(|c| c.contains("av hook ") || c.contains("/av-hooks/"))
+        .is_some_and(|c| c.contains("av hook ") || c.replace('\\', "/").contains("/av-hooks/"))
 }
 
 fn ours(entry: &Value) -> bool {
@@ -581,12 +581,18 @@ fn merge_hook_entries(path: &Path, add: &[(&str, Value)]) -> Result<()> {
     agents::write_with_backup(path, &text)
 }
 
-/// A missing or non-JSON file is left as it is.
+/// A missing file, or one that is not a JSON object, is left as it is; one that cannot be read
+/// is an error.
 fn strip_our_hooks_file(path: &Path) -> Result<()> {
-    match hooks_without_ours(path) {
-        Ok(undo) => agents::apply_undo(path, &undo),
-        Err(_) => Ok(()),
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(local(format!("cannot read {}: {e}", path.display()))),
+    };
+    if !serde_json::from_str::<Value>(&text).is_ok_and(|v| v.is_object()) {
+        return Ok(());
     }
+    agents::apply_undo(path, &hooks_without_ours(path)?)
 }
 
 /// Without our hook commands: an entry, event list or `hooks` object left empty by that goes
@@ -667,29 +673,7 @@ pub fn plan_uninstall(
                     what: "av's hooks",
                     undo,
                 });
-                let dir = home.join(".claude/av-hooks");
-                for name in INSTALL_SH_HOOKS {
-                    let script = dir.join(name);
-                    if script.is_file() {
-                        steps.push(Step {
-                            path: script,
-                            what: "install.sh's hook",
-                            undo: Ok(agents::Undo::Delete),
-                        });
-                    }
-                }
-                let only_ours = std::fs::read_dir(&dir).is_ok_and(|entries| {
-                    entries.into_iter().all(|e| {
-                        e.is_ok_and(|e| INSTALL_SH_HOOKS.iter().any(|n| e.file_name() == *n))
-                    })
-                });
-                if only_ours {
-                    steps.push(Step {
-                        path: dir,
-                        what: "install.sh's hook directory",
-                        undo: Ok(agents::Undo::Delete),
-                    });
-                }
+                steps.extend(install_sh_steps(&home.join(".claude/av-hooks")));
             }
             Agent::Codex | Agent::Grok => {
                 let undo = agents::toml_without_server(&path);
@@ -709,11 +693,7 @@ pub fn plan_uninstall(
                 }
             }
             Agent::Gemini | Agent::Cursor | Agent::Antigravity | Agent::McpJson => {
-                let mut undo = agents::json_without_server(&path, &["mcpServers"]);
-                // Antigravity ships this file empty, so it was there before av init
-                if agent == Agent::Antigravity && matches!(undo, Ok(agents::Undo::Delete)) {
-                    undo = Ok(agents::Undo::Rewrite(String::new()));
-                }
+                let undo = agents::json_without_server(&path, &["mcpServers"]);
                 steps.push(Step {
                     path,
                     what: server,
@@ -726,7 +706,7 @@ pub fn plan_uninstall(
                 steps.push(Step {
                     path: plugin,
                     what: "av's OpenCode plugin",
-                    undo: Ok(undo),
+                    undo,
                 });
                 let undo = agents::json_without_server(&path, &["mcp", "servers"]);
                 steps.push(Step {
@@ -738,8 +718,70 @@ pub fn plan_uninstall(
         }
     }
     // an agent named twice, or a --path that is also a home config: plan each file once
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let mut seen = std::collections::HashSet::new();
-    steps.retain(|s| seen.insert(s.path.clone()));
+    steps.retain(|s| seen.insert(real(&s.path)));
+    // Antigravity ships this file empty, so it was there before av init, whichever agent names it
+    let antigravity = Agent::Antigravity
+        .config_path(home, None, None)
+        .map(|p| real(&p));
+    for step in &mut steps {
+        if Some(real(&step.path)) == antigravity && matches!(step.undo, Ok(agents::Undo::Delete)) {
+            step.undo = Ok(agents::Undo::Rewrite(String::new()));
+        }
+    }
+    steps
+}
+
+/// The scripts `install.sh` copied into `dir`, then `dir` when they are all it holds.
+fn install_sh_steps(dir: &Path) -> Vec<Step> {
+    let mut steps = Vec::new();
+    for name in INSTALL_SH_HOOKS {
+        let script = dir.join(name);
+        if script.is_file() {
+            steps.push(Step {
+                path: script,
+                what: "install.sh's hook",
+                undo: Ok(agents::Undo::Delete),
+            });
+        }
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return steps,
+        Err(e) => {
+            steps.push(Step {
+                path: dir.to_path_buf(),
+                what: "install.sh's hook directory",
+                undo: Err(local(format!("cannot read {}: {e}", dir.display()))),
+            });
+            return steps;
+        }
+    };
+    let mut only_ours = true;
+    for entry in entries {
+        match entry {
+            Ok(e) => {
+                only_ours &= e.file_type().is_ok_and(|t| t.is_file())
+                    && INSTALL_SH_HOOKS.iter().any(|n| e.file_name() == *n);
+            }
+            Err(e) => {
+                steps.push(Step {
+                    path: dir.to_path_buf(),
+                    what: "install.sh's hook directory",
+                    undo: Err(local(format!("cannot read {}: {e}", dir.display()))),
+                });
+                return steps;
+            }
+        }
+    }
+    if only_ours {
+        steps.push(Step {
+            path: dir.to_path_buf(),
+            what: "install.sh's hook directory",
+            undo: Ok(agents::Undo::Delete),
+        });
+    }
     steps
 }
 
@@ -774,7 +816,7 @@ pub fn uninstall(agents: &[Agent], mcp_json: Option<&Path>, dry_run: bool) -> Re
             }
         }
     }
-    if changed == 0 {
+    if changed == 0 && failed == 0 {
         println!("nothing to remove: no av entries in the agent configs checked");
     } else if dry_run {
         println!("dry run: nothing changed");
@@ -1382,6 +1424,125 @@ mod tests {
         assert_eq!(apply_steps(&steps, false), (1, 1));
         assert!(!other.exists());
         assert!(stuck.is_dir());
+    }
+
+    #[test]
+    fn a_windows_path_to_install_sh_hooks_is_ours() {
+        let cmd = |c: &str| json!({ "type": "command", "command": c });
+        assert!(our_command(&cmd(r"C:\Users\me\.claude\av-hooks\stop.sh")));
+        assert!(our_command(&cmd("/home/me/.claude/av-hooks/stop.sh")));
+        assert!(!our_command(&cmd(r"C:\Users\me\bin\stop.sh")));
+        let home = tempfile::tempdir().unwrap();
+        let settings = config(home.path(), Agent::Claude);
+        write(
+            &settings,
+            &json!({ "hooks": { "Stop": [{ "hooks": [cmd(r"C:\Users\me\.claude\av-hooks\stop.sh")] }] } })
+                .to_string(),
+        );
+        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 1);
+        assert!(!settings.exists());
+    }
+
+    /// The file holds the token itself, so it stays owner-only after av's entry goes.
+    #[cfg(unix)]
+    #[test]
+    fn a_token_bearing_config_stays_owner_only_after_the_rewrite() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        for agent in [Agent::Opencode, Agent::Antigravity] {
+            seed(home.path(), agent);
+            init_files(home.path(), agent);
+            let path = config(home.path(), agent);
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path), 0o600, "{agent:?}");
+            assert!(uninstall_in(home.path(), &[agent], false) > 0, "{agent:?}");
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains("other") && !text.contains("t0k3n"), "{text}");
+            assert_eq!(mode(&path), 0o600, "{agent:?}");
+        }
+    }
+
+    #[test]
+    fn dropping_groks_copy_keeps_a_command_the_person_added_to_it() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(install_grok_hooks(home.path(), false).unwrap());
+        let grok = home.path().join(".grok/hooks/av.json");
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&grok).unwrap()).unwrap();
+        v["hooks"]["Stop"][0]["hooks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "type": "command", "command": "say bye" }));
+        std::fs::write(&grok, v.to_string()).unwrap();
+        install_claude_hooks(&home.path().join(".claude/settings.json")).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&grok).unwrap()).unwrap();
+        assert_eq!(
+            v,
+            json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say bye" }] }] } })
+        );
+    }
+
+    #[test]
+    fn a_grok_hooks_file_that_cannot_be_read_fails_the_claude_install() {
+        let home = tempfile::tempdir().unwrap();
+        let grok = home.path().join(".grok/hooks/av.json");
+        std::fs::create_dir_all(&grok).unwrap();
+        let settings = home.path().join(".claude/settings.json");
+        let e = install_claude_hooks(&settings).unwrap_err().to_string();
+        assert!(e.contains("cannot read"), "{e}");
+        std::fs::remove_dir(&grok).unwrap();
+        write(&grok, "not json");
+        install_claude_hooks(&settings).unwrap();
+        assert_eq!(std::fs::read_to_string(&grok).unwrap(), "not json");
+    }
+
+    #[test]
+    fn a_directory_named_like_a_hook_script_keeps_the_hook_directory() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".claude/av-hooks");
+        write(&dir.join("pre-read.sh"), "#!/bin/sh\n");
+        std::fs::create_dir_all(dir.join("stop.sh")).unwrap();
+        let steps = plan_uninstall(home.path(), None, None, &[Agent::Claude], None);
+        assert!(steps.iter().all(|s| s.undo.is_ok()));
+        assert!(
+            steps.iter().all(|s| s.path != dir),
+            "the directory is not empty of av's files"
+        );
+        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 1);
+        assert!(dir.join("stop.sh").is_dir());
+    }
+
+    #[test]
+    fn the_same_file_named_twice_is_planned_once_and_antigravitys_rule_wins() {
+        let home = tempfile::tempdir().unwrap();
+        let path = config(home.path(), Agent::Antigravity);
+        write(&path, "");
+        agents::install_antigravity(&path, URL, None).unwrap();
+        let spelled = home
+            .path()
+            .join(".gemini/config/../config/./mcp_config.json");
+        for agents in [
+            [Agent::McpJson, Agent::Antigravity],
+            [Agent::Antigravity, Agent::McpJson],
+        ] {
+            let steps = plan_uninstall(home.path(), None, None, &agents, Some(&spelled));
+            assert_eq!(steps.len(), 1, "{agents:?}");
+            assert_eq!(
+                steps[0].undo.as_ref().unwrap(),
+                &agents::Undo::Rewrite(String::new()),
+                "{agents:?}"
+            );
+        }
+        let steps = plan_uninstall(
+            home.path(),
+            None,
+            None,
+            &[Agent::McpJson, Agent::Antigravity],
+            Some(&spelled),
+        );
+        for step in &steps {
+            agents::apply_undo(&step.path, step.undo.as_ref().unwrap()).unwrap();
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
     }
 
     #[test]

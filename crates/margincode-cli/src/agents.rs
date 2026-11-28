@@ -294,7 +294,7 @@ fn edit_toml(
     path: &Path,
     change: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
 ) -> Result<()> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let text = read_text(path)?;
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| {
         local(format!(
             "{} is not valid TOML ({e}); nothing changed",
@@ -305,9 +305,22 @@ fn edit_toml(
     write_with_backup(path, &doc.to_string())
 }
 
+/// `path`'s text; an absent file is empty. Any other read error is an error, so a file av cannot
+/// read is never taken for an empty one and written over.
+fn read_text(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(local(format!(
+            "cannot read {}: {e}; nothing changed",
+            path.display()
+        ))),
+    }
+}
+
 /// Reads `path` as a JSON object; an absent, empty or blank file is `{}`.
 pub fn read_json_object(path: &Path) -> Result<Value> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let text = read_text(path)?;
     if text.trim().is_empty() {
         return Ok(json!({}));
     }
@@ -402,11 +415,7 @@ fn remove_server(v: &mut Value, keys: &[&str]) -> bool {
 /// Without `[mcp_servers.av]` (Codex, Grok); an `mcp_servers` it leaves empty goes too. The rest
 /// of the file keeps its bytes, but comments directly above `[mcp_servers.av]` belong to it.
 pub fn toml_without_server(path: &Path) -> Result<Undo> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Undo::Unchanged),
-        Err(e) => return Err(local(format!("cannot read {}: {e}", path.display()))),
-    };
+    let text = read_text(path)?;
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| {
         local(format!(
             "{} is not valid TOML ({e}); nothing changed",
@@ -434,11 +443,29 @@ pub fn toml_without_server(path: &Path) -> Result<Undo> {
 }
 
 /// `<config_dir>/plugins/av.js`, when its first line is the one [`OPENCODE_PLUGIN`] starts with.
-pub fn opencode_plugin_undo(config_dir: &Path) -> (PathBuf, Undo) {
+/// A file that is not text is not av's; one that cannot be read is an error.
+pub fn opencode_plugin_undo(config_dir: &Path) -> (PathBuf, Result<Undo>) {
     let path = config_dir.join("plugins/av.js");
-    let first = OPENCODE_PLUGIN.lines().next();
-    let ours = std::fs::read_to_string(&path).is_ok_and(|t| t.lines().next() == first);
-    (path, if ours { Undo::Delete } else { Undo::Unchanged })
+    let first = OPENCODE_PLUGIN
+        .lines()
+        .next()
+        .expect("a first line")
+        .as_bytes();
+    let undo = match std::fs::read(&path) {
+        Ok(bytes)
+            if bytes
+                .split(|b| *b == b'\n')
+                .next()
+                .map(|l| l.trim_ascii_end())
+                == Some(first) =>
+        {
+            Ok(Undo::Delete)
+        }
+        Ok(_) => Ok(Undo::Unchanged),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Undo::Unchanged),
+        Err(e) => Err(local(format!("cannot read {}: {e}", path.display()))),
+    };
+    (path, undo)
 }
 
 /// Writes `text` to `path`, keeping the previous file as `<path>.bak`.
@@ -885,6 +912,39 @@ mod tests {
         assert_eq!(toml_without_server(&path).unwrap(), Undo::Unchanged);
         assert_eq!(
             toml_without_server(&dir.path().join("missing.toml")).unwrap(),
+            Undo::Unchanged
+        );
+    }
+
+    /// A directory stands for any config that exists but cannot be read; as root too.
+    #[test]
+    fn a_config_that_cannot_be_read_is_an_error_and_is_not_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let json = dir.path().join("settings.json");
+        let toml = dir.path().join("config.toml");
+        std::fs::create_dir(&json).unwrap();
+        std::fs::create_dir(&toml).unwrap();
+        let e = read_json_object(&json).unwrap_err().to_string();
+        assert!(e.contains("cannot read"), "{e}");
+        assert!(json_without_server(&json, &["mcpServers"]).is_err());
+        assert!(toml_without_server(&toml).is_err());
+        assert!(install_gemini(&json, URL, false).is_err());
+        assert!(install_opencode(&json, URL, None).is_err());
+        assert!(install_codex(&toml, URL, false).is_err());
+        assert!(json.is_dir() && toml.is_dir());
+        assert!(!dir.path().join("settings.json.bak").exists());
+    }
+
+    #[test]
+    fn opencode_plugin_undo_names_a_plugin_it_cannot_read() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("plugins/av.js")).unwrap();
+        let (path, undo) = opencode_plugin_undo(dir.path());
+        assert_eq!(path, dir.path().join("plugins/av.js"));
+        assert!(undo.is_err());
+        let other = tempfile::tempdir().unwrap();
+        assert_eq!(
+            opencode_plugin_undo(other.path()).1.unwrap(),
             Undo::Unchanged
         );
     }

@@ -4002,6 +4002,158 @@ fn uninstall_undoes_init_for_every_agent_and_leaves_the_repository_alone() {
     assert!(err(&only).contains("--path FILE"), "{}", err(&only));
 }
 
+/// `av uninstall` with HOME at `home`, `PATH` at `bin` alone, no daemon and no repository.
+fn uninstall_at(home: &Path, bin: &Path, args: &[&str]) -> Output {
+    let elsewhere = TempDir::new().unwrap();
+    let mut all = vec!["uninstall"];
+    all.extend_from_slice(args);
+    av_env(
+        "http://127.0.0.1:9",
+        elsewhere.path(),
+        &[
+            ("HOME", home.to_str().unwrap()),
+            ("PATH", bin.to_str().unwrap()),
+            ("CODEX_HOME", ""),
+            ("XDG_CONFIG_HOME", ""),
+        ],
+        &all,
+    )
+}
+
+/// A `claude` that logs its arguments; `get` succeeds when `has_av`, `remove` exits `remove_exit`.
+fn fake_claude(bin: &Path, log: &Path, has_av: bool, remove_exit: u8) {
+    write_script(
+        &bin.join("claude"),
+        &format!(
+            "#!/bin/sh\necho \"$@\" >> {log}\ncase \"$2\" in\n  get) exit {get} ;;\n  remove) exit {remove_exit} ;;\nesac\n",
+            log = log.display(),
+            get = if has_av { 0 } else { 1 },
+        ),
+    );
+}
+
+#[test]
+fn uninstall_names_configs_it_cannot_read_still_cleans_the_rest_and_fails() {
+    let home = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let h = home.path();
+    let gemini = h.join(".gemini/settings.json");
+    std::fs::create_dir_all(gemini.parent().unwrap()).unwrap();
+    std::fs::write(&gemini, "{ nope").unwrap();
+    let cursor = h.join(".cursor/mcp.json");
+    std::fs::create_dir_all(&cursor).unwrap();
+    let codex = h.join(".codex/config.toml");
+    std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    std::fs::write(&codex, "model = \"x\"\n\n[mcp_servers.av]\nurl = \"u\"\n").unwrap();
+    let o = uninstall_at(
+        h,
+        bin.path(),
+        &["--for", "gemini", "--for", "cursor", "--for", "codex"],
+    );
+    assert!(!o.status.success(), "{}", out(&o));
+    let e = err(&o);
+    assert!(e.contains(&gemini.display().to_string()), "{e}");
+    assert!(e.contains(&cursor.display().to_string()), "{e}");
+    assert!(e.contains("2 config(s)"), "{e}");
+    assert!(!out(&o).contains("nothing to remove"), "{}", out(&o));
+    assert_eq!(std::fs::read_to_string(&codex).unwrap(), "model = \"x\"\n");
+    assert_eq!(std::fs::read_to_string(&gemini).unwrap(), "{ nope");
+    assert!(cursor.is_dir());
+
+    // codex is clean now: only the two failures are left, and they are not "nothing"
+    let again = uninstall_at(
+        h,
+        bin.path(),
+        &["--for", "gemini", "--for", "cursor", "--for", "codex"],
+    );
+    assert!(!again.status.success(), "{}", out(&again));
+    assert!(
+        !out(&again).contains("nothing to remove"),
+        "{}",
+        out(&again)
+    );
+}
+
+#[test]
+fn uninstall_asks_claude_before_removing_its_server_and_says_when_it_cannot() {
+    let home = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let log = home.path().join("claude.log");
+    let calls = || std::fs::read_to_string(&log).unwrap_or_default();
+
+    fake_claude(bin.path(), &log, true, 0);
+    let o = uninstall_at(home.path(), bin.path(), &["--for", "claude"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(calls(), "mcp get av\nmcp remove --scope user av\n");
+    assert!(
+        out(&o).contains("removed Claude Code MCP server `av`"),
+        "{}",
+        out(&o)
+    );
+
+    std::fs::remove_file(&log).unwrap();
+    let o = uninstall_at(home.path(), bin.path(), &["--for", "claude", "--dry-run"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(calls(), "mcp get av\n", "a dry run removes nothing");
+
+    std::fs::remove_file(&log).unwrap();
+    fake_claude(bin.path(), &log, false, 0);
+    let o = uninstall_at(home.path(), bin.path(), &["--for", "claude"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(calls(), "mcp get av\n");
+    assert!(out(&o).contains("nothing to remove"), "{}", out(&o));
+
+    std::fs::remove_file(&log).unwrap();
+    fake_claude(bin.path(), &log, true, 1);
+    let o = uninstall_at(home.path(), bin.path(), &["--for", "claude"]);
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(
+        err(&o).contains("`claude mcp remove --scope user av` failed"),
+        "{}",
+        err(&o)
+    );
+
+    std::fs::remove_file(&log).unwrap();
+    let o = uninstall_at(home.path(), bin.path(), &["--for", "codex"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(calls(), "", "--for codex never runs claude");
+
+    let empty = TempDir::new().unwrap();
+    let o = uninstall_at(home.path(), empty.path(), &["--for", "claude"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        out(&o).contains("Claude Code CLI not found")
+            && out(&o).contains("claude mcp remove --scope user av"),
+        "{}",
+        out(&o)
+    );
+}
+
+#[test]
+fn uninstall_refuses_path_without_mcp_json_and_mcp_json_without_path() {
+    let home = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let file = home.path().join("muse.json");
+    let o = uninstall_at(
+        home.path(),
+        bin.path(),
+        &["--for", "codex", "--path", file.to_str().unwrap()],
+    );
+    assert!(!o.status.success());
+    assert!(
+        err(&o).contains("--path is only for --for mcp-json"),
+        "{}",
+        err(&o)
+    );
+    let o = uninstall_at(home.path(), bin.path(), &["--for", "mcp-json"]);
+    assert!(!o.status.success());
+    assert!(
+        err(&o).contains("--for mcp-json needs --path FILE"),
+        "{}",
+        err(&o)
+    );
+}
+
 #[test]
 fn init_wires_codex_grok_and_gemini_through_mcp() {
     let d = start_daemon();

@@ -512,7 +512,7 @@ back the way `av init` writes them (two-space indent; key order can change), TOM
 their bytes, except comments directly above `[mcp_servers.av]`, which belong to it. A file with no
 av entry is not touched, so a second run changes nothing and says so. No `*.bak` is written, and
 the ones `av init` kept are listed, not removed. The default is every agent (`mcp-json` only with
-`--path`). A file it cannot parse or change is named, the others are still done, and the command
+`--path`). A file it cannot read, parse or change is named, the others are still done, and the command
 then fails. The listed backups beside the Antigravity and OpenCode configs can hold the token
 itself. It keeps the daemon's data, the workspaces and the binaries; `docs/install.md`,
 "Uninstall", says how to remove those.

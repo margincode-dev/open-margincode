@@ -53,8 +53,9 @@ its own Postgres under `/data/pg` (lite mode); keep `/data` on a volume. The das
 1. `av uninstall` takes out what `av init` (and `integrations/claude-code/install.sh`) added to
    each agent's config, entry by entry: av's hooks, the MCP server named `av`, the OpenCode
    plugin `plugins/av.js`. Everything else in those files stays; a file left with nothing in it
-   is deleted. `--dry-run` shows what it would change, `--for AGENT` limits it to one agent, and
-   `--path FILE` adds a `--for mcp-json` file. It needs no daemon, and it deletes no data.
+   is deleted (Antigravity's config, which ships empty, is left empty). `--dry-run` shows what it
+   would change, `--for AGENT` (repeatable) limits it to the named agents, and `--path FILE` adds
+   a `--for mcp-json` file. It needs no daemon, and it deletes no data.
 2. `av down` stops a daemon `av up` (or `av init`) started. For the Docker image:
    `docker rm -f margincode`; for Compose: `docker compose -f deploy/docker-compose.yml down`.
 3. Remove the binaries the way they were installed:

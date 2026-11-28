@@ -2098,7 +2098,9 @@ opens with a warning naming the culprit merge.
   **When the daemon does not answer.** Each hook waits on the daemon for at most its budget, all its
   requests together: `session-start` 15 s (`AV_HOOK_SESSION_START_SECS`), `pre-read` 3 s
   (`AV_HOOK_PRE_READ_SECS`), `post-edit` 5 s (`AV_HOOK_POST_EDIT_SECS`) and `stop` 10 s
-  (`AV_HOOK_STOP_SECS`), whole seconds, with no other cap per request. The budget is the time its
+  (`AV_HOOK_STOP_SECS`), whole seconds; `0` makes the hook ask the daemon nothing. Within the
+  budget, connecting is still capped at 5 s, as for every command, but the 300 s per request of
+  other commands and the 2 s of the health check do not apply. The budget is the time its
   requests take (connecting, sending, the answer and its body); local work between them, such as
   the footprint scans (`AV_FOOTPRINT_SECS`) or a remote checkout's git steps, comes on top. The Stop
   hook's budget covers what it asks before the wait for work, and starts over for each later look
@@ -2110,7 +2112,9 @@ opens with a warning naming the culprit merge.
   on the machine send that daemon nothing, so a hung daemon costs one budget per 30 s instead of
   one per tool call. `session-start` and `stop` always ask (a pack skipped is not sent again). The
   mark ends by itself; a daemon that is back is used again within 30 s. A refused connection
-  (however long the system takes to refuse it) and an HTTP error leave no mark. The defaults are
+  (however long the system takes to refuse it), an HTTP error and a budget of `0` leave no mark,
+  and a `post-edit` that skips does no local work either (no lock, no git, no debounce stamp).
+  The defaults are
   about twice the slowest answers with 100 agents at once
   (`bench/results/2026-10-30-e2-overlay/tokio/report.md`: pack 7.5 s, checkpoint 1.9 s).
 - **Any `mcpServers` JSON client** (Muse, Windsurf, Cline, …): `av --agent NAME init --for mcp-json --path FILE`

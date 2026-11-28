@@ -736,6 +736,12 @@ fn post_edit_in(client: &Client, agent: &str) {
         }
         taskfile::Claim::Holds(generation) => generation,
     };
+    // no lock, no git and no stamp for a checkpoint that would not be sent: the stamp would
+    // debounce the first real one
+    if let Some(e) = client.given_up() {
+        eprintln!("av: hook post-edit: checkpoint failed: {e}");
+        return;
+    }
     let now = now_ms();
     if tf
         .last_checkpoint_ms

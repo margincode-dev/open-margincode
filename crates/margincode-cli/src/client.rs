@@ -138,6 +138,18 @@ impl Client {
         }
     }
 
+    /// The error every request of this hook gets once it has given up, so a hook can skip the
+    /// local work that would lead to one.
+    pub fn given_up(&self) -> Option<CliError> {
+        self.budget
+            .as_ref()
+            .filter(|b| b.failed.get())
+            .map(|_| CliError::Unreachable {
+                url: self.base.clone(),
+                detail: "skipped: it did not answer a moment ago".into(),
+            })
+    }
+
     /// Whether this hook gave up because the daemon did not answer within its budget.
     pub fn timed_out(&self) -> bool {
         self.budget.as_ref().is_some_and(|b| b.timed_out.get())
@@ -162,7 +174,8 @@ impl Client {
         res
     }
 
-    /// `cap` bounds the request (default: `OVERALL` without a budget, what is left of it with one).
+    /// Without a budget `cap` bounds the request (default `OVERALL`); with one the request gets
+    /// what is left of it, whatever `cap` says.
     fn request(&self, method: &str, path: &str, cap: Option<Duration>) -> Result<ureq::Request> {
         let url = format!("{}{path}", self.base);
         let req = match &self.budget {
@@ -171,29 +184,21 @@ impl Client {
                 .request(method, &url)
                 .timeout(cap.unwrap_or(OVERALL)),
             Some(b) => {
-                let unreachable = |detail: String| CliError::Unreachable {
-                    url: self.base.clone(),
-                    detail,
-                };
-                if b.failed.get() {
-                    return Err(unreachable(
-                        "skipped: it did not answer a moment ago".into(),
-                    ));
+                if let Some(e) = self.given_up() {
+                    return Err(e);
                 }
                 let left = b.total.saturating_sub(b.spent.get());
                 if left.is_zero() {
-                    self.transport_failed(true);
-                    return Err(unreachable(format!(
-                        "no answer within the hook's {} s",
-                        b.total.as_secs()
-                    )));
+                    // a budget of 0 asks nothing: that is no sign the daemon is down
+                    self.transport_failed(!b.total.is_zero());
+                    return Err(CliError::Unreachable {
+                        url: self.base.clone(),
+                        detail: format!("no answer within the hook's {} s", b.total.as_secs()),
+                    });
                 }
-                let timeout = cap.map_or(left, |c| c.min(left));
                 // in ureq 2.12 the agent's connect timeout replaces the request's deadline while
                 // connecting (`stream.rs`, `connect_deadline`)
-                agent(CONNECT.min(timeout))
-                    .request(method, &url)
-                    .timeout(timeout)
+                agent(CONNECT.min(left)).request(method, &url).timeout(left)
             }
         };
         Ok(match &self.token {

@@ -56,6 +56,9 @@ longer than the 600 s Claude Code allows a hook by default) and a stop for 612 s
 and the task lookup, 300 s each; its own timeout is the wait + 60 s, 660 s), and an OpenCode hook for the plugin's 60 s.
 A stopped daemon (refused) never cost more than 0.3 s.
 
+After, connecting is still capped at 5 s within a budget (so dropped packets cost 5 s, or the
+3 s budget for pre-read); the 300 s per request of other commands no longer applies to a hook.
+
 `av-wrap.sh true` before (it is not a hook and is unchanged): refused 0.0 s, 500 0.0 s, drop 10.0 s,
 hang 623.9 s (see `docs/backlog.md`, 2026-11-28).
 

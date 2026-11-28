@@ -23,7 +23,9 @@
   stdout and the tool call goes on. A hook that gave up because the daemon did not answer in time
   makes the read and edit hooks on the machine skip that daemon for 30 s (`hooks-unreachable.json`
   in av's home), so a hung daemon costs one budget per 30 s, not one per tool call; session start
-  and stop still ask. A refused connection or an HTTP error leaves no mark. A stopped daemon
+  and stop still ask. A refused connection, an HTTP error or a budget of `0` (ask nothing) leaves
+  no mark. Within a budget, connecting is still capped at 5 s; the 300 s per request of other
+  commands does not apply. A stopped daemon
   (connection refused) was and is a few milliseconds per hook on Linux. Other commands keep their
   timeouts.
 - **Questions for a person.** An agent that would otherwise guess about something a person would

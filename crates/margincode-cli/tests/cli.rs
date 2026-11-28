@@ -9510,10 +9510,10 @@ fn the_stop_hook_gives_up_when_the_daemon_hangs_during_the_wait_for_work() {
 
 #[test]
 fn each_look_of_the_stop_hooks_wait_gets_the_whole_budget() {
-    // each look takes 1.5 s of the 2 s budget; the first finds nothing, the second, after the
-    // 15 s sleep, finds work
+    // each look takes 3 s of the 5 s budget, so two looks need it twice; the first finds
+    // nothing, the second, after the 15 s sleep, finds work
     let url = fake_daemon(Fake::SlowInTurn(
-        std::time::Duration::from_millis(1500),
+        std::time::Duration::from_secs(3),
         &[
             r#"{"would":null}"#,
             r#"{"would":{"title":"Queued meanwhile"}}"#,
@@ -9531,7 +9531,7 @@ fn each_look_of_the_stop_hooks_wait_gets_the_whole_budget() {
         fixture.path(),
         "stop",
         &payload,
-        &[("AV_AGENT", "claude-code"), ("AV_HOOK_STOP_SECS", "2")],
+        &[("AV_AGENT", "claude-code"), ("AV_HOOK_STOP_SECS", "5")],
     );
     assert!(o.status.success(), "{}", err(&o));
     assert!(
@@ -9550,12 +9550,21 @@ fn each_look_of_the_stop_hooks_wait_gets_the_whole_budget() {
 fn the_stop_hooks_wait_for_work_outlasts_its_budget() {
     let (d, ws, scratch) = started();
     let o = std::thread::scope(|s| {
+        // a real daemon's wait with the default 10 s budget, below the 15 s poll sleep: a budget
+        // that counted the sleep would end the wait at its second look. It does not prove that
+        // each look gets the whole budget (a healthy daemon answers in milliseconds);
+        // `each_look_of_the_stop_hooks_wait_gets_the_whole_budget` does.
         let poster = s.spawn(|| {
-            // before the next look 15 s on, which is past the 10 s budget the first look started
             std::thread::sleep(std::time::Duration::from_secs(3));
             post_item(&d, scratch.path(), "Arrives during the wait");
         });
-        let o = stop_with(&d, &ws, &[("AV_HOOK_WAIT_SECS", "60")], "cc-wait", false);
+        let o = stop_with(
+            &d,
+            &ws,
+            &[("AV_HOOK_WAIT_SECS", "60"), ("AV_HOOK_STOP_SECS", "10")],
+            "cc-wait",
+            false,
+        );
         poster.join().unwrap();
         o
     });
@@ -9690,11 +9699,11 @@ fn hooks_give_up_on_a_daemon_that_sends_headers_and_then_hangs() {
 
 #[test]
 fn a_hooks_requests_share_its_budget() {
-    // the pack and the task lookup, 5 s each: 6 s in all with one budget, 10 s if each request
-    // had the whole 6 s
-    let url = fake_daemon(Fake::Slow(std::time::Duration::from_secs(5), "{}"));
+    // the pack, then the task lookup, 4 s each in a 6 s budget: the pack is answered with 2 s to
+    // spare, and the lookup, left 2 s, runs out of the budget (with 6 s of its own it would be
+    // answered with 2 s to spare and leave no mark)
+    let url = fake_daemon(Fake::Slow(std::time::Duration::from_secs(4), SLOW_ANSWER));
     let fixture = hook_fixture();
-    let started = std::time::Instant::now();
     let o = run_hook(
         &url,
         fixture.path(),
@@ -9702,9 +9711,65 @@ fn a_hooks_requests_share_its_budget() {
         &[("AV_HOOK_SESSION_START_SECS", "6")],
     );
     assert!(o.status.success(), "{}", err(&o));
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(8),
-        "{:?}",
-        started.elapsed()
+    assert!(out(&o).contains("slow answer"), "{} / {}", out(&o), err(&o));
+    assert!(mark_file(fixture.path()).exists(), "{}", err(&o));
+}
+
+#[test]
+fn the_health_check_of_a_hook_gets_what_is_left_of_its_budget() {
+    // the pack, the task lookup and the footprint's health check, 3 s each, in the default 15 s
+    let url = fake_daemon(Fake::Slow(std::time::Duration::from_secs(3), SLOW_ANSWER));
+    let fixture = hook_fixture();
+    let home = fixture.path().join("home");
+    let tmp = fixture.path().join("tmp");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&tmp).unwrap();
+    let o = run_hook(
+        &url,
+        fixture.path(),
+        "session-start",
+        &[
+            ("AV_FOOTPRINT", "on"),
+            ("HOME", home.to_str().unwrap()),
+            ("TMPDIR", tmp.to_str().unwrap()),
+        ],
     );
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(out(&o).contains("slow answer"), "{} / {}", out(&o), err(&o));
+    assert!(!mark_file(fixture.path()).exists(), "{}", err(&o));
+}
+
+#[test]
+fn a_budget_of_zero_asks_nothing_and_leaves_no_mark() {
+    let url = fake_daemon(Fake::Slow(std::time::Duration::ZERO, SLOW_ANSWER));
+    std::thread::scope(|s| {
+        for hook in HOOKS {
+            let url = &url;
+            s.spawn(move || {
+                let fixture = hook_fixture();
+                let mut env = every_budget("0").to_vec();
+                env.push(("AV_HOOK_WAIT_SECS", "0"));
+                let o = run_hook(url, fixture.path(), hook, &env);
+                assert_let_through(hook, &o);
+                assert!(!mark_file(fixture.path()).exists(), "{hook}");
+            });
+        }
+    });
+}
+
+#[test]
+fn a_skipping_post_edit_does_not_stamp_a_checkpoint() {
+    let url = fake_daemon(Fake::Slow(std::time::Duration::ZERO, SLOW_ANSWER));
+    let fixture = hook_fixture();
+    let home = fixture.path().join("av-home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        mark_file(fixture.path()),
+        serde_json::json!({"url": url, "at": now_ms() / 1000}).to_string(),
+    )
+    .unwrap();
+    let o = run_hook(&url, fixture.path(), "post-edit", &[]);
+    assert_let_through("post-edit", &o);
+    assert!(err(&o).contains("skipped"), "{}", err(&o));
+    assert_eq!(last_checkpoint_ms(&fixture.path().join("ws")), None);
 }

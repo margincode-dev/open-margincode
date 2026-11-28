@@ -1,5 +1,6 @@
+use std::cell::Cell;
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -45,32 +46,175 @@ const MAX_PLAIN_ERROR: usize = 300;
 
 pub type Result<T> = std::result::Result<T, CliError>;
 
+const CONNECT: Duration = Duration::from_secs(5);
+const OVERALL: Duration = Duration::from_secs(300);
+
 pub struct Client {
     base: String,
     agent: ureq::Agent,
     token: Option<String>,
-    warned: std::cell::Cell<bool>,
+    warned: Cell<bool>,
+    budget: Option<Budget>,
+}
+
+/// How long a hook may wait on the daemon, all its requests together: the sum of each request's
+/// own time (connect, send, answer), so local work between requests does not count. After a
+/// transport error nothing more is sent.
+struct Budget {
+    total: Duration,
+    spent: Cell<Duration>,
+    failed: Cell<bool>,
+    /// The daemon did not answer in time (not refused, not an HTTP status).
+    timed_out: Cell<bool>,
+}
+
+fn agent(connect: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(connect)
+        .timeout(OVERALL)
+        .build()
+}
+
+/// Whether an I/O failure is a timeout. ureq 2.12 puts the `io::Error` in the source chain of a
+/// transport error, and its own deadline surfaces as `TimedOut` (a socket's as `WouldBlock` on
+/// unix); a refused connection is `ConnectionRefused`, however long the OS took.
+fn is_timeout(e: &(dyn std::error::Error + 'static)) -> bool {
+    let mut e = Some(e);
+    while let Some(x) = e {
+        if let Some(io) = x.downcast_ref::<std::io::Error>() {
+            return matches!(
+                io.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            );
+        }
+        e = x.source();
+    }
+    false
 }
 
 impl Client {
     pub fn new(base: &str, token: Option<String>) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(5))
-            .timeout(Duration::from_secs(300))
-            .build();
         Client {
             base: base.trim_end_matches('/').to_owned(),
-            agent,
+            agent: agent(CONNECT),
             token: token.filter(|t| !t.trim().is_empty()),
-            warned: std::cell::Cell::new(false),
+            warned: Cell::new(false),
+            budget: None,
         }
     }
 
-    fn authorized(&self, req: ureq::Request) -> ureq::Request {
-        match &self.token {
+    /// The same daemon for a hook that gives up after `total` of waiting on it.
+    pub fn with_budget(&self, total: Duration) -> Client {
+        Client {
+            base: self.base.clone(),
+            agent: agent(CONNECT),
+            token: self.token.clone(),
+            warned: Cell::new(self.warned.get()),
+            budget: Some(Budget {
+                total,
+                spent: Cell::new(Duration::ZERO),
+                failed: Cell::new(false),
+                timed_out: Cell::new(false),
+            }),
+        }
+    }
+
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// Gives the next requests the whole budget again (a poll after a deliberate wait), unless a
+    /// request already failed.
+    pub fn restart_budget(&self) {
+        if let Some(b) = &self.budget {
+            b.spent.set(Duration::ZERO);
+        }
+    }
+
+    /// Sends nothing more, as after a failed request.
+    pub fn give_up(&self) {
+        if let Some(b) = &self.budget {
+            b.failed.set(true);
+        }
+    }
+
+    /// The error every request of this hook gets once it has given up, so a hook can skip the
+    /// local work that would lead to one.
+    pub fn given_up(&self) -> Option<CliError> {
+        self.budget
+            .as_ref()
+            .filter(|b| b.failed.get())
+            .map(|_| CliError::Unreachable {
+                url: self.base.clone(),
+                detail: "skipped: it did not answer a moment ago".into(),
+            })
+    }
+
+    /// Whether this hook gave up because the daemon did not answer within its budget.
+    pub fn timed_out(&self) -> bool {
+        self.budget.as_ref().is_some_and(|b| b.timed_out.get())
+    }
+
+    fn transport_failed(&self, timed_out: bool) {
+        if let Some(b) = &self.budget {
+            b.failed.set(true);
+            if timed_out {
+                b.timed_out.set(true);
+            }
+        }
+    }
+
+    /// Runs one request, counting its time against the budget.
+    fn timed<T>(&self, send: impl FnOnce() -> Result<T>) -> Result<T> {
+        let started = Instant::now();
+        let res = send();
+        if let Some(b) = &self.budget {
+            b.spent.set(b.spent.get() + started.elapsed());
+        }
+        res
+    }
+
+    /// Without a budget `cap` bounds the request (default `OVERALL`); with one the request gets
+    /// what is left of it, whatever `cap` says.
+    fn request(&self, method: &str, path: &str, cap: Option<Duration>) -> Result<ureq::Request> {
+        let url = format!("{}{path}", self.base);
+        let req = match &self.budget {
+            None => self
+                .agent
+                .request(method, &url)
+                .timeout(cap.unwrap_or(OVERALL)),
+            Some(b) => {
+                if let Some(e) = self.given_up() {
+                    return Err(e);
+                }
+                let left = b.total.saturating_sub(b.spent.get());
+                if left.is_zero() {
+                    // a budget of 0 asks nothing: that is no sign the daemon is down
+                    self.transport_failed(!b.total.is_zero());
+                    return Err(CliError::Unreachable {
+                        url: self.base.clone(),
+                        detail: format!("no answer within the hook's {} s", b.total.as_secs()),
+                    });
+                }
+                // in ureq 2.12 the agent's connect timeout replaces the request's deadline while
+                // connecting (`stream.rs`, `connect_deadline`)
+                agent(CONNECT.min(left)).request(method, &url).timeout(left)
+            }
+        };
+        Ok(match &self.token {
             Some(t) => req.set("Authorization", &format!("Bearer {}", t.trim())),
             None => req,
+        })
+    }
+
+    /// A response body; a failure while reading it fails the budget as a transport error does.
+    fn read_body(&self, resp: ureq::Response) -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        let res = std::io::Read::read_to_end(&mut resp.into_reader(), &mut bytes);
+        if let Err(e) = &res {
+            self.transport_failed(is_timeout(e));
         }
+        res.map(|_| bytes)
     }
 
     pub fn post(&self, path: &str, body: &Value) -> Result<Value> {
@@ -79,53 +223,66 @@ impl Client {
 
     /// The daemon refuses it once the task has been claimed again.
     pub fn post_as(&self, path: &str, body: &Value, generation: Option<i64>) -> Result<Value> {
-        let mut req = self.authorized(self.agent.post(&format!("{}{path}", self.base)));
-        if let Some(g) = generation {
-            req = req.set("x-av-generation", &g.to_string());
-        }
-        self.finish(path, req.send_json(body))
+        self.timed(|| {
+            let mut req = self.request("POST", path, None)?;
+            if let Some(g) = generation {
+                req = req.set("x-av-generation", &g.to_string());
+            }
+            self.finish(path, req.send_json(body))
+        })
     }
 
     /// Asks the daemon to name the owner in the `.av-task` it hands out (`X-Av-Name-Owner`).
     pub fn post_naming_owner(&self, path: &str, body: &Value) -> Result<Value> {
-        let req = self.authorized(self.agent.post(&format!("{}{path}", self.base)));
-        self.finish(path, req.set("x-av-name-owner", "1").send_json(body))
+        self.timed(|| {
+            let req = self.request("POST", path, None)?;
+            self.finish(path, req.set("x-av-name-owner", "1").send_json(body))
+        })
     }
 
     pub fn delete(&self, path: &str) -> Result<Value> {
-        let req = self.authorized(self.agent.delete(&format!("{}{path}", self.base)));
-        self.finish(path, req.call())
+        self.timed(|| {
+            let req = self.request("DELETE", path, None)?;
+            self.finish(path, req.call())
+        })
     }
 
     pub fn delete_with(&self, path: &str, body: &Value) -> Result<Value> {
-        let req = self.authorized(self.agent.delete(&format!("{}{path}", self.base)));
-        self.finish(path, req.send_json(body))
+        self.timed(|| {
+            let req = self.request("DELETE", path, None)?;
+            self.finish(path, req.send_json(body))
+        })
     }
 
     pub fn put(&self, path: &str, body: &Value) -> Result<Value> {
-        let req = self.authorized(self.agent.put(&format!("{}{path}", self.base)));
-        self.finish(path, req.send_json(body))
+        self.timed(|| {
+            let req = self.request("PUT", path, None)?;
+            self.finish(path, req.send_json(body))
+        })
     }
 
     pub fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
-        let mut req = self.authorized(self.agent.get(&format!("{}{path}", self.base)));
-        for (k, v) in query {
-            req = req.query(k, v);
-        }
-        self.finish(path, req.call())
+        self.timed(|| {
+            let mut req = self.request("GET", path, None)?;
+            for (k, v) in query {
+                req = req.query(k, v);
+            }
+            self.finish(path, req.call())
+        })
     }
 
     /// `get` of a plain-text body (e.g. `/healthz`), with a short timeout.
     pub fn get_text(&self, path: &str) -> Result<String> {
-        let req = self
-            .authorized(self.agent.get(&format!("{}{path}", self.base)))
-            .timeout(Duration::from_secs(2));
-        match req.call() {
-            Ok(resp) => resp
-                .into_string()
-                .map_err(|e| CliError::Local(format!("reading {path}: {e}"))),
-            other => self.finish(path, other).map(|_| String::new()),
-        }
+        self.timed(|| {
+            let req = self.request("GET", path, Some(Duration::from_secs(2)))?;
+            match req.call() {
+                Ok(resp) => self
+                    .read_body(resp)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .map_err(|e| CliError::Local(format!("reading {path}: {e}"))),
+                other => self.finish(path, other).map(|_| String::new()),
+            }
+        })
     }
 
     /// `post_as` with a raw body (a remote checkpoint's patch) and query parameters.
@@ -136,15 +293,17 @@ impl Client {
         body: &[u8],
         generation: Option<i64>,
     ) -> Result<Value> {
-        let mut req = self.authorized(self.agent.post(&format!("{}{path}", self.base)));
-        for (k, v) in query {
-            req = req.query(k, v);
-        }
-        if let Some(g) = generation {
-            req = req.set("x-av-generation", &g.to_string());
-        }
-        let req = req.set("content-type", "text/x-diff");
-        self.finish(path, req.send_bytes(body))
+        self.timed(|| {
+            let mut req = self.request("POST", path, None)?;
+            for (k, v) in query {
+                req = req.query(k, v);
+            }
+            if let Some(g) = generation {
+                req = req.set("x-av-generation", &g.to_string());
+            }
+            let req = req.set("content-type", "text/x-diff");
+            self.finish(path, req.send_bytes(body))
+        })
     }
 
     pub fn get_bytes_with(
@@ -153,40 +312,41 @@ impl Client {
         query: &[(&str, &str)],
         want: &[&str],
     ) -> Result<(Vec<u8>, Vec<Option<String>>)> {
-        let mut req = self.authorized(self.agent.get(&format!("{}{path}", self.base)));
-        for (k, v) in query {
-            req = req.query(k, v);
-        }
-        match req.call() {
-            Ok(resp) => {
-                self.check_version(&resp);
-                let headers = want
-                    .iter()
-                    .map(|h| resp.header(h).map(str::to_owned))
-                    .collect();
-                let mut bytes = Vec::new();
-                std::io::Read::read_to_end(&mut resp.into_reader(), &mut bytes)
-                    .map_err(|e| CliError::Local(format!("reading {path}: {e}")))?;
-                Ok((bytes, headers))
+        self.timed(|| {
+            let mut req = self.request("GET", path, None)?;
+            for (k, v) in query {
+                req = req.query(k, v);
             }
-            other => self.finish(path, other).map(|_| (Vec::new(), Vec::new())),
-        }
+            match req.call() {
+                Ok(resp) => {
+                    self.check_version(&resp);
+                    let headers = want
+                        .iter()
+                        .map(|h| resp.header(h).map(str::to_owned))
+                        .collect();
+                    let bytes = self
+                        .read_body(resp)
+                        .map_err(|e| CliError::Local(format!("reading {path}: {e}")))?;
+                    Ok((bytes, headers))
+                }
+                other => self.finish(path, other).map(|_| (Vec::new(), Vec::new())),
+            }
+        })
     }
 
     pub fn get_bytes(&self, path: &str, query: &[(&str, &str)]) -> Result<Vec<u8>> {
-        let mut req = self.authorized(self.agent.get(&format!("{}{path}", self.base)));
-        for (k, v) in query {
-            req = req.query(k, v);
-        }
-        match req.call() {
-            Ok(resp) => {
-                let mut bytes = Vec::new();
-                std::io::Read::read_to_end(&mut resp.into_reader(), &mut bytes)
-                    .map_err(|e| CliError::Local(format!("reading {path}: {e}")))?;
-                Ok(bytes)
+        self.timed(|| {
+            let mut req = self.request("GET", path, None)?;
+            for (k, v) in query {
+                req = req.query(k, v);
             }
-            other => self.finish(path, other).map(|_| Vec::new()),
-        }
+            match req.call() {
+                Ok(resp) => self
+                    .read_body(resp)
+                    .map_err(|e| CliError::Local(format!("reading {path}: {e}"))),
+                other => self.finish(path, other).map(|_| Vec::new()),
+            }
+        })
     }
 
     fn check_version(&self, resp: &ureq::Response) {
@@ -211,13 +371,18 @@ impl Client {
             Err(_) => {}
         }
         match res {
-            Ok(resp) => resp
-                .into_json::<Value>()
+            Ok(resp) => self
+                .read_body(resp)
+                .map_err(|e| e.to_string())
+                .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
                 .map_err(|e| CliError::Local(format!("bad response from daemon: {e}"))),
             Err(ureq::Error::Status(status, resp)) => {
                 let daemon = resp.header("x-av-version").map(str::to_owned);
                 // axum answers a path or body it cannot parse in plain text, which says what is wrong.
-                let text = resp.into_string().unwrap_or_default();
+                let text = self
+                    .read_body(resp)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default();
                 let body = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
                 let plain = text.trim();
                 let plain = (body.is_null() && !plain.is_empty())
@@ -244,10 +409,13 @@ impl Client {
                     body,
                 })
             }
-            Err(ureq::Error::Transport(t)) => Err(CliError::Unreachable {
-                url: self.base.clone(),
-                detail: t.to_string(),
-            }),
+            Err(ureq::Error::Transport(t)) => {
+                self.transport_failed(is_timeout(&t));
+                Err(CliError::Unreachable {
+                    url: self.base.clone(),
+                    detail: t.to_string(),
+                })
+            }
         }
     }
 }

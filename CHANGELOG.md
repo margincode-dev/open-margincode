@@ -2,9 +2,10 @@
 
 ## Unreleased
 
+- **The README, the site, `site/llms.txt` and the plugin listing lead with shared memory that stays right as it grows.** The opening line is now "One memory for all the coding agents you pay for, and it stays right as it grows", followed in the README by three short measured figures, each linked to its run: lessons reaching the next agent (`bench/results/2026-10-29-relay-lean/`), 500 unrelated notes (`bench/results/2026-11-e4-scale/`) and agents getting past wrong notes (`bench/results/2026-11-14-m0/`); "Does it help?" gives the wrong-notes result in full, with the DeepSeek run that still trails a notes file (`bench/results/2026-11-wrong-lesson-3/`). The site's hero carries the 500-notes and wrong-notes figures and the single-agent +7 %, and its Evidence section gains the wrong-notes run. The single-agent result leaves the README's first screen and stays in "Does it help?". A new "How it compares" table sets Margincode beside Claude Code's built-in memory, claude-mem, Beads, Entire and a hand-kept `NOTES.md`, from each project's own page, with the rows where Margincode loses. Docs only (2026-11-28).
 - **Hooks give up on a daemon that does not answer.** A daemon that accepted a connection and
-  never answered held a Claude Code or Grok read or edit for 300 s, a session start for 614 s and a
-  stop for 612 s, and every OpenCode hook for 60 s (the plugin's limit). Each `av hook` now waits on
+  never answered held a Claude Code read or edit for 300 s, a Claude Code or Grok session start for 614 s
+  and a stop for 612 s, and every OpenCode hook for 60 s (the plugin's limit). Each `av hook` now waits on
   the daemon for at most its budget, all its requests together: `session-start` 15 s, `pre-read`
   3 s, `post-edit` 5 s, `stop` 10 s before the wait for work and again for each later look
   (`AV_HOOK_SESSION_START_SECS`, `AV_HOOK_PRE_READ_SECS`, `AV_HOOK_POST_EDIT_SECS`,

@@ -15,10 +15,19 @@ use tokio::sync::oneshot;
 const HANG: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The av home of the commands these tests run, so a mark the hooks left in the real one
-/// (`hooks-unreachable.json`) cannot make a test's hook skip its daemon.
+/// (`hooks-unreachable.json`) cannot make a test's hook skip its daemon. Under the build's own
+/// temp folder, emptied on first use in a run, so an earlier run's mark is gone too.
 fn test_av_home() -> &'static Path {
-    static HOME: std::sync::OnceLock<TempDir> = std::sync::OnceLock::new();
-    HOME.get_or_init(|| TempDir::new().unwrap()).path()
+    static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-av-home");
+        match std::fs::remove_dir_all(&home) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("{}: {e}", home.display()),
+            _ => {}
+        }
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    })
 }
 
 /// Budgets no busy test machine runs a hook out of; set on every command, so the runner's own
@@ -2361,7 +2370,7 @@ fn hook_stop_asks_once_per_session_to_record_unexplained_changes() {
     );
 }
 
-/// A temp `HOME`, `TMPDIR` and `AV_HOME` with a `PATH` of one empty dir (`bin`), so a test's fake `docker` goes there and the host's real one is never seen.
+/// A temp `HOME`, temp folder (`TMPDIR`, `TMP`, `TEMP`) and `AV_HOME` with a `PATH` of one empty dir (`bin`), so a test's fake `docker` goes there and the host's real one is never seen.
 struct Footprint {
     home: TempDir,
     tmp: TempDir,
@@ -2387,6 +2396,8 @@ impl Footprint {
         vec![
             ("HOME", self.home.path().to_str().unwrap()),
             ("TMPDIR", self.tmp.path().to_str().unwrap()),
+            ("TMP", self.tmp.path().to_str().unwrap()),
+            ("TEMP", self.tmp.path().to_str().unwrap()),
             ("AV_HOME", self.av_home.path().to_str().unwrap()),
             ("PATH", self.bin.path().to_str().unwrap()),
             ("CLAUDE_ENV_FILE", self.env_file.to_str().unwrap()),
@@ -9258,10 +9269,38 @@ enum Fake {
     SlowInTurn(std::time::Duration, &'static [&'static str]),
 }
 
-fn answer(conn: &mut std::net::TcpStream, status: u16, body: &str) {
-    use std::io::{Read as _, Write as _};
+/// The request's headers and its `content-length` bytes of body, or what came before the client
+/// stopped sending.
+fn read_request(conn: &mut std::net::TcpStream) -> Vec<u8> {
+    use std::io::Read as _;
+    let mut got = Vec::new();
     let mut buf = [0u8; 65536];
-    let _ = conn.read(&mut buf);
+    let mut want = None;
+    loop {
+        if want.is_none()
+            && let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            let head = String::from_utf8_lossy(&got[..end]).to_ascii_lowercase();
+            let length = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            want = Some(end + 4 + length);
+        }
+        if want.is_some_and(|w| got.len() >= w) {
+            return got;
+        }
+        match conn.read(&mut buf) {
+            Ok(0) | Err(_) => return got,
+            Ok(n) => got.extend_from_slice(&buf[..n]),
+        }
+    }
+}
+
+fn answer(conn: &mut std::net::TcpStream, status: u16, body: &str) {
+    use std::io::Write as _;
+    read_request(conn);
     let _ = write!(
         conn,
         "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -9279,9 +9318,8 @@ fn fake_daemon(fake: Fake) -> String {
             let Ok(mut conn) = conn else { continue };
             match fake.clone() {
                 Fake::HeadersThenHangs => {
-                    use std::io::{Read as _, Write as _};
-                    let mut buf = [0u8; 65536];
-                    let _ = conn.read(&mut buf);
+                    use std::io::Write as _;
+                    read_request(&mut conn);
                     let _ = conn.write_all(
                         b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{",
                     );
@@ -9499,6 +9537,7 @@ fn the_stop_hook_gives_up_when_the_daemon_hangs_during_the_wait_for_work() {
     // waits); the next look, 15 s later, hangs
     let url = fake_daemon(Fake::AnswersThenHangs(3, r#"{"would":null}"#));
     let fixture = hook_fixture();
+    let started = std::time::Instant::now();
     let o = run_hook(
         &url,
         fixture.path(),
@@ -9506,6 +9545,11 @@ fn the_stop_hook_gives_up_when_the_daemon_hangs_during_the_wait_for_work() {
         &[("AV_AGENT", "claude-code"), ("AV_HOOK_STOP_SECS", "2")],
     );
     assert_let_through("stop", &o);
+    assert!(mark_file(fixture.path()).exists(), "{}", err(&o));
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(15),
+        "gave up before the second look"
+    );
 }
 
 #[test]
@@ -9657,6 +9701,67 @@ fn mark_file(fixture: &Path) -> PathBuf {
     fixture.join("av-home/hooks-unreachable.json")
 }
 
+/// `hook_fixture` as a remote checkout (`av remote clone`), whose checkpoint locks `.git/av-lock`.
+fn remote_hook_fixture() -> TempDir {
+    let fixture = hook_fixture();
+    std::fs::write(
+        fixture.path().join("ws/.av-task"),
+        r#"{"task":"t-1","session":"s-1","remote":{"base":"b-1","commit":"c-1"}}"#,
+    )
+    .unwrap();
+    fixture
+}
+
+#[test]
+fn a_post_edit_hook_with_a_budget_of_zero_does_no_checkpoint_work() {
+    let url = fake_daemon(Fake::Slow(std::time::Duration::ZERO, SLOW_ANSWER));
+    let fixture = remote_hook_fixture();
+    let ws = fixture.path().join("ws");
+    let o = run_hook(
+        &url,
+        fixture.path(),
+        "post-edit",
+        &[("AV_HOOK_POST_EDIT_SECS", "0")],
+    );
+    assert_let_through("post-edit", &o);
+    assert_eq!(last_checkpoint_ms(&ws), None, "{}", err(&o));
+    assert!(!ws.join(".git/av-lock").exists(), "{}", err(&o));
+}
+
+#[test]
+fn a_stop_hook_with_a_budget_of_zero_does_no_checkpoint_work() {
+    let url = fake_daemon(Fake::Slow(std::time::Duration::ZERO, SLOW_ANSWER));
+    let fixture = remote_hook_fixture();
+    let ws = fixture.path().join("ws");
+    let o = run_hook(
+        &url,
+        fixture.path(),
+        "stop",
+        &[("AV_HOOK_STOP_SECS", "0"), ("AV_HOOK_WAIT_SECS", "0")],
+    );
+    assert_let_through("stop", &o);
+    assert!(!ws.join(".git/av-lock").exists(), "{}", err(&o));
+}
+
+#[test]
+fn the_stand_in_daemon_reads_the_whole_request_before_it_answers() {
+    use std::io::Write as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let sender = std::thread::spawn(move || {
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        conn.write_all(b"POST /x HTTP/1.1\r\ncontent-length: 5\r\n\r\n")
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        conn.write_all(b"hello").unwrap();
+        conn
+    });
+    let (mut conn, _) = listener.accept().unwrap();
+    let request = read_request(&mut conn);
+    let _conn = sender.join().unwrap();
+    assert!(request.ends_with(b"\r\n\r\nhello"), "{request:?}");
+}
+
 #[test]
 fn a_refused_connection_leaves_no_mark() {
     let refused = refused_url();
@@ -9720,23 +9825,16 @@ fn the_health_check_of_a_hook_gets_what_is_left_of_its_budget() {
     // the pack, the task lookup and the footprint's health check, 3 s each, in the default 15 s
     let url = fake_daemon(Fake::Slow(std::time::Duration::from_secs(3), SLOW_ANSWER));
     let fixture = hook_fixture();
-    let home = fixture.path().join("home");
-    let tmp = fixture.path().join("tmp");
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(&tmp).unwrap();
-    let o = run_hook(
-        &url,
-        fixture.path(),
-        "session-start",
-        &[
-            ("AV_FOOTPRINT", "on"),
-            ("HOME", home.to_str().unwrap()),
-            ("TMPDIR", tmp.to_str().unwrap()),
-        ],
-    );
+    let fp = Footprint::new();
+    let o = run_hook(&url, fixture.path(), "session-start", &fp.env("on"));
     assert!(o.status.success(), "{}", err(&o));
     assert!(out(&o).contains("slow answer"), "{} / {}", out(&o), err(&o));
-    assert!(!mark_file(fixture.path()).exists(), "{}", err(&o));
+    assert!(fp.snapshot("cc-1").exists(), "{}", err(&o));
+    assert!(
+        !fp.av_home.path().join("hooks-unreachable.json").exists(),
+        "{}",
+        err(&o)
+    );
 }
 
 #[test]

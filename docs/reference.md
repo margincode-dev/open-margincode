@@ -504,7 +504,8 @@ mounts, so give it `/import/NAME`. A repo already added is left as it is. See
 (and of `integrations/claude-code/install.sh`), entry by entry, with no daemon: the hook entries
 whose command is av's (another command in the same entry stays), the MCP server named `av`
 (Claude Code's through `claude mcp remove --scope user av`), the OpenCode plugin `plugins/av.js`
-when its first line is av's, and the four scripts in `~/.claude/av-hooks/`. A JSON object, TOML
+when its first line is av's, and the four scripts in `~/.claude/av-hooks/` (regular files only:
+a symlink named like one is left, and so is an `av-hooks` that is itself a symlink). A JSON object, TOML
 table or file left empty by that goes too, except Antigravity's `mcp_config.json`, which the CLI
 ships as a 0-byte file and which is written back that way (its mode kept); everything else in a
 file stays. JSON files are written
@@ -2112,8 +2113,9 @@ opens with a warning naming the culprit merge.
   on the machine send that daemon nothing, so a hung daemon costs one budget per 30 s instead of
   one per tool call. `session-start` and `stop` always ask (a pack skipped is not sent again). The
   mark ends by itself; a daemon that is back is used again within 30 s. A refused connection
-  (however long the system takes to refuse it), an HTTP error and a budget of `0` leave no mark,
-  and a `post-edit` that skips does no local work either (no lock, no git, no debounce stamp).
+  (however long the system takes to refuse it), an HTTP error and a budget of `0` leave no mark.
+  A checkpoint that would not be sent (the skip, a budget of `0`, an earlier request of the same
+  hook that failed) does no local work either: no lock, no git, and no debounce stamp in `post-edit`.
   The defaults are
   about twice the slowest answers with 100 agents at once
   (`bench/results/2026-10-30-e2-overlay/tokio/report.md`: pack 7.5 s, checkpoint 1.9 s).

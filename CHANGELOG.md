@@ -11,7 +11,8 @@
   Removing av's hooks (also when `av init --for claude` drops Grok's copy) now leaves another
   command the person put in the same hook entry. `av init` now refuses an agent config that
   exists but cannot be read (permissions, a directory, not UTF-8) instead of writing a new one
-  over it.
+  over it. Of `install.sh`'s scripts only regular files go: a symlink named like one stays, and
+  so does an `av-hooks` directory that is itself a symlink.
 - **The README, the site, `site/llms.txt` and the plugin listing lead with shared memory that stays right as it grows.** The opening line is now "One memory for all the coding agents you pay for, and it stays right as it grows", followed in the README by three short measured figures, each linked to its run: lessons reaching the next agent (`bench/results/2026-10-29-relay-lean/`), 500 unrelated notes (`bench/results/2026-11-e4-scale/`) and agents getting past wrong notes (`bench/results/2026-11-14-m0/`); "Does it help?" gives the wrong-notes result in full, with the DeepSeek run that still trails a notes file (`bench/results/2026-11-wrong-lesson-3/`). The site's hero carries the 500-notes and wrong-notes figures and the single-agent +7 %, and its Evidence section gains the wrong-notes run. The single-agent result leaves the README's first screen and stays in "Does it help?". A new "How it compares" table sets Margincode beside Claude Code's built-in memory, claude-mem, Beads, Entire and a hand-kept `NOTES.md`, from each project's own page, with the rows where Margincode loses. Docs only (2026-11-28).
 - **Hooks give up on a daemon that does not answer.** A daemon that accepted a connection and
   never answered held a Claude Code read or edit for 300 s, a Claude Code or Grok session start for
@@ -27,7 +28,8 @@
   no mark. Within a budget, connecting is still capped at 5 s; the 300 s per request of other
   commands does not apply. A stopped daemon
   (connection refused) was and is a few milliseconds per hook on Linux. Other commands keep their
-  timeouts.
+  timeouts. A checkpoint a hook would not send (the skip, a budget of `0`, an earlier request
+  that failed) takes no lock, runs no git in a remote checkout and sets no debounce stamp.
 - **Questions for a person.** An agent that would otherwise guess about something a person would
   want a say in asks, with the new MCP tool `ask` or `av ask`: two to four options, the one it
   recommends and why, what depends on it, and whether a wrong option costs only this task's work

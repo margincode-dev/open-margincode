@@ -387,6 +387,10 @@ pub fn checkpoint_task(
     generation: Option<i64>,
     cwd: &Path,
 ) -> Result<Value> {
+    // a hook that would send nothing takes no lock and runs no git
+    if let Some(e) = client.given_up() {
+        return Err(e);
+    }
     if let Some((dir, tf)) = taskfile::find(cwd)
         && tf.task == task
         && tf.remote.is_some()

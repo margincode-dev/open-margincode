@@ -733,18 +733,22 @@ pub fn plan_uninstall(
     steps
 }
 
-/// The scripts `install.sh` copied into `dir`, then `dir` when they are all it holds.
+/// The scripts `install.sh` copied into `dir` (regular files only: a symlink is not one of them),
+/// then `dir` when they are all it holds and it is not itself a symlink.
 fn install_sh_steps(dir: &Path) -> Vec<Step> {
     let mut steps = Vec::new();
     for name in INSTALL_SH_HOOKS {
         let script = dir.join(name);
-        if script.is_file() {
+        if std::fs::symlink_metadata(&script).is_ok_and(|m| m.file_type().is_file()) {
             steps.push(Step {
                 path: script,
                 what: "install.sh's hook",
                 undo: Ok(agents::Undo::Delete),
             });
         }
+    }
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return steps;
     }
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -1613,6 +1617,37 @@ mod tests {
         assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 1);
         assert!(dir.join("mine.sh").is_file());
         assert!(!dir.join("stop.sh").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_leaves_a_symlink_named_like_an_install_sh_hook() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".claude/av-hooks");
+        let target = home.path().join("elsewhere/stop.sh");
+        write(&dir.join("pre-read.sh"), "#!/bin/sh\n");
+        write(&target, "#!/bin/sh\n");
+        std::os::unix::fs::symlink(&target, dir.join("stop.sh")).unwrap();
+        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 1);
+        assert!(!dir.join("pre-read.sh").exists());
+        assert!(dir.join("stop.sh").is_symlink());
+        assert!(target.is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_keeps_an_install_sh_hook_directory_that_is_a_symlink() {
+        let home = tempfile::tempdir().unwrap();
+        let target = home.path().join("hooks-target");
+        for name in INSTALL_SH_HOOKS {
+            write(&target.join(name), "#!/bin/sh\n");
+        }
+        let dir = home.path().join(".claude/av-hooks");
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &dir).unwrap();
+        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 4);
+        assert!(dir.is_symlink());
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
     }
 
     #[test]

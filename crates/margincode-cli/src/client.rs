@@ -138,16 +138,21 @@ impl Client {
         }
     }
 
-    /// The error every request of this hook gets once it has given up, so a hook can skip the
-    /// local work that would lead to one.
+    /// The error every request of this hook gets once it has given up, or when its budget is 0
+    /// (it asks nothing), so a hook can skip the local work that would lead to one.
     pub fn given_up(&self) -> Option<CliError> {
-        self.budget
-            .as_ref()
-            .filter(|b| b.failed.get())
-            .map(|_| CliError::Unreachable {
-                url: self.base.clone(),
-                detail: "skipped: it did not answer a moment ago".into(),
-            })
+        let b = self.budget.as_ref()?;
+        let detail = if b.failed.get() {
+            "skipped: it did not answer a moment ago"
+        } else if b.total.is_zero() {
+            "skipped: the hook's budget is 0 s"
+        } else {
+            return None;
+        };
+        Some(CliError::Unreachable {
+            url: self.base.clone(),
+            detail: detail.into(),
+        })
     }
 
     /// Whether this hook gave up because the daemon did not answer within its budget.
@@ -189,8 +194,7 @@ impl Client {
                 }
                 let left = b.total.saturating_sub(b.spent.get());
                 if left.is_zero() {
-                    // a budget of 0 asks nothing: that is no sign the daemon is down
-                    self.transport_failed(!b.total.is_zero());
+                    self.transport_failed(true);
                     return Err(CliError::Unreachable {
                         url: self.base.clone(),
                         detail: format!("no answer within the hook's {} s", b.total.as_secs()),

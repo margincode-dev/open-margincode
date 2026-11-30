@@ -41,7 +41,8 @@ Flash for about $0.03; it shows the loop working, not token savings. What change
 
 **Ask Claude to set it up**: `claude plugin marketplace add margincode-dev/open-margincode`, then `claude plugin
 install margincode@margincode`, then say *"set up Margincode for this repo"* (`/margincode:setup`; `/margincode:team`
-for several agents, `/margincode:doctor` when something is broken). The skills are in
+for several agents, `/margincode:doctor` when something is broken, `/margincode:usage` for weekly Claude Code tokens
+and their cost at API prices). The skills are in
 `integrations/claude-code/plugin/`.
 
 **Try it by hand** (no Docker: the daemon runs its own Postgres; Linux and macOS):

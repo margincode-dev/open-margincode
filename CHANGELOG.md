@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **`/margincode:usage`: weekly Claude Code tokens and what they would cost on the API.** A fourth
+  skill in the Claude Code plugin (now 0.2.0) runs a standard-library Python script over Claude
+  Code's local transcripts (`~/.claude/projects`, subagents included) and prints, per ISO week
+  (the last 4 by default, `--weeks N`), the input, cache write, cache read and output tokens per
+  model (`--by project` per project) with an estimate in dollars, or `--json`. Each API response
+  is counted once (Claude Code writes it once per content block, about 2 to 3 times over), cache
+  writes are priced by duration (5 minutes or 1 hour), and fast mode, US-only inference, web
+  searches and Haiku 5.5's long-prompt tier are priced as the pricing page says. The rates are
+  in the skill's `rates.json`, dated, with their source; a model without a rate is counted but
+  not priced, and the total is then marked as a lower bound. The estimate is at API list prices:
+  a Pro, Max or Team subscription is billed a flat fee. Tests:
+  `python3 -m unittest discover -s integrations/claude-code/tests`.
 - **`av uninstall`.** Takes out what `av init --for AGENT` added to each agent's config, entry by
   entry (av's hook entries, the `av` MCP server, the OpenCode plugin, `install.sh`'s hook
   scripts), keeps everything else in those files, and deletes a file left empty (Antigravity's

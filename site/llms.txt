@@ -30,7 +30,7 @@ Status: an experiment, written almost entirely by coding agents with one human s
 
 ## Run it
 
-Easiest, with Claude Code: add the plugin, then in your repository ask Claude to "set up Margincode for this repo" (or run `/margincode:setup`). It installs Margincode, connects your agents and checks the setup. `/margincode:team` sets up several agents on one backlog; `/margincode:doctor` fixes a setup that isn't working.
+Easiest, with Claude Code: add the plugin, then in your repository ask Claude to "set up Margincode for this repo" (or run `/margincode:setup`). It installs Margincode, connects your agents and checks the setup. `/margincode:team` sets up several agents on one backlog; `/margincode:doctor` fixes a setup that isn't working; `/margincode:usage` reports weekly Claude Code tokens and their cost at API prices.
 
 ```bash
 claude plugin marketplace add margincode-dev/open-margincode

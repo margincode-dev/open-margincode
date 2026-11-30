@@ -140,8 +140,9 @@ claude plugin install margincode@margincode
 
 Then open Claude Code in your repository and say *"set up Margincode for this repo"* (or run
 `/margincode:setup`). Claude installs it, connects your agents and checks that everything works.
-`/margincode:team` sets up several agents to share one backlog, and `/margincode:doctor` fixes a setup
-that isn't working.
+`/margincode:team` sets up several agents to share one backlog, `/margincode:doctor` fixes a setup
+that isn't working, and `/margincode:usage` reports your weekly Claude Code tokens and what they
+would cost at API prices.
 
 **By hand** (Linux, macOS on Apple silicon, or Windows through WSL):
 

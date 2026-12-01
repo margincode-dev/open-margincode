@@ -1,7 +1,7 @@
 class Margincode < Formula
   desc "Context-first version control for coding agents (CLI, av alias and daemon)"
   homepage "https://github.com/margincode-dev/open-margincode"
-  version "0.0.5"
+  version "0.0.6"
   license "MIT"
 
   # Release assets as .github/workflows/release.yml names them. The tag is release/<version>.
@@ -11,18 +11,18 @@ class Margincode < Formula
   on_macos do
     on_arm do
       url "#{base}/margincode-v#{version}-aarch64-apple-darwin.tar.gz"
-      sha256 "e5394c92de4d7b26c549792a72edbd46c1fed643a1d8e1173eaac21bc72b80ac"
+      sha256 "3efe2fdc67b3e46a40b8260a7bd687c47e1d219c7d01a5077f1004d4f409f0e5"
     end
   end
 
   on_linux do
     on_arm do
       url "#{base}/margincode-v#{version}-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "dfbcdf9c23fd1996bd5b52340c2fafc3d87fda66a412dad3e58c0e2b2fd26aad"
+      sha256 "a1cfd35a479128408993959092d0017c52a828175a76560745d48c5fc867caa3"
     end
     on_intel do
       url "#{base}/margincode-v#{version}-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "963d0b53e8ffbbd4c9f8d22c6a9172f2a11efd838a48bc76d82dfc839b842499"
+      sha256 "c10883f95049f8247871b8eadcbe9029036fcd4c87214f437a4dc200559abb81"
     end
   end
 

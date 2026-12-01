@@ -119,7 +119,7 @@ say otherwise.
 
 ## 1. Merged
 
-All on `main`; per-feature detail is in `CHANGELOG.md` (the `Unreleased` section, `0.0.5`, `0.0.4`, `0.0.3` and `0.0.2`).
+All on `main`; per-feature detail is in `CHANGELOG.md` (the `Unreleased` section, `0.0.6`, `0.0.5`, `0.0.4`, `0.0.3` and `0.0.2`).
 
 - **Plan 7**, overlay index scopes: `bench/results/2026-10-30-e2-overlay/`.
 - **Plan 8**, routing (backlog, agent profiles, `av next`) and **Plan 9**, the review loop (`next`
@@ -143,6 +143,10 @@ All on `main`; per-feature detail is in `CHANGELOG.md` (the `Unreleased` section
   standing, dreams and verdicts, `av init --for antigravity`, and the rename to Margincode.
 - **Release 0.0.5** (tag `release/0.0.5`, 2026-11-22): two security fixes, a token-less daemon refusing a foreign
   `Host` or `Origin` (`AV_ALLOWED_HOSTS`, #100) and a backup remote's credentials kept out of logs and answers (#99).
+- **Release 0.0.6** (tag `release/0.0.6`, 2026-12-01): questions for a person (`ask`, `av answer`, #112-#114, #116),
+  first packs that find the files a goal names (#123), hook budgets (#119, #120), `av uninstall` (#118), OpenCode
+  (#103, #104), the constitution and conflict verdicts (#105, #109), pack outcomes (#106), `next` `skip_tasks` (#115)
+  and the daemon's git without hooks or secrets (#111). Migrations 0033 to 0036.
 
 ## 2. Open
 

@@ -27,7 +27,18 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.5:** two security fixes. A daemon without `AV_TOKEN` refuses (403) a `Host` that is
+**New in 0.0.6:** agents ask a person instead of guessing (the MCP tool `ask` or `av ask`: two to
+four options and the one the agent recommends), and a person answers with `av answer`; how
+readily an agent carries on is set per agent (`av agent set NAME --ask-level`) or by
+`AV_ASK_LEVEL` ([Questions for a person](#questions-for-a-person)). First packs find the files a
+goal names, and an anchor on a method's bare name covers the method. Each hook waits on the
+daemon for at most its own budget (`AV_HOOK_*_SECS`), then lets the tool call go on. `av
+uninstall` takes out what `av init --for AGENT` added. `av init --for opencode` connects OpenCode
+2.x, with av's hooks as a plugin. `av constitution` keeps a repository's numbered articles, carried
+in every pack right after the task ([The constitution](#the-constitution)), and `av dream
+--conflicts` can propose that a record contradicts one, which only a person accepts. The daemon's
+git runs no repository hooks and gets none of the daemon's secrets.
+**In 0.0.5:** two security fixes. A daemon without `AV_TOKEN` refuses (403) a `Host` that is
 a dotted DNS name it does not know and an `Origin` from another site, so a web page cannot reach
 it through DNS rebinding; a client that reaches such a daemon by a dotted name sets `AV_TOKEN` or
 lists the name in `AV_ALLOWED_HOSTS` ([Security](#security)). A backup remote's user and password

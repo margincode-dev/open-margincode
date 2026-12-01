@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+## 0.0.6 (2026-12-01)
+
+Agents can ask a person instead of guessing (the MCP tool `ask` or `av ask`), and a person
+answers with `av answer`; how readily an agent carries on is set per agent (`av agent set NAME
+--ask-level`) or by `AV_ASK_LEVEL`. First packs find the files a goal names, and an anchor on a
+method's bare name covers the method. Each hook waits on the daemon for at most its own budget
+(`AV_HOOK_*_SECS`) and then lets the tool call go on, so a daemon that does not answer no longer
+holds an agent's reads and edits. `av uninstall` takes out what `av init --for AGENT` added.
+`av init --for opencode` connects OpenCode 2.x, with av's hooks as a plugin. `av constitution`
+keeps a repository's numbered articles, carried in every pack right after the task, and `av
+dream --conflicts` can propose that a record contradicts one, which only a person accepts. The
+daemon measures each merged task's packs (`av context stats`). Two security fixes: the daemon's
+git runs no repository hooks and gets none of the daemon's secrets, and `margincode-agentrun` no
+longer starts the `kill` program with the caller's environment. Migrations 0033 to 0036 run on
+the first start. Behaviour changes: a backup or advance remote that runs a program (`ext::`,
+`fd::`, another `helper::address`) is refused with `400`, and a git setting given only through
+`GIT_CONFIG_COUNT` no longer reaches the daemon's git; `av init` refuses an agent config that
+exists but cannot be read instead of writing over it; a reviewer's approval of a head moved in
+review runs the submit checks. For extensions: `MemoryAction::Supersede` has a new field
+`answer` (a pattern needs `..`), a guard that matches `Guarded` without a wildcard needs a
+`Guarded::Backup` arm, and the guard is asked before a backup changes or trunk advances from a
+remote.
+
 - **First packs find the files a goal names (packer version 18).** Three causes of first packs
   that named the wrong files (`docs/backlog.md`, 2026-11-24). A word of a backticked path, crate
   name or flag (`margincode-store`, `bench/results/`, `--max-depth`) is no longer taken as an

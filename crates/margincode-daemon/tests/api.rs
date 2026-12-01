@@ -4858,6 +4858,60 @@ async fn unrecorded_names_changed_symbols_no_record_explains() {
     assert_eq!(body["unrecorded_symbols"], json!([]), "{body}");
 }
 
+async fn record_at(e: &Env, t: &Value, path: &str, symbol: &str) -> Value {
+    let (status, body) = post(
+        e,
+        t,
+        "records",
+        json!({"kind": "decision", "summary": "why", "agent": "claude",
+               "anchors": [{"path": path, "symbol": symbol}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+/// `docs/backlog.md`, 2026-11-24: `--anchor pg.rs:create_task` was stored as given, so it covered
+/// no symbol and `PgStore.create_task` stayed unrecorded, with no word to the agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_anchor_on_a_methods_bare_name_covers_that_method_or_says_why_not() {
+    let e = env().await;
+    let t = start_task(&e, "Wave").await;
+    edit_greeter(&e, &t);
+    write_file(
+        &e,
+        &t,
+        "app/twins.py",
+        "class Left:\n    def run(self):\n        return 1\n\n\nclass Right:\n    def run(self):\n        return 2\n",
+    );
+    let (status, body) = post(&e, &t, "checkpoint", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let body = record_at(&e, &t, "app/greeter.py", "wave").await;
+    assert_eq!(body["anchors"][0]["symbol"], "Greeter.wave", "{body}");
+    assert_eq!(body["warnings"], json!([]), "{body}");
+    let left = unrecorded(&e, &t).await["unrecorded_symbols"].clone();
+    assert!(!left.to_string().contains("Greeter.wave"), "{left}");
+
+    let body = record_at(&e, &t, "app/twins.py", "run").await;
+    assert_eq!(body["anchors"][0]["symbol"], "run", "{body}");
+    let said = body["warnings"].to_string();
+    assert!(
+        said.contains("Left.run") && said.contains("Right.run"),
+        "{body}"
+    );
+
+    let body = record_at(&e, &t, "app/greeter.py", "shout").await;
+    assert!(
+        body["warnings"].to_string().contains("has no symbol shout"),
+        "{body}"
+    );
+
+    let body = record_at(&e, &t, "app/greeter.py", "Greeter.hello").await;
+    assert_eq!(body["anchors"][0]["symbol"], "Greeter.hello", "{body}");
+    assert_eq!(body["warnings"], json!([]), "{body}");
+}
+
 const SCAN: &str = "\"\"\"Whole-collection scans.\"\"\"\n\nfrom __future__ import annotations\n\nfrom .base import RecordStore\n\n\ndef iter_records(\n    store: RecordStore,\n    page_size: int = 100,\n):\n    page = store.list_page(None, page_size)\n    for record in page.records:\n        yield record\n\n\ndef count_records(store: RecordStore) -> int:\n    return sum(1 for _ in iter_records(store))\n";
 
 /// The unrecorded symbols of a task that changed `app/scan.py` from `base` (on main) to `head`.

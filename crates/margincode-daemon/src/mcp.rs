@@ -956,6 +956,12 @@ async fn run_tool(
                         if r["supersedes"].is_string() {
                             said.push_str(&format!(", supersedes rec:{}", short(&r["supersedes"])));
                         }
+                        for w in r["warnings"].as_array().into_iter().flatten() {
+                            said.push_str(&format!(
+                                "\nwarning: {}",
+                                w.as_str().unwrap_or_default()
+                            ));
+                        }
                         said
                     },
                 ),

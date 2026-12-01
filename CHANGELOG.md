@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **First packs find the files a goal names (packer version 18).** Three causes of first packs
+  that named the wrong files (`docs/backlog.md`, 2026-11-24). A word of a backticked path, crate
+  name or flag (`margincode-store`, `bench/results/`, `--max-depth`) is no longer taken as an
+  identifier, so it no longer seeds every symbol that shares the word or takes one of the eight
+  name slots. A Code or Map item in a file the goal names, by path or by file name (`pg.rs`,
+  `crates/margincode-vcs/src/jj.rs`), scores 0.1 more, so it comes before seeds it tied with,
+  which went by path (a `main` under `bench/` before `create_task` of `pg.rs`); of several
+  symbols with one name, those in such a file are seeded first. A name whose symbol search
+  filled up with names that only contain it (tests named `records_at_…`) is also looked up as a
+  method (`.records_at`), so `Packer.records_at` is found.
+- **An anchor on a method's bare name covers the method.** `av record --anchor
+  path:create_task` (and an MCP `record` or `av submit --record` anchor) is stored as
+  `path:PgStore.create_task` when that is the one symbol of the file the name ends; before, it
+  was stored as given and covered no symbol, so `av submit` still listed the method as
+  unrecorded. A name that ends several symbols of the file, or none, is stored as given and the
+  answer says so (`warnings`; `av record` and `av submit` print a `warning:` line, MCP `record`
+  adds it to its text).
 - **`av uninstall`.** Takes out what `av init --for AGENT` added to each agent's config, entry by
   entry (av's hook entries, the `av` MCP server, the OpenCode plugin, `install.sh`'s hook
   scripts), keeps everything else in those files, and deletes a file left empty (Antigravity's

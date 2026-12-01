@@ -825,6 +825,222 @@ async fn a_symbol_in_a_file_left_off_disk_is_marked_in_the_map_and_the_code() {
     );
 }
 
+/// A task that has changed nothing yet, on its own file set `change` (Python files indexed).
+async fn task_on(fx: &Fx, change: &str, files: &[(&str, &str)], goal: &str) -> Task {
+    fx.vcs.set(change, files);
+    let t = fx
+        .store
+        .create_task(NewTask {
+            goal: goal.into(),
+            ..new_task(change)
+        })
+        .await
+        .unwrap();
+    let base = ChangeId(change.into());
+    let ws = format!("/ws/demo/{change}");
+    fx.store
+        .set_workspace(t.id, std::path::Path::new(&ws), &base)
+        .await
+        .unwrap();
+    fx.store.set_head(t.id, &base, &[]).await.unwrap();
+    fx.index
+        .index_paths(
+            "demo",
+            &t.slug,
+            files
+                .iter()
+                .filter(|(p, _)| p.ends_with(".py"))
+                .map(|(p, c)| (p.to_string(), c.as_bytes().to_vec()))
+                .collect(),
+        )
+        .await
+        .unwrap();
+    fx.store.get_task(t.id).await.unwrap()
+}
+
+/// Ten functions whose text is `words` over and over: full-text search ranks them above the seeds,
+/// so its hits raise no seed's score, as in the large repository the backlog's packs came from.
+fn decoys(words: &str) -> Vec<(String, String)> {
+    (0..10)
+        .map(|n| {
+            let text = format!("{words} ").repeat(3);
+            (
+                format!("notes/n{n}.py"),
+                format!(
+                    "def note_{n}():\n    \"\"\"{}\"\"\"\n    return {n}\n",
+                    text.trim()
+                ),
+            )
+        })
+        .collect()
+}
+
+fn with_decoys<'a>(
+    files: &[(&'a str, &'a str)],
+    decoys: &'a [(String, String)],
+) -> Vec<(&'a str, &'a str)> {
+    let mut all = files.to_vec();
+    all.extend(decoys.iter().map(|(p, c)| (p.as_str(), c.as_str())));
+    all
+}
+
+/// `docs/backlog.md`, 2026-11-24: a goal that named `main` and `pg.rs` had a first pack whose
+/// Code began with `main` functions under `bench/results/`, since seeds tie and go by path.
+#[tokio::test]
+async fn a_symbol_in_a_file_the_goal_names_comes_before_same_scored_seeds_elsewhere() {
+    let fx = fixture().await;
+    let main = "def main():\n    return 1\n";
+    let files: &[(&str, &str)] = &[
+        ("bench/results/r1/a.py", main),
+        ("bench/results/r2/b.py", main),
+        ("bench/results/r3/c.py", main),
+        ("bench/results/r4/d.py", main),
+        ("bench/results/r5/e.py", main),
+        ("bench/tallyho/text.py", "def slugify(s):\n    return s\n"),
+        (
+            "store/pg.py",
+            "class PgStore:\n    def create_task(self, title):\n        return title\n\n\n\
+             def slugify(title):\n    return title.lower()\n",
+        ),
+        (
+            "vcs/jj.py",
+            "def valid_component(name):\n    return name\n\n\n\
+             def task_workspace(name):\n    return name\n",
+        ),
+    ];
+    fx.vcs.set_off_disk(&["bench/results/"]);
+    let noise = decoys(
+        "title main default slug belong repo own workspace fix base wraps turns rules valid \
+         component task create name",
+    );
+    let t = task_on(
+        &fx,
+        "slugs",
+        &with_decoys(files, &noise),
+        "A title 'Main' or 'Default' gives the slug `main` or `default`, which belong to the \
+         repo's own workspace. Fix it in `pg.py`: `create_task` takes its base slug from a new \
+         `task_slug` that wraps `slugify`, and turns `main`/`default` into \
+         `main-task`/`default-task`. Workspace name rules: `valid_component` and \
+         `task_workspace` in `vcs/jj.py`.",
+    )
+    .await;
+    let md = fx
+        .packer
+        .build(req(&t, 2000, "named-file"))
+        .await
+        .unwrap()
+        .markdown;
+    let code = section(&md, "## Code");
+    let first_main = code.find(" main (bench/results/").unwrap_or(code.len());
+    for wanted in [
+        "PgStore.create_task (store/pg.py",
+        "slugify (store/pg.py",
+        "valid_component (vcs/jj.py",
+        "task_workspace (vcs/jj.py",
+    ] {
+        let at = code
+            .find(wanted)
+            .unwrap_or_else(|| panic!("{wanted}:\n{md}"));
+        assert!(at < first_main, "{wanted} before any main:\n{md}");
+    }
+    assert!(
+        code.find("slugify (bench/tallyho/")
+            .is_none_or(|other| code.find("slugify (store/pg.py").unwrap() < other),
+        "{md}"
+    );
+    let map = section(&md, "## Map");
+    assert!(
+        map.find("\n- store/pg.py").unwrap() < map.find("\n- bench/results/").unwrap(),
+        "{md}"
+    );
+}
+
+/// `docs/backlog.md`, 2026-11-24: a goal naming `records_at` seeded the route of that name and a
+/// test helper, never `Packer.records_at`: names that merely contain it filled the search first.
+#[tokio::test]
+async fn a_method_the_goal_names_is_found_past_names_that_contain_it() {
+    let fx = fixture().await;
+    let tests: String = (1..=9)
+        .map(|n| format!("def test_records_at_case_{n}():\n    return {n}\n\n\n"))
+        .collect();
+    let files: &[(&str, &str)] = &[
+        ("api/routes.py", "def records_at(path):\n    return []\n"),
+        (
+            "cli/notes.py",
+            "def from_records_at(path):\n    return path\n",
+        ),
+        ("daemon/tests/test_api.py", &tests),
+        (
+            "pack/packer.py",
+            "class Packer:\n    def records_at(self, path):\n        return []\n",
+        ),
+    ];
+    let t = task_on(
+        &fx,
+        "standing",
+        files,
+        "An accepted conflict ranks its record at x0.3 and the pack line names the rule; \
+         packer version 14; the record's standing outside packs (records_at, av expand, av why, \
+         MCP record text) says overruled where it says disputed",
+    )
+    .await;
+    let md = fx
+        .packer
+        .build(req(&t, 2000, "past-the-limit"))
+        .await
+        .unwrap()
+        .markdown;
+    assert!(
+        section(&md, "## Map").contains("\n- pack/packer.py"),
+        "the method's file is in the Map:\n{md}"
+    );
+    assert!(
+        section(&md, "## Code").contains("Packer.records_at (pack/packer.py"),
+        "{md}"
+    );
+}
+
+/// `docs/backlog.md`, 2026-11-24: of two structs named `VerdictRow` the pack showed the one of
+/// another crate, first by path, not the one in the `dreams.rs` the goal named.
+#[tokio::test]
+async fn of_two_same_named_symbols_the_one_in_the_file_the_goal_names_comes_first() {
+    let fx = fixture().await;
+    let row = "class VerdictRow:\n    kind = None\n";
+    let dreams =
+        format!("VERDICT_STATE = 'lapsed'\n\n\nclass NewVerdict:\n    kind = None\n\n\n{row}");
+    let files: &[(&str, &str)] = &[("core/types.py", row), ("store/dreams.py", &dreams)];
+    let noise = decoys("lapsed arm verdict state store dreams carry rule new verdictrow row kind");
+    let t = task_on(
+        &fx,
+        "verdicts",
+        &with_decoys(files, &noise),
+        "Add a 'lapsed' arm to VERDICT_STATE in store dreams.py. Carry the rule on NewVerdict \
+         and VerdictRow.",
+    )
+    .await;
+    let md = fx
+        .packer
+        .build(req(&t, 2000, "same-name"))
+        .await
+        .unwrap()
+        .markdown;
+    let code = section(&md, "## Code");
+    let named = code
+        .find("VerdictRow (store/dreams.py")
+        .unwrap_or_else(|| panic!("{md}"));
+    assert!(
+        code.find("VerdictRow (core/types.py")
+            .is_none_or(|other| named < other),
+        "{md}"
+    );
+    let map = section(&md, "## Map");
+    assert!(
+        map.find("\n- store/dreams.py").unwrap()
+            < map.find("\n- core/types.py").unwrap_or(map.len()),
+        "{md}"
+    );
+}
+
 #[tokio::test]
 async fn semantic_hit_on_unanchored_other_task_record_is_included() {
     let fx = fixture().await;

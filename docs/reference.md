@@ -6,16 +6,24 @@ measurements. For the short version, see the [README](../README.md).
 *σχόλιον (margincode): a note written in the margin of a manuscript. Margincode keeps notes in the
 margins of your code.*
 
+**One memory for all the coding agents you pay for, and it stays right as it grows.**
 Context-first version control for coding agents: tasks in isolated jj workspaces, decisions and
-dead ends recorded next to the code, and a token-budgeted context pack for any agent that picks the
-work up.
+dead ends recorded next to the code, and a token-budgeted context pack for whichever agent picks
+the work up next.
+
+- **Lessons reach the next agent:** 30 of 30 runs accepted against 18 of 30 without them (DeepSeek
+  Flash); a hand-kept `NOTES.md` did as well at ten notes ([run](../bench/results/2026-10-29-relay-lean/)).
+- **It holds up as memory grows:** with 500 unrelated notes, 39.9 % cheaper per accepted task
+  than a flat `NOTES.md`; both solved 30 of 30, so this shows cost ([run](../bench/results/2026-11-e4-scale/)).
+- **Agents get past wrong notes:** 30 of 30 runs accepted with a wrong note, against 11 of 30 before
+  (Haiku 5.5, [run](../bench/results/2026-11-14-m0/)); on DeepSeek Flash the gain was smaller and a
+  notes file still did better ([Does it help?](../README.md#does-it-help)).
+
+For one agent alone, it is not shown to cost less ([Does it help?](../README.md#does-it-help)).
 
 **[Watch a recorded run](https://open.margincode.dev/demo)**: Claude records a decision and a dead
 end, hands off; Codex picks the task up from a context pack instead of re-reading the repo; Gemini
-reviews. On a small Python repo, Claude Code needed **12.9 % fewer turns per task at the same
-cost** in the October 2026 benchmark ([benchmark](../bench/results/2026-10-27-haiku/), including
-where it did not help); a later tracker run found release 0.0.2 costing more
-([Does it help?](../README.md#does-it-help)).
+reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 

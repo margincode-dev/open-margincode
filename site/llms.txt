@@ -4,7 +4,7 @@ One memory for all the coding agents you pay for, and it stays right as it grows
 
 > Open-source, context-first version control for coding agents. Each task is an isolated jj workspace; decisions, attempts (dead ends) and notes are stored as records anchored to code; a deterministic context pack gives any agent the context that matters without blowing up its context window or token budget. MIT licensed. The CLI is `margincode`, alias `av` (same program).
 
-Mission: agents shouldn't start from zero, not in your next session and not when another agent takes over. Start with one agent on one repo: what it learned today is still there tomorrow, pinned to the code. Add agents from other vendors and the same memory carries over, with parallel workspaces and handoffs that just work. Contributors welcome.
+Mission: every agent you pay for should start where the last one stopped, from a memory that stays right. Claude Code, Codex, Gemini and the rest share one memory: decisions and dead ends pinned to the code they are about. Each agent gets a brief sized to its token budget, however large the memory grows, and an agent that finds a note wrong can correct it for the next one. Parallel workspaces and handoffs come with it. Contributors welcome.
 
 Source: https://github.com/margincode-dev/open-margincode
 Status: an experiment, written almost entirely by coding agents with one human steering. Not audited infrastructure.

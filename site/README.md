@@ -65,10 +65,11 @@ line) and the page's `<lastmod>` in `sitemap.xml`.
 
 **Git integration.** Cloudflare dashboard → Workers & Pages → Create → Import a repository →
 this repo. Leave the build command empty and keep the deploy command `npx wrangler deploy`.
-Cloudflare builds the production branch (`main`), so merge the site there first.
-
-**GitHub Actions.** `.github/workflows/site.yml` runs `wrangler deploy` on pushes to `main` that
-touch `site/`, if the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` exist.
+Cloudflare builds the production branch (`main`), so a change under `site/` is live as soon as it
+merges. This is the only deploy path. The GitHub Actions workflow that also deployed the site
+(`.github/workflows/site.yml`) was removed on 2026-11-30: its action installed wrangler 3.90.0,
+which stops with "Missing entry-point" on this assets-only `wrangler.jsonc`, so its runs
+failed while the Git integration deployed.
 
 **Custom domain.** Worker → Settings → Domains & Routes → add `open.margincode.dev` (the zone must
 be on Cloudflare; otherwise move the `.si` nameservers there). `wrangler.jsonc` also declares it as
@@ -86,9 +87,8 @@ the old address from the old repository. Owner steps, in order:
 2. A custom domain belongs to one Worker. If `open.margincode.dev` was attached to
    `scholion-deploy`, remove it there (Workers & Pages -> scholion-deploy -> Settings -> Domains
    & Routes) before the first deploy of `open-margincode`, or that deploy fails.
-3. Deploy `open-margincode` from this repository (its Git integration, or
-   `.github/workflows/site.yml` with the secrets `CLOUDFLARE_API_TOKEN` and
-   `CLOUDFLARE_ACCOUNT_ID`). The deploy attaches `open.margincode.dev`; check that
+3. Deploy `open-margincode` from this repository through its Git integration (a GitHub Actions
+   workflow was a second way until 2026-11-30). The deploy attaches `open.margincode.dev`; check that
    `https://open.margincode.dev/demo` loads.
 4. Keep the old address alive: links to `scholion.openevaluations.si` are in earlier releases
    and posts. In the zone `openevaluations.si`, add a Single Redirect rule from

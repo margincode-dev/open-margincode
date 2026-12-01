@@ -107,6 +107,10 @@ pub fn convention_score(semantic: f32) -> f32 {
     0.5 + W_SEM * clamp_sim(semantic)
 }
 
+/// Added to a Code or Map item in a file the goal names. Under the gap between a seed and a hop-1
+/// neighbour (0.175), so distance still orders; enough to lead the items it ties with.
+pub const NAMED_FILE_BONUS: f32 = 0.1;
+
 /// Code in test files is rarely what an agent needs first; it is ranked down, never dropped.
 pub const TEST_CODE_FACTOR: f32 = 0.6;
 /// Records whose anchored code changed since they were written rank lower.

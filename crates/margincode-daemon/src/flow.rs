@@ -188,6 +188,8 @@ pub(crate) struct SubmitReport {
     unrecorded_symbols: Vec<String>,
     /// Ids of the inline records this call wrote, in order.
     recorded: Vec<RecordId>,
+    /// What their anchors did not match (`api::write_record`).
+    warnings: Vec<String>,
     next: &'static str,
 }
 
@@ -265,8 +267,11 @@ pub(crate) async fn submit(
     }
     // written before the gate, so they count toward it
     let mut recorded = Vec::with_capacity(inline.len());
+    let mut warnings = vec![];
     for r in inline {
-        recorded.push(write_record(&st, &task, r).await?.id);
+        let (rec, said) = write_record(&st, &task, r).await?;
+        recorded.push(rec.id);
+        warnings.extend(said);
     }
     let unrecorded = gate(&st, &task, "submitting").await?;
     let status = st.store.transition(task.id, Event::Submit).await?;
@@ -277,6 +282,7 @@ pub(crate) async fn submit(
         changed,
         unrecorded_symbols: unrecorded,
         recorded,
+        warnings,
         next: NEXT_IN_REVIEW,
     }))
 }

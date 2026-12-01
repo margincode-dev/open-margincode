@@ -1232,7 +1232,20 @@ fn recorded_line(r: &Value) -> String {
     if let Some(old) = r["supersedes"].as_str() {
         line.push_str(&format!(", supersedes rec:{}", short(old)));
     }
+    line.push_str(&warning_lines(r));
     line
+}
+
+/// The answer's `warnings`, a line each. On stdout: they are advice, and agents read stderr
+/// output as a failure.
+fn warning_lines(r: &Value) -> String {
+    r["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|w| format!("\nwarning: {w}"))
+        .collect()
 }
 
 fn read_record_items(src: &str) -> Result<Vec<Value>> {
@@ -2646,7 +2659,7 @@ fn run(cli: Cli) -> Result<()> {
             );
             let recorded = r["recorded"].as_array().map_or(0, Vec::len);
             if recorded > 0 {
-                println!("recorded {recorded}");
+                println!("recorded {recorded}{}", warning_lines(&r));
             }
             if let Some(next) = r["next"].as_str().filter(|n| !n.is_empty()) {
                 println!("{next}");

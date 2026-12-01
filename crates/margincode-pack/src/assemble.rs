@@ -631,6 +631,7 @@ pub(crate) async fn gather(
         expand_best_hits(d, task, limit, &mut parts).await?;
     }
     lead_goal_matches(query.as_deref(), &mut parts);
+    favour_named_files(&lexical::named_files(&task.goal), &mut parts.gathered.items);
     mark_off_disk(&parts.off_disk, &mut parts.gathered.items);
     parts.gathered.foreign = parts
         .records
@@ -639,6 +640,24 @@ pub(crate) async fn gather(
         .map(|(id, _)| id.clone())
         .collect();
     Ok(parts.gathered)
+}
+
+fn item_path(i: &Item) -> Option<&str> {
+    match i.section {
+        Section::Code => i.source.as_ref().map(|(p, _, _)| p.as_str()),
+        Section::Map => i.id.strip_prefix("file:"),
+        _ => None,
+    }
+}
+
+/// Seeds tie at one score and then go by path, so without this a `main` under `bench/` came
+/// before the `create_task` of the `pg.rs` the goal named.
+fn favour_named_files(files: &[String], items: &mut [Item]) {
+    for i in items.iter_mut() {
+        if item_path(i).is_some_and(|p| files.iter().any(|f| lexical::names_file(f, p))) {
+            i.score += score::NAMED_FILE_BONUS;
+        }
+    }
 }
 
 const OFF_DISK_MARK: &str = " (not on disk: `av show`)";
@@ -650,12 +669,7 @@ fn mark_off_disk(prefixes: &[String], items: &mut [Item]) {
         return;
     }
     for i in items.iter_mut() {
-        let path = match i.section {
-            Section::Code => i.source.as_ref().map(|(p, _, _)| p.as_str()),
-            Section::Map => i.id.strip_prefix("file:"),
-            _ => None,
-        };
-        if !path.is_some_and(|p| prefixes.iter().any(|pre| p.starts_with(pre.as_str()))) {
+        if !item_path(i).is_some_and(|p| prefixes.iter().any(|pre| p.starts_with(pre.as_str()))) {
             continue;
         }
         for t in i.tiers.iter_mut() {
@@ -889,16 +903,32 @@ async fn gather_structural(d: &Deps<'_>, task: &Task, focus: Option<&str>) -> Re
     };
 
     let mut seeds = changed_symbols(d, task, &changed).await?;
+    let named_files = lexical::named_files(&task.goal);
+    let in_named_file = |path: &str| named_files.iter().any(|f| lexical::names_file(f, path));
     for ident in lexical::named_identifiers(&task.goal) {
         // `pricing.line_total`: qnames carry no module, so a dotted name is also looked up by
         // what follows each dot, and the module part checked against the symbol's path.
         let mut named: Vec<IndexedSymbol> = vec![];
         for query in lexical::symbol_queries(&ident) {
-            for s in d
+            // The search matches a substring and stops at its limit, ordered by path: names
+            // that merely contain `query` (tests named `records_at_…`) can fill it before the
+            // method `Packer.records_at`, which `.query` finds.
+            let mut found = d
                 .index
                 .search_symbols(&ScopeView::new(repo, scope), query, FOCUS_LIMIT)
-                .await?
-            {
+                .await?;
+            if found.len() == FOCUS_LIMIT {
+                found.extend(
+                    d.index
+                        .search_symbols(
+                            &ScopeView::new(repo, scope),
+                            &format!(".{query}"),
+                            FOCUS_LIMIT,
+                        )
+                        .await?,
+                );
+            }
+            for s in found {
                 if lexical::names_symbol_at(&ident, &s.symbol.qname, &s.symbol.path)
                     && !named.iter().any(|x| x.id == s.id)
                 {
@@ -909,6 +939,8 @@ async fn gather_structural(d: &Deps<'_>, task: &Task, focus: Option<&str>) -> Re
                 break;
             }
         }
+        // Of several symbols with one name, those in a file the goal names come first.
+        named.sort_by_key(|s| !in_named_file(&s.symbol.path));
         for s in named.into_iter().take(NAMED_PER_IDENT) {
             if !seeds.iter().any(|x| x.id == s.id) {
                 seeds.push(s);

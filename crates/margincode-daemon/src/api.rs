@@ -993,7 +993,12 @@ async fn superseded_by_task(
 /// flag the claim when it changes. A record that supersedes another and names no anchors takes
 /// the old one's, so the correction is shown wherever the record it corrects was. The caller
 /// holds `AppState::lock_task` and has run `fence`.
-pub(crate) async fn write_record(st: &AppState, task: &Task, b: RecordBody) -> Result<Record> {
+/// Also answers what it could not make of an anchor's symbol (`qualify_anchors`).
+pub(crate) async fn write_record(
+    st: &AppState,
+    task: &Task,
+    b: RecordBody,
+) -> Result<(Record, Vec<String>)> {
     refuse_question(b.kind)?;
     let old = match b.supersedes.as_deref() {
         Some(named) => Some(superseded_by_task(st, task, named, b.kind, &b.agent).await?),
@@ -1003,6 +1008,7 @@ pub(crate) async fn write_record(st: &AppState, task: &Task, b: RecordBody) -> R
     if let (true, Some(old)) = (anchors.is_empty(), &old) {
         anchors = old.anchors.clone();
     }
+    let warnings = qualify_anchors(st, task, &mut anchors).await?;
     let hashes = st.packer.anchor_hashes(task.id, &anchors).await?;
     let record = st
         .store
@@ -1032,7 +1038,52 @@ pub(crate) async fn write_record(st: &AppState, task: &Task, b: RecordBody) -> R
             tracing::warn!(error = %e, record = %record.id, "record:superseded event not written");
         }
     }
-    Ok(record)
+    Ok((record, warnings))
+}
+
+/// An anchor names a symbol by its qualified name (`PgStore.create_task`), and `unrecorded` and
+/// packs match it exactly. A name that ends exactly one qualified name of the file
+/// (`create_task`) is taken as that symbol; one that ends none or several is stored as given,
+/// covering no symbol, and the answer says so.
+async fn qualify_anchors(
+    st: &AppState,
+    task: &Task,
+    anchors: &mut [Anchor],
+) -> Result<Vec<String>> {
+    let view = margincode_index::ScopeView::new(&task.repo, &task.slug);
+    let mut warnings = vec![];
+    for a in anchors.iter_mut() {
+        let Some(name) = a.symbol.clone() else {
+            continue;
+        };
+        let syms = st.index.symbols_in(&view, &a.path).await?;
+        if syms.is_empty() || syms.iter().any(|s| s.symbol.qname == name) {
+            continue;
+        }
+        let tail = format!(".{name}");
+        let mut fits: Vec<&str> = syms
+            .iter()
+            .map(|s| s.symbol.qname.as_str())
+            .filter(|q| q.ends_with(&tail))
+            .collect();
+        fits.sort_unstable();
+        fits.dedup();
+        let path = &a.path;
+        match fits.as_slice() {
+            [one] => a.symbol = Some((*one).to_owned()),
+            [] => warnings.push(format!(
+                "anchor `{path}:{name}`: {path} has no symbol {name}; the record is kept, but \
+                 its anchor covers no symbol (name one as `{path}:Type.name`, or anchor `{path}`)"
+            )),
+            many => warnings.push(format!(
+                "anchor `{path}:{name}` could be {}; the record is kept, but its anchor covers \
+                 no symbol (name one, e.g. `{path}:{}`)",
+                many.join(", "),
+                many[0]
+            )),
+        }
+    }
+    Ok(warnings)
 }
 
 async fn add_record(
@@ -1055,13 +1106,14 @@ async fn add_record(
         let old = superseded_by_task(&st, &task, named, b.kind, &b.agent).await?;
         guard_supersede(&st, &task, &old, &b.agent, false).await?;
     }
-    let record = write_record(&st, &task, b).await?;
+    let (record, warnings) = write_record(&st, &task, b).await?;
     let receipt = match &receipt_arg {
         Some(r) => st.store.get_receipt(r).await?["id"].clone(),
         None => Value::Null,
     };
     let mut out = serde_json::to_value(&record).map_err(|e| AvError::Store(e.to_string()))?;
     out["receipt"] = receipt;
+    out["warnings"] = json!(warnings);
     Ok(Json(out))
 }
 

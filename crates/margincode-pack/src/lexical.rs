@@ -18,6 +18,10 @@ const STOP: &[&str] = &[
 pub const MAX_TERMS: usize = 16;
 pub const MAX_NAMED: usize = 8;
 
+const FILE_EXTS: &[&str] = &[
+    "py", "rs", "ts", "tsx", "js", "md", "toml", "json", "yaml", "yml",
+];
+
 /// Identifier-aware words: each alphanumeric run lowercased, plus its camelCase parts.
 pub fn words(text: &str) -> Vec<String> {
     let mut out = vec![];
@@ -99,6 +103,12 @@ pub fn named_identifiers(goal: &str) -> Vec<String> {
                 }
                 break;
             }
+            // `margincode-store`, `bench/results/`, `--max-depth`: a word of a path, a crate or a
+            // flag is not an identifier, and as one it seeds every symbol that shares the word.
+            let fragment = |c: Option<&char>| matches!(c, Some('-' | '/'));
+            if fragment(start.checked_sub(1).and_then(|s| chars.get(s))) || fragment(chars.get(j)) {
+                continue;
+            }
             let token: String = chars[start..j]
                 .iter()
                 .collect::<String>()
@@ -112,10 +122,7 @@ pub fn named_identifiers(goal: &str) -> Vec<String> {
         .into_iter()
         .filter(|(t, strong)| {
             let last = t.rsplit('.').next().unwrap_or(t);
-            let file = matches!(
-                last,
-                "py" | "rs" | "ts" | "tsx" | "js" | "md" | "toml" | "json" | "yaml" | "yml"
-            );
+            let file = FILE_EXTS.contains(&last);
             let camel = t
                 .chars()
                 .zip(t.chars().skip(1))
@@ -126,6 +133,30 @@ pub fn named_identifiers(goal: &str) -> Vec<String> {
         .filter(|t| seen.insert(t.to_lowercase()))
         .take(MAX_NAMED)
         .collect()
+}
+
+/// Files the goal names, by path or by file name alone (`pg.rs`, `crates/x/src/pg.rs`), quoted or not.
+pub fn named_files(goal: &str) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    goal.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/')))
+        .map(|t| {
+            t.trim_end_matches('.')
+                .trim_start_matches("./")
+                .trim_start_matches('/')
+        })
+        .filter(|t| {
+            let last = t.rsplit('/').next().unwrap_or(t);
+            last.rsplit_once('.')
+                .is_some_and(|(stem, ext)| !stem.is_empty() && FILE_EXTS.contains(&ext))
+        })
+        .filter(|t| seen.insert(t.to_string()))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether `path` is the file `named` names: the same path, or one that ends with it.
+pub fn names_file(named: &str, path: &str) -> bool {
+    path == named || path.ends_with(&format!("/{named}"))
 }
 
 /// Whether a symbol is what a named identifier refers to: the whole qname, or its last segment
@@ -280,28 +311,64 @@ mod tests {
         assert_eq!(symbol_queries("format_name"), vec!["format_name"]);
     }
 
-    /// Today's behaviour, seen in a first pack filled with `main` functions (`docs/backlog.md`,
-    /// 2026-11-24): any backticked word is a name, a hyphenated one gives each of its words, and
-    /// the names given last are cut.
+    /// The goal of the first pack filled with `main` functions (`docs/backlog.md`, 2026-11-24):
+    /// the words of `margincode-store`, `main-task` and the paths took name slots, and the last
+    /// two names it gave were cut.
+    const SLUG_GOAL: &str = "A task's slug names its jj workspace. A title 'Main' or 'Default' \
+        gives the slug `main` or `default`, which belong to the repo's own workspace, so the \
+        start fails; a long title in a three-byte script such as Chinese gives a slug over the \
+        100 bytes `margincode-vcs` allows a workspace name. Fix it in `margincode-store` \
+        `pg.rs`: `create_task` takes its base slug from a new `task_slug` that wraps `slugify` \
+        (unchanged, targets use it), cuts it to 89 bytes on a character boundary (the suffix \
+        `-N` adds up to 11), trims a trailing `-`, and turns `main`/`default` into \
+        `main-task`/`default-task`. ASCII titles keep their slugs. Tests in \
+        `crates/margincode-store/tests/store.rs` and `crates/margincode-daemon/tests/api.rs`; \
+        entries in `CHANGELOG.md` and `docs/backlog.md`. Workspace name rules: \
+        `valid_component` and `task_workspace` in `crates/margincode-vcs/src/jj.rs`.";
+
     #[test]
-    fn today_backticked_common_words_and_hyphenated_name_parts_take_the_eight_name_slots() {
-        let goal = "A title 'Main' gives the slug `main` or `default`. Fix it in \
-                    `margincode-store` `pg.rs`: `create_task` takes a new `task_slug` that wraps \
-                    `slugify` and turns `main` into `main-task`. Rules: `valid_component` and \
-                    `task_workspace`.";
+    fn a_word_of_a_path_a_crate_or_a_flag_is_not_a_name() {
         assert_eq!(
-            named_identifiers(goal),
+            named_identifiers(SLUG_GOAL),
             vec![
                 "main",
                 "default",
-                "margincode",
-                "store",
                 "create_task",
                 "task_slug",
                 "slugify",
-                "task"
+                "valid_component",
+                "task_workspace"
             ]
         );
+        assert_eq!(
+            named_identifiers(
+                "a `margincode-bench` command beside `dream-freeze` in \
+                 `crates/margincode-bench/src/dreamed.rs`, with and without `--conflicts`"
+            ),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn named_files_are_the_paths_and_file_names_the_goal_gives() {
+        assert_eq!(
+            named_files(SLUG_GOAL),
+            vec![
+                "pg.rs",
+                "crates/margincode-store/tests/store.rs",
+                "crates/margincode-daemon/tests/api.rs",
+                "CHANGELOG.md",
+                "docs/backlog.md",
+                "crates/margincode-vcs/src/jj.rs"
+            ]
+        );
+        assert_eq!(
+            named_files("VERDICT_STATE in margincode-store dreams.rs (pg.rs), e.g. 9.0."),
+            vec!["dreams.rs", "pg.rs"]
+        );
+        assert!(names_file("pg.rs", "crates/margincode-store/src/pg.rs"));
+        assert!(names_file("src/pg.rs", "crates/margincode-store/src/pg.rs"));
+        assert!(!names_file("g.rs", "crates/margincode-store/src/pg.rs"));
     }
 
     #[test]

@@ -151,7 +151,25 @@ the suspected cause, marked as a guess; the status.
 - **Fixed in part (packer version 15).** The `bench/results/` items such a pack shows now say
   they are not on disk, and the Task line naming `bench/results/` is in every first pack (see
   the entry on a left-out file in the Map). Which names and seeds the goal gives is unchanged.
-- **Status.** Open.
+- **Fixed in part (branch `first-pack-misses`, packer version 18).**
+  - A word of a path, a crate name or a flag (a word touching `-` or `/`) is no longer a name.
+    This goal's names are now `main`, `default`, `create_task`, `task_slug`, `slugify`,
+    `valid_component` and `task_workspace`, none cut (unit test
+    `a_word_of_a_path_a_crate_or_a_flag_is_not_a_name`, on the task's own goal, replaces the test
+    that pinned the old list).
+  - A Code or Map item in a file the goal names, by path or file name (`lexical::named_files`:
+    here `pg.rs` and `crates/margincode-vcs/src/jj.rs`), scores 0.1 more
+    (`score::NAMED_FILE_BONUS`, less than the 0.175 between a seed and a hop-1 neighbour), and
+    of several symbols with one name those in such a file are seeded first. The pack test
+    `a_symbol_in_a_file_the_goal_names_comes_before_same_scored_seeds_elsewhere` fails without
+    it: the `main` seeds under `bench/results/` come first by path.
+  - Not changed: `main` and `default` are backticked in the goal, so they are still names, and
+    the first four `main` symbols by path are still seeds; their neighbours still compete in the
+    40-neighbour cut by id. Seeding nothing for a name with more than `NAMED_PER_IDENT` symbols,
+    none in a file the goal names, would end that, but was not built: it is a policy call, and
+    it would also drop names of the public retrieval set (`help`, `test`, `ignore`, `depth`,
+    maybe `file_name`) in a way no CI measure covers.
+- **Status.** Open for the rest above.
 
 ## 2026-11-24: `av record --anchor path:create_task` was taken, but did not cover `PgStore.create_task`
 
@@ -164,7 +182,18 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing; where the first anchor landed was not looked at.
 - **Guess.** An anchor names a symbol by its qualified name, and one that matches no symbol is
   stored without a word to the agent.
-- **Status.** Open.
+- **Cause (found).** The guess: `write_record` stored the anchor as given, and `flow::coverage`
+  (behind `unrecorded` and the submit advice) compares an anchor's symbol with each changed
+  symbol's qname exactly, so `create_task` covered nothing.
+- **Fixed (branch `first-pack-misses`).** `api::qualify_anchors`, in `write_record` (the record
+  route, MCP `record` and `av submit --record`): a name that ends exactly one qname of the file
+  is stored as that symbol; one that ends several, or none, is stored as given and the answer's
+  `warnings` names the candidates or says there is none (`av record`, `av submit` and MCP
+  `record` print them). Daemon test
+  `an_anchor_on_a_methods_bare_name_covers_that_method_or_says_why_not`. Not covered: a path the
+  index has no symbols for (a file not indexed, or missing) is still stored as given without a
+  word.
+- **Status.** Fixed on `first-pack-misses`, not yet merged.
 
 ## 2026-11-24: a first pack for a new bench subcommand named the files beside it, not its entry point
 
@@ -210,6 +239,17 @@ the suspected cause, marked as a guess; the status.
     changed file or through that `Result`.
   - Not checked: a pack against the task's own base. Today's index has `conflict.rs`, which the
     first pack could not have had; it named `isolate.rs` instead.
+- **Looked at again (packer version 18, branch `first-pack-misses`), not fixed.** On the task's
+  own goal (the body of commit `f5e77eb`), the words of `bench/conflict-check/`,
+  `margincode-bench`, `dream-freeze`, `--conflicts` and the paths are no longer names, so its
+  names are `dream` and `CONFLICTS`; `freeze` no longer seeds, so `fn main` of
+  `crates/margincode-bench/src/main.rs` is no longer one hop from a seed (it was cut for its id
+  before). The goal names `main.rs`, `dreamed.rs` and the CLI's `dream.rs` as files, which now
+  raises any item in them by 0.1, but no symbol of `main.rs` is a candidate. What would have had
+  to seed: `Cmd` or `fn main` of that `main.rs`, and the `pub mod` lines of `lib.rs`, which are
+  no symbol. Either needs a ranking design: symbols of a file the goal names as seeds (which, and
+  how many, for a file of 400 lines), or a neighbour cut by something other than symbol id. Not
+  built.
 - **Status.** Open.
 
 ## 2026-11-24: four places print a record with no verdict mark at all
@@ -240,7 +280,23 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing yet.
 - **Guess.** Words such as "rank", "line" and "version" match many files weakly, and the goal's
   names (`Whence`, `DISPUTED_FACTOR`) were not in it, so no symbol seeded the packer's files.
-- **Status.** Open.
+- **Cause (found in part).** The task's goal (the body of commit `5582d4c`) has no backticks;
+  its one name is `records_at` (`x0.3` is too short). `PgIndex::search_symbols` matches a
+  substring of the qname or path, puts exact qnames first, then orders by path and stops at 10
+  rows (`FOCUS_LIMIT`) before the packer keeps those the name names. Exact: the route
+  `records_at` of `crates/margincode-daemon/src/api.rs` and the test helper of that crate's
+  `tests/api.rs`; then by path the CLI's `FileNotes.from_records_at` and a test, five daemon tests
+  named `records_at_…` and `RECORDS_AT_TOKENS` filled the 10 before `Packer.records_at`
+  (`crates/margincode-pack/src/packer.rs`, line 451). So the seeds were the route and the
+  helper, and the Map listed `api.rs` and its tests, as seen.
+- **Fixed in part (branch `first-pack-misses`, packer version 18).** A search that comes back
+  full is also run for `.records_at`, which finds methods of that name; `Packer.records_at`
+  seeds and `packer.rs` is in the Map. Pack test
+  `a_method_the_goal_names_is_found_past_names_that_contain_it` (fails without it: no
+  `packer.rs` in the Map). Not changed: nothing in the goal names `assemble.rs` or `standing.rs`
+  or a symbol in them; for those the goal's words ("rank factor", "pack line") would have to
+  find them, which is full-text search's ranking, not looked at.
+- **Status.** Open for `assemble.rs` and `standing.rs`.
 
 ## 2026-11-24: a first pack's Map listed a file the task workspace leaves out
 
@@ -293,8 +349,13 @@ the suspected cause, marked as a guess; the status.
   `a_budget_too_small_for_the_off_disk_line_still_sends_the_goal` and
   `a_symbol_in_a_file_left_off_disk_is_marked_in_the_map_and_the_code` check them. Later packs
   of a session print the line as sent earlier, as they do the task.
+- **Checked again (2026-11-30).** Every place a first pack names such a file says so: the
+  omitted list prints an item's handle, which carries the mark; the repo map lists directories
+  (`bench/results/`), which the Task section's `Not on disk` line names. The marking shipped in
+  #110.
 - **Status.** Open: left-out files are still candidates, ranked as before; whether they should be
-  is a ranking question that waits for a measured comparison.
+  is a ranking question that waits for a measured comparison (the retrieval CI set has no
+  left-out paths to measure it with).
 
 ## 2026-11-24: a first pack named a same-named struct of another crate and no migration
 
@@ -309,7 +370,19 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** A stale index: the task started on a fresh `main`.
 - **Guess.** A bare name in the goal seeds every symbol of that name, and the first one found
   wins the slot; a `.sql` file has no symbols for "migration" to match.
-- **Status.** Open; seen once.
+- **Cause (found for the struct).** The goal (the body of commit `6437f76`) names `VerdictRow`
+  without backticks (camel case makes it a name) and names `dreams.rs`, `pg.rs` and
+  `standing.rs` as files. Both `VerdictRow`s were seeds at the same score, and equal scores go
+  by path: `crates/margincode-core/` before `crates/margincode-store/`.
+- **Fixed in part (branch `first-pack-misses`, packer version 18).** Items in a file the goal
+  names score 0.1 more, so the `VerdictRow` of `dreams.rs` comes first in Code and its file
+  first in the Map; the other stays a seed below it. Pack test
+  `of_two_same_named_symbols_the_one_in_the_file_the_goal_names_comes_first` (fails without
+  it). A goal that names neither file still gets both, first by path. Not changed: "migration
+  0035" finds nothing, since a `.sql` file has no symbols and `migrations_frozen.rs` is named by
+  no word of the goal; that needs either symbols for migrations or a rule for the word, not
+  built.
+- **Status.** Open for the migration; seen once.
 
 ## 2026-11-24: `swarm_loop_runs_backlog_to_merged` failed once in a full test run
 

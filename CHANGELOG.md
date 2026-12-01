@@ -209,6 +209,11 @@
   holds back a task that waits on a person's answer and was blocked on it. Without the list
   nothing changes.
 
+- **The site deploys only through Cloudflare's Git integration.** `.github/workflows/site.yml` is
+  removed: its action installed wrangler 3.90.0, which stops with "Missing entry-point" on the
+  assets-only `wrangler.jsonc`, so its runs failed, and the Git integration already deploys `main`.
+  `site/README.md` describes the Git integration as the only deploy path (2026-11-30).
+
 ## 0.0.5 (2026-11-22)
 
 Two security fixes. A daemon without `AV_TOKEN` now refuses requests a web page on another site

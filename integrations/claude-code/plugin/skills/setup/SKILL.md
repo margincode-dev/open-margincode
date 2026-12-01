@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Install Margincode and connect it to the current git repository and to Claude Code. One agent is enough; another vendor's agent can be added afterwards. Use when the user asks to set up, install or try Margincode or `av`, or wants their coding agents to share memory of decisions and dead ends.
+description: Install Margincode, one memory for all the coding agents you pay for, and connect it to the current git repository and to Claude Code. Setup starts with Claude Code alone; agents from other vendors join the same memory afterwards. Use when the user asks to set up, install or try Margincode or `av`, or wants their coding agents to share memory of decisions and dead ends.
 ---
 
 # Set up Margincode

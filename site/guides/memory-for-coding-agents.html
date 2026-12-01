@@ -26,7 +26,7 @@
  "author": {"@type": "Organization", "name": "Margincode", "url": "https://github.com/margincode-dev/open-margincode"},
  "publisher": {"@type": "Organization", "name": "Margincode", "url": "https://github.com/margincode-dev/open-margincode", "logo": {"@type": "ImageObject", "url": "https://open.margincode.dev/favicon.svg"}},
  "image": "https://open.margincode.dev/og.png",
- "datePublished": "2026-10-28", "dateModified": "2026-11-21",
+ "datePublished": "2026-10-28", "dateModified": "2026-11-30",
  "isPartOf": {"@type": "WebSite", "name": "Margincode", "url": "https://open.margincode.dev/"}}
 </script>
 </head>
@@ -40,8 +40,8 @@
 <main>
   <span class="eyebrow">guide · agent memory</span>
   <h1>Persistent memory for AI coding agents, anchored to code</h1>
-  <p class="dated">Published <time datetime="2026-10-28">28 October 2026</time> · updated <time datetime="2026-11-21">21 November 2026</time></p>
-  <p class="lede">Every new agent session starts with amnesia. Notes files like <code>CLAUDE.md</code> help with conventions, but they do not scale to <strong>hundreds of small decisions</strong>, they are loaded whole whatever the task, and nothing tells you when a note has gone stale.</p>
+  <p class="dated">Published <time datetime="2026-10-28">28 October 2026</time> · updated <time datetime="2026-11-30">30 November 2026</time></p>
+  <p class="lede">Claude Code, Codex, Gemini: every agent you pay for starts its session with amnesia, and none of them sees what the others learned. Margincode gives them <strong>one memory that stays right as it grows</strong>: notes pinned to the code they are about, marked when that code changes, and open to correction when an agent finds one wrong. Notes files like <code>CLAUDE.md</code> help with conventions, but they do not scale to <strong>hundreds of small decisions</strong>, they are loaded whole whatever the task, and nothing tells you when a note has gone stale.</p>
 
   <h2>Memory that lives next to the code</h2>
   <p>Margincode stores short, typed records (<strong>decision</strong>, <strong>attempt</strong> for a dead end, <strong>note</strong>, <strong>handoff</strong>), each anchored to a file or a function such as <code>shop/pricing.py:line_total</code>. Records are append-only: a newer one supersedes an older one instead of rewriting history.</p>

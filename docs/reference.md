@@ -134,7 +134,8 @@ the code and hands any agent a deterministic, token-budgeted context pack built 
   a pack marks a claim `(changed since recorded)` once that code has moved on. A symbol is named
   by its qualified name (`pg.rs:PgStore.create_task`); a bare name that ends exactly one symbol of
   the file (`pg.rs:create_task`) is stored as that symbol, and one that ends several or none is
-  stored as given, covering no symbol, with a `warning:` in the answer.
+  stored as given, covering no symbol, with a `warning:` line in the answer (`warnings` in the
+  JSON of a record or a submit).
 - **A record says where it comes from.** Another task's record is printed with what became of
   that task, unless it merged: `- rec:… decision, reverted: …`, `…, abandoned: …`, `…, open: …`
   (in packs, in the pre-read hook's answer and in `av expand`). A claim of work whose merge was

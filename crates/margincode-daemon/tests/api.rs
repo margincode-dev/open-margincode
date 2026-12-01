@@ -4910,6 +4910,18 @@ async fn an_anchor_on_a_methods_bare_name_covers_that_method_or_says_why_not() {
     let body = record_at(&e, &t, "app/greeter.py", "Greeter.hello").await;
     assert_eq!(body["anchors"][0]["symbol"], "Greeter.hello", "{body}");
     assert_eq!(body["warnings"], json!([]), "{body}");
+
+    write_file(
+        &e,
+        &t,
+        "app/crowd.py",
+        "class Crowd:\n    def wave(self):\n        return 0\n\n\ndef wave():\n    return 1\n\n\ndef fresh():\n    return 2\n",
+    );
+    for name in ["wave", "fresh"] {
+        let body = record_at(&e, &t, "app/crowd.py", name).await;
+        assert_eq!(body["anchors"][0]["symbol"], name, "{body}");
+        assert_eq!(body["warnings"], json!([]), "{body}");
+    }
 }
 
 const SCAN: &str = "\"\"\"Whole-collection scans.\"\"\"\n\nfrom __future__ import annotations\n\nfrom .base import RecordStore\n\n\ndef iter_records(\n    store: RecordStore,\n    page_size: int = 100,\n):\n    page = store.list_page(None, page_size)\n    for record in page.records:\n        yield record\n\n\ndef count_records(store: RecordStore) -> int:\n    return sum(1 for _ in iter_records(store))\n";

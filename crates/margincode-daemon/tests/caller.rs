@@ -1,0 +1,419 @@
+//! The caller of a request (`CallerResolver`) and what the guard is told of it (`check_as`).
+
+use std::sync::Mutex;
+
+use crate::common::*;
+use axum::body::Body;
+use axum::http::HeaderMap;
+use margincode_daemon::{Caller, CallerResolver, Guarded, MergeGuard};
+use tower::ServiceExt;
+
+const KEY: &str = "x-test-key";
+
+/// A caller is named by `X-Test-Key`; the key `bad` is refused.
+struct HeaderKey;
+
+#[async_trait::async_trait]
+impl CallerResolver for HeaderKey {
+    async fn resolve(&self, headers: &HeaderMap) -> Result<Option<Caller>, String> {
+        match headers.get(KEY).and_then(|v| v.to_str().ok()) {
+            None => Ok(None),
+            Some("bad") => Err("unknown key".into()),
+            Some(id) => Ok(Some(Caller::new("key", id))),
+        }
+    }
+}
+
+/// Notes every question with its caller; only the caller `mallory` may act as `mallory`.
+#[derive(Default)]
+struct Seen(Mutex<Vec<(String, Option<String>)>>);
+
+impl Seen {
+    fn asked(&self) -> Vec<(String, Option<String>)> {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn saw(&self, what: &str, caller: Option<&str>) -> bool {
+        self.asked().iter().any(|(w, c)| {
+            w == what && c.as_deref() == caller.map(|c| format!("key:{c}")).as_deref()
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl MergeGuard for Seen {
+    async fn check(&self, _: Guarded<'_>) -> Result<(), String> {
+        Err("check_as is the one asked".into())
+    }
+
+    async fn check_as(&self, action: Guarded<'_>, caller: Option<&Caller>) -> Result<(), String> {
+        let what = match action {
+            Guarded::ActAs { agent } => format!("act as {agent}"),
+            Guarded::Submit { .. } => "submit".into(),
+            Guarded::Review { verdict, .. } => format!("review {}", verdict.as_str()),
+            Guarded::Approve { .. } => "approve".into(),
+            Guarded::Merge { .. } => "merge".into(),
+            Guarded::AcceptBacklog { .. } => "accept".into(),
+            Guarded::MemoryWrite { .. } => "memory".into(),
+            Guarded::Backup { .. } => "backup".into(),
+        };
+        self.0
+            .lock()
+            .unwrap()
+            .push((what, caller.map(|c| format!("{}:{}", c.kind, c.id))));
+        if let Guarded::ActAs { agent: "mallory" } = action
+            && caller.is_none_or(|c| c.id != "mallory")
+        {
+            return Err("this caller may not act as mallory".into());
+        }
+        Ok(())
+    }
+}
+
+async fn guarded(resolver: bool) -> (Env, Arc<Seen>) {
+    let seen = Arc::new(Seen::default());
+    let g = seen.clone();
+    let e = env_with(move |s| {
+        let s = s.with_merge_guard(g);
+        if resolver {
+            s.with_caller_resolver(Arc::new(HeaderKey))
+        } else {
+            s
+        }
+    })
+    .await;
+    (e, seen)
+}
+
+async fn as_key(e: &Env, key: &str, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+    call_with(&e.app, method, uri, Some(body), &[(KEY, key)]).await
+}
+
+async fn start_as(e: &Env, key: &str, agent: &str) -> (StatusCode, Value) {
+    as_key(
+        e,
+        key,
+        "POST",
+        "/v1/tasks",
+        json!({"repo": "demo", "title": "Upper names", "goal": "Upper case names",
+               "agent": agent, "session": "s-1"}),
+    )
+    .await
+}
+
+/// `POST /mcp` with `headers`; the status, the session id it answers with, and the body.
+async fn mcp(e: &Env, headers: &[(&str, &str)], msg: Value) -> (StatusCode, Option<String>, Value) {
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header("content-type", "application/json");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let resp = e
+        .app
+        .clone()
+        .oneshot(req.body(Body::from(msg.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let sid = resp
+        .headers()
+        .get("mcp-session-id")
+        .map(|v| v.to_str().unwrap().to_owned());
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 24)
+        .await
+        .unwrap();
+    (
+        status,
+        sid,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+fn initialize() -> Value {
+    json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "claude-code", "version": "1"}}})
+}
+
+fn tool_call(name: &str, args: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+           "params": {"name": name, "arguments": args}})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_guard_is_told_the_caller_of_each_guarded_route() {
+    let (e, seen) = guarded(true).await;
+
+    let (status, t) = start_as(&e, "owner", "claude").await;
+    assert_eq!(status, StatusCode::OK, "{t}");
+    std::fs::write(
+        ws_dir(&e, &t).join("app/util.py"),
+        "def format_name(n):\n    return n.upper()\n",
+    )
+    .unwrap();
+    let task = format!("/v1/tasks/{}", id(&t));
+    let (status, body) = as_key(
+        &e,
+        "owner",
+        "POST",
+        &format!("{task}/submit"),
+        json!({"agent": "claude", "records": [{"kind": "decision", "summary": "upper case",
+               "anchors": [{"path": "app/util.py"}]}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("{task}/validate"),
+        Some(json!({"agent": "claude", "command": "pytest", "exit_code": 0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = as_key(
+        &e,
+        "rev",
+        "POST",
+        &format!("{task}/review"),
+        json!({"reviewer": "reviewer", "verdict": "approve"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = as_key(
+        &e,
+        "merger",
+        "POST",
+        &format!("{task}/merge"),
+        json!({"agent": "merger"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = as_key(
+        &e,
+        "admin",
+        "POST",
+        "/v1/repos/demo/constitution/articles",
+        json!({"title": "Tests", "text": "Every change has a test", "by": "vinh",
+               "reason": "we agreed"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, item) = call(
+        &e.app,
+        "POST",
+        "/v1/backlog",
+        Some(
+            json!({"repo": "demo", "title": "Cache packs", "goal": "Cache them",
+                    "propose": true}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{item}");
+    let (status, body) = as_key(
+        &e,
+        "lead",
+        "POST",
+        &format!("/v1/backlog/{}/accept", item["id"].as_str().unwrap()),
+        json!({"by": "vinh"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = as_key(
+        &e,
+        "ops",
+        "POST",
+        "/v1/repos/demo/backup",
+        json!({"remote": null}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = as_key(
+        &e,
+        "worker",
+        "POST",
+        "/v1/backlog/next",
+        json!({"agent": "gemini", "session": "s-2", "dry_run": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, other) = start_as(&e, "owner", "claude").await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    expire_lease(&e, &other).await;
+    let (status, body) = as_key(
+        &e,
+        "taker",
+        "POST",
+        &format!("/v1/tasks/{}/claim", id(&other)),
+        json!({"agent": "codex"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    for (what, caller) in [
+        ("act as claude", "owner"),
+        ("submit", "owner"),
+        ("review approve", "rev"),
+        ("approve", "rev"),
+        ("merge", "merger"),
+        ("memory", "admin"),
+        ("accept", "lead"),
+        ("backup", "ops"),
+        ("act as gemini", "worker"),
+        ("act as codex", "taker"),
+    ] {
+        assert!(
+            seen.saw(what, Some(caller)),
+            "{what} by {caller}: {:?}",
+            seen.asked()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_caller_is_refused_before_anything_runs() {
+    let (e, seen) = guarded(true).await;
+    let (status, body) = start_as(&e, "bad", "claude").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("unknown key"),
+        "{body}"
+    );
+    let (_, tasks) = call(&e.app, "GET", "/v1/tasks?repo=demo", None).await;
+    assert_eq!(tasks["tasks"], json!([]), "{tasks}");
+
+    let (status, sid, body) = mcp(&e, &[(KEY, "bad")], initialize()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(sid, None);
+    assert!(seen.asked().is_empty(), "{:?}", seen.asked());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_guard_can_refuse_a_caller_acting_as_an_agent() {
+    let (e, seen) = guarded(true).await;
+    let refused = |status: StatusCode, body: &Value| {
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("this caller may not act as mallory"),
+            "{body}"
+        );
+    };
+
+    let (status, body) = start_as(&e, "eve", "mallory").await;
+    refused(status, &body);
+    let (_, tasks) = call(&e.app, "GET", "/v1/tasks?repo=demo", None).await;
+    assert_eq!(tasks["tasks"], json!([]), "{tasks}");
+
+    let t = start_task(&e, "Upper names").await;
+    expire_lease(&e, &t).await;
+    let (status, body) = as_key(
+        &e,
+        "eve",
+        "POST",
+        &format!("/v1/tasks/{}/claim", id(&t)),
+        json!({"agent": "mallory"}),
+    )
+    .await;
+    refused(status, &body);
+    let (_, task) = call(&e.app, "GET", &format!("/v1/tasks/{}", id(&t)), None).await;
+    assert_eq!(task["task"]["owner_agent"], "claude", "{task}");
+
+    let (status, body) = as_key(
+        &e,
+        "eve",
+        "POST",
+        "/v1/backlog/next",
+        json!({"agent": "mallory", "session": "s-2"}),
+    )
+    .await;
+    refused(status, &body);
+
+    let (status, sid, body) =
+        mcp(&e, &[(KEY, "eve"), ("x-av-agent", "mallory")], initialize()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(sid, None);
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("this caller may not act as mallory"),
+        "{body}"
+    );
+
+    let (status, body) = start_as(&e, "mallory", "mallory").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(seen.saw("act as mallory", Some("mallory")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn over_mcp_each_request_is_resolved_on_its_own() {
+    let (e, seen) = guarded(true).await;
+    let (status, sid, body) = mcp(&e, &[(KEY, "m1"), ("x-av-agent", "claude")], initialize()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sid = sid.unwrap();
+    assert!(seen.saw("act as claude", Some("m1")), "{:?}", seen.asked());
+
+    let (status, _, r) = mcp(
+        &e,
+        &[(KEY, "m2"), ("mcp-session-id", &sid)],
+        tool_call(
+            "start_task",
+            json!({"repo": "demo", "title": "Improve greeting", "goal": "Greet by name"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_ne!(r["result"]["isError"], true, "{r}");
+    assert!(seen.saw("act as claude", Some("m2")), "{:?}", seen.asked());
+
+    let (_, tasks) = call(&e.app, "GET", "/v1/tasks?repo=demo", None).await;
+    let t = json!({"task": tasks["tasks"][0].clone()});
+    edit_greeter(&e, &t);
+    let (status, _, r) = mcp(
+        &e,
+        &[(KEY, "m3"), ("mcp-session-id", &sid)],
+        tool_call(
+            "submit",
+            json!({"records": [{"kind": "decision", "summary": "Greet by name",
+                                "anchors": [{"path": "app/greeter.py"}]}]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_ne!(r["result"]["isError"], true, "{r}");
+    assert!(seen.saw("submit", Some("m3")), "{:?}", seen.asked());
+
+    let (status, _, body) = mcp(
+        &e,
+        &[(KEY, "bad"), ("mcp-session-id", &sid)],
+        tool_call("status", json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_resolver_the_guard_is_told_no_caller() {
+    let (e, seen) = guarded(false).await;
+    let (status, body) = start_as(&e, "bad", "claude").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, body) = mcp(&e, &[(KEY, "owner")], initialize()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        seen.asked(),
+        [
+            ("act as claude".to_owned(), None),
+            ("act as claude-code".to_owned(), None),
+        ]
+    );
+    assert_eq!(margincode_daemon::current_caller(), None);
+}

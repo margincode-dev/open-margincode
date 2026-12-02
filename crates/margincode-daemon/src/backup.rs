@@ -171,8 +171,7 @@ pub(crate) async fn push_backup(
 
 /// Asks the `MergeGuard` about a caller's change to `repo`'s backup (`Guarded::Backup`).
 async fn guard(st: &AppState, repo: &str, action: BackupAction<'_>) -> Result<()> {
-    st.guard
-        .check(Guarded::Backup { repo, action })
+    st.ask_guard(Guarded::Backup { repo, action })
         .await
         .map_err(|reason| AvError::IllegalState(format!("cannot change the backup: {reason}")))
 }

@@ -5,7 +5,10 @@
 //!
 //! The MCP session is the ledger session (each connection dedups its own packs) and remembers the
 //! task the agent started or claimed, with the claim generation its writes carry. The agent name is
-//! the `X-Av-Agent` header of `initialize`, else the client's `clientInfo.name`.
+//! the `X-Av-Agent` header of `initialize`, else the client's `clientInfo.name`; the guard is asked
+//! whether the caller may act as it (`Guarded::ActAs`). The caller is found for each `POST /mcp`
+//! on its own (`auth::resolve_caller`), so a tool's guarded actions are told the caller of the
+//! call, not of `initialize`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -1311,8 +1314,11 @@ async fn start_tool(
             args.clone(),
             phase.clone(),
         );
+        // a spawned task does not inherit the request's caller
+        let caller = crate::ext::current_caller();
         tokio::spawn(async move {
-            let ran = run_tool(&st, &sid, &s, "start_task", &args, Some(phase)).await;
+            let ran = run_tool(&st, &sid, &s, "start_task", &args, Some(phase));
+            let ran = crate::ext::CALLER.scope(caller, ran).await;
             let done = match &ran {
                 Ok(Ran {
                     text: Ok(text),
@@ -1432,8 +1438,10 @@ async fn initialize(
     st: &AppState,
     headers: &HeaderMap,
     params: &Value,
-) -> Result<(String, Value), RpcError> {
-    let pinned = pinned_task(st, headers).await?;
+) -> Result<(String, Value), (StatusCode, RpcError)> {
+    let pinned = pinned_task(st, headers)
+        .await
+        .map_err(|e| (StatusCode::OK, e))?;
     let own_name = headers
         .get("x-av-agent")
         .and_then(|v| v.to_str().ok())
@@ -1453,6 +1461,9 @@ async fn initialize(
             .unwrap_or(agent),
         Err(_) => agent,
     };
+    st.may_act_as(&agent)
+        .await
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, invalid(e.to_string())))?;
     let sid = Uuid::new_v4().to_string();
     {
         let mut map = st.mcp.lock().unwrap_or_else(|e| e.into_inner());
@@ -1516,7 +1527,7 @@ pub(crate) async fn post(State(st): State<AppState>, headers: HeaderMap, body: B
     if method == "initialize" {
         let (sid, result) = match initialize(&st, &headers, &params).await {
             Ok(ok) => ok,
-            Err(e) => return http(StatusCode::OK, reply(&id.unwrap_or(Value::Null), Err(e))),
+            Err((status, e)) => return http(status, reply(&id.unwrap_or(Value::Null), Err(e))),
         };
         let mut resp = http(
             StatusCode::OK,

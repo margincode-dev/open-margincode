@@ -226,7 +226,7 @@ async fn write(
         by,
         dream: None,
     };
-    if let Err(reason) = st.guard.check(action).await {
+    if let Err(reason) = st.ask_guard(action).await {
         // an add's number is only the next free one: the article does not exist yet
         let what = match &change {
             ArticleChange::Add { .. } => "add an article".to_owned(),
@@ -261,7 +261,7 @@ pub(crate) async fn guard_required(
         by,
         dream: None,
     };
-    st.guard.check(action).await.map_err(|reason| {
+    st.ask_guard(action).await.map_err(|reason| {
         let what = match change {
             RuleChange::Remove { convention, .. } => {
                 format!("remove the required convention {}", convention.handle())

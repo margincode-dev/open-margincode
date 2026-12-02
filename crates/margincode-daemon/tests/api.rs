@@ -5154,7 +5154,8 @@ impl margincode_daemon::MergeGuard for Refuse {
             | margincode_daemon::Guarded::Review { .. }
             | margincode_daemon::Guarded::AcceptBacklog { .. }
             | margincode_daemon::Guarded::MemoryWrite { .. }
-            | margincode_daemon::Guarded::Backup { .. } => {
+            | margincode_daemon::Guarded::Backup { .. }
+            | margincode_daemon::Guarded::ActAs { .. } => {
                 return Ok(());
             }
         };

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **The guard is told who sent a request.** For extensions: `AppState::with_caller_resolver`
+  takes a `CallerResolver`, which names the caller of every request behind the token (`/v1`,
+  `/mcp`, an extension's routes) from its headers, as an opaque `Caller { kind, id }`, or
+  refuses it with `401`. The guard is told that caller: the daemon now asks
+  `MergeGuard::check_as(action, caller)`, whose default asks `check`, so an existing guard
+  compiles and behaves as before. A new `Guarded::ActAs { agent }` is asked before a caller
+  takes an agent name (a task start, a claim, `next`, MCP `initialize`), `422` when refused; a
+  guard that matches `Guarded` without a wildcard needs an `ActAs` arm. Each `POST /mcp` is
+  resolved on its own. `ext::current_caller()` gives the caller to an extension's routes and MCP
+  tools. With no resolver (the Community daemon) nothing changes: there is no caller, and
+  `AllowAll` allows every `ActAs`.
+
 ## 0.0.6 (2026-12-01)
 
 Agents can ask a person instead of guessing (the MCP tool `ask` or `av ask`), and a person

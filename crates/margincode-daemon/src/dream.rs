@@ -972,7 +972,7 @@ async fn review(
         by: b.reviewer.trim(),
         dream: b.dream,
     };
-    if let Err(reason) = st.guard.check(action).await {
+    if let Err(reason) = st.ask_guard(action).await {
         return Err(
             AvError::IllegalState(format!("cannot review {}: {reason}", vd_handle(v.id))).into(),
         );

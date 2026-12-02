@@ -319,7 +319,7 @@ async fn accept_backlog(
         .into());
     }
     let action = crate::Guarded::AcceptBacklog { item: &item, by };
-    if let Err(reason) = st.guard.check(action).await {
+    if let Err(reason) = st.ask_guard(action).await {
         return Err(AvError::IllegalState(format!("cannot accept: {reason}")).into());
     }
     let entry = st.store.accept_backlog(id, by).await?;
@@ -962,6 +962,7 @@ async fn next(
     let agent = routing::resolve(&profiles, &agent)
         .map(|p| p.name.clone())
         .unwrap_or(agent);
+    st.may_act_as(&agent).await?;
 
     let deadline = Instant::now() + Duration::from_secs(b.wait_secs.unwrap_or(0)).min(st.max_wait);
     let mut wake = if b.dry_run || deadline <= Instant::now() {

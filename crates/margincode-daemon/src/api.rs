@@ -32,8 +32,9 @@ pub fn router(state: AppState) -> Router {
     router_with(state, Router::new())
 }
 
-/// `router` plus `extra` routes, which sit behind the same token check as `/v1`. Their handlers
-/// take `State<AppState>` and find their own services with `AppState::extension`.
+/// `router` plus `extra` routes, which sit behind the same token check (and caller resolution)
+/// as `/v1`. Their handlers take `State<AppState>` and find their own services with
+/// `AppState::extension`.
 pub fn router_with(state: AppState, extra: Router<AppState>) -> Router {
     // `/ui` is a static page with no data in it; what it shows comes from `/v1`, behind the token.
     let open = Router::new()
@@ -50,6 +51,10 @@ pub fn router_with(state: AppState, extra: Router<AppState>) -> Router {
                     crate::mcp::MAX_REQUEST_BYTES,
                 )),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::resolve_caller,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::auth::require_token,
@@ -463,6 +468,7 @@ async fn start_task(
     ext: axum::http::Extensions,
     Json(req): Json<StartTask>,
 ) -> ApiResult<Started> {
+    st.may_act_as(&req.agent).await?;
     // Wait for a turn before anything is written: a client that gives up while queued leaves
     // nothing behind. Then the task is made on a task of its own, so a client that leaves during
     // the copy cannot stop it half done (an open task with no workspace or intent).
@@ -893,7 +899,7 @@ pub(crate) async fn guard_supersede(
         by: agent,
         dream: None,
     };
-    st.guard.check(action).await.map_err(|reason| {
+    st.ask_guard(action).await.map_err(|reason| {
         AvError::IllegalState(format!("cannot supersede {}: {reason}", rec_handle(old.id)))
     })
 }

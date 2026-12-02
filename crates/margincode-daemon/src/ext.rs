@@ -1,8 +1,9 @@
 //! Extension points for code built on the daemon, which starts through `run_with` (`serve.rs`): its `customize`
 //! step gets the built `AppState`, adds the points below and returns it with its extra routes. The daemon alone uses
-//! none of them (`AllowAll`, `NoCheckpointHook`, `NoUsage`, no extensions).
+//! none of them (`AllowAll`, `NoCaller`, `NoCheckpointHook`, `NoUsage`, no extensions).
 //!
 //! Points: `router_with` (routes), `with_extension` (typed services), `subscribe_events`, `MergeGuard`,
+//! `CallerResolver` (who sent a request, told to the guard's `check_as`),
 //! `with_mcp_tools`, `UsageSink`, `CheckpointHook`, `put_profile`, the constitution's reads (`constitution`,
 //! `constitution_history`) and the unguarded rule writes (`amend_constitution`, `amend_shared_constitution`,
 //! `add_convention`, `remove_convention`), and `migrate_extension` then `pool` for the
@@ -89,6 +90,12 @@ pub enum Guarded<'a> {
         repo: &'a str,
         action: BackupAction<'a>,
     },
+    /// A caller would act as `agent`: start a task under that name (`POST /v1/tasks`), claim a
+    /// task (`POST /v1/tasks/{id}/claim`), take work with `next` (`POST /v1/backlog/next`, dry
+    /// runs too, after alias resolution) or open an MCP session (`initialize`: `X-Av-Agent`, else
+    /// `clientInfo.name`, after alias resolution). Asked before anything is written; a refusal
+    /// is HTTP 422, and an MCP session is then not opened.
+    ActAs { agent: &'a str },
 }
 
 /// What `Guarded::Backup` would do. A `remote` is shown without the user and password a URL may
@@ -181,14 +188,69 @@ pub enum RuleChange<'a> {
 
 /// Asked before a submit, a review verdict, an approval, a merge, the acceptance of a proposed
 /// backlog item, a write to shared memory (a supersede, a verdict's review, a change to an
-/// article or a required convention) and a caller's change to the backup or advance of trunk
-/// (`Guarded::Backup`). `Err(reason)`
+/// article or a required convention), a caller's change to the backup or advance of trunk
+/// (`Guarded::Backup`) and an agent name a caller takes (`Guarded::ActAs`). The daemon asks
+/// `check_as`, which is told the request's caller and by default asks `check`. `Err(reason)`
 /// refuses the request with HTTP 422 and the reason; the task (or item, record or verdict) stays
 /// as it was. A review verdict asks `Review` first and, for an approval, `Approve`
 /// after it.
 #[async_trait]
 pub trait MergeGuard: Send + Sync {
     async fn check(&self, action: Guarded<'_>) -> Result<(), String>;
+
+    /// What the daemon asks: `check` plus the request's caller, as the `CallerResolver` found it
+    /// (`None`: none was found, or the action comes from no request). The default asks `check`.
+    async fn check_as(&self, action: Guarded<'_>, caller: Option<&Caller>) -> Result<(), String> {
+        let _ = caller;
+        self.check(action).await
+    }
+}
+
+/// Who sent a request, beyond the shared `AV_TOKEN`, as an extension's `CallerResolver` names
+/// it. The daemon only hands it on: to `MergeGuard::check_as`, and to `current_caller`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    /// The extension's own namespace for `id` (a persona, a member, a runner).
+    pub kind: String,
+    pub id: String,
+}
+
+impl Caller {
+    pub fn new(kind: impl Into<String>, id: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            id: id.into(),
+        }
+    }
+}
+
+/// Finds the caller of every request behind the token (`/v1`, `/mcp` and an extension's routes)
+/// from its headers, once the token check passed. `Ok(None)`: no caller beyond the token.
+/// `Err(reason)` refuses the request with HTTP 401 and the reason, before its handler runs.
+#[async_trait]
+pub trait CallerResolver: Send + Sync {
+    async fn resolve(&self, headers: &axum::http::HeaderMap) -> Result<Option<Caller>, String>;
+}
+
+pub struct NoCaller;
+
+#[async_trait]
+impl CallerResolver for NoCaller {
+    async fn resolve(&self, _: &axum::http::HeaderMap) -> Result<Option<Caller>, String> {
+        Ok(None)
+    }
+}
+
+tokio::task_local! {
+    // A task-local rather than a parameter: the guard is asked deep in helpers, and an MCP tool
+    // is an in-process request that carries no headers of its own.
+    pub(crate) static CALLER: Option<Caller>;
+}
+
+/// The caller of the request being served, for an extension's routes and MCP tools; `None`
+/// outside a request, or with no caller beyond the token.
+pub fn current_caller() -> Option<Caller> {
+    CALLER.try_with(Clone::clone).ok().flatten()
 }
 
 pub struct AllowAll;

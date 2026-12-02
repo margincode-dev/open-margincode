@@ -49,8 +49,9 @@ pub use disk::RECLAIM_TICK;
 pub use embed_choice::EmbedChoice;
 pub use embedded_pg::EmbeddedPg;
 pub use ext::{
-    AllowAll, BackupAction, CheckpointHook, ExtTool, Guarded, MemoryAction, MergeGuard,
-    NoCheckpointHook, NoUsage, RuleChange, RuleKind, ToolHandler, UsageReport, UsageSink,
+    AllowAll, BackupAction, Caller, CallerResolver, CheckpointHook, ExtTool, Guarded, MemoryAction,
+    MergeGuard, NoCaller, NoCheckpointHook, NoUsage, RuleChange, RuleKind, ToolHandler,
+    UsageReport, UsageSink, current_caller,
 };
 pub use reindex::{SEMANTIC_LOCK_KEY, worker_tick};
 pub use remote::MAX_PATCH_BYTES;
@@ -112,7 +113,8 @@ pub struct AppState {
     /// Open MCP sessions (`/mcp`), by `Mcp-Session-Id`.
     pub(crate) mcp: mcp::Sessions,
     task_locks: Arc<Mutex<HashMap<TaskId, Arc<tokio::sync::Mutex<()>>>>>,
-    pub(crate) guard: Arc<dyn MergeGuard>,
+    guard: Arc<dyn MergeGuard>,
+    pub(crate) callers: Arc<dyn ext::CallerResolver>,
     pub(crate) checkpoint_hook: Arc<dyn ext::CheckpointHook>,
     /// Limits concurrent task-start index copies: each holds a pooled connection, so a burst
     /// would take every connection and other requests would fail with `pool timed out`.
@@ -175,6 +177,7 @@ impl AppState {
             mcp: Arc::default(),
             task_locks: Arc::default(),
             guard: Arc::new(AllowAll),
+            callers: Arc::new(ext::NoCaller),
             checkpoint_hook: Arc::new(ext::NoCheckpointHook),
             starts: Arc::new(tokio::sync::Semaphore::new(starts)),
             imports: Arc::default(),
@@ -363,6 +366,29 @@ impl AppState {
     pub fn with_merge_guard(mut self, guard: Arc<dyn MergeGuard>) -> Self {
         self.guard = guard;
         self
+    }
+
+    /// Finds the caller of every request behind the token; the guard is told it (`check_as`).
+    pub fn with_caller_resolver(mut self, resolver: Arc<dyn ext::CallerResolver>) -> Self {
+        self.callers = resolver;
+        self
+    }
+
+    /// Asks the guard about `action`, with the caller of the request being served.
+    pub(crate) async fn ask_guard(&self, action: Guarded<'_>) -> std::result::Result<(), String> {
+        self.guard
+            .check_as(action, ext::current_caller().as_ref())
+            .await
+    }
+
+    /// Asks the guard whether the caller may act as `agent` (`Guarded::ActAs`); a refusal is
+    /// `IllegalState` (HTTP 422).
+    pub(crate) async fn may_act_as(&self, agent: &str) -> margincode_core::Result<()> {
+        self.ask_guard(Guarded::ActAs { agent })
+            .await
+            .map_err(|reason| {
+                margincode_core::AvError::IllegalState(format!("cannot act as {agent}: {reason}"))
+            })
     }
 
     /// Asked after every checkpoint; what it answers is added to the checkpoint's answer

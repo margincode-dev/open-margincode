@@ -52,6 +52,23 @@ pub(crate) async fn require_token(
     }
 }
 
+/// Runs the request with its caller (`CallerResolver`) set for the guard; a refused caller gets
+/// HTTP 401 before any handler runs.
+pub(crate) async fn resolve_caller(
+    State(st): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    match st.callers.resolve(req.headers()).await {
+        Ok(caller) => crate::ext::CALLER.scope(caller, next.run(req)).await,
+        Err(reason) => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": format!("caller refused: {reason}") })),
+        )
+            .into_response(),
+    }
+}
+
 /// The host of a `Host` value or an origin's authority: lower case, without the port, the brackets
 /// of an IPv6 address or a trailing dot.
 pub(crate) fn host_name(authority: &str) -> String {

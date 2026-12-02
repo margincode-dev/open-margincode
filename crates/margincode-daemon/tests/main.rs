@@ -3,6 +3,7 @@
 //! file (Plan 12: build output is the disk agents spend).
 
 mod api;
+mod caller;
 mod common;
 mod constitution;
 mod disk;

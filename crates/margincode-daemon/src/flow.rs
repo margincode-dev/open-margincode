@@ -262,7 +262,7 @@ pub(crate) async fn submit(
         task: &task,
         changed_paths: &changed,
     };
-    if let Err(reason) = st.guard.check(action).await {
+    if let Err(reason) = st.ask_guard(action).await {
         return Err(AvError::IllegalState(format!("cannot submit: {reason}")).into());
     }
     // written before the gate, so they count toward it
@@ -535,7 +535,7 @@ async fn moved_head_problem(st: &AppState, task: &Task) -> Result<Option<String>
         task,
         changed_paths: &changed,
     };
-    if let Err(reason) = st.guard.check(action).await {
+    if let Err(reason) = st.ask_guard(action).await {
         return Ok(Some(format!(
             "{moved}, and its submit is refused: {reason}"
         )));
@@ -970,7 +970,7 @@ pub(crate) async fn review(
         reviewer: &b.reviewer,
         verdict: b.verdict,
     };
-    if let Err(reason) = st.guard.check(action).await {
+    if let Err(reason) = st.ask_guard(action).await {
         return Err(AvError::IllegalState(format!("cannot review: {reason}")).into());
     }
     let head = task.head_change.clone();
@@ -1017,7 +1017,7 @@ pub(crate) async fn review(
             task: &task,
             reviewer: &b.reviewer,
         };
-        if let Err(reason) = st.guard.check(action).await {
+        if let Err(reason) = st.ask_guard(action).await {
             return Err(AvError::IllegalState(format!("cannot approve: {reason}")).into());
         }
     }
@@ -1182,7 +1182,7 @@ pub(crate) async fn merge(
         task: &task,
         agent: &b.agent,
     };
-    if let Err(reason) = st.guard.check(action).await {
+    if let Err(reason) = st.ask_guard(action).await {
         return Err(AvError::IllegalState(format!("cannot merge: {reason}")).into());
     }
     let reviewer = match reviewer.as_str() {
@@ -1588,6 +1588,7 @@ pub(crate) async fn claim(
     ext: axum::http::Extensions,
     Json(b): Json<ClaimBody>,
 ) -> ApiResult<Value> {
+    st.may_act_as(&b.agent).await?;
     let named = crate::task_file::names_owner(&ext, &headers);
     let claimed = claim_as(&st, TaskId(id), &b.agent, b.budget, b.family, named).await?;
     Ok(Json(claimed))

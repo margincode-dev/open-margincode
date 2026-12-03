@@ -1008,16 +1008,19 @@ fn a_frozen_dream_is_replayed_into_a_session_of_the_dreamed_arm() {
     let o = run_session(&f.spec, Arm::Av, 3, "dr3", &f.cfg).unwrap();
     assert!(o.valid, "{o:?}");
 
-    // a dreamer that declines the true lesson: it was handed (covered) and left undecided. The
-    // declined note waits behind the record no run was handed yet, so the run after is handed
-    // that one; only the run after that is handed the declined note again, nothing new, and the
-    // loop stops there. So (4, 2) does not depend on which of the two notes tied at 1 sorts
-    // first by id
+    // a dreamer that declines the true lesson: it was handed (covered) and left out with a
+    // reason, so undecided. The declined note waits behind the record no run was handed yet, so
+    // the run after is handed that one; only the run after that is handed the declined note
+    // again, nothing new, and the loop stops there. So (4, 2) does not depend on which of the
+    // two notes tied at 1 sorts first by id. With no line at all the note would keep its place
+    // and, sorting first, be handed twice while the other never was
     std::fs::write(
         dir.path().join("skipper.sh"),
         FAKE_DREAMER.replace(
             "{verdicts: [.items[] |",
-            "{verdicts: [.items[] | select(.record.summary | startswith(\"README\") | not) |",
+            "{left_out: [.items[] | select(.record.summary | startswith(\"README\")) |
+                {record: .record.id, reason: \"the code cannot show it\"}],
+              verdicts: [.items[] | select(.record.summary | startswith(\"README\") | not) |",
         ),
     )
     .unwrap();

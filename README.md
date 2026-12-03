@@ -198,6 +198,9 @@ Margincode is an independent project, **not affiliated with or endorsed by Anthr
 
 **Editions.** This repository is the free Community edition ([MIT](LICENSE)). It works with any
 number of agents, with no seat limit. A hosted Commercial edition, **Margincode Cloud**, is open by invitation
-from 1 January 2027 ([cloud.margincode.dev](https://cloud.margincode.dev)). It runs agents through OpenCode,
-on a pay-per-use model key of your own. Claude Code, Codex, Antigravity and Grok Build run with the Community
-edition, on your own machine.
+from 1 January 2027 ([cloud.margincode.dev](https://cloud.margincode.dev)). Keep your subscription: your agents
+keep running on your own machine, in the vendor's own CLI (Claude Code, Codex or OpenCode), signed in to your
+own plan or key, and Margincode Cloud hosts the memory they share, a board for your team and review before
+anything merges. The login and the calls to the model never reach its hosts. For unattended work it also runs
+hosted agents through OpenCode, on a pay-per-use model key of your own; the nightly review of the memory runs
+there. Antigravity and Grok Build work with the Community edition only.

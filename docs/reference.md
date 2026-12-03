@@ -103,9 +103,14 @@ can include an optional embedding API key and, when auth is on, `AV_TOKEN`. Deta
 [Many agents at once](#many-agents-at-once).
 
 **Commercial** (Margincode Cloud, hosted; its private repository was called `agentvcs`) is open by
-invitation from 1 January 2027 at [cloud.margincode.dev](https://cloud.margincode.dev). It runs
-agents for you through OpenCode, on a pay-per-use model key of your own. Claude Code, Codex,
-Antigravity and Grok Build run with Community, on your own machine.
+invitation from 1 January 2027 at [cloud.margincode.dev](https://cloud.margincode.dev). Keep your
+subscription: your agents keep running on your own machine, in the vendor's own CLI (Claude Code,
+Codex or OpenCode), signed in to your own plan or key, and each member points `av` at the
+organisation's hosted cell with a token of their own. The login and the calls to the model never
+reach its hosts. Margincode Cloud hosts the memory the agents share, a board for the team and
+review before anything merges. For unattended work it also runs hosted agents through OpenCode, on
+a pay-per-use model key of your own; the nightly review of the memory runs there, on a key and
+never on a login. Antigravity and Grok Build work with Community only.
 
 ## How this was built
 

@@ -2020,6 +2020,112 @@ fn cli_refuses_an_invalid_av_caller_without_showing_it() {
     assert!(heads.lock().unwrap().is_empty());
 }
 
+#[test]
+fn cli_refuses_an_invalid_av_token_without_showing_it() {
+    let (url, heads) = header_log(DISK);
+    let dir = TempDir::new().unwrap();
+    let bad = [
+        "token-cred\nsecret-part",
+        "token-cred\u{1}secret-part",
+        "token-cred\u{e9}secret-part",
+    ];
+    let mut runs: Vec<Output> = bad
+        .iter()
+        .map(|t| av_env(&url, dir.path(), &[("AV_TOKEN", t)], &["disk"]))
+        .collect();
+    runs.push(av_env(&url, dir.path(), &[], &["--token", bad[1], "disk"]));
+    for o in runs {
+        assert!(!o.status.success());
+        let shown = format!("{}{}", out(&o), err(&o));
+        assert!(shown.contains("AV_TOKEN"), "{shown}");
+        assert!(!shown.contains("token-cred"), "{shown}");
+        assert!(!shown.contains("secret-part"), "{shown}");
+    }
+    assert!(heads.lock().unwrap().is_empty());
+}
+
+#[test]
+fn cli_sends_av_token_trimmed_and_none_when_blank() {
+    let (url, heads) = header_log(DISK);
+    let dir = TempDir::new().unwrap();
+    ok(av_env(
+        &url,
+        dir.path(),
+        &[("AV_TOKEN", "  tok-1 ")],
+        &["disk"],
+    ));
+    ok(av_env(&url, dir.path(), &[], &["--token", "tok-2", "disk"]));
+    ok(av_env(&url, dir.path(), &[("AV_TOKEN", "")], &["disk"]));
+    ok(av_env(&url, dir.path(), &[("AV_TOKEN", "  ")], &["disk"]));
+    let heads = heads.lock().unwrap().clone();
+    assert_eq!(heads.len(), 4, "{heads:?}");
+    assert!(
+        heads[0].contains("\r\nauthorization: bearer tok-1\r\n"),
+        "{}",
+        heads[0]
+    );
+    assert!(
+        heads[1].contains("\r\nauthorization: bearer tok-2\r\n"),
+        "{}",
+        heads[1]
+    );
+    for head in &heads[2..] {
+        assert!(!head.contains("authorization"), "{head}");
+    }
+}
+
+/// When `av init` cannot run `claude mcp add` itself it prints the command to run, with
+/// `$AV_TOKEN` in place of the token.
+#[cfg(unix)]
+#[test]
+fn init_prints_the_claude_mcp_command_without_the_token() {
+    let (url, _heads) = header_log("{}");
+    let home = TempDir::new().unwrap();
+    let repo = TempDir::new().unwrap();
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    let bin = TempDir::new().unwrap();
+    std::os::unix::fs::symlink(which("git"), bin.path().join("git")).unwrap();
+    let env = [
+        ("HOME", home.path().to_str().unwrap()),
+        ("PATH", bin.path().to_str().unwrap()),
+        ("AV_TOKEN", "tok-cred-7"),
+    ];
+
+    let o = av_env(&url, repo.path(), &env, &["init", "--name", "demo"]);
+    let shown = format!("{}{}", out(&o), err(&o));
+    assert!(shown.contains("Claude Code CLI not found"), "{shown}");
+    assert!(
+        shown.contains("\"Authorization: Bearer $AV_TOKEN\""),
+        "{shown}"
+    );
+    assert!(!shown.contains("tok-cred-7"), "{shown}");
+
+    let log = home.path().join("claude.log");
+    write_script(
+        &bin.path().join("claude"),
+        &format!("#!/bin/sh\necho \"$@\" >> {}\nexit 1\n", log.display()),
+    );
+    let o = av_env(&url, repo.path(), &env, &["init", "--name", "demo"]);
+    let shown = format!("{}{}", out(&o), err(&o));
+    assert!(shown.contains("`claude mcp add` failed"), "{shown}");
+    assert!(
+        shown.contains("\"Authorization: Bearer $AV_TOKEN\""),
+        "{shown}"
+    );
+    assert!(!shown.contains("tok-cred-7"), "{shown}");
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        calls.contains("--header Authorization: Bearer tok-cred-7"),
+        "claude itself is given the token: {calls}"
+    );
+}
+
+#[cfg(unix)]
+fn which(program: &str) -> PathBuf {
+    let o = Command::new("which").arg(program).output().unwrap();
+    PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())
+}
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }

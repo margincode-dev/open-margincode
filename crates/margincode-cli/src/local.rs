@@ -940,6 +940,45 @@ pub const DEFAULT_AGENT: &str = "agent";
 /// `agent` is sent as `X-Av-Agent`, so MCP calls are made under the name `av next` and the hooks
 /// use, not under Claude Code's client name.
 fn claude_mcp(mcp_url: &str, token: Option<&str>, agent: Option<&str>) {
+    let args = claude_mcp_add_args(mcp_url, token, agent);
+    // what is printed for a person to run: the token is never shown, the shell expands this
+    let shown = claude_mcp_add_args(mcp_url, token.map(|_| "$AV_TOKEN"), agent)
+        .iter()
+        .map(|a| {
+            if a.contains(' ') {
+                format!("\"{a}\"")
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    match claude_quiet(&["mcp", "get", "av"]) {
+        Err(_) => {
+            println!("Claude Code CLI not found; to add the MCP server later: claude {shown}")
+        }
+        Ok(s) if s.success() => match agent {
+            None => println!("Claude Code MCP server `av`: already configured"),
+            Some(a) => println!(
+                "Claude Code MCP server `av`: already configured, left as it is; for it to send \
+                 X-Av-Agent: {a}, run `claude mcp remove --scope user av` and this again"
+            ),
+        },
+        Ok(_) => {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            match claude_quiet(&refs) {
+                Ok(s) if s.success() => {
+                    println!("Claude Code MCP server `av`: added (user scope, {mcp_url})")
+                }
+                _ => println!(
+                    "Claude Code MCP server: `claude mcp add` failed; run it yourself: claude {shown}"
+                ),
+            }
+        }
+    }
+}
+
+fn claude_mcp_add_args(mcp_url: &str, token: Option<&str>, agent: Option<&str>) -> Vec<String> {
     let mut args = vec![
         "mcp".to_owned(),
         "add".into(),
@@ -958,43 +997,7 @@ fn claude_mcp(mcp_url: &str, token: Option<&str>, agent: Option<&str>) {
         args.push("--header".into());
         args.push(format!("X-Av-Agent: {a}"));
     }
-    match claude_quiet(&["mcp", "get", "av"]) {
-        Err(_) => {
-            let shown: Vec<String> = args
-                .iter()
-                .map(|a| {
-                    if a.contains(' ') {
-                        format!("\"{a}\"")
-                    } else {
-                        a.clone()
-                    }
-                })
-                .collect();
-            println!(
-                "Claude Code CLI not found; to add the MCP server later: claude {}",
-                shown.join(" ")
-            );
-        }
-        Ok(s) if s.success() => match agent {
-            None => println!("Claude Code MCP server `av`: already configured"),
-            Some(a) => println!(
-                "Claude Code MCP server `av`: already configured, left as it is; for it to send \
-                 X-Av-Agent: {a}, run `claude mcp remove --scope user av` and this again"
-            ),
-        },
-        Ok(_) => {
-            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            match claude_quiet(&refs) {
-                Ok(s) if s.success() => {
-                    println!("Claude Code MCP server `av`: added (user scope, {mcp_url})")
-                }
-                _ => println!(
-                    "Claude Code MCP server: `claude mcp add` failed; run it yourself: claude {}",
-                    args.join(" ")
-                ),
-            }
-        }
-    }
+    args
 }
 
 #[cfg(test)]

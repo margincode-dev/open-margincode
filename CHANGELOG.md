@@ -17,6 +17,12 @@
   send it as the header `X-Av-Caller` on every request to the daemon, for an extension's
   `CallerResolver`; the Community daemon ignores it. It is never printed, and a value that is not
   printable ASCII is refused with an error that does not show it. Unset, requests are as before.
+- **Security fix: `av` no longer prints an invalid token.** A `--token` or `AV_TOKEN` that is not
+  a valid HTTP header value (a control character, a newline, non-ASCII) was shown whole in the
+  "cannot reach the Margincode daemon" error; it is now refused before any request with an
+  error that names `AV_TOKEN` but does not show it. A blank token still means none, and the token
+  is still trimmed. `av init` also printed the token in the `claude mcp add` command it shows
+  when the Claude Code CLI is missing or that command fails; it shows `$AV_TOKEN` there now.
 
 ## 0.0.6 (2026-12-01)
 

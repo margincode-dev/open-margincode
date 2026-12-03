@@ -55,6 +55,9 @@ An item you have not looked at gets no line, never a `left_out` entry: it keeps 
 you will be asked for it.
 
 In a verify run a `left_out` entry names the verdict: `{"verdict": "vd:…", "reason": "…"}`.
+Leave a verdict out only when the code cannot settle it. When part of it is wrong, disagree
+(`"agree": false`) with a quote that shows that part: a verdict left out stays waiting, and
+its record is not looked at again until a review agrees or disagrees.
 In a review run, a record you leave out with a reason is handed to later runs only after the
 others, and a record with no line at all is handed to the next run as if no one had looked at
 it. If `refused.json` lists `missing`, those items have no line yet: look at each one and give
@@ -818,7 +821,7 @@ pub fn run(client: &Client, d: &Dream) -> Result<bool> {
         d.repo,
         started["items"].as_array().map_or(0, Vec::len),
         dir.display(),
-        d.cmd.join(" ")
+        [d.cmd, d.appended().as_slice()].concat().join(" ")
     );
 
     // the items' handles, as the agent sees them, and the full ids the worklist keeps in the
@@ -1151,7 +1154,7 @@ mod tests {
         // the bench's conflict check pins it too (`margincode_bench::conflict::PLAIN_SHA`)
         assert_eq!(
             sha_hex(&plain),
-            "7717e36d1cdd71d1391c7b9a5edcd4f399f9ce0ea3da0aa26fb9213a889c987d"
+            "a56e2174a3cd0c825169d1ee8d586e2e4dbfef64d42386dff8091af0de473259"
         );
         let promote = instructions(true, false, false);
         assert!(promote.starts_with(&plain), "DREAM.md's own text is kept");
@@ -1183,6 +1186,7 @@ mod tests {
             "a line for each one",
             "\"left_out\": [{\"record\": \"rec:1a2b3c4d\", \"reason\":",
             "`{\"verdict\": \"vd:…\", \"reason\": \"…\"}`",
+            "When part of it is wrong, disagree",
             "In a review run, a record you leave out with a reason",
             "lists `missing`",
             "there is no budget to save",

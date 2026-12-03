@@ -146,6 +146,10 @@ pub struct DreamCandidate {
     /// When a run last gave it a line: the newer of its newest verdict, whatever became of it,
     /// and `declined_at`.
     pub looked_at: Option<DateTime<Utc>>,
+    /// The anchor hashes (`worklist.hashes`) of the newest review run that finished (`done`),
+    /// started after the verdict in effect if there is one, and gave it a line: a verdict,
+    /// whatever became of it, or a decline. `None` when no such run kept hashes.
+    pub seen_hashes: Option<Vec<Option<String>>>,
     /// When its origin failed, as `standing` reads the origin: the task's newest revert after
     /// the record was written, unless the task is merged or abandoned; for a decision of
     /// abandoned work, the newest abandon.
@@ -539,18 +543,22 @@ impl PgStore {
         rows.iter().map(verdict_from).collect()
     }
 
-    /// The proposed verdicts of `repo` a verify run may be handed, newest first, at most
-    /// `limit`: every kind but `promote` and `conflict`, which are reviewed by name, never by a
-    /// run.
+    /// The proposed verdicts of `repo` a verify run may be handed, at most `limit`, in the order
+    /// it takes them: those no verify run that finished (`done`) left out, oldest first, then
+    /// the others, the one left out longest ago first. Every kind but `promote` and `conflict`,
+    /// which are reviewed by name, never by a run.
     pub async fn proposed_for_verify(&self, repo: &str, limit: i64) -> Result<Vec<VerdictRow>> {
         let rows = sqlx::query(&format!(
             "SELECT * FROM (
-               SELECT {VERDICT_COLS}, {VERDICT_STATE} AS state
+               SELECT {VERDICT_COLS}, {VERDICT_STATE} AS state,
+                      (SELECT max(d.started_at) FROM dreams d
+                        WHERE d.repo = $1 AND d.mode = 'verify' AND d.status = 'done'
+                          AND jsonb_exists(d.worklist -> 'left_out', v.id::text)) AS left_out_at
                FROM record_verdicts v
                JOIN records r ON r.id = v.record_id JOIN tasks t ON t.id = r.task_id
                WHERE t.repo = $1 AND v.verdict NOT IN ('promote', 'conflict', 'retracted')
              ) q WHERE q.state = 'proposed'
-             ORDER BY q.created_at DESC, q.id LIMIT $2"
+             ORDER BY q.left_out_at NULLS FIRST, q.created_at, q.id LIMIT $2"
         ))
         .bind(repo)
         .bind(limit)
@@ -694,6 +702,17 @@ impl PgStore {
                   AND (NOT jsonb_exists(d.worklist, 'left_out')
                        OR jsonb_exists(d.worklist -> 'left_out', s.key))
                 GROUP BY s.key::uuid
+             ), seen AS (
+               SELECT DISTINCT ON (s.key) s.key::uuid AS record_id, s.value AS hashes
+                 FROM dreams d CROSS JOIN LATERAL jsonb_each(d.worklist -> 'hashes') s
+                 LEFT JOIN jv ON jv.record_id = s.key::uuid
+                WHERE d.repo = $1 AND d.mode = 'review' AND d.status = 'done'
+                  AND (jv.created_at IS NULL OR d.started_at > jv.created_at)
+                  AND (EXISTS (SELECT 1 FROM record_verdicts v
+                               WHERE v.dream_id = d.id AND v.record_id = s.key::uuid)
+                       OR NOT jsonb_exists(d.worklist, 'left_out')
+                       OR jsonb_exists(d.worklist -> 'left_out', s.key))
+                ORDER BY s.key, d.started_at DESC
              ), failed AS (
                SELECT e.task_id, max(e.at) FILTER (WHERE e.kind = 'revert') AS reverted_at,
                       max(e.at) FILTER (WHERE e.kind = 'abandon') AS abandoned_at
@@ -706,6 +725,7 @@ impl PgStore {
                         AS had_verdict,
                       dc.score AS declined_score, dc.at AS declined_at,
                       jv.created_at AS judged_at, GREATEST(lv.at, dc.at) AS looked_at,
+                      sn.hashes AS seen_hashes,
                       CASE WHEN t.status = 'merged' THEN NULL
                            WHEN t.status = 'abandoned'
                              THEN CASE WHEN r.kind = 'decision' THEN f.abandoned_at END
@@ -715,6 +735,7 @@ impl PgStore {
                LEFT JOIN jv ON jv.record_id = r.id
                LEFT JOIN lv ON lv.record_id = r.id
                LEFT JOIN declined dc ON dc.record_id = r.id
+               LEFT JOIN seen sn ON sn.record_id = r.id
                LEFT JOIN failed f ON f.task_id = t.id
                WHERE t.repo = $1
                  AND r.kind IN ('decision', 'attempt', 'note')
@@ -756,9 +777,12 @@ impl PgStore {
                     r.try_get("judged_at").map_err(serr)?,
                     r.try_get("looked_at").map_err(serr)?,
                     r.try_get("failed_at").map_err(serr)?,
+                    r.try_get::<Option<Value>, _>("seen_hashes")
+                        .map_err(serr)?
+                        .and_then(|h| serde_json::from_value(h).ok()),
                 ))
             })
-            .collect::<Result<Vec<(bool, Option<f32>, _, _, _, _)>>>()?;
+            .collect::<Result<Vec<(bool, Option<f32>, _, _, _, _, _)>>>()?;
         let records = self.hydrate_records(rows).await?;
         Ok(records
             .into_iter()
@@ -766,7 +790,15 @@ impl PgStore {
             .map(
                 |(
                     record,
-                    (had_verdict, declined_score, declined_at, judged_at, looked_at, failed_at),
+                    (
+                        had_verdict,
+                        declined_score,
+                        declined_at,
+                        judged_at,
+                        looked_at,
+                        failed_at,
+                        seen_hashes,
+                    ),
                 )| {
                     DreamCandidate {
                         record,
@@ -776,6 +808,7 @@ impl PgStore {
                         judged_at,
                         looked_at,
                         failed_at,
+                        seen_hashes,
                     }
                 },
             )

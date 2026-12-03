@@ -1174,7 +1174,8 @@ the SHA-256 of what the run was handed is stored on it as `instructions_sha`, an
 (`{"reviews": [{verdict, agree, evidence}]}`) in a verify run, each with an optional
 `left_out` list (`[{record, reason}]`, `[{verdict, reason}]` in a verify run) for the items it
 could not judge. `DREAM.md` tells the agent to look at every item, to give a `left_out` reason
-only for what the code cannot show about a record, and to give an item it has not looked at no
+only for what the code cannot show about a record (in a verify run, to disagree with a verdict
+that is partly wrong rather than leave it out), and to give an item it has not looked at no
 line at all, so that the item keeps its place. The CLI posts it and prints the daemon's answer per entry. What the daemon
 refused is written to `refused.json` and the agent is run once more to correct it
 (`--fix-rounds N`, default 1; `0` never); an item with neither an entry the daemon took nor a
@@ -1291,8 +1292,9 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   hashes at its start (`hashes`, which a verdict of the run keeps) and `judged_before`,
   how many of its records have a verdict in effect; `av dream` prints that number in its
   first line (`20 to look at (3 judged before)`) when it is not 0. A `disputed` verdict an older
-  daemon accepted kept no hashes: its record is compared with what it was recorded against
-  instead. Each item carries the
+  daemon accepted kept no hashes: its record is compared with what the newest review run that
+  finished since and gave it a line (a verdict, whatever became of it, or a decline) saw at its
+  start, and, before such a run, with what it was recorded against. Each item carries the
   record with its standing, its task (goal, status, lifecycle events), the anchored code on
   `main` now, the other live records on the same anchors and earlier verdicts, word for word.
   A symbol anchor's `code` is its lines (clipped at 6000 characters); an anchor with no symbol
@@ -1378,7 +1380,10 @@ accepted; `av convention list` ends a promoted one with `(from vd:…)`.
 - **The second look.** `POST /v1/verdicts/{id}/review` `{reviewer, agree, dream?, evidence?}`
   (`id`: the full id or `vd:…`). From a `verify` run (`dream`), the verdict must be on that run's
   list, which holds the proposed verdicts with their records and evidence, and the review needs a
-  quote of its own, checked the same way. Without `dream` the reviewer is a person. A verdict is
+  quote of its own, checked the same way. A verify run is handed the proposed verdicts no
+  finished verify run left out first, oldest first, then those one left out with a reason, the
+  one left out longest ago first. A verdict left out stays proposed, and its record stays off
+  review runs' lists until a review agrees or disagrees. Without `dream` the reviewer is a person. A verdict is
   reviewed once (`409` after); it is `effective` when the review agrees and `rejected` when not.
   A `conflict` whose rule's row is no longer in force is `lapsed` instead, and is not reviewed.
 - **Taking it back.** `POST /v1/verdicts/{id}/retract` `{by}` writes a `retracted` row that names

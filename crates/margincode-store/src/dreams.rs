@@ -143,7 +143,12 @@ pub struct DreamCandidate {
     pub declined_at: Option<DateTime<Utc>>,
     /// When the verdict in effect (`OriginFacts::verdict`) was made.
     pub judged_at: Option<DateTime<Utc>>,
-    /// The newest revert of its task, or for a decision also the newest abandon.
+    /// When a run last gave it a line: the newer of its newest verdict, whatever became of it,
+    /// and `declined_at`.
+    pub looked_at: Option<DateTime<Utc>>,
+    /// When its origin failed, as `standing` reads the origin: the task's newest revert after
+    /// the record was written, unless the task is merged or abandoned; for a decision of
+    /// abandoned work, the newest abandon.
     pub failed_at: Option<DateTime<Utc>>,
 }
 
@@ -653,8 +658,8 @@ impl PgStore {
     /// The live records of `repo` a dream may judge, at most `scan`: decisions, attempts and
     /// notes written by agents (not mined from git), not superseded, not hidden by a verdict in
     /// effect, with no verdict waiting for its review, and, with an `area`, anchored under it.
-    /// Those that may wait (a verdict in effect that no failure of their task came after, or a
-    /// decline) come after the others, looked at longest ago first, so they never crowd an older
+    /// Those that may wait (a verdict in effect, or a decline, that no failure of their origin
+    /// came after) come after the others, looked at longest ago first, so they never crowd an older
     /// record nobody looked at out of the scan and each in turn is looked at again; the others
     /// newest first. Verdicts, declines and failures are read once per call, for `repo` only.
     pub async fn dream_candidates(
@@ -671,6 +676,12 @@ impl PgStore {
                 WHERE t.repo = $1 AND v.verdict NOT IN ('promote', 'conflict')
                   AND ({VERDICT_STATE}) = 'effective'
                 ORDER BY v.record_id, v.created_at DESC, v.id
+             ), lv AS (
+               SELECT v.record_id, max(v.created_at) AS at
+                 FROM record_verdicts v JOIN records r ON r.id = v.record_id
+                 JOIN tasks t ON t.id = r.task_id
+                WHERE t.repo = $1 AND v.verdict <> 'retracted'
+                GROUP BY v.record_id
              ), declined AS (
                SELECT s.key::uuid AS record_id, max((s.value #>> '{{}}')::float4) AS score,
                       max(d.started_at) AS at
@@ -682,7 +693,7 @@ impl PgStore {
                                   WHERE v.dream_id = d.id AND v.record_id = s.key::uuid)
                   AND (NOT jsonb_exists(d.worklist, 'left_out')
                        OR jsonb_exists(d.worklist -> 'left_out', s.key))
-                GROUP BY s.key
+                GROUP BY s.key::uuid
              ), failed AS (
                SELECT e.task_id, max(e.at) FILTER (WHERE e.kind = 'revert') AS reverted_at,
                       max(e.at) FILTER (WHERE e.kind = 'abandon') AS abandoned_at
@@ -694,12 +705,15 @@ impl PgStore {
                       EXISTS (SELECT 1 FROM record_verdicts v WHERE v.record_id = r.id)
                         AS had_verdict,
                       dc.score AS declined_score, dc.at AS declined_at,
-                      jv.created_at AS judged_at,
-                      GREATEST(f.reverted_at,
-                               CASE WHEN r.kind = 'decision' THEN f.abandoned_at END)
-                        AS failed_at
+                      jv.created_at AS judged_at, GREATEST(lv.at, dc.at) AS looked_at,
+                      CASE WHEN t.status = 'merged' THEN NULL
+                           WHEN t.status = 'abandoned'
+                             THEN CASE WHEN r.kind = 'decision' THEN f.abandoned_at END
+                           WHEN f.reverted_at > r.created_at THEN f.reverted_at
+                      END AS failed_at
                FROM records r JOIN tasks t ON t.id = r.task_id
                LEFT JOIN jv ON jv.record_id = r.id
+               LEFT JOIN lv ON lv.record_id = r.id
                LEFT JOIN declined dc ON dc.record_id = r.id
                LEFT JOIN failed f ON f.task_id = t.id
                WHERE t.repo = $1
@@ -718,9 +732,10 @@ impl PgStore {
              ) q
              CROSS JOIN LATERAL (SELECT (q.judged_at IS NOT NULL
                                          AND NOT COALESCE(q.failed_at > q.judged_at, false))
-                                        OR q.declined_score IS NOT NULL AS may_wait) w
-             ORDER BY w.may_wait,
-                      CASE WHEN w.may_wait THEN GREATEST(q.judged_at, q.declined_at) END,
+                                        OR (q.declined_score IS NOT NULL
+                                            AND NOT COALESCE(q.failed_at > q.declined_at, false))
+                                        AS may_wait) w
+             ORDER BY w.may_wait, CASE WHEN w.may_wait THEN q.looked_at END,
                       q.created_at DESC, q.id
              LIMIT $4"
         ))
@@ -739,22 +754,27 @@ impl PgStore {
                     r.try_get("declined_score").map_err(serr)?,
                     r.try_get("declined_at").map_err(serr)?,
                     r.try_get("judged_at").map_err(serr)?,
+                    r.try_get("looked_at").map_err(serr)?,
                     r.try_get("failed_at").map_err(serr)?,
                 ))
             })
-            .collect::<Result<Vec<(bool, Option<f32>, _, _, _)>>>()?;
+            .collect::<Result<Vec<(bool, Option<f32>, _, _, _, _)>>>()?;
         let records = self.hydrate_records(rows).await?;
         Ok(records
             .into_iter()
             .zip(flags)
             .map(
-                |(record, (had_verdict, declined_score, declined_at, judged_at, failed_at))| {
+                |(
+                    record,
+                    (had_verdict, declined_score, declined_at, judged_at, looked_at, failed_at),
+                )| {
                     DreamCandidate {
                         record,
                         had_verdict,
                         declined_score,
                         declined_at,
                         judged_at,
+                        looked_at,
                         failed_at,
                     }
                 },

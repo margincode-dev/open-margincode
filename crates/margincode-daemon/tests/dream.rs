@@ -1425,6 +1425,61 @@ async fn a_verdict_keeps_the_code_its_run_saw_not_a_merge_made_while_it_ran() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_verdict_keeps_the_symbol_its_run_saw_not_one_a_merge_removed_while_it_ran() {
+    let e = env().await;
+    let t = start_task(&e, "Earlier work").await;
+    let (status, a) = post_json(
+        &e,
+        &format!("/v1/tasks/{}/records", id(&t)),
+        json!({"kind": "decision", "summary": "hello never shouts", "agent": "claude",
+               "anchors": [{"path": "app/greeter.py", "symbol": "Greeter.hello"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{a}");
+    let note = record_on(&e, &t, "note", "names keep their case", "app/util.py").await;
+    let d = start_dream(&e, "review", "").await;
+    merge_greeter(
+        &e,
+        "Greet, not hello",
+        &SHOUTING_GREETER.replace("def hello", "def greet"),
+    )
+    .await;
+    judge_in(&e, &d, &a, "confirmed", Some(true)).await;
+    finish_left_out(&e, &d, json!([])).await;
+    let wl = next_worklist(&e).await;
+    assert_eq!(
+        wl["scores"][a["id"].as_str().unwrap()],
+        json!(2.0),
+        "its symbol is gone since the verdict: {wl}"
+    );
+    assert!(place(&wl, &a) < place(&wl, &note), "{wl}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_re_look_whose_verdict_is_rejected_still_moves_its_record_back() {
+    let e = env().await;
+    let t = start_task(&e, "Earlier work").await;
+    let a = record_on(&e, &t, "decision", "hello never shouts", "app/greeter.py").await;
+    let b = record_on(&e, &t, "note", "names keep their case", "app/util.py").await;
+    let d = start_dream(&e, "review", "").await;
+    judge_in(&e, &d, &a, "confirmed", Some(true)).await;
+    judge_in(&e, &d, &b, "confirmed", Some(true)).await;
+    finish_left_out(&e, &d, json!([])).await;
+    let (status, d) = post_json(
+        &e,
+        "/v1/repos/demo/dreams",
+        json!({"agent": "dreamer", "mode": "review", "limit": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    assert_eq!(d["dream"]["worklist"]["records"], json!([a["id"]]), "{d}");
+    judge_in(&e, &d, &a, "disputed", Some(false)).await;
+    finish_left_out(&e, &d, json!([])).await;
+    let (_, handed) = finished_run(&e, 1, |_| json!({"left_out": []})).await;
+    assert_eq!(handed, [b["id"].clone()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn waiting_records_are_looked_at_again_in_turn_longest_ago_first() {
     let e = env().await;
     let t = start_task(&e, "Earlier work").await;

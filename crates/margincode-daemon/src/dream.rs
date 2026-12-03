@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use margincode_core::standing::{Origin, VerdictKind, standing};
+use margincode_core::standing::{VerdictKind, standing};
 use margincode_core::*;
 use margincode_store::{Dream, NewDream, NewVerdict, PgStore, Promoted, VerdictRow};
 use serde::Deserialize;
@@ -183,7 +183,7 @@ async fn worklist(
     area: &str,
     trunk: &ChangeId,
     limit: usize,
-) -> Result<Vec<(Record, f32, bool)>> {
+) -> Result<Vec<(Record, f32, bool, Vec<Option<String>>)>> {
     let candidates = st.pg.dream_candidates(repo, area, WORKLIST_SCAN).await?;
     let ids: Vec<RecordId> = candidates.iter().map(|c| c.record.id).collect();
     let origins = st.store.record_origins(&ids).await?;
@@ -198,15 +198,13 @@ async fn worklist(
     for c in &candidates {
         let rec = &c.record;
         let facts = origins.get(&rec.id);
-        let origin = facts.map(|f| standing(f, rec.kind, rec.created_at).origin);
         let verdict = facts
             .and_then(|f| f.verdict.as_ref())
             .filter(|v| matches!(v.kind, VerdictKind::Confirmed | VerdictKind::Disputed));
         // a verdict in effect has judged a failure of the record's origin that came before it
-        let failed = (origin == Some(Origin::Reverted)
-            || (origin == Some(Origin::Abandoned) && rec.kind == RecordKind::Decision))
-            && c.judged_at
-                .is_none_or(|judged| c.failed_at.is_some_and(|failed| failed > judged));
+        let failed = c
+            .failed_at
+            .is_some_and(|failed| c.judged_at.is_none_or(|judged| failed > judged));
         let now = st
             .packer
             .anchor_hashes_on_main(repo, trunk, &rec.anchors)
@@ -229,12 +227,8 @@ async fn worklist(
         let judged = verdict.is_some();
         let waits =
             (judged && !changed && !failed) || c.declined_score.is_some_and(|at| at >= score);
-        let looked = if waits {
-            c.judged_at.max(c.declined_at)
-        } else {
-            None
-        };
-        ranked.push((waits, looked, rec.clone(), score, judged));
+        let looked = if waits { c.looked_at } else { None };
+        ranked.push((waits, looked, rec.clone(), score, judged, now));
     }
     ranked.sort_by(|a, b| {
         (a.0, a.1)
@@ -245,7 +239,7 @@ async fn worklist(
     ranked.truncate(limit);
     Ok(ranked
         .into_iter()
-        .map(|(_, _, rec, score, judged)| (rec, score, judged))
+        .map(|(_, _, rec, score, judged, now)| (rec, score, judged, now))
         .collect())
 }
 
@@ -365,7 +359,7 @@ async fn start(
             let ranked = worklist(&st, &repo, &area, &trunk, limit).await?;
             let on_list: HashSet<RecordId> = ranked.iter().map(|(r, ..)| r.id).collect();
             let mut items = Vec::with_capacity(ranked.len());
-            for (rec, score, _) in &ranked {
+            for (rec, score, ..) in &ranked {
                 let mut item = bundle_item(&st, &repo, &trunk, rec, &on_list).await?;
                 item["score"] = json!(score);
                 if b.rules {
@@ -377,11 +371,15 @@ async fn start(
             let ids: Vec<RecordId> = ranked.iter().map(|(r, ..)| r.id).collect();
             let scores: serde_json::Map<String, Value> = ranked
                 .iter()
-                .map(|(r, score, _)| (r.id.0.to_string(), json!(score)))
+                .map(|(r, score, ..)| (r.id.0.to_string(), json!(score)))
                 .collect();
-            let judged_before = ranked.iter().filter(|(.., judged)| *judged).count();
+            let hashes: serde_json::Map<String, Value> = ranked
+                .iter()
+                .map(|(r, .., now)| (r.id.0.to_string(), json!(now)))
+                .collect();
+            let judged_before = ranked.iter().filter(|(_, _, judged, _)| *judged).count();
             let mut worklist = json!({"commit": trunk.0, "records": ids, "scores": scores,
-                                      "judged_before": judged_before});
+                                      "hashes": hashes, "judged_before": judged_before});
             if b.rules {
                 worklist["rules"] = json!(true);
             }
@@ -794,13 +792,17 @@ async fn propose_one(
             canonical = Some(other.id);
         }
     }
-    // what the verdict saw: a later run looks at the record again once that code changes
+    // what the verdict saw, as the run's start hashed it (when `main`'s symbol index matched
+    // its commit): a later run looks at the record again once that code changes
     let hashes = if matches!(kind, VerdictKind::Confirmed | VerdictKind::Disputed) {
-        json!(
-            st.packer
-                .anchor_hashes_on_main(&d.repo, &dream_commit(d), &rec.anchors)
-                .await
-        )
+        match d.worklist["hashes"].get(rec.id.0.to_string()) {
+            Some(at_start) => at_start.clone(),
+            None => json!(
+                st.packer
+                    .anchor_hashes_on_main(&d.repo, &dream_commit(d), &rec.anchors)
+                    .await
+            ),
+        }
     } else {
         json!([])
     };

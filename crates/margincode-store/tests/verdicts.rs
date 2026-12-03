@@ -356,6 +356,77 @@ async fn a_scan_reaches_an_older_record_before_newer_ones_that_wait() {
     );
 }
 
+/// What `failed_at` says, the worklist's rule (`failed`) reads too.
+async fn failed(s: &PgStore, rec: &Record, status: Option<&str>) {
+    sqlx::query("INSERT INTO events (repo, task_id, kind) VALUES ('demo', $1, 'revert')")
+        .bind(rec.task_id.0)
+        .execute(s.pool())
+        .await
+        .unwrap();
+    if let Some(status) = status {
+        sqlx::query("UPDATE tasks SET status = $2 WHERE id = $1")
+            .bind(rec.task_id.0)
+            .bind(status)
+            .execute(s.pool())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_judged_record_reverted_then_merged_again_waits_and_one_still_reverted_does_not() {
+    for (merged_again, failed_at) in [(true, false), (false, true)] {
+        let (_db, s) = store().await;
+        let never = record(&s, "never looked at").await;
+        let judged = record(&s, "judged, then its merge reverted").await;
+        let dream = run(&s).await;
+        let v = s
+            .insert_verdict(verdict(&judged, "confirmed", Some(dream)))
+            .await
+            .unwrap();
+        end(&s, dream).await;
+        agree(&s, &v, true).await;
+        failed(&s, &judged, merged_again.then_some("merged")).await;
+        let all = s.dream_candidates("demo", "", 2).await.unwrap();
+        let ids: Vec<RecordId> = all.iter().map(|c| c.record.id).collect();
+        let at = all.iter().find(|c| c.record.id == judged.id).unwrap();
+        assert_eq!(
+            at.failed_at.is_some(),
+            failed_at,
+            "merged again: {merged_again}"
+        );
+        let want = if merged_again {
+            [never.id, judged.id]
+        } else {
+            [judged.id, never.id]
+        };
+        assert_eq!(ids, want, "merged again: {merged_again}");
+    }
+}
+
+#[tokio::test]
+async fn a_record_declined_then_failed_does_not_wait() {
+    let (_db, s) = store().await;
+    let waits = record(&s, "declined").await;
+    let fails = record(&s, "declined, then its merge reverted").await;
+    let fresh = record(&s, "never looked at").await;
+    for rec in [&waits, &fails] {
+        let dream = s
+            .create_dream(NewDream {
+                worklist: json!({"scores": {rec.id.0.to_string(): 1.0}}),
+                ..new_run()
+            })
+            .await
+            .unwrap()
+            .id;
+        end(&s, dream).await;
+    }
+    failed(&s, &fails, None).await;
+    let all = s.dream_candidates("demo", "", 400).await.unwrap();
+    let ids: Vec<RecordId> = all.iter().map(|c| c.record.id).collect();
+    assert_eq!(ids, [fresh.id, fails.id, waits.id]);
+}
+
 #[tokio::test]
 async fn an_old_judged_record_reaches_a_scan_that_newer_judged_ones_would_fill() {
     let (_db, s) = store().await;

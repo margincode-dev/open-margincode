@@ -1908,7 +1908,8 @@ pub(crate) fn wait_import(client: &Client, name: &str) -> Result<Value> {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let client = Client::new(&cli.url, cli.token.clone(), client::caller_from_env()?);
+    let token = client::token(cli.token.as_deref())?;
+    let client = Client::new(&cli.url, token.clone(), client::caller_from_env()?);
     match &cli.cmd {
         Cmd::Up => local::up(&client, &cli.url)?,
         Cmd::Down => local::down(&client, &cli.url)?,
@@ -1938,7 +1939,7 @@ fn run(cli: Cli) -> Result<()> {
             let repo = local::init(
                 &client,
                 &cli.url,
-                cli.token.as_deref(),
+                token.as_deref(),
                 local::Repo {
                     name: name.as_deref(),
                     source: source.as_deref(),

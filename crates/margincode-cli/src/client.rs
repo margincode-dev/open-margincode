@@ -96,17 +96,33 @@ fn is_timeout(e: &(dyn std::error::Error + 'static)) -> bool {
 /// `AV_CALLER`, the caller credential sent as `X-Av-Caller` (for an extension's
 /// `CallerResolver`): unset or blank is none. Its value is never shown, not even when refused.
 pub fn caller_from_env() -> Result<Option<String>> {
-    let Some(raw) = std::env::var_os("AV_CALLER") else {
+    let raw = std::env::var_os("AV_CALLER");
+    header_value("AV_CALLER", raw.as_deref())
+}
+
+/// The bearer token (`--token` or `AV_TOKEN`), checked as `caller_from_env` checks its value.
+pub fn token(raw: Option<&str>) -> Result<Option<String>> {
+    header_value("AV_TOKEN (or --token)", raw.map(std::ffi::OsStr::new))
+}
+
+/// A credential for a header, trimmed; blank is none. ureq's own error for an invalid header
+/// prints the whole header line, so a value that is not printable ASCII is refused here, by
+/// `name` only.
+fn header_value(name: &str, raw: Option<&std::ffi::OsStr>) -> Result<Option<String>> {
+    let Some(raw) = raw else {
         return Ok(None);
     };
     match raw.to_str().map(str::trim) {
         Some("") => Ok(None),
-        Some(v) if v.bytes().all(|b| b == b' ' || b == b'\t' || b.is_ascii_graphic()) => {
+        Some(v)
+            if v.bytes()
+                .all(|b| b == b' ' || b == b'\t' || b.is_ascii_graphic()) =>
+        {
             Ok(Some(v.to_owned()))
         }
-        _ => Err(CliError::Local(
-            "AV_CALLER is not a valid HTTP header value (printable ASCII only); its value is not shown".into(),
-        )),
+        _ => Err(CliError::Local(format!(
+            "{name} is not a valid HTTP header value (printable ASCII only); its value is not shown"
+        ))),
     }
 }
 
@@ -115,7 +131,7 @@ impl Client {
         Client {
             base: base.trim_end_matches('/').to_owned(),
             agent: agent(CONNECT),
-            token: token.filter(|t| !t.trim().is_empty()),
+            token,
             caller,
             warned: Cell::new(false),
             budget: None,
@@ -226,7 +242,7 @@ impl Client {
             }
         };
         let req = match &self.token {
-            Some(t) => req.set("Authorization", &format!("Bearer {}", t.trim())),
+            Some(t) => req.set("Authorization", &format!("Bearer {t}")),
             None => req,
         };
         Ok(match &self.caller {

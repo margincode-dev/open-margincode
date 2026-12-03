@@ -1173,7 +1173,9 @@ the SHA-256 of what the run was handed is stored on it as `instructions_sha`, an
 (`{"verdicts": [...]}`, the entries of the verdicts route below) in a review run, `reviews.json`
 (`{"reviews": [{verdict, agree, evidence}]}`) in a verify run, each with an optional
 `left_out` list (`[{record, reason}]`, `[{verdict, reason}]` in a verify run) for the items it
-could not judge. The CLI posts it and prints the daemon's answer per entry. What the daemon
+could not judge. `DREAM.md` tells the agent to look at every item, to give a `left_out` reason
+only for what the code cannot show about a record, and to give an item it has not looked at no
+line at all, so that the item keeps its place. The CLI posts it and prints the daemon's answer per entry. What the daemon
 refused is written to `refused.json` and the agent is run once more to correct it
 (`--fix-rounds N`, default 1; `0` never); an item with neither an entry the daemon took nor a
 `left_out` line with a reason is not accounted for, and the same round asks for a line on it
@@ -1195,7 +1197,8 @@ reviewer is `--agent` when one is named, else `user`.
   does); another CLI would refuse it, so give that one its own cap in the command instead. `X`
   is a positive number, at least 0.01, and is refused when the command already carries
   `--max-budget-usd`. The cap is the agent CLI's: the daemon stores counts,
-  never dollars.
+  never dollars. It caps each agent process, so a run with a fix round can spend up to the cap
+  once per round.
 - `--model M` and `--effort E` append `--model M` and `--effort E` to the agent command, as
   given, after everything else, in every round (and in every run of `--every`). They are
   Claude Code's flags (its `--effort` takes `low`, `medium`, `high`, `xhigh` or `max`); any

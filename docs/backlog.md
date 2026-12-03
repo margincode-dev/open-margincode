@@ -18,7 +18,7 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** `AV_CALLER` is checked before any request (`client::caller_from_env`), so its
   value never reaches ureq's message.
 - **Guess.** The same check for the token in `run`, with an error that does not show it.
-- **Status.** Fixed on branch `claude/cloud-container-remaining-work-r2ofon`: `--token` and
+- **Status.** Fixed in #127: `--token` and
   `AV_TOKEN` are checked once in `run` (`client::token`, sharing `header_value` with
   `AV_CALLER`) before any request, and refused by name only. The same change found `av init`
   printing the token in the `claude mcp add` command it shows when the Claude Code CLI is

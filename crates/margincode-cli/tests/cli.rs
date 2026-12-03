@@ -8022,11 +8022,14 @@ fn a_dream_asks_again_for_items_with_no_line_and_keeps_what_was_left_out() {
 }
 
 /// A stand-in agent that writes `rounds[n - 1]` to `out` in round n, with `$1` and `$2` the
-/// items' handles in order (`mark` is `rec` or `vd`) and `$u1` the first one in capitals.
+/// items' handles in order (`mark` is `rec` or `vd`); `$u1` is the first without its mark, in
+/// capitals, `$s1` the first with a space after its mark, and `$w2` a full id that is not the
+/// second's but starts like it.
 fn scripted(mark: &str, out: &str, rounds: &[&str]) -> String {
     let mut s = format!(
         "echo \"$AV_DREAM_ROUND\" >> rounds\nset -- $(grep -o '{mark}:[0-9a-f]*' index.json)\n\
-         u1=\"rec:$(echo \"${{1#rec:}}\" | tr a-f A-F)\"\ncase $AV_DREAM_ROUND in\n"
+         u1=$(echo \"${{1#rec:}}\" | tr a-f A-F)\ns1=\"rec: ${{1#rec:}}\"\n\
+         w2=\"${{2#rec:}}-0000-4000-8000-000000000000\"\ncase $AV_DREAM_ROUND in\n"
     );
     for (n, r) in rounds.iter().enumerate() {
         s += &format!("{}) cat > {out} <<EOF\n{r}\nEOF\n;;\n", n + 1);
@@ -8076,7 +8079,26 @@ fn a_fix_round_posts_a_verdict_for_a_missing_item_and_nothing_already_judged() {
     );
     assert_eq!(rounds, "1\n2\n");
     assert!(
+        !got.contains("refused:"),
+        "a judged item was posted again: {got}"
+    );
+    assert!(
         got.contains("done: 2 proposed, 0 refused, 0 left out, 0 not accounted for"),
+        "{got}"
+    );
+}
+
+#[test]
+fn a_name_the_daemon_takes_gives_its_item_a_line_and_a_wrong_full_id_names_none() {
+    let spaced = CONFIRM_1.replace("$1", "$s1");
+    let (got, _) = two_item_run(
+        "0",
+        &[&format!(
+            r#"{{"verdicts": [{spaced}], "left_out": [{{"record": "$w2", "reason": "unsure"}}]}}"#
+        )],
+    );
+    assert!(
+        got.contains("done: 1 proposed, 0 refused, 0 left out, 1 not accounted for"),
         "{got}"
     );
 }

@@ -1160,7 +1160,11 @@ struct FinishBody {
 fn named_id(ids: &HashSet<Uuid>, named: &str, review: bool) -> Option<Uuid> {
     let named = named.trim();
     let bare = if review {
-        named.strip_prefix("rec:").unwrap_or(named).to_lowercase()
+        named
+            .strip_prefix("rec:")
+            .unwrap_or(named)
+            .trim()
+            .to_lowercase()
     } else {
         let low = named.to_lowercase();
         low.strip_prefix("vd:").unwrap_or(&low).to_owned()

@@ -479,19 +479,18 @@ pub fn score(set: &Set, with: &RunResult, without: &RunResult) -> Score {
 /// The records `av dream` printed as refused, round by round, with why.
 pub fn refusals(log: &str) -> Vec<Vec<(String, String)>> {
     let mut rounds = vec![vec![]];
-    let mut asking = false;
+    let mut after_refused = false;
     for line in log.lines() {
-        // `av dream` may print both lines between two rounds
-        if line.contains("refused; asking the agent to correct them")
-            || line.contains("not accounted for; asking the agent for a line on each")
-        {
-            if !asking {
-                rounds.push(vec![]);
-            }
-            asking = true;
+        let refused = line.contains("refused; asking the agent to correct them");
+        // `av dream` prints this line right after that one between the same two rounds
+        let missing = line.contains("not accounted for; asking the agent for a line on each");
+        if refused || (missing && !after_refused) {
+            rounds.push(vec![]);
+        }
+        after_refused = refused;
+        if refused || missing {
             continue;
         }
-        asking = false;
         if let Some((rec, why)) = line.split_once(" refused: ")
             && !rec.contains(' ')
         {
@@ -804,19 +803,23 @@ pub fn may_start(spent: f64) -> bool {
     spent + CALL_CAP_USD * f64::from(FIX_ROUNDS + 1) <= CEILING_USD + 1e-9
 }
 
-const KEEP_ENV: &str = "AV_BENCH_CONFLICT_KEEP";
+pub const KEEP_ENV: &str = "AV_BENCH_CONFLICT_KEEP";
+
+/// `agent` run so that what it was asked (`refused.json`) and what it wrote (`verdicts.json`)
+/// in each round are kept in `$AV_BENCH_CONFLICT_KEEP`: `av dream` replaces and removes them
+/// between rounds.
+pub fn keep_rounds(agent: &str) -> String {
+    format!(
+        "cp refused.json \"${KEEP_ENV}/asked-$AV_DREAM_ROUND.json\" 2>/dev/null; {agent}; s=$?; \
+         cp verdicts.json \"${KEEP_ENV}/round-$AV_DREAM_ROUND.json\" 2>/dev/null; exit $s"
+    )
+}
 
 fn av_dream(args: &CheckArgs, repo: &str, conflicts: bool, dir: &Path) -> Result<String> {
     let home = dir.join("home");
     let keep = dir.join("rounds");
     std::fs::create_dir_all(&keep).map_err(|e| format!("{}: {e}", keep.display()))?;
-    // what the agent wrote in each round, kept outside its directory: `av dream` removes it
-    // before a fix round
-    let cmd = format!(
-        "cp refused.json \"${KEEP_ENV}/asked-$AV_DREAM_ROUND.json\" 2>/dev/null; {}; s=$?; \
-         cp verdicts.json \"${KEEP_ENV}/round-$AV_DREAM_ROUND.json\" 2>/dev/null; exit $s",
-        args.agent.command(&args.set_dir)
-    );
+    let cmd = keep_rounds(&args.agent.command(&args.set_dir));
     let mut c = Command::new(&args.av_bin);
     c.arg("dream")
         .arg("--repo")
@@ -931,13 +934,26 @@ pub fn collect(daemon: &Daemon, store: &Store, dir: &Path, log: &str) -> Result<
         }
         refused_in.push(ids);
     }
+    r.proposed_conflict = proposed_conflicts(dir, &refused_in, |h| store.resolve(h));
+    Ok(r)
+}
+
+/// The records a `conflict` was posted for: what the agent wrote in round 1, then what it
+/// wrote for a record refused in the round before (`refused_in`, by round) or with no line
+/// then. `resolve` names a record the agent or `av dream` named.
+pub fn proposed_conflicts(
+    dir: &Path,
+    refused_in: &[BTreeSet<String>],
+    resolve: impl Fn(&str) -> Option<String>,
+) -> BTreeSet<String> {
+    let mut posted_conflicts = BTreeSet::new();
     for n in 1..=FIX_ROUNDS + 1 {
         let missing: BTreeSet<String> = missing_before(dir, n)
             .iter()
-            .filter_map(|m| store.resolve(m))
+            .filter_map(|m| resolve(m))
             .collect();
         for item in read_items(&dir.join("rounds").join(format!("round-{n}.json"))) {
-            let Some(id) = item["record"].as_str().and_then(|i| store.resolve(i)) else {
+            let Some(id) = item["record"].as_str().and_then(&resolve) else {
                 continue;
             };
             let posted = n == 1
@@ -946,11 +962,11 @@ pub fn collect(daemon: &Daemon, store: &Store, dir: &Path, log: &str) -> Result<
                     .get(n as usize - 2)
                     .is_some_and(|ids| ids.contains(&id));
             if posted && item["verdict"] == "conflict" {
-                r.proposed_conflict.insert(id);
+                posted_conflicts.insert(id);
             }
         }
     }
-    Ok(r)
+    posted_conflicts
 }
 
 /// The run's one review dream, from the `bundle.json` `av dream` kept under `dir/home`.

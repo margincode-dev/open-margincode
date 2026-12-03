@@ -919,8 +919,9 @@ async fn a_record_left_out_with_a_reason_waits_and_one_never_accounted_for_does_
 
     let why = "cannot tell from the code";
     let (ended, handed) = finished_run(&e, 1, |h| {
-        let full = h[0].as_str().unwrap().to_uppercase();
-        json!({"left_out": [{"record": full, "reason": why}]})
+        // as the verdicts route reads it: spaces after the mark, capitals
+        let spaced = format!("rec:  {}", &h[0].as_str().unwrap().to_uppercase()[..8]);
+        json!({"left_out": [{"record": spaced, "reason": why}]})
     })
     .await;
     assert_eq!(handed[0], first);

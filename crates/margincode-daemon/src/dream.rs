@@ -32,8 +32,10 @@ const SHOWN_DAYS: i32 = 30;
 /// A quote must have at least this many characters that are not white space: one word found
 /// somewhere in a file shows nothing.
 const MIN_QUOTE_CHARS: usize = 12;
-/// Anchored code handed to a dream is clipped to this many characters per anchor.
+/// A symbol's code handed to a dream is clipped to this many characters per anchor.
 const CODE_CLIP: usize = 6000;
+/// Other records on an item's anchors handed with it, its own kind on its own anchor first.
+const OTHERS_MAX: usize = 8;
 /// A promoted convention's text: "the rule, in a line or two". Once accepted it is never
 /// dropped from a pack (migration 0032 holds the store to it too).
 const PROMOTE_TEXT_MAX: usize = 400;
@@ -223,7 +225,15 @@ fn clip(text: String) -> String {
 }
 
 /// What a dream is told about one record, word for word from the store and from `main`.
-async fn bundle_item(st: &AppState, repo: &str, trunk: &ChangeId, rec: &Record) -> Result<Value> {
+/// `on_list`: the run's records; another record of the run is named in `others` without its
+/// body, which its own item carries.
+async fn bundle_item(
+    st: &AppState,
+    repo: &str,
+    trunk: &ChangeId,
+    rec: &Record,
+    on_list: &HashSet<RecordId>,
+) -> Result<Value> {
     let task = st.store.get_task(rec.task_id).await?;
     let facts = st.store.record_origins(&[rec.id]).await?;
     let stands = facts
@@ -232,7 +242,20 @@ async fn bundle_item(st: &AppState, repo: &str, trunk: &ChangeId, rec: &Record) 
     let mut code = vec![];
     for a in &rec.anchors {
         let text = st.packer.anchored_code_on_main(repo, trunk, a).await;
-        code.push(json!({"path": a.path, "symbol": a.symbol, "text": text.map(clip)}));
+        code.push(match a.symbol {
+            Some(_) => json!({"path": a.path, "symbol": a.symbol, "text": text.map(clip)}),
+            // a clipped file head rarely holds the line a record is about; `av show` reads it
+            None => {
+                let hash = st
+                    .packer
+                    .anchor_hashes_on_main(repo, trunk, std::slice::from_ref(a))
+                    .await
+                    .pop()
+                    .flatten();
+                json!({"path": a.path, "symbol": null,
+                       "lines": text.map(|t| t.lines().count()), "hash": hash})
+            }
+        });
     }
     let paths: Vec<String> = rec.anchors.iter().map(|a| a.path.clone()).collect();
     let symbols: Vec<String> = rec
@@ -240,20 +263,30 @@ async fn bundle_item(st: &AppState, repo: &str, trunk: &ChangeId, rec: &Record) 
         .iter()
         .filter_map(|a| a.symbol.clone())
         .collect();
-    let others: Vec<Value> = if paths.is_empty() {
+    let mut others = if paths.is_empty() {
         vec![]
     } else {
-        st.store
-            .records_anchored_to(repo, &paths, &symbols)
-            .await?
-            .into_iter()
-            .filter(|o| o.id != rec.id)
-            .map(|o| {
-                json!({"id": rec_handle(o.id), "kind": o.kind, "summary": o.summary,
-                       "body": o.body, "anchors": o.anchors, "author": o.author_agent})
-            })
-            .collect()
+        st.store.records_anchored_to(repo, &paths, &symbols).await?
     };
+    others.retain(|o| o.id != rec.id);
+    others.sort_by_key(|o| {
+        (
+            o.kind != rec.kind,
+            !o.anchors.iter().any(|a| rec.anchors.contains(a)),
+        )
+    });
+    others.truncate(OTHERS_MAX);
+    let others: Vec<Value> = others
+        .iter()
+        .map(|o| {
+            let mut entry = json!({"id": rec_handle(o.id), "kind": o.kind, "summary": o.summary,
+                                   "anchors": o.anchors, "author": o.author_agent});
+            if !on_list.contains(&o.id) {
+                entry["body"] = json!(o.body);
+            }
+            entry
+        })
+        .collect();
     let verdicts: Vec<Value> = st
         .pg
         .list_verdicts(repo, None, None, Some(rec.id), 20)
@@ -298,9 +331,10 @@ async fn start(
     let (worklist_json, items) = match mode {
         "review" => {
             let ranked = worklist(&st, &repo, &area, &trunk, limit).await?;
+            let on_list: HashSet<RecordId> = ranked.iter().map(|(r, _)| r.id).collect();
             let mut items = Vec::with_capacity(ranked.len());
             for (rec, score) in &ranked {
-                let mut item = bundle_item(&st, &repo, &trunk, rec).await?;
+                let mut item = bundle_item(&st, &repo, &trunk, rec, &on_list).await?;
                 item["score"] = json!(score);
                 if b.rules {
                     let rules = rules_of(&st, &repo, rec).await?;
@@ -323,10 +357,9 @@ async fn start(
             // a promote is reviewed by name, never by a run: no run is handed it
             let mut waiting = st.pg.proposed_for_verify(&repo, 1000).await?;
             waiting.reverse(); // oldest first
-            let mut items = vec![];
-            let mut ids = vec![];
+            let mut chosen = vec![];
             for v in waiting {
-                if ids.len() == limit {
+                if chosen.len() == limit {
                     break;
                 }
                 let rec = st.store.get_record(v.record_id).await?;
@@ -335,11 +368,16 @@ async fn start(
                         margincode_store::areas_overlap(&a.path, &area)
                             && a.path.len() >= area.len()
                     });
-                if !inside {
-                    continue;
+                if inside {
+                    chosen.push((v, rec));
                 }
-                let mut item = bundle_item(&st, &repo, &trunk, &rec).await?;
-                item["verdict"] = verdict_json(&v);
+            }
+            let on_list: HashSet<RecordId> = chosen.iter().map(|(_, r)| r.id).collect();
+            let mut items = vec![];
+            let mut ids = vec![];
+            for (v, rec) in &chosen {
+                let mut item = bundle_item(&st, &repo, &trunk, rec, &on_list).await?;
+                item["verdict"] = verdict_json(v);
                 item.as_object_mut().map(|o| o.remove("verdicts"));
                 ids.push(v.id);
                 items.push(item);

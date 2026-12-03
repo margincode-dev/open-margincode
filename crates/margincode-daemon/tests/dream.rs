@@ -141,12 +141,9 @@ async fn a_review_run_is_handed_records_with_their_task_and_the_code_on_main() {
     assert_eq!(item["record"]["id"], handle(&rec), "{item}");
     assert_eq!(item["record"]["standing"]["origin"], "open", "{item}");
     assert_eq!(item["task"]["slug"], earlier["task"]["slug"], "{item}");
-    assert!(
-        item["code"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains(GREETER_LINE),
-        "the anchored code as main has it: {item}"
+    assert_eq!(
+        item["code"][0]["lines"], 5,
+        "the anchored file as main has it: {item}"
     );
     // an area with none of the records has no run either
     let (status, body) = post_json(
@@ -159,6 +156,82 @@ async fn a_review_run_is_handed_records_with_their_task_and_the_code_on_main() {
     assert!(body["dream"].is_null(), "{body}");
     let (status, _) = post_json(&e, "/v1/repos/nope/dreams", json!({"agent": "dreamer"})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_hands_a_whole_file_by_its_size_and_at_most_eight_others() {
+    let e = env().await;
+    let (earlier, _) = two_tasks(&e).await;
+    let rec = record_on(
+        &e,
+        &earlier,
+        "decision",
+        "hello never shouts",
+        "app/greeter.py",
+    )
+    .await;
+    for n in 0..9 {
+        record_on(
+            &e,
+            &earlier,
+            "intent",
+            &format!("greeting work {n}"),
+            "app/greeter.py",
+        )
+        .await;
+    }
+    let (status, sym) = post_json(
+        &e,
+        &format!("/v1/tasks/{}/records", id(&earlier)),
+        json!({"kind": "decision", "summary": "hello keeps the name", "agent": "claude",
+               "body": "Checked by hand.",
+               "anchors": [{"path": "app/greeter.py", "symbol": "Greeter.hello"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sym}");
+    let d = start_dream(&e, "review", "").await;
+    let item_of = |rec: &Value| {
+        d["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["record"]["id"] == handle(rec))
+            .unwrap_or_else(|| panic!("{} not handed: {d}", handle(rec)))
+            .clone()
+    };
+    let item = item_of(&rec);
+    let code = &item["code"][0];
+    assert_eq!(code["path"], "app/greeter.py", "{item}");
+    assert!(code.get("text").is_none(), "no file head: {code}");
+    assert_eq!(code["lines"], 5, "{code}");
+    let hash = code["hash"].as_str().unwrap_or_default();
+    assert!(
+        hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()),
+        "{code}"
+    );
+    let by_symbol = item_of(&sym);
+    assert!(
+        by_symbol["code"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(GREETER_LINE),
+        "a symbol's lines stay: {by_symbol}"
+    );
+
+    let others = item["others"].as_array().unwrap();
+    assert_eq!(others.len(), 8, "{item}");
+    assert_eq!(others[0]["id"], handle(&sym), "the same kind first: {item}");
+    assert!(
+        others[0].get("body").is_none(),
+        "an item of this run is not repeated: {item}"
+    );
+    assert!(
+        others[1..]
+            .iter()
+            .all(|o| o["kind"] == "intent"
+                && o["body"].as_str().unwrap().starts_with("Checked by hand")),
+        "{item}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

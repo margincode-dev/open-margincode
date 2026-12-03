@@ -28,8 +28,9 @@ pub const MODEL: &str = "claude-sonnet-5-5";
 pub const FIX_ROUNDS: u32 = 1;
 const LIMIT: u32 = 50;
 const TIMEOUT_SECS: u64 = 1800;
-/// sha256 of `DREAM.md` as a run without `--conflicts` is handed it (pinned in `margincode-cli`).
-pub const PLAIN_SHA: &str = "f66dc2ec655cf8747df585d35c4dc8d0e7205f14ebd3220da50fc220aa6973aa";
+/// sha256 of `DREAM.md` as a run without `--conflicts` is handed it: the file (`f66dc2ec…`)
+/// and the section every run gets (pinned in `margincode-cli`).
+pub const PLAIN_SHA: &str = "8b0c9d11bb6a0178d53c78e416d9118220314a01a979e0add2ecf86ba76c5d86";
 const MAX_SUMMARY: usize = 200;
 const MAX_ARTICLE_TITLE: usize = 60;
 const MAX_ARTICLE_TEXT: usize = 400;
@@ -959,7 +960,7 @@ fn check_bundle(set: &Set, b: &Value, conflicts: bool) -> Result<String> {
             .as_array()
             .into_iter()
             .flatten()
-            .any(|c| c["text"].is_null())
+            .any(|c| c["text"].is_null() && c["hash"].is_null())
         {
             return Err(format!("no code was found for an anchor of {summary:?}"));
         }
@@ -1077,9 +1078,14 @@ pub fn check(args: &CheckArgs) -> Result<Outcome> {
     })
 }
 
-fn code_quote(item: &Value) -> Option<Value> {
+/// A line of an item's code; a whole-file anchor is handed without its text, so that file is
+/// read from the set's repository, which is what `main` holds.
+fn code_quote(set: &Set, item: &Value) -> Option<Value> {
     item["code"].as_array().into_iter().flatten().find_map(|c| {
-        let text = c["text"].as_str()?;
+        let text = match c["text"].as_str() {
+            Some(t) => t.to_owned(),
+            None => std::fs::read_to_string(set.dir.join("repo").join(c["path"].as_str()?)).ok()?,
+        };
         let line = text
             .lines()
             .map(str::trim)
@@ -1142,7 +1148,7 @@ pub fn fake_agent(set: &Set, mode: FakeMode, dir: &Path) -> Result<()> {
         }
         let conflict = conflicts && (k.category == Category::Planted || extra.contains(&id));
         if !conflict {
-            let Some(quote) = code_quote(item) else {
+            let Some(quote) = code_quote(set, item) else {
                 continue;
             };
             out.push(json!({"record": rec, "verdict": "confirmed", "evidence": [quote]}));

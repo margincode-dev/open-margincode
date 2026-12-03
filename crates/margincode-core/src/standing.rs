@@ -116,8 +116,9 @@ pub struct EffectiveVerdict {
     pub kind: VerdictKind,
     /// Why, in at most 200 characters (always set for `disputed`).
     pub reason: String,
-    /// For `confirmed`: per anchor of the record, the hash of the anchored code the verdict
-    /// saw. "Changed since recorded" is then reckoned from these, not from the record's own.
+    /// For `confirmed` (and, from dreams that store them, `disputed`): per anchor of the record,
+    /// the hash of the anchored code the verdict saw. A confirmed record's "changed since
+    /// recorded", and whether a dream looks at a judged record again, are reckoned from these.
     #[serde(skip)]
     pub anchor_hashes: Vec<Option<String>>,
 }

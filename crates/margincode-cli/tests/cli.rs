@@ -7941,6 +7941,25 @@ fn dream_posts_what_its_agent_wrote_and_a_verify_run_makes_it_effective() {
         &["dream", "--verify", "--repo", "demo", "--", "false"],
     ));
     assert!(got.contains("nothing to verify in demo"), "{got}");
+    // the record now waits, but it is the only one, so the next run is handed it again
+    let got = ok(av_home(
+        &d,
+        home,
+        "dreamer",
+        &[
+            "dream",
+            "--repo",
+            "demo",
+            "--",
+            "sh",
+            "-c",
+            "echo '{\"verdicts\": []}' > verdicts.json",
+        ],
+    ));
+    assert!(
+        got.contains(": 1 to look at (1 judged before) in "),
+        "{got}"
+    );
 }
 
 /// Judges the first item; in a fix round, leaves the second out with a reason.

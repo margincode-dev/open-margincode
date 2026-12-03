@@ -807,8 +807,12 @@ pub fn run(client: &Client, d: &Dream) -> Result<bool> {
     let (file, key) = d.output();
     let out = dir.join(file);
     let _ = std::fs::remove_file(&out);
+    let relooks = match started["dream"]["worklist"]["judged_before"].as_u64() {
+        Some(n) if n > 0 => format!(" ({n} judged before)"),
+        _ => String::new(),
+    };
     println!(
-        "dream {} {} {}: {} to look at in {} -> running {}",
+        "dream {} {} {}: {} to look at{relooks} in {} -> running {}",
         short(id),
         d.mode(),
         d.repo,

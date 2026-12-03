@@ -401,7 +401,8 @@ impl Packer {
     }
 
     /// Per anchor, the hash of the anchored code on `main` at `trunk`: what a dream compares a
-    /// record's stored hashes with, and what a `confirmed` verdict keeps.
+    /// record's stored hashes with, and what a `confirmed` or `disputed` verdict keeps (at the
+    /// commit its run saw).
     pub async fn anchor_hashes_on_main(
         &self,
         repo: &str,

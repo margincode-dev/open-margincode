@@ -1210,7 +1210,7 @@ reviewer is `--agent` when one is named, else `user`.
   `409` because another run holds the area, a daemon out of reach for a moment) is printed and
   the loop goes on; it ends on Ctrl-C. One mode per process: `--verify --every D` repeats the
   verify pass.
-- The agent command runs in a process group of its own. SIGINT (Ctrl-C), SIGTERM, SIGHUP (a
+- On Unix the agent command runs in a process group of its own. SIGINT (Ctrl-C), SIGTERM, SIGHUP (a
   closed terminal) or SIGQUIT to `av dream` while it runs kills that whole group, ends the run
   as failed (its area is free) and ends `av dream`, an `--every` loop included: once that is
   done, `av` puts back the signal's earlier disposition and raises it again, so it dies of the
@@ -1218,6 +1218,14 @@ reviewer is `--agent` when one is named, else `user`.
   signal that lands as the agent ends cleanly starts no further fix round or run either. A
   signal `av dream` was started ignoring (a script's background job ignores SIGINT) stays
   ignored, and after each run the signals are what they were before it.
+- On Windows `av dream` starts the agent command itself, not through a shell, with the same
+  variables, waits for it and kills it at `--timeout`; `--max-agents`
+  takes the same slots as `av watch`. There is no process group and no signal forwarding: at
+  `--timeout` only the command itself is killed, not what it started, and Ctrl-C ends `av`
+  without ending the run, which holds its area until its lease (`AV_DREAM_LEASE_SECS`, an hour
+  by default) runs out. The command runs in the run's directory, so a script agent is given
+  with its interpreter and a full path: `-- cmd /c C:\path\agent.cmd` or
+  `-- sh C:/path/agent.sh`.
 
 Two ways to schedule. Cron starts one run at a time:
 

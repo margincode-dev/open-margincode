@@ -7943,6 +7943,118 @@ fn dream_posts_what_its_agent_wrote_and_a_verify_run_makes_it_effective() {
     assert!(got.contains("nothing to verify in demo"), "{got}");
 }
 
+/// Judges the first item; in a fix round, leaves the second out with a reason.
+const FAKE_HALF_DREAMER: &str = r#"
+echo "$AV_DREAM_ROUND" >> rounds
+set -- $(grep -o 'rec:[0-9a-f]*' index.json)
+if [ -f refused.json ]; then
+  grep -q "$2" refused.json || exit 7
+  printf '{"left_out": [{"record": "%s", "reason": "cannot tell from the code"}]}' "$2" > verdicts.json
+else
+  printf '{"verdicts": [{"record": "%s", "verdict": "confirmed", "evidence": [{"code": "app/greeter.py", "quote": "class Greeter:"}]}]}' "$1" > verdicts.json
+fi
+"#;
+
+fn two_records_recorded() -> (Daemon, TempDir) {
+    let (d, ws, _scratch) = started();
+    for (kind, summary, anchor) in [
+        ("decision", "hello never shouts", "app/greeter.py"),
+        ("note", "names keep their case", "app/util.py"),
+    ] {
+        ok(av(
+            &d,
+            &ws,
+            &[
+                "record",
+                "--kind",
+                kind,
+                "--summary",
+                summary,
+                "--anchor",
+                anchor,
+            ],
+        ));
+    }
+    (d, TempDir::new().unwrap())
+}
+
+#[test]
+fn a_dream_asks_again_for_items_with_no_line_and_keeps_what_was_left_out() {
+    let (d, home) = two_records_recorded();
+    let home = home.path();
+    let got = ok(av_home(
+        &d,
+        home,
+        "dreamer",
+        &[
+            "dream",
+            "--repo",
+            "demo",
+            "--",
+            "sh",
+            "-c",
+            FAKE_HALF_DREAMER,
+        ],
+    ));
+    assert!(got.contains("1 not accounted for; asking"), "{got}");
+    assert!(
+        got.contains("done: 1 proposed, 0 refused, 1 left out, 0 not accounted for"),
+        "{got}"
+    );
+    let (id, dir) = run_dir(home, |_| true);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("rounds")).unwrap(),
+        "1\n2\n"
+    );
+    let second = std::fs::read_to_string(dir.join("index.json")).unwrap();
+    let second = second
+        .match_indices("rec:")
+        .nth(1)
+        .map(|(at, _)| &second[at..at + 12]);
+    let shown = ok(av_home(&d, home, "dreamer", &["dream", "show", &id]));
+    assert!(
+        shown.contains(&format!(
+            "left out {}  cannot tell from the code",
+            second.unwrap()
+        )),
+        "{shown}"
+    );
+}
+
+#[test]
+fn an_item_with_no_line_and_no_round_left_is_not_accounted_for() {
+    let (d, home) = two_records_recorded();
+    let home = home.path();
+    let got = ok(av_home(
+        &d,
+        home,
+        "dreamer",
+        &[
+            "dream",
+            "--repo",
+            "demo",
+            "--fix-rounds",
+            "0",
+            "--",
+            "sh",
+            "-c",
+            FAKE_HALF_DREAMER,
+        ],
+    ));
+    assert!(
+        got.contains("done: 1 proposed, 0 refused, 0 left out, 1 not accounted for"),
+        "{got}"
+    );
+    let (id, dir) = run_dir(home, |_| true);
+    assert_eq!(std::fs::read_to_string(dir.join("rounds")).unwrap(), "1\n");
+    let run: serde_json::Value = ureq::get(&format!("{}/v1/dreams/{id}", d.url))
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert_eq!(run["dream"]["worklist"]["left_out"], serde_json::json!({}));
+}
+
 #[test]
 fn a_dream_whose_agent_fails_posts_nothing_and_frees_its_area() {
     let (d, home) = decision_recorded();
@@ -8072,7 +8184,10 @@ fn a_review_that_names_no_verdict_is_refused_and_touches_nothing_else() {
     ));
     assert!(got.contains("is not a verdict id"), "{got}");
     assert!(got.contains("a review needs `verdict`"), "{got}");
-    assert!(got.contains("done: 2 refused"), "{got}");
+    assert!(
+        got.contains("done: 2 refused, 0 left out, 1 not accounted for"),
+        "{got}"
+    );
     let listed = ok(av_home(
         &d,
         home,

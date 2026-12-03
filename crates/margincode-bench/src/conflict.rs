@@ -30,7 +30,7 @@ const LIMIT: u32 = 50;
 const TIMEOUT_SECS: u64 = 1800;
 /// sha256 of `DREAM.md` as a run without `--conflicts` is handed it: the file (`f66dc2ec…`)
 /// and the section every run gets (pinned in `margincode-cli`).
-pub const PLAIN_SHA: &str = "8b0c9d11bb6a0178d53c78e416d9118220314a01a979e0add2ecf86ba76c5d86";
+pub const PLAIN_SHA: &str = "2b081ee1f76207c39c16eb1ac94f7843c3c9c9982d8721784e6c5e6658d8d776";
 const MAX_SUMMARY: usize = 200;
 const MAX_ARTICLE_TITLE: usize = 60;
 const MAX_ARTICLE_TEXT: usize = 400;

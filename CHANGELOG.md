@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A dream accounts for every item it is handed.** Every run's `DREAM.md` asks for a line on
+  each item: a verdict, or a `left_out` entry with a short reason in `verdicts.json` (or
+  `reviews.json`). An item with no line is listed as `missing` in `refused.json` and asked for
+  again in the fix round (`--fix-rounds`). `av dream` prints proposed, refused, left out and not
+  accounted for, and sends the left-out list when it finishes the run
+  (`POST /v1/dreams/{id}/finish` takes an optional `left_out`); the run keeps it in its
+  `worklist`, and `av dream show` lists it. Only a record left out with a reason now waits
+  behind the others; one a run never accounted for is handed again. A run finished without
+  `left_out` (an older `av`) keeps the old rule: every record it was handed without a verdict
+  waits.
 - **A dream's bundle is smaller and comes one item at a time.** `av dream` also writes each
   item as `items/01-rec-….json` and an `index.json` (`count`, then each item's id, kind,
   summary, anchors and file), and every run's `DREAM.md` gains a short section on reading them

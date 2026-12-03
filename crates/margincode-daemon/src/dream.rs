@@ -147,11 +147,13 @@ fn anchors_changed(then: &[Option<String>], now: &[Option<String>]) -> bool {
 ///
 /// A review run that finished (`done`) and was handed a record without writing a verdict on
 /// it has declined it, at the score the record had in that run (the run's `worklist.scores`,
-/// `DreamCandidate.declined_score`). A record waits behind every other record while its score
-/// is no higher than the highest score it was declined at. Among waiting records, and among
-/// the others, the score decides, ties by id. So runs back to back with a small `limit` are
-/// handed each record in turn instead of the same declined one every time, and a declined
-/// record whose score rises (its merge reverted, its code changed) leads again.
+/// `DreamCandidate.declined_score`), when it left the record out with a reason
+/// (`worklist.left_out`), or, a run finished by an `av` that sends no `left_out`, in any case;
+/// a record it never accounted for keeps its place. A record waits behind every other record
+/// while its score is no higher than the highest score it was declined at. Among waiting
+/// records, and among the others, the score decides, ties by id. So runs back to back with a
+/// small `limit` are handed each record in turn instead of the same declined one every time,
+/// and a declined record whose score rises (its merge reverted, its code changed) leads again.
 async fn worklist(
     st: &AppState,
     repo: &str,
@@ -1147,6 +1149,42 @@ async fn counts(st: &AppState, d: &Dream) -> Result<Value> {
 struct FinishBody {
     #[serde(default)]
     failed: bool,
+    /// The items the agent left out and why: `[{record, reason}]`, `[{verdict, reason}]` in a
+    /// verify run. An `av` from before it sends none.
+    left_out: Option<Vec<Value>>,
+}
+
+/// The left-out entries that name an item of the run and give a reason, as `{id: reason}`.
+async fn left_out_of(st: &AppState, d: &Dream, entries: &[Value]) -> Value {
+    let review = d.mode == "review";
+    let on_list = worklist_ids(d, if review { "records" } else { "verdicts" });
+    let mut kept = serde_json::Map::new();
+    for e in entries {
+        let reason: String = e["reason"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(MAX_SUMMARY_CHARS)
+            .collect();
+        let Some(named) = e[if review { "record" } else { "verdict" }].as_str() else {
+            continue;
+        };
+        let named = named.trim();
+        let id = if review {
+            let bare = named.strip_prefix("rec:").unwrap_or(named);
+            st.store.find_record(bare).await.map(|r| r.id.0)
+        } else {
+            st.pg.find_verdict(named).await.map(|v| v.id)
+        };
+        if let Ok(id) = id
+            && !reason.is_empty()
+            && on_list.contains(&id)
+        {
+            kept.insert(id.to_string(), json!(reason));
+        }
+    }
+    Value::Object(kept)
 }
 
 async fn finish(
@@ -1154,10 +1192,17 @@ async fn finish(
     Path(id): Path<Uuid>,
     body: Option<Json<FinishBody>>,
 ) -> ApiResult<Value> {
-    let failed = body.is_some_and(|b| b.failed);
+    let body = body.map(|Json(b)| b).unwrap_or_default();
     let d = st.pg.get_dream(id).await?;
-    let status = if failed { "failed" } else { "done" };
-    let d = st.pg.end_dream(id, status, counts(&st, &d).await?).await?;
+    let status = if body.failed { "failed" } else { "done" };
+    let kept = match &body.left_out {
+        Some(entries) => json!({"left_out": left_out_of(&st, &d, entries).await}),
+        None => json!({}),
+    };
+    let d = st
+        .pg
+        .end_dream(id, status, counts(&st, &d).await?, &kept)
+        .await?;
     feed(
         &st,
         &d.repo,
@@ -1200,7 +1245,10 @@ async fn undo(
             Err(e) => return Err(e.into()),
         }
     }
-    let d = st.pg.end_dream(id, "undone", d.counts.clone()).await?;
+    let d = st
+        .pg
+        .end_dream(id, "undone", d.counts.clone(), &json!({}))
+        .await?;
     feed(
         &st,
         &d.repo,

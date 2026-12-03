@@ -11,7 +11,6 @@
 //! `--every` is [`repeat`] around [`run`].
 
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
 use std::process::Command;
 use std::time::Duration;
 
@@ -298,20 +297,16 @@ pub fn repeat(
 
 pub struct Dream<'a> {
     pub agent: &'a str,
-    /// Read only where the agent command runs (Unix); `av dream` refuses to start elsewhere.
-    #[cfg_attr(not(unix), allow(dead_code))]
     pub url: &'a str,
     pub repo: &'a str,
     pub verify: bool,
     pub area: Option<&'a str>,
     pub limit: Option<u32>,
     pub fix_rounds: u32,
-    #[cfg_attr(not(unix), allow(dead_code))]
     pub timeout: Duration,
     /// Agents allowed to run at once on this host; `None` = no limit.
     pub max_agents: Option<u32>,
     /// Appended to the agent command as `--max-budget-usd`.
-    #[cfg_attr(not(unix), allow(dead_code))]
     pub budget_usd: Option<f64>,
     /// Appended to the agent command as `--model` and `--effort`, and kept on the run.
     pub model: Option<&'a str>,
@@ -351,11 +346,10 @@ impl Dream<'_> {
     }
 
     /// What is appended to the agent command, after everything given, in every round.
-    #[cfg(unix)]
     fn appended(&self) -> Vec<String> {
         let mut args = vec![];
         if let Some(cap) = self.budget_usd {
-            args.extend(margincode_agentrun::command::max_budget_args(cap));
+            args.extend(margincode_agentrun::max_budget_args(cap));
         }
         for (flag, given) in [("--model", self.model), ("--effort", self.effort)] {
             if let Some(v) = given {
@@ -584,10 +578,8 @@ pub fn die_of_caught_signal(outcome: &Result<()>) {
     let _ = outcome;
 }
 
-/// Runs the agent command in the run's directory. `Ok(false)`: it failed or ran out of time.
-/// `Err` when a signal stopped it; its process group is ended by then.
-#[cfg(unix)]
-fn run_agent(d: &Dream, dir: &Path, id: &str, round: u32) -> Result<bool> {
+/// The agent command as a round runs it: in the run's directory, with the run's variables.
+fn agent_command(d: &Dream, dir: &Path, id: &str, round: u32) -> Result<Command> {
     let (program, args) = d.cmd.split_first().expect("checked by run");
     let mut cmd = Command::new(program);
     cmd.args(args).args(d.appended());
@@ -607,6 +599,14 @@ fn run_agent(d: &Dream, dir: &Path, id: &str, round: u32) -> Result<bool> {
         .env_remove("AV_TASK")
         .env_remove("AV_SESSION")
         .env_remove("AV_GENERATION");
+    Ok(cmd)
+}
+
+/// Runs the agent command in the run's directory. `Ok(false)`: it failed or ran out of time.
+/// `Err` when a signal stopped it; its process group is ended by then.
+#[cfg(unix)]
+fn run_agent(d: &Dream, dir: &Path, id: &str, round: u32) -> Result<bool> {
+    let cmd = agent_command(d, dir, id, round)?;
     let shown = d.cmd.join(" ");
     let caught = interrupt::catch();
     let waited = margincode_agentrun::process::run_until(cmd, d.timeout, &interrupt::STOP);
@@ -634,11 +634,43 @@ fn run_agent(d: &Dream, dir: &Path, id: &str, round: u32) -> Result<bool> {
     }
 }
 
+/// Runs the agent command in the run's directory and kills it at `--timeout`. `Ok(false)`: it
+/// failed or ran out of time. Windows has no process group here, so what the command started
+/// itself is not killed with it, and no signal is caught.
 #[cfg(not(unix))]
-fn run_agent(_: &Dream, _: &Path, _: &str, _: u32) -> Result<bool> {
-    Err(CliError::Local(
-        "av dream starts an agent process, which this build does only on Unix".into(),
-    ))
+fn run_agent(d: &Dream, dir: &Path, id: &str, round: u32) -> Result<bool> {
+    let shown = d.cmd.join(" ");
+    let mut child = match agent_command(d, dir, id, round)?.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            eprintln!("dream: {shown} failed to start ({e})");
+            return Ok(false);
+        }
+    };
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(true),
+            Ok(Some(status)) => {
+                eprintln!("dream: {shown} failed ({status})");
+                return Ok(false);
+            }
+            Ok(None) if started.elapsed() >= d.timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                eprintln!(
+                    "dream: {shown} was stopped after {}s (--timeout)",
+                    d.timeout.as_secs()
+                );
+                return Ok(false);
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => {
+                eprintln!("dream: {shown} failed ({e})");
+                return Ok(false);
+            }
+        }
+    }
 }
 
 /// The daemon's answer to each entry, in order: the full id of what it judged when it took the
@@ -1246,7 +1278,6 @@ mod tests {
         assert_eq!(asked.as_object().unwrap().len(), 6);
     }
 
-    #[cfg(unix)]
     #[test]
     fn model_and_effort_are_sent_and_appended_only_when_given() {
         assert!(a_run(false).appended().is_empty());
@@ -1354,6 +1385,7 @@ mod tests {
         assert!(got.unwrap_err().to_string().contains("interrupted"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn also_read_refuses_a_name_also_read_txt_cannot_hold() {
         use std::os::unix::ffi::OsStrExt;
@@ -1370,6 +1402,43 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("a:b") && e.contains("':'"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The command runs in the run's directory with its variables and what Unix appends, and
+    /// one that would run for an hour is killed at `--timeout`: an answer at all is the proof.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_the_agent_runs_in_the_runs_directory_and_ends_at_its_timeout() {
+        let dir = std::env::temp_dir().join(format!("av-dream-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cmd: Vec<String> = ["cmd", "/c", "echo %AV_DREAM_ROUND% %AV_REPO%> round.txt"]
+            .map(String::from)
+            .to_vec();
+        let run = Dream {
+            cmd: &cmd,
+            budget_usd: Some(2.0),
+            model: Some("opus"),
+            effort: Some("high"),
+            ..a_run(false)
+        };
+        for round in [1, 2] {
+            assert!(run_agent(&run, &dir, "id", round).unwrap());
+            let said = std::fs::read_to_string(dir.join("round.txt")).unwrap();
+            assert_eq!(
+                said.split_whitespace().collect::<Vec<_>>().join(" "),
+                format!("{round} demo --max-budget-usd 2.00 --model opus --effort high")
+            );
+        }
+        let hour: Vec<String> = ["ping", "-n", "3600", "127.0.0.1"]
+            .map(String::from)
+            .to_vec();
+        let run = Dream {
+            cmd: &hour,
+            timeout: Duration::from_secs(1),
+            ..a_run(false)
+        };
+        assert!(!run_agent(&run, &dir, "id", 1).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

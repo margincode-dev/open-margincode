@@ -26,6 +26,10 @@
   file's `lines` and `hash` instead of the file's first 6000 characters, and `others` is at most
   8 records, the record's kind first, with no `body` for a record that is itself an item of the
   run.
+- **`av dream` starts its agent on Windows.** It used to refuse ("only on Unix"). The agent
+  command runs in the run's directory with the run's variables and is killed at `--timeout`, as
+  `av watch` runs its command there: no process group, so what the command started itself is
+  not killed with it, and no signal forwarding.
 - **The guard is told who sent a request.** For extensions: `AppState::with_caller_resolver`
   takes a `CallerResolver`, which names the caller of every request behind the token (`/v1`,
   `/mcp`, an extension's routes) from its headers, as an opaque `Caller { kind, id }`, or

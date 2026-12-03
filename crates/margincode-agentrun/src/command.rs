@@ -8,17 +8,13 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use crate::events::{ParsedSession, Usage, parse_stream};
+use crate::max_budget_args;
 use crate::process::run_until;
 
 enum EnvOp {
     Set(OsString, OsString),
     Remove(OsString),
     Clear,
-}
-
-/// What [`AgentCommand::max_budget_usd`] appends, for a caller that builds its own `Command`.
-pub fn max_budget_args(cap: f64) -> [String; 2] {
-    ["--max-budget-usd".into(), format!("{cap:.2}")]
 }
 
 /// An agent CLI to run. Knows nothing about which CLI it is; `max_budget_usd` is the one flag it

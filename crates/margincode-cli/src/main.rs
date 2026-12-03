@@ -600,7 +600,7 @@ enum Cmd {
     /// --conflicts also conflict: a record against a rule, which a person accepts), each with
     /// quotes the daemon checks word for word. Nothing changes in packs until a second
     /// look agrees: `av dream --verify -- <agent command>`, or `av verdict accept`. E.g.
-    /// `av dream --repo demo -- claude -p "Read DREAM.md and do what it says"`.
+    /// `av dream --repo demo --model opus -- claude -p "Read DREAM.md and do what it says"`.
     #[command(args_conflicts_with_subcommands = true)]
     Dream {
         #[command(subcommand)]
@@ -643,6 +643,14 @@ enum Cmd {
         /// (Claude Code does); the cap is the CLI's, and the daemon stores no dollars.
         #[arg(long, value_name = "USD", value_parser = dream::parse_budget)]
         budget_usd: Option<f64>,
+        /// Appends `--model M` to the agent command, as given (Claude Code's flag; another CLI
+        /// takes its own after `--`). Kept on the run.
+        #[arg(long, value_name = "M")]
+        model: Option<String>,
+        /// Appends `--effort E` to the agent command, as given (Claude Code's flag: low,
+        /// medium, high, xhigh or max; another CLI takes its own after `--`). Kept on the run.
+        #[arg(long, value_name = "E")]
+        effort: Option<String>,
         /// A directory on this machine the agent may read for context, e.g. an agent CLI's own
         /// transcripts (repeatable). Named to the agent in also-read.txt; never evidence, and
         /// av reads and sends nothing of it.
@@ -3551,6 +3559,13 @@ fn run(cli: Cli) -> Result<()> {
             if let Some(sha) = d["instructions_sha"].as_str() {
                 println!("instructions {}", &sha[..sha.len().min(12)]);
             }
+            let ran: Vec<String> = ["model", "effort"]
+                .iter()
+                .filter_map(|k| d["worklist"][k].as_str().map(|v| format!("{k} {v}")))
+                .collect();
+            if !ran.is_empty() {
+                println!("{}", ran.join(" · "));
+            }
             let mark = if s(&d["mode"]) == "verify" {
                 "vd"
             } else {
@@ -3574,6 +3589,8 @@ fn run(cli: Cli) -> Result<()> {
             timeout,
             max_agents,
             budget_usd,
+            model,
+            effort,
             also_read,
             every,
             promote,
@@ -3598,6 +3615,8 @@ fn run(cli: Cli) -> Result<()> {
                 timeout: std::time::Duration::from_secs((*timeout).max(1)),
                 max_agents: *max_agents,
                 budget_usd: *budget_usd,
+                model: model.as_deref(),
+                effort: effort.as_deref(),
                 promote: *promote,
                 conflicts: *conflicts,
                 also_read: &also_read,

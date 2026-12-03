@@ -1146,13 +1146,17 @@ runs no model. It chooses the list, checks every quote a verdict cites, and appl
 in packs. A verdict never edits a record, and it has no effect until a second look agrees.
 
 ```bash
-av --agent claude dream --repo myrepo -- claude -p "Read DREAM.md and do what it says"
+av --agent claude dream --repo myrepo --model opus -- claude -p "Read DREAM.md and do what it says"
 av --agent grok dream --verify --repo myrepo -- grok -p "Read DREAM.md and do what it says"
 av verdict list --repo myrepo --state proposed   # or decide yourself:
 av verdict show vd:1a2b3c4d                      # the verdict, its quotes, the record it judges
 av verdict accept vd:1a2b3c4d                    # or reject; retract takes one back in any state
 av dream undo <run id>                           # retracts everything a review run wrote
 ```
+
+The review run names the stronger model (`--model opus`) because it has to read every item it is
+handed and judge each one; the second look checks one verdict at a time and may run on a
+cheaper model.
 
 `av dream` asks the daemon for a run, writes what the run is handed (`bundle.json`; each item
 again in `items/`, one file each, `01-rec-1a2b3c4d.json` and so on, and `index.json` with the
@@ -1192,6 +1196,11 @@ reviewer is `--agent` when one is named, else `user`.
   is a positive number, at least 0.01, and is refused when the command already carries
   `--max-budget-usd`. The cap is the agent CLI's: the daemon stores counts,
   never dollars.
+- `--model M` and `--effort E` append `--model M` and `--effort E` to the agent command, as
+  given, after everything else, in every round (and in every run of `--every`). They are
+  Claude Code's flags (its `--effort` takes `low`, `medium`, `high`, `xhigh` or `max`); any
+  other agent CLI takes its own model and effort flags in the command after `--`. The run keeps
+  them in its `worklist` (`model`, `effort`) and `av dream show` prints them.
 - `--also-read DIR` (repeat it for more) names a directory on this machine the agent may read
   for context, for example an agent CLI's own transcripts. `av dream` checks that each one is a
   directory before it asks for a run and makes it absolute; a directory whose name is not
@@ -1223,7 +1232,7 @@ Two ways to schedule. Cron starts one run at a time:
 
 ```bash
 # m h dom mon dow: a review run at 03:17 every night
-17 3 * * * av --agent claude dream --repo myrepo --budget-usd 2 -- claude -p "Read DREAM.md and do what it says"
+17 3 * * * av --agent claude dream --repo myrepo --model opus --budget-usd 2 -- claude -p "Read DREAM.md and do what it says"
 ```
 
 Or one process per mode, left running; here the second look is another vendor's, and each
@@ -1231,12 +1240,13 @@ verify run reviews what the review runs proposed before it (start it later than 
 process to have it follow each one):
 
 ```bash
-av --agent claude dream --repo myrepo --every 24h --budget-usd 2 -- claude -p "Read DREAM.md and do what it says"
+av --agent claude dream --repo myrepo --every 24h --model opus --budget-usd 2 -- claude -p "Read DREAM.md and do what it says"
 av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.md and do what it says"
 ```
 
-- `POST /v1/repos/{repo}/dreams` `{agent, mode?, area?, limit?, rules?}` starts a run and answers what it
-  is to look at. `mode` is `review` (the default) or `verify`; `area` is a path prefix (the whole
+- `POST /v1/repos/{repo}/dreams` `{agent, mode?, area?, limit?, rules?, model?, effort?}` starts a run and answers what it
+  is to look at. `model` and `effort`, when sent, are kept in the run's `worklist` as they are;
+  the daemon does nothing else with them. `mode` is `review` (the default) or `verify`; `area` is a path prefix (the whole
   repository without it); `limit` is 20 by default and at most 50. One run of a mode per area at
   a time (`409` when a running one's area contains this one's or is inside it); a run past its
   lease (`AV_DREAM_LEASE_SECS`, default 3600) is failed by the next start and holds nothing.

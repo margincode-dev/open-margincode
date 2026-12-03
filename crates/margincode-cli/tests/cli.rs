@@ -8953,6 +8953,53 @@ fn a_dream_started_with_sigint_ignored_keeps_it_ignored() {
 }
 
 #[test]
+fn dream_model_and_effort_reach_the_agent_in_every_round_and_the_run_keeps_them() {
+    let (d, home) = decision_recorded();
+    let home = home.path();
+    // `sh -c SCRIPT A B` gives the script $0=A, $1=B: what `av dream` appended after the command
+    let script = format!("echo \"$0 $*\" >> argv\n{FAKE_DREAMER}");
+    let got = ok(av_home(
+        &d,
+        home,
+        "dreamer",
+        &[
+            "dream", "--repo", "demo", "--model", "opus", "--effort", "high", "--", "sh", "-c",
+            &script,
+        ],
+    ));
+    assert!(got.contains("done: 1 proposed"), "{got}");
+    let (id, dir) = run_dir(home, |_| true);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("argv")).unwrap(),
+        "--model opus --effort high\n--model opus --effort high\n",
+        "every round gets both"
+    );
+    let shown = ok(av_home(&d, home, "dreamer", &["dream", "show", &id]));
+    assert!(shown.contains("\nmodel opus · effort high\n"), "{shown}");
+
+    let script = format!("echo \"$#\" >> argc\n{FAKE_VERIFIER}");
+    ok(av_home(
+        &d,
+        home,
+        "checker",
+        &[
+            "dream", "--verify", "--repo", "demo", "--", "sh", "-c", &script,
+        ],
+    ));
+    let (id, dir) = run_dir(home, |p| !p.ends_with(&id));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("argc")).unwrap(),
+        "0\n",
+        "nothing is appended without the flags"
+    );
+    let shown = ok(av_home(&d, home, "checker", &["dream", "show", &id]));
+    assert!(
+        !shown.contains("model") && !shown.contains("effort"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn dream_budget_is_refused_when_the_command_carries_its_own_cap() {
     let (d, home) = decision_recorded();
     let home = home.path();

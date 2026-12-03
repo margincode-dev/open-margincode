@@ -41,20 +41,25 @@ The items of `bundle.json` are also in `items/`, one file each, in the same orde
 
 ## A line for every item
 
-`count` is how many items you have. Go through all of them, and end with a line for each one
-in the file you write: a verdict (in a verify run, a review), or, when you cannot tell, a
-`left_out` entry with the reason in a few words (at most 200 characters):
+`count` is how many items you have. Look at every one of them: there is no budget to save. End
+with a line for each one in the file you write: a verdict (in a verify run, a review), or, when
+the code cannot settle it, a `left_out` entry whose reason says in a few words (at most 200
+characters) what the code cannot show about the record: it reports a run or an outcome outside
+the repository, it names something the repository does not hold.
 
 ```json
 {"verdicts": [...],
  "left_out": [{"record": "rec:1a2b3c4d", "reason": "it names a service the code does not show"}]}
 ```
 
+An item you have not looked at gets no line, never a `left_out` entry: it keeps its place and
+you will be asked for it.
+
 In a verify run a `left_out` entry names the verdict: `{"verdict": "vd:…", "reason": "…"}`.
 In a review run, a record you leave out with a reason is handed to later runs only after the
 others, and a record with no line at all is handed to the next run as if no one had looked at
-it. If `refused.json` lists `missing`, those items have no line yet: give each one a verdict
-(a review) or a `left_out` entry.
+it. If `refused.json` lists `missing`, those items have no line yet: look at each one and give
+it a verdict (a review) or a `left_out` entry.
 "#;
 
 /// Appended to `DREAM.md` only in a run given `--also-read`.
@@ -1110,7 +1115,7 @@ mod tests {
         // the bench's conflict check pins it too (`margincode_bench::conflict::PLAIN_SHA`)
         assert_eq!(
             sha_hex(&plain),
-            "f2d0da2c83fc7f1b41df812cdd68bd3b328756a9a54cbaf685d707bc2b0cacc9"
+            "7717e36d1cdd71d1391c7b9a5edcd4f399f9ce0ea3da0aa26fb9213a889c987d"
         );
         let promote = instructions(true, false, false);
         assert!(promote.starts_with(&plain), "DREAM.md's own text is kept");
@@ -1144,6 +1149,9 @@ mod tests {
             "`{\"verdict\": \"vd:…\", \"reason\": \"…\"}`",
             "In a review run, a record you leave out with a reason",
             "lists `missing`",
+            "there is no budget to save",
+            "what the code cannot show about the record",
+            "An item you have not looked at gets no line, never a `left_out` entry",
         ] {
             assert!(ITEMS.contains(says), "{says}");
         }

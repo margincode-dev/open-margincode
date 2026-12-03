@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A dream leaves an item out only for what the code cannot show.** The run's `DREAM.md` now
+  says that a `left_out` reason says what the code cannot show about the record, that an item
+  the agent has not looked at gets no line (it keeps its place and is asked for again), and that
+  there is no budget to save. `--budget-usd` caps each agent process, so a run with a fix round
+  can spend up to the cap once per round; the reference now says so.
 - **A dream accounts for every item it is handed.** Every run's `DREAM.md` asks for a line on
   each item: a verdict, or a `left_out` entry with a short reason in `verdicts.json` (or
   `reviews.json`). An item with no line is listed as `missing` in `refused.json` and asked for

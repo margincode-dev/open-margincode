@@ -72,7 +72,9 @@ async fn run(s: &PgStore) -> Uuid {
 }
 
 async fn end(s: &PgStore, dream: Uuid) {
-    s.end_dream(dream, "done", json!({})).await.unwrap();
+    s.end_dream(dream, "done", json!({}), &json!({}))
+        .await
+        .unwrap();
 }
 
 fn verdict<'a>(rec: &Record, kind: &'a str, dream: Option<Uuid>) -> NewVerdict<'a> {

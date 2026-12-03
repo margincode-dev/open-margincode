@@ -3551,6 +3551,15 @@ fn run(cli: Cli) -> Result<()> {
             if let Some(sha) = d["instructions_sha"].as_str() {
                 println!("instructions {}", &sha[..sha.len().min(12)]);
             }
+            let mark = if s(&d["mode"]) == "verify" {
+                "vd"
+            } else {
+                "rec"
+            };
+            for (id, why) in d["worklist"]["left_out"].as_object().into_iter().flatten() {
+                let short: String = id.chars().filter(|c| *c != '-').take(8).collect();
+                println!("left out {mark}:{short}  {}", s(why));
+            }
             for v in r["verdicts"].as_array().into_iter().flatten() {
                 println!("{}", dream::verdict_line(v));
             }

@@ -1159,16 +1159,25 @@ again in `items/`, one file each, `01-rec-1a2b3c4d.json` and so on, and `index.j
 `count` and each item's record id, kind, summary, anchors, the `verdict` a verify run reviews,
 and its `file`) and the instructions
 ([`integrations/dream/DREAM.md`](../integrations/dream/DREAM.md), built into the CLI, then a
-short section every run gets on reading one item at a time; the SHA-256 of what the run was
-handed is stored on it as `instructions_sha`, and `av dream show <run id>` prints it) into
+short section every run gets on reading one item at a time and on giving each item a line;
+the SHA-256 of what the run was handed is stored on it as `instructions_sha`, and
+`av dream show <run id>` prints it) into
 `$AV_HOME/dreams/<run id>/`, and runs the command there with `AV_AGENT`, `AV_URL`,
 `AV_REPO`, `AV_DREAM`, `AV_DREAM_DIR`, `AV_DREAM_MODE` (`review` or `verify`) and
 `AV_DREAM_ROUND` set. The agent has no workspace; it reads more of `main` with `av show`,
 `av log`, `av why` and `av search` (`--repo $AV_REPO`). It writes one file: `verdicts.json`
 (`{"verdicts": [...]}`, the entries of the verdicts route below) in a review run, `reviews.json`
-(`{"reviews": [{verdict, agree, evidence}]}`) in a verify run. The CLI posts it and prints the
-daemon's answer per entry. What the daemon refused is written to `refused.json` and the agent
-is run once more to correct it (`--fix-rounds N`, default 1; `0` never). With nothing to look at
+(`{"reviews": [{verdict, agree, evidence}]}`) in a verify run, each with an optional
+`left_out` list (`[{record, reason}]`, `[{verdict, reason}]` in a verify run) for the items it
+could not judge. The CLI posts it and prints the daemon's answer per entry. What the daemon
+refused is written to `refused.json` and the agent is run once more to correct it
+(`--fix-rounds N`, default 1; `0` never); an item with neither an entry the daemon took nor a
+`left_out` line with a reason is not accounted for, and the same round asks for a line on it
+(`missing` in `refused.json`, by handle). A fix round posts only entries for items that still
+have no line, named in any form the daemon reads. At the end `av dream` prints how many were
+proposed, refused (a refusal counts until its item has a line, also when a later round drops
+the item), left out and not accounted for, and sends the left-out list when it finishes the run;
+`av dream show <run id>` lists it. With nothing to look at
 no agent is started. A command that fails, runs past `--timeout` (seconds, default 1800; keep it
 under the run's lease) or writes no file ends the run as failed: nothing of that round is
 posted, `av dream` exits non-zero, and the area is free for the next run. `--area P` and
@@ -1239,8 +1248,11 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   confirmed against), 2 when another live record of its kind shares an anchor, up to 2 for the
   packs of the last 30 days that showed it, 1 when it never had a verdict, ties by id. A review
   run that finished (`done`) and was handed a record without writing a verdict on it has
-  declined it, at the score the record had in that run; a review run's `worklist` keeps those
-  scores (`scores`, by record id, beside `records`). A record waits behind every other record
+  declined it, at the score the record had in that run, when it left the record out with a
+  reason (its `worklist.left_out`; a run that keeps none, finished by an older `av`, declined
+  every such record); a record the run never accounted for keeps its place and is handed
+  again. A review run's `worklist` keeps the scores (`scores`, by record id, beside
+  `records`). A record waits behind every other record
   while its score is no higher than the highest score it was declined at; among waiting
   records, and among the others, the score decides, ties by id. So runs back to back with a
   small `limit` reach every record, and a declined record whose score rises (its merge
@@ -1336,8 +1348,17 @@ accepted; `av convention list` ends a promoted one with `(from vd:…)`.
 - **Taking it back.** `POST /v1/verdicts/{id}/retract` `{by}` writes a `retracted` row that names
   the verdict, whatever its state; `POST /v1/dreams/{id}/undo` `{by}` retracts everything a
   review run wrote. Packs are then what they were before, byte for byte.
-- `POST /v1/dreams/{id}/finish` ends a run (`{failed: true}` to say it failed);
-  `GET /v1/dreams/{id}`, `GET /v1/repos/{repo}/verdicts?state=&record=` and
+- `POST /v1/dreams/{id}/finish` ends a run (`{failed: true}` to say it failed). `left_out`
+  (`[{record, reason}]`, `[{verdict, reason}]` in a verify run, optional) is what the agent
+  left out and why; the run keeps the entries that name one of its items it did not judge and
+  give a reason (clipped at 200 characters) as `worklist.left_out`, `{id: reason}`, and an
+  empty one when none do. An entry names its item as the verdicts and review routes do (a
+  handle, or 6 or more hex characters of the id). Without `left_out` (an `av` from before it)
+  the run keeps none, and every record it was handed without a verdict waits as before.
+  Update `av` together with the daemon for dreams: an older `av` is handed the bundle as this
+  daemon builds it (a whole file by its `lines` and `hash`, at most 8 `others`) without the
+  section of `DREAM.md` that explains it. `GET /v1/dreams/{id}`,
+  `GET /v1/repos/{repo}/verdicts?state=&record=` and
   `GET /v1/verdicts/{id}` (one verdict with the record it judges and its `reviews`, oldest
   first: `reviewer`, `dream` (null for a person), `agree`, `evidence`) read them. Search and
   a task's records still list a hidden record, with `verdict: {kind, reason, handle}`. The feed

@@ -135,8 +135,9 @@ pub struct NewVerdict<'a> {
 pub struct DreamCandidate {
     pub record: Record,
     pub had_verdict: bool,
-    /// The highest score at which a review run that finished (`done`) was handed it and wrote
-    /// no verdict on it; `None` when no run did.
+    /// The highest score at which a review run that finished (`done`) was handed it, wrote no
+    /// verdict on it and left it out (named it in `worklist.left_out`, or kept no `left_out`);
+    /// `None` when no run did.
     pub declined_score: Option<f32>,
 }
 
@@ -272,9 +273,15 @@ impl PgStore {
         dream_from(&row)
     }
 
-    /// Ends a dream with `status` and `counts`; only a running one (else `IllegalState`), or a
-    /// `done` one being `undone`.
-    pub async fn end_dream(&self, id: Uuid, status: &str, counts: Value) -> Result<Dream> {
+    /// Ends a dream with `status` and `counts`, adding `kept`'s keys to its worklist; only a
+    /// running one (else `IllegalState`), or a `done` one being `undone`.
+    pub async fn end_dream(
+        &self,
+        id: Uuid,
+        status: &str,
+        counts: Value,
+        kept: &Value,
+    ) -> Result<Dream> {
         let from: &[&str] = if status == "undone" {
             &["running", "done", "failed"]
         } else {
@@ -282,13 +289,15 @@ impl PgStore {
         };
         let from: Vec<String> = from.iter().map(|s| s.to_string()).collect();
         let row = sqlx::query(&format!(
-            "UPDATE dreams SET status = $2, counts = $3, finished_at = now()
+            "UPDATE dreams SET status = $2, counts = $3, finished_at = now(),
+                               worklist = worklist || $5
              WHERE id = $1 AND status = ANY($4) RETURNING {DREAM_COLS}"
         ))
         .bind(id)
         .bind(status)
         .bind(&counts)
         .bind(&from)
+        .bind(kept)
         .fetch_optional(self.pool())
         .await
         .map_err(serr)?;
@@ -639,7 +648,8 @@ impl PgStore {
     /// attempts and notes written by agents (not mined from git), not superseded, not hidden
     /// by a verdict in effect, with no verdict waiting for its review, and, with an `area`,
     /// anchored under it. Each says the highest score at which a finished review run declined it
-    /// (was handed it and wrote no verdict on it), from the scores the run's worklist kept.
+    /// (was handed it, wrote no verdict on it, and named it in the worklist's `left_out`, or kept
+    /// no `left_out` at all), from the scores the run's worklist kept.
     pub async fn dream_candidates(
         &self,
         repo: &str,
@@ -655,7 +665,9 @@ impl PgStore {
                       WHERE d.repo = $1 AND d.mode = 'review' AND d.status = 'done'
                         AND jsonb_exists(d.worklist -> 'scores', r.id::text)
                         AND NOT EXISTS (SELECT 1 FROM record_verdicts v
-                                        WHERE v.record_id = r.id AND v.dream_id = d.id))
+                                        WHERE v.record_id = r.id AND v.dream_id = d.id)
+                        AND (NOT jsonb_exists(d.worklist, 'left_out')
+                             OR jsonb_exists(d.worklist -> 'left_out', r.id::text)))
                       AS declined_score
              FROM records r JOIN tasks t ON t.id = r.task_id
              WHERE t.repo = $1

@@ -235,6 +235,50 @@ async fn an_item_hands_a_whole_file_by_its_size_and_at_most_eight_others() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn among_others_of_its_kind_an_item_hands_those_on_its_own_anchor_first() {
+    let e = env().await;
+    let (earlier, _) = two_tasks(&e).await;
+    let records = format!("/v1/tasks/{}/records", id(&earlier));
+    let on_hello = |summary: &str| {
+        post_json(
+            &e,
+            &records,
+            json!({"kind": "decision", "summary": summary, "agent": "claude", "body": "By hand.",
+                   "anchors": [{"path": "app/greeter.py", "symbol": "Greeter.hello"}]}),
+        )
+    };
+    // older and newer records on another anchor of the same file, so neither order of the
+    // store puts the one on the same anchor first by itself
+    record_on(
+        &e,
+        &earlier,
+        "decision",
+        "greetings stay short",
+        "app/greeter.py",
+    )
+    .await;
+    let (_, target) = on_hello("hello keeps the name").await;
+    let (_, same) = on_hello("hello never shouts").await;
+    record_on(
+        &e,
+        &earlier,
+        "decision",
+        "greetings end in a dot",
+        "app/greeter.py",
+    )
+    .await;
+    let d = start_dream(&e, "review", "").await;
+    let item = d["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["record"]["id"] == handle(&target))
+        .unwrap_or_else(|| panic!("{d}"));
+    assert_eq!(item["others"].as_array().unwrap().len(), 3, "{item}");
+    assert_eq!(item["others"][0]["id"], handle(&same), "{item}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn one_run_of_a_mode_per_area_at_a_time() {
     let e = env().await;
     let (earlier, _) = two_tasks(&e).await;
@@ -811,8 +855,19 @@ async fn a_confirmed_verdict_clears_the_changed_mark_and_such_records_are_looked
     );
 }
 
-/// A review run of `limit` records that finishes without a verdict: the run as started, and
+/// A review run of `limit` records that finishes without a verdict, as an `av` from before
+/// `left_out` finished one: the run as it ended, and the records it was handed.
 async fn declined_run(e: &Env, limit: usize) -> (Value, Vec<Value>) {
+    finished_run(e, limit, |_| json!({})).await
+}
+
+/// A review run of `limit` records that writes no verdict and finishes with what `finish`
+/// makes of the records it was handed: the run as it ended, and those records.
+async fn finished_run(
+    e: &Env,
+    limit: usize,
+    finish: impl Fn(&[Value]) -> Value,
+) -> (Value, Vec<Value>) {
     let (status, d) = post_json(
         e,
         "/v1/repos/demo/dreams",
@@ -824,10 +879,69 @@ async fn declined_run(e: &Env, limit: usize) -> (Value, Vec<Value>) {
         .as_array()
         .unwrap()
         .clone();
-    let (status, body) =
-        post_json(e, &format!("/v1/dreams/{}/finish", dream_id(&d)), json!({})).await;
+    let (status, body) = post_json(
+        e,
+        &format!("/v1/dreams/{}/finish", dream_id(&d)),
+        finish(&handed),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    (d, handed)
+    (body, handed)
+}
+
+fn handle_of(id: &Value) -> String {
+    format!("rec:{}", &id.as_str().unwrap().replace('-', "")[..8])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_left_out_with_a_reason_waits_and_one_never_accounted_for_does_not() {
+    let e = env().await;
+    let t = start_task(&e, "Earlier work").await;
+    // three records that rank the same: one kind each, no verdict
+    let all = [
+        record_on(&e, &t, "decision", "greetings stay short", "app/greeter.py").await,
+        record_on(&e, &t, "note", "names keep their case", "app/util.py").await,
+        record_on(&e, &t, "attempt", "caching names was slower", "app/util.py").await,
+    ];
+
+    let (ended, handed) = finished_run(&e, 1, |_| json!({"left_out": []})).await;
+    let first = handed[0].clone();
+    assert_eq!(ended["dream"]["worklist"]["left_out"], json!({}), "{ended}");
+    let other = all.iter().find(|r| r["id"] != first).unwrap();
+    let (ended, handed) = finished_run(&e, 1, |h| {
+        json!({"left_out": [{"record": handle_of(&h[0]), "reason": "  "},
+                            {"record": "rec:00000000", "reason": "no such record"},
+                            {"record": handle(other), "reason": "not this run's"}]})
+    })
+    .await;
+    assert_eq!(handed[0], first, "a record with no line keeps its place");
+    assert_eq!(ended["dream"]["worklist"]["left_out"], json!({}), "{ended}");
+
+    let why = "cannot tell from the code";
+    let (ended, handed) = finished_run(&e, 1, |h| {
+        // as the verdicts route reads it: spaces after the mark, capitals
+        let spaced = format!("rec:  {}", &h[0].as_str().unwrap().to_uppercase()[..8]);
+        json!({"left_out": [{"record": spaced, "reason": why}]})
+    })
+    .await;
+    assert_eq!(handed[0], first);
+    let key = first.as_str().unwrap();
+    assert_eq!(
+        ended["dream"]["worklist"]["left_out"],
+        json!({ key: why }),
+        "the run keeps what was left out and why"
+    );
+    let (status, shown) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/dreams/{}", ended["dream"]["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["dream"]["worklist"]["left_out"][key], why, "{shown}");
+    let (_, handed) = finished_run(&e, 1, |_| json!({"left_out": []})).await;
+    assert_ne!(handed[0], first, "a record left out with a reason waits");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -954,6 +1068,66 @@ async fn a_judged_record_no_longer_leads_the_worklist_for_its_abandoned_task() {
         handed, decision["id"],
         "a rejected verdict has not judged the record"
     );
+}
+
+async fn finish_left_out(e: &Env, d: &Value, left_out: Value) -> Value {
+    let (status, ended) = post_json(
+        e,
+        &format!("/v1/dreams/{}/finish", dream_id(d)),
+        json!({ "left_out": left_out }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ended}");
+    ended["dream"]["worklist"]["left_out"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verify_run_keeps_what_it_left_out_and_neither_mode_keeps_an_item_it_judged() {
+    let e = env().await;
+    let (earlier, _) = two_tasks(&e).await;
+    let rec = record_on(
+        &e,
+        &earlier,
+        "decision",
+        "hello never shouts",
+        "app/greeter.py",
+    )
+    .await;
+    let d = start_dream(&e, "review", "").await;
+    let proposed = propose(
+        &e,
+        &d,
+        json!({"record": handle(&rec), "verdict": "disputed",
+               "reason": "the greeter adds no mark at all", "evidence": [code_quote()]}),
+    )
+    .await;
+    let kept = finish_left_out(
+        &e,
+        &d,
+        json!([{"record": handle(&rec), "reason": "unsure"}]),
+    )
+    .await;
+    assert_eq!(kept, json!({}), "the run judged it");
+
+    let vd = proposed["verdict"]["handle"].as_str().unwrap();
+    let vid = proposed["verdict"]["id"].as_str().unwrap();
+    let v = start_dream(&e, "verify", "").await;
+    let named = format!("VD:{}", vd[3..9].to_uppercase());
+    let why = "the quote is not where it says";
+    let kept = finish_left_out(&e, &v, json!([{"verdict": named, "reason": why}])).await;
+    assert_eq!(kept, json!({ vid: why }));
+
+    let v = start_dream(&e, "verify", "").await;
+    let (status, body) = post_json(
+        &e,
+        &format!("/v1/verdicts/{vd}/review"),
+        json!({"reviewer": "checker", "agree": true, "dream": dream_id(&v),
+               "evidence": [{"code": "app/greeter.py", "quote": "def hello(self, name):"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let kept = finish_left_out(&e, &v, json!([{"verdict": vd, "reason": why}])).await;
+    assert_eq!(kept, json!({}), "the run reviewed it");
 }
 
 #[tokio::test(flavor = "multi_thread")]

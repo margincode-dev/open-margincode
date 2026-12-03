@@ -1252,8 +1252,9 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   lease (`AV_DREAM_LEASE_SECS`, default 3600) is failed by the next start and holds nothing.
   With nothing to look at no run is made (`dream: null`).
 - A `review` run's list is ranked over at most 400 live decisions, attempts and notes that
-  agents wrote, newest first, those that may wait (below) after the others, so newer records
-  that wait never keep an older one nobody looked at out of the 400: 3 for a record whose
+  agents wrote, newest first, those that may wait (below) after the others, looked at longest
+  ago first, so newer records that wait never keep an older one nobody looked at out of the
+  400: 3 for a record whose
   task's merge was reverted (or a decision of abandoned work) when no review has agreed on a
   `confirmed` or `disputed` verdict for it since (a rejected or retracted verdict does not
   count), 2 when its anchored code on `main` differs from what it was recorded against (or
@@ -1261,17 +1262,19 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   shares an anchor, up to 2 for the packs of the last 30 days that showed it, 1 when it never
   had a verdict, ties by id. A record waits behind every record that does not wait, in two
   cases. Judged: its verdict in effect is `confirmed` or `disputed`, its anchored code is what
-  that verdict saw (a record with no anchors always waits) and its task's merge was not
-  reverted, nor its work abandoned, since. Declined: a review run that finished (`done`) and
-  was handed a record without writing a verdict on it has declined it, at the score the record
+  that verdict saw at the commit its run started on (a record with no anchors always waits)
+  and its task's merge was not reverted, nor, for a decision, its work abandoned, since.
+  Declined: a review run that finished (`done`), started after the record's verdict in effect
+  if it has one, and was handed a record without writing a verdict on it has declined it, at the score the record
   had in that run, when it left the record out with a reason (its `worklist.left_out`; a run
   that keeps none, finished by an older `av`, declined every such record); a record the run
   never accounted for keeps its place and is handed again. A declined record waits while its
-  score is no higher than the highest score it was declined at. Among waiting records, and
-  among the others, the score decides, ties by id. So runs back to back with a small `limit`
-  reach every record before they look again at one already judged or declined, and a judged
-  or declined record whose code changes or whose merge is reverted leads again. Nothing is
-  dropped: when only waiting records are left, a run is handed them. A review run's
+  score is no higher than the highest score it was declined at. Waiting records come looked
+  at longest ago first (the later of their verdict and their last decline), then by score; the
+  others by score; ties by id. So runs back to back with a small `limit` reach every record
+  before they look again at one already judged or declined, then look again at each in turn,
+  and a judged or declined record whose code changes or whose merge is reverted leads again.
+  Nothing is dropped: when only waiting records are left, a run is handed them. A review run's
   `worklist` keeps the scores (`scores`, by record id, beside `records`) and `judged_before`,
   how many of its records have a verdict in effect; `av dream` prints that number in its
   first line (`20 to look at (3 judged before)`) when it is not 0. A `disputed` verdict an older

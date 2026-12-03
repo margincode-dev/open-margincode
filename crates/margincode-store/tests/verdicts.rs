@@ -349,7 +349,33 @@ async fn a_scan_reaches_an_older_record_before_newer_ones_that_wait() {
     assert_eq!(scanned[0].record.id, older.id);
     let all = s.dream_candidates("demo", "", 400).await.unwrap();
     let ids: Vec<RecordId> = all.iter().map(|c| c.record.id).collect();
-    assert_eq!(ids, [older.id, declined.id, judged.id]);
+    assert_eq!(
+        ids,
+        [older.id, judged.id, declined.id],
+        "looked at longest ago first"
+    );
+}
+
+#[tokio::test]
+async fn an_old_judged_record_reaches_a_scan_that_newer_judged_ones_would_fill() {
+    let (_db, s) = store().await;
+    let old = record(&s, "judged first").await;
+    let newer = [
+        record(&s, "judged second").await,
+        record(&s, "judged third").await,
+    ];
+    for rec in std::iter::once(&old).chain(&newer) {
+        let dream = run(&s).await;
+        let v = s
+            .insert_verdict(verdict(rec, "confirmed", Some(dream)))
+            .await
+            .unwrap();
+        end(&s, dream).await;
+        agree(&s, &v, true).await;
+    }
+    let scanned = s.dream_candidates("demo", "", 2).await.unwrap();
+    let ids: Vec<RecordId> = scanned.iter().map(|c| c.record.id).collect();
+    assert_eq!(ids, [old.id, newer[0].id]);
 }
 
 #[tokio::test]

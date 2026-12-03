@@ -141,9 +141,23 @@ fn anchors_changed(then: &[Option<String>], now: &[Option<String>]) -> bool {
         .any(|(then, now)| then.is_some() && then != now)
 }
 
+/// [`anchors_changed`] against what a verdict saw, when it kept one hash per anchor: there, an
+/// anchor absent then and present now has changed too. A verdict from before disputed ones kept
+/// hashes (`[]`) is measured against the record's own.
+fn changed_since(
+    verdict: Option<&[Option<String>]>,
+    own: &[Option<String>],
+    now: &[Option<String>],
+) -> bool {
+    match verdict {
+        Some(then) if then.len() == now.len() => then != now,
+        _ => anchors_changed(own, now),
+    }
+}
+
 /// A dream's list: the candidates ranked by where a second look is most likely to pay.
 /// `3·[its task's merge was reverted, or it is a decision of abandoned work, after any verdict
-///     in effect was made]
+///     in effect was made (`failed`)]
 ///  + 2·[its anchored code changed since it was recorded or last judged]
 ///  + 2·[another live record of its kind shares an anchor with it]
 ///  + min(packs of the last 30 days that showed it, 10) / 5
@@ -151,17 +165,18 @@ fn anchors_changed(then: &[Option<String>], now: &[Option<String>]) -> bool {
 ///
 /// A record waits behind every record that does not wait, in two cases. Judged: its verdict in
 /// effect is `confirmed` or `disputed`, its anchored code is what that verdict saw (a record
-/// with no anchors: always) and its task's merge was not reverted, nor its work abandoned,
-/// since. Declined: a review run that finished (`done`) and was handed it without writing a
-/// verdict on it has declined it, at the score the record had in that run (the run's
-/// `worklist.scores`, `DreamCandidate.declined_score`), when it left the record out with a
-/// reason (`worklist.left_out`), or, a run finished by an `av` that sends no `left_out`, in any
-/// case; a record it never accounted for keeps its place. A declined record waits while its
-/// score is no higher than the highest score it was declined at. Among waiting records, and
-/// among the others, the score decides, ties by id. So runs back to back with a small `limit`
-/// reach every record before they look again at one already judged or declined, and nothing is
-/// dropped: when only waiting records are left, a run is handed them. Each entry says whether
-/// the record has a verdict in effect (a re-look).
+/// with no anchors: always) and it has not `failed` since. Declined: a review run that finished
+/// (`done`), started after any verdict in effect, and was handed it without writing a verdict
+/// on it has declined it, at the score the record had in that run (the run's `worklist.scores`,
+/// `DreamCandidate.declined_score`), when it left the record out with a reason
+/// (`worklist.left_out`), or, a run finished by an `av` that sends no `left_out`, in any case; a
+/// record it never accounted for keeps its place. A declined record waits while its score is no
+/// higher than the highest score it was declined at. Waiting records come looked at longest
+/// ago first (the later of the verdict and the last decline), then by score; the others by
+/// score; ties by id. So runs back to back with a small `limit` reach every record before they
+/// look again at one already judged or declined, and then look again at each in turn: when
+/// only waiting records are left, a run is handed them. Each entry says whether the record has
+/// a verdict in effect (a re-look).
 async fn worklist(
     st: &AppState,
     repo: &str,
@@ -184,27 +199,23 @@ async fn worklist(
         let rec = &c.record;
         let facts = origins.get(&rec.id);
         let origin = facts.map(|f| standing(f, rec.kind, rec.created_at).origin);
-        let verdict = facts.and_then(|f| f.verdict.as_ref());
+        let verdict = facts
+            .and_then(|f| f.verdict.as_ref())
+            .filter(|v| matches!(v.kind, VerdictKind::Confirmed | VerdictKind::Disputed));
         // a verdict in effect has judged a failure of the record's origin that came before it
-        let failed_since = matches!(origin, Some(Origin::Reverted | Origin::Abandoned))
+        let failed = (origin == Some(Origin::Reverted)
+            || (origin == Some(Origin::Abandoned) && rec.kind == RecordKind::Decision))
             && c.judged_at
                 .is_none_or(|judged| c.failed_at.is_some_and(|failed| failed > judged));
-        let failed =
-            failed_since && (origin == Some(Origin::Reverted) || rec.kind == RecordKind::Decision);
         let now = st
             .packer
             .anchor_hashes_on_main(repo, trunk, &rec.anchors)
             .await;
-        let then = match verdict {
-            Some(v)
-                if matches!(v.kind, VerdictKind::Confirmed | VerdictKind::Disputed)
-                    && v.anchor_hashes.len() == rec.anchors.len() =>
-            {
-                &v.anchor_hashes
-            }
-            _ => &rec.anchor_hashes,
-        };
-        let changed = anchors_changed(then, &now);
+        let changed = changed_since(
+            verdict.map(|v| v.anchor_hashes.as_slice()),
+            &rec.anchor_hashes,
+            &now,
+        );
         let clustered = rec
             .anchors
             .iter()
@@ -217,18 +228,24 @@ async fn worklist(
             + f32::from(u8::from(!c.had_verdict));
         let judged = verdict.is_some();
         let waits =
-            (judged && !changed && !failed_since) || c.declined_score.is_some_and(|at| at >= score);
-        ranked.push((waits, rec.clone(), score, judged));
+            (judged && !changed && !failed) || c.declined_score.is_some_and(|at| at >= score);
+        let looked = if waits {
+            c.judged_at.max(c.declined_at)
+        } else {
+            None
+        };
+        ranked.push((waits, looked, rec.clone(), score, judged));
     }
     ranked.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| b.2.total_cmp(&a.2))
-            .then_with(|| a.1.id.0.cmp(&b.1.id.0))
+        (a.0, a.1)
+            .cmp(&(b.0, b.1))
+            .then_with(|| b.3.total_cmp(&a.3))
+            .then_with(|| a.2.id.0.cmp(&b.2.id.0))
     });
     ranked.truncate(limit);
     Ok(ranked
         .into_iter()
-        .map(|(_, rec, score, judged)| (rec, score, judged))
+        .map(|(_, _, rec, score, judged)| (rec, score, judged))
         .collect())
 }
 
@@ -779,10 +796,9 @@ async fn propose_one(
     }
     // what the verdict saw: a later run looks at the record again once that code changes
     let hashes = if matches!(kind, VerdictKind::Confirmed | VerdictKind::Disputed) {
-        let trunk = st.vcs.trunk(&d.repo).await.map_err(|e| e.to_string())?;
         json!(
             st.packer
-                .anchor_hashes_on_main(&d.repo, &trunk, &rec.anchors)
+                .anchor_hashes_on_main(&d.repo, &dream_commit(d), &rec.anchors)
                 .await
         )
     } else {
@@ -1391,4 +1407,23 @@ async fn list(
         .map(verdict_json)
         .collect();
     Ok(Json(json!({"verdicts": verdicts})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed_since;
+
+    #[test]
+    fn a_verdicts_hashes_count_an_anchor_absent_then_and_an_old_disputed_one_uses_the_records() {
+        let h = |s: &str| Some(s.to_owned());
+        assert!(changed_since(Some(&[None]), &[None], &[h("b")]));
+        assert!(changed_since(Some(&[h("a")]), &[h("b")], &[h("b")]));
+        assert!(!changed_since(Some(&[h("b")]), &[h("a")], &[h("b")]));
+        // a disputed verdict from before they kept hashes keeps `[]`
+        assert!(!changed_since(Some(&[]), &[h("b")], &[h("b")]));
+        assert!(changed_since(Some(&[]), &[h("a")], &[h("b")]));
+        // a record's own anchor, never hashed, is not counted as changed
+        assert!(!changed_since(None, &[None], &[h("b")]));
+        assert!(!changed_since(Some(&[]), &[], &[]));
+    }
 }

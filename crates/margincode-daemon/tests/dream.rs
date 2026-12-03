@@ -1109,43 +1109,58 @@ async fn merge_greeter(e: &Env, title: &str, text: &str) {
 
 const SHOUTING_GREETER: &str = "from util import format_name\n\nclass Greeter:\n    def hello(self, name):\n        return format_name(name) + \"!\"\n";
 
+/// Proposes `kind` on `rec` in run `d` with a quote of the greeter (`main`'s, and the shouting
+/// one's), and has a person review it (`agree`; `None`: nobody does). The verdict's handle.
+async fn judge_in(e: &Env, d: &Value, rec: &Value, kind: &str, agree: Option<bool>) -> String {
+    let mut verdict = json!({"record": handle(rec), "verdict": kind, "evidence": [code_quote()]});
+    if kind == "disputed" {
+        verdict["reason"] = json!("the greeter adds a mark");
+    }
+    let proposed = propose(e, d, verdict).await;
+    let vd = proposed["verdict"]["handle"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{proposed}"))
+        .to_owned();
+    if let Some(agree) = agree {
+        let (status, body) = person_review(e, &vd, agree).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    vd
+}
+
+/// [`judge_in`] in a review run of its own that ends with no line on the rest. The run.
+async fn judge(e: &Env, rec: &Value, kind: &str, agree: Option<bool>) -> Value {
+    let d = start_dream(e, "review", "").await;
+    judge_in(e, &d, rec, kind, agree).await;
+    finish_left_out(e, &d, json!([])).await;
+    d
+}
+
 /// Decisions `a` and another on `app/greeter.py` (so both share an anchor) and a `note` on
-/// `app/util.py`. The greeter then changes on `main`, and a review run gives `a` the verdict
-/// `kind`, which a person reviews (`agree`; `None`: nobody does). The run ends with no line on
-/// the others, so none of them waits. Answers the earlier task too.
-async fn judged_on_new_code(kind: &str, agree: Option<bool>) -> (Env, Value, Value, Value) {
-    let e = env().await;
-    let t = start_task(&e, "Earlier work").await;
-    let a = record_on(&e, &t, "decision", "hello never shouts", "app/greeter.py").await;
+/// `app/util.py`, all in one task, which it answers too.
+async fn three_records(e: &Env) -> (Value, Value, Value) {
+    let t = start_task(e, "Earlier work").await;
+    let a = record_on(e, &t, "decision", "hello never shouts", "app/greeter.py").await;
     record_on(
-        &e,
+        e,
         &t,
         "decision",
         "greetings end with a stop",
         "app/greeter.py",
     )
     .await;
-    let note = record_on(&e, &t, "note", "names keep their case", "app/util.py").await;
-    merge_greeter(&e, "Shouting hello", SHOUTING_GREETER).await;
-    let d = start_dream(&e, "review", "").await;
-    let mut verdict = json!({"record": handle(&a), "verdict": kind, "evidence": [code_quote()]});
-    if kind == "disputed" {
-        verdict["reason"] = json!("the greeter adds a mark");
+    let note = record_on(e, &t, "note", "names keep their case", "app/util.py").await;
+    (t, a, note)
+}
+
+/// [`three_records`], the greeter changed on `main` when `new_code`, then `a` judged `kind`.
+async fn judged(kind: &str, agree: Option<bool>, new_code: bool) -> (Env, Value, Value, Value) {
+    let e = env().await;
+    let (t, a, note) = three_records(&e).await;
+    if new_code {
+        merge_greeter(&e, "Shouting hello", SHOUTING_GREETER).await;
     }
-    let proposed = propose(&e, &d, verdict).await;
-    if let Some(agree) = agree {
-        let vd = proposed["verdict"]["handle"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{proposed}"));
-        let (status, body) = post_json(
-            &e,
-            &format!("/v1/verdicts/{vd}/review"),
-            json!({"reviewer": "owner", "agree": agree}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-    }
-    finish_left_out(&e, &d, json!([])).await;
+    judge(&e, &a, kind, agree).await;
     (e, t, a, note)
 }
 
@@ -1158,22 +1173,28 @@ fn place(worklist: &Value, rec: &Value) -> usize {
         .unwrap_or_else(|| panic!("{} is not handed: {worklist}", rec["id"]))
 }
 
+/// The worklist of a review run started and ended at once.
+async fn next_worklist(e: &Env) -> Value {
+    let d = start_dream(e, "review", "").await;
+    finish_left_out(e, &d, json!([])).await;
+    d["dream"]["worklist"].clone()
+}
+
+fn waits_last(wl: &Value, rec: &Value) -> bool {
+    place(wl, rec) == wl["records"].as_array().unwrap().len() - 1
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_judged_record_waits_behind_every_record_no_verdict_judged() {
     for kind in ["confirmed", "disputed"] {
-        let (e, _, a, note) = judged_on_new_code(kind, Some(true)).await;
-        let d = start_dream(&e, "review", "").await;
-        let wl = &d["dream"]["worklist"];
+        let (e, _, a, note) = judged(kind, Some(true), true).await;
+        let wl = next_worklist(&e).await;
         let key = |r: &Value| r["id"].as_str().unwrap().to_owned();
         assert!(
             wl["scores"][key(&a)].as_f64() > wl["scores"][key(&note)].as_f64(),
             "it scores above the note: {wl}"
         );
-        assert_eq!(
-            place(wl, &a),
-            wl["records"].as_array().unwrap().len() - 1,
-            "after an agreed {kind}, the code unchanged since, it comes last: {wl}"
-        );
+        assert!(waits_last(&wl, &a), "after an agreed {kind}: {wl}");
         assert_eq!(wl["judged_before"], 1, "{wl}");
     }
 }
@@ -1181,28 +1202,27 @@ async fn a_judged_record_waits_behind_every_record_no_verdict_judged() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_judged_record_leads_again_once_its_code_changes_after_the_verdict() {
     for kind in ["confirmed", "disputed"] {
-        let (e, _, a, note) = judged_on_new_code(kind, Some(true)).await;
+        let (e, _, a, note) = judged(kind, Some(true), true).await;
         merge_greeter(
             &e,
             "Shouting hello twice",
             &SHOUTING_GREETER.replace("+ \"!\"", "+ \"!!\""),
         )
         .await;
-        let d = start_dream(&e, "review", "").await;
-        let wl = &d["dream"]["worklist"];
+        let wl = next_worklist(&e).await;
         assert!(
-            place(wl, &a) < place(wl, &note),
+            place(&wl, &a) < place(&wl, &note),
             "after an agreed {kind}: {wl}"
         );
         assert_eq!(wl["judged_before"], 1, "{wl}");
     }
 }
 
+/// A guard: the rule that keeps such a record off the list predates waiting.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_record_whose_verdict_waits_for_its_review_is_not_handed() {
-    let (e, _, a, _) = judged_on_new_code("confirmed", None).await;
-    let d = start_dream(&e, "review", "").await;
-    let wl = &d["dream"]["worklist"];
+async fn guard_a_record_whose_verdict_waits_for_its_review_is_not_handed() {
+    let (e, _, a, _) = judged("confirmed", None, true).await;
+    let wl = next_worklist(&e).await;
     assert!(
         !wl["records"].as_array().unwrap().contains(&a["id"]),
         "{wl}"
@@ -1211,16 +1231,90 @@ async fn a_record_whose_verdict_waits_for_its_review_is_not_handed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_record_whose_verdict_a_second_look_rejected_does_not_wait() {
-    let (e, _, a, note) = judged_on_new_code("disputed", Some(false)).await;
-    let d = start_dream(&e, "review", "").await;
-    let wl = &d["dream"]["worklist"];
-    assert!(place(wl, &a) < place(wl, &note), "{wl}");
+    // the code is what the verdict saw, so only the rejection keeps it from waiting
+    let (e, _, a, note) = judged("disputed", Some(false), false).await;
+    let wl = next_worklist(&e).await;
+    assert!(place(&wl, &a) < place(&wl, &note), "{wl}");
     assert_eq!(wl["judged_before"], 0, "{wl}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_judged_record_whose_task_is_abandoned_after_the_verdict_leads_again() {
-    let (e, t, a, note) = judged_on_new_code("confirmed", Some(true)).await;
+async fn a_retracted_or_undone_verdict_no_longer_makes_its_record_wait() {
+    for how in ["retract", "undo"] {
+        let e = env().await;
+        let (_, a, note) = three_records(&e).await;
+        let d = start_dream(&e, "review", "").await;
+        let vd = judge_in(&e, &d, &a, "confirmed", Some(true)).await;
+        finish_left_out(&e, &d, json!([])).await;
+        assert!(waits_last(&next_worklist(&e).await, &a));
+        let path = match how {
+            "retract" => format!("/v1/verdicts/{vd}/retract"),
+            _ => format!("/v1/dreams/{}/undo", dream_id(&d)),
+        };
+        let (status, body) = post_json(&e, &path, json!({"by": "owner"})).await;
+        assert_eq!(status, StatusCode::OK, "{how}: {body}");
+        let wl = next_worklist(&e).await;
+        assert!(place(&wl, &a) < place(&wl, &note), "after {how}: {wl}");
+        assert_eq!(wl["judged_before"], 0, "{wl}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_effective_promote_does_not_make_its_decision_wait() {
+    let e = env().await;
+    let (_, a, note) = three_records(&e).await;
+    let d = start_dream(&e, "review", "").await;
+    let promoted = propose(&e, &d, promote_of(&a, RULE, "app/**")).await;
+    let vd = promoted["verdict"]["handle"].as_str().unwrap();
+    let (status, body) = person_review(&e, vd, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["verdict"]["state"], "effective", "{body}");
+    finish_left_out(&e, &d, json!([])).await;
+    let wl = next_worklist(&e).await;
+    assert!(place(&wl, &a) < place(&wl, &note), "{wl}");
+    assert_eq!(wl["judged_before"], 0, "{wl}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_judged_record_with_no_anchors_waits() {
+    let e = env().await;
+    let t = start_task(&e, "Earlier work").await;
+    let (status, plain) = post_json(
+        &e,
+        &format!("/v1/tasks/{}/records", id(&t)),
+        json!({"kind": "decision", "summary": "greetings are plain", "agent": "claude",
+               "anchors": []}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{plain}");
+    let earlier = record_on(&e, &t, "note", "names keep their case", "app/util.py").await;
+    judge(&e, &earlier, "confirmed", Some(true)).await;
+    judge(&e, &plain, "confirmed", Some(true)).await;
+    let wl = next_worklist(&e).await;
+    assert_eq!(wl["judged_before"], 2, "{wl}");
+    assert!(
+        place(&wl, &earlier) < place(&wl, &plain),
+        "both wait, the one judged first ahead: {wl}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_judged_decision_leads_again_once_its_task_is_abandoned_and_a_judged_attempt_waits() {
+    let e = env().await;
+    let (t, a, _) = three_records(&e).await;
+    // the attempt shares its anchor (2) and `other` scores 1: only waiting puts it behind
+    let tried = record_on(&e, &t, "attempt", "caching names was slower", "app/util.py").await;
+    record_on(&e, &t, "attempt", "a names table was slower", "app/util.py").await;
+    let later = start_task(&e, "Later work").await;
+    let other = record_on(&e, &later, "note", "greetings are short", "app/greeter.py").await;
+    let d = start_dream(&e, "review", "").await;
+    judge_in(&e, &d, &a, "confirmed", Some(true)).await;
+    judge_in(&e, &d, &tried, "confirmed", Some(true)).await;
+    finish_left_out(&e, &d, json!([])).await;
+    let wl = next_worklist(&e).await;
+    assert!(place(&wl, &other) < place(&wl, &a), "{wl}");
+    assert!(place(&wl, &other) < place(&wl, &tried), "{wl}");
+
     let (status, body) = post_json(
         &e,
         &format!("/v1/tasks/{}/abandon", id(&t)),
@@ -1228,9 +1322,130 @@ async fn a_judged_record_whose_task_is_abandoned_after_the_verdict_leads_again()
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let wl = next_worklist(&e).await;
+    assert!(place(&wl, &a) < place(&wl, &other), "{wl}");
+    assert!(
+        place(&wl, &other) < place(&wl, &tried),
+        "abandoned work leaves an attempt standing: {wl}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_judged_record_leads_again_once_its_merge_is_reverted() {
+    let e = env().await;
+    let t = start_task(&e, "Earlier work").await;
+    let a = record_on(&e, &t, "decision", "hello never shouts", "app/greeter.py").await;
+    record_on(
+        &e,
+        &t,
+        "decision",
+        "greetings end with a stop",
+        "app/greeter.py",
+    )
+    .await;
+    std::fs::write(ws_dir(&e, &t).join("app/extra.py"), "LOUD = False\n").unwrap();
+    for (op, body) in [
+        ("submit", json!({"agent": "claude"})),
+        (
+            "validate",
+            json!({"agent": "claude", "command": "pytest", "exit_code": 0}),
+        ),
+        (
+            "review",
+            json!({"reviewer": "reviewer", "verdict": "approve"}),
+        ),
+        ("merge", json!({"agent": "merger"})),
+    ] {
+        let (status, got) = post_json(&e, &format!("/v1/tasks/{}/{op}", id(&t)), body).await;
+        assert_eq!(status, StatusCode::OK, "{op}: {got}");
+    }
+    let later = start_task(&e, "Later work").await;
+    let note = record_on(&e, &later, "note", "names keep their case", "app/util.py").await;
+    judge(&e, &a, "confirmed", Some(true)).await;
+    assert!(waits_last(&next_worklist(&e).await, &a));
+
+    let (status, body) = post_json(
+        &e,
+        &format!("/v1/tasks/{}/revert", id(&t)),
+        json!({"agent": "merger"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let wl = next_worklist(&e).await;
+    assert!(place(&wl, &a) < place(&wl, &note), "{wl}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decline_before_the_verdict_does_not_keep_a_record_waiting_once_its_code_changes() {
+    let e = env().await;
+    let t = start_task(&e, "Earlier work").await;
+    let a = record_on(&e, &t, "decision", "hello never shouts", "app/greeter.py").await;
+    let note = record_on(&e, &t, "note", "names keep their case", "app/util.py").await;
+    // changed since recorded, never judged
+    merge_greeter(&e, "Shouting hello", SHOUTING_GREETER).await;
     let d = start_dream(&e, "review", "").await;
-    let wl = &d["dream"]["worklist"];
-    assert!(place(wl, &a) < place(wl, &note), "{wl}");
+    assert_eq!(
+        d["dream"]["worklist"]["scores"][a["id"].as_str().unwrap()],
+        json!(3.0),
+        "{d}"
+    );
+    finish_left_out(
+        &e,
+        &d,
+        json!([{"record": handle(&a), "reason": "cannot tell from the code"}]),
+    )
+    .await;
+    judge(&e, &a, "confirmed", Some(true)).await;
+    merge_greeter(
+        &e,
+        "Shouting hello twice",
+        &SHOUTING_GREETER.replace("+ \"!\"", "+ \"!!\""),
+    )
+    .await;
+    let wl = next_worklist(&e).await;
+    assert_eq!(wl["scores"][a["id"].as_str().unwrap()], json!(2.0), "{wl}");
+    assert!(place(&wl, &a) < place(&wl, &note), "{wl}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verdict_keeps_the_code_its_run_saw_not_a_merge_made_while_it_ran() {
+    let e = env().await;
+    let (_, a, note) = three_records(&e).await;
+    let d = start_dream(&e, "review", "").await;
+    merge_greeter(&e, "Shouting hello", SHOUTING_GREETER).await;
+    judge_in(&e, &d, &a, "confirmed", Some(true)).await;
+    finish_left_out(&e, &d, json!([])).await;
+    let wl = next_worklist(&e).await;
+    assert_eq!(
+        wl["scores"][a["id"].as_str().unwrap()],
+        json!(4.0),
+        "changed since the verdict, and clustered: {wl}"
+    );
+    assert!(place(&wl, &a) < place(&wl, &note), "{wl}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_records_are_looked_at_again_in_turn_longest_ago_first() {
+    let e = env().await;
+    let t = start_task(&e, "Earlier work").await;
+    let a = record_on(&e, &t, "decision", "hello never shouts", "app/greeter.py").await;
+    let b = record_on(&e, &t, "note", "names keep their case", "app/util.py").await;
+    let d = start_dream(&e, "review", "").await;
+    judge_in(&e, &d, &a, "confirmed", Some(true)).await;
+    judge_in(&e, &d, &b, "confirmed", Some(true)).await;
+    finish_left_out(&e, &d, json!([])).await;
+    let mut handed = vec![];
+    for _ in 0..3 {
+        let (ended, h) = finished_run(
+            &e,
+            1,
+            |h| json!({"left_out": [{"record": handle_of(&h[0]), "reason": "cannot tell"}]}),
+        )
+        .await;
+        assert_eq!(ended["dream"]["worklist"]["judged_before"], 1, "{ended}");
+        handed.push(h[0].clone());
+    }
+    assert_eq!(handed, [a["id"].clone(), b["id"].clone(), a["id"].clone()]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

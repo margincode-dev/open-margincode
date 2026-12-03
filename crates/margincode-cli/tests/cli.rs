@@ -8457,6 +8457,37 @@ fn dream_budget_is_appended_to_the_agent_command_as_max_budget_usd() {
 }
 
 #[test]
+fn dream_running_line_shows_what_is_appended_to_the_agent_command() {
+    let (d, home) = decision_recorded();
+    let got = ok(av_home(
+        &d,
+        home.path(),
+        "dreamer",
+        &[
+            "dream",
+            "--repo",
+            "demo",
+            "--budget-usd",
+            "2",
+            "--model",
+            "opus",
+            "--effort",
+            "high",
+            "--",
+            "sh",
+            "-c",
+            FAKE_DREAMER,
+        ],
+    ));
+    assert!(
+        got.contains(&format!(
+            "-> running sh -c {FAKE_DREAMER} --max-budget-usd 2.00 --model opus --effort high\n"
+        )),
+        "{got}"
+    );
+}
+
+#[test]
 fn dream_also_read_names_directories_to_the_agent_and_sends_the_daemon_none() {
     use sha2::{Digest, Sha256};
     let (d, home) = decision_recorded();

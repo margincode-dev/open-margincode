@@ -143,14 +143,17 @@ fn anchors_changed(then: &[Option<String>], now: &[Option<String>]) -> bool {
 
 /// [`anchors_changed`] against what a verdict saw, when it kept one hash per anchor: there, an
 /// anchor absent then and present now has changed too. A verdict from before disputed ones kept
-/// hashes (`[]`) is measured against the record's own.
+/// hashes (`[]`) is measured against what the newest review run that gave the record a line
+/// since saw (`seen`), else against the record's own.
 fn changed_since(
     verdict: Option<&[Option<String>]>,
+    seen: Option<&[Option<String>]>,
     own: &[Option<String>],
     now: &[Option<String>],
 ) -> bool {
-    match verdict {
-        Some(then) if then.len() == now.len() => then != now,
+    match (verdict, seen) {
+        (Some(then), _) if then.len() == now.len() => then != now,
+        (Some(_), Some(seen)) if seen.len() == now.len() => seen != now,
         _ => anchors_changed(own, now),
     }
 }
@@ -211,6 +214,7 @@ async fn worklist(
             .await;
         let changed = changed_since(
             verdict.map(|v| v.anchor_hashes.as_slice()),
+            c.seen_hashes.as_deref(),
             &rec.anchor_hashes,
             &now,
         );
@@ -387,8 +391,7 @@ async fn start(
         }
         "verify" => {
             // a promote is reviewed by name, never by a run: no run is handed it
-            let mut waiting = st.pg.proposed_for_verify(&repo, 1000).await?;
-            waiting.reverse(); // oldest first
+            let waiting = st.pg.proposed_for_verify(&repo, 1000).await?;
             let mut chosen = vec![];
             for v in waiting {
                 if chosen.len() == limit {
@@ -1416,16 +1419,32 @@ mod tests {
     use super::changed_since;
 
     #[test]
-    fn a_verdicts_hashes_count_an_anchor_absent_then_and_an_old_disputed_one_uses_the_records() {
+    fn a_verdicts_hashes_count_an_absent_anchor_and_an_old_dispute_uses_a_later_runs() {
         let h = |s: &str| Some(s.to_owned());
-        assert!(changed_since(Some(&[None]), &[None], &[h("b")]));
-        assert!(changed_since(Some(&[h("a")]), &[h("b")], &[h("b")]));
-        assert!(!changed_since(Some(&[h("b")]), &[h("a")], &[h("b")]));
+        assert!(changed_since(Some(&[None]), None, &[None], &[h("b")]));
+        assert!(changed_since(Some(&[h("a")]), None, &[h("b")], &[h("b")]));
+        assert!(!changed_since(Some(&[h("b")]), None, &[h("a")], &[h("b")]));
+        // a verdict that kept hashes is not measured against a later run's
+        assert!(changed_since(
+            Some(&[h("a")]),
+            Some(&[h("b")]),
+            &[h("b")],
+            &[h("b")]
+        ));
         // a disputed verdict from before they kept hashes keeps `[]`
-        assert!(!changed_since(Some(&[]), &[h("b")], &[h("b")]));
-        assert!(changed_since(Some(&[]), &[h("a")], &[h("b")]));
+        assert!(!changed_since(Some(&[]), None, &[h("b")], &[h("b")]));
+        assert!(changed_since(Some(&[]), None, &[h("a")], &[h("b")]));
+        // ... and is measured against what a later run saw, a symbol gone then included
+        assert!(!changed_since(Some(&[]), Some(&[None]), &[h("a")], &[None]));
+        assert!(changed_since(
+            Some(&[]),
+            Some(&[None]),
+            &[h("a")],
+            &[h("b")]
+        ));
         // a record's own anchor, never hashed, is not counted as changed
-        assert!(!changed_since(None, &[None], &[h("b")]));
-        assert!(!changed_since(Some(&[]), &[], &[]));
+        assert!(!changed_since(None, None, &[None], &[h("b")]));
+        assert!(!changed_since(None, Some(&[h("a")]), &[None], &[h("b")]));
+        assert!(!changed_since(Some(&[]), None, &[], &[]));
     }
 }

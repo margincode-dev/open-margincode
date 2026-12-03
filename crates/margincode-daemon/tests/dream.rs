@@ -1480,6 +1480,60 @@ async fn a_re_look_whose_verdict_is_rejected_still_moves_its_record_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_old_dispute_without_hashes_waits_once_a_run_looked_at_the_code_as_it_is() {
+    let e = env().await;
+    let t = start_task(&e, "Earlier work").await;
+    let (status, a) = post_json(
+        &e,
+        &format!("/v1/tasks/{}/records", id(&t)),
+        json!({"kind": "decision", "summary": "hello never shouts", "agent": "claude",
+               "anchors": [{"path": "app/greeter.py", "symbol": "Greeter.hello"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{a}");
+    let note = record_on(&e, &t, "note", "names keep their case", "app/util.py").await;
+    merge_greeter(
+        &e,
+        "Greet, not hello",
+        &SHOUTING_GREETER.replace("def hello", "def greet"),
+    )
+    .await;
+    let d = judge(&e, &a, "disputed", Some(true)).await;
+    // as an older daemon left it: neither the verdict nor its run kept hashes
+    let rec_id: uuid::Uuid = a["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("UPDATE record_verdicts SET anchor_hashes = '[]' WHERE record_id = $1")
+        .bind(rec_id)
+        .execute(e.store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE dreams SET worklist = worklist - 'hashes' WHERE id = $1")
+        .bind(dream_id(&d).parse::<uuid::Uuid>().unwrap())
+        .execute(e.store.pool())
+        .await
+        .unwrap();
+
+    let d = start_dream(&e, "review", "").await;
+    assert_eq!(
+        place(&d["dream"]["worklist"], &a),
+        0,
+        "its symbol is gone since it was recorded: {d}"
+    );
+    judge_in(&e, &d, &a, "disputed", Some(false)).await;
+    finish_left_out(&e, &d, json!([])).await;
+    let wl = next_worklist(&e).await;
+    assert!(place(&wl, &note) < place(&wl, &a), "{wl}");
+    assert!(waits_last(&wl, &a), "{wl}");
+    assert_eq!(wl["judged_before"], 1, "{wl}");
+
+    merge_greeter(&e, "Hello again", SHOUTING_GREETER).await;
+    let wl = next_worklist(&e).await;
+    assert!(
+        place(&wl, &a) < place(&wl, &note),
+        "its symbol is back: {wl}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn waiting_records_are_looked_at_again_in_turn_longest_ago_first() {
     let e = env().await;
     let t = start_task(&e, "Earlier work").await;
@@ -1550,6 +1604,52 @@ async fn a_verify_run_keeps_what_it_left_out_and_neither_mode_keeps_an_item_it_j
     assert_eq!(status, StatusCode::OK, "{body}");
     let kept = finish_left_out(&e, &v, json!([{"verdict": vd, "reason": why}])).await;
     assert_eq!(kept, json!({}), "the run reviewed it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verdict_a_verify_run_left_out_waits_behind_the_others_and_comes_back_in_turn() {
+    let e = env().await;
+    let (_, a, note) = three_records(&e).await;
+    let d = start_dream(&e, "review", "").await;
+    let first = judge_in(&e, &d, &a, "confirmed", None).await;
+    let second = judge_in(&e, &d, &note, "confirmed", None).await;
+    finish_left_out(&e, &d, json!([])).await;
+    let verify_one = |left_out: bool| {
+        let e = &e;
+        async move {
+            let (status, v) = post_json(
+                e,
+                "/v1/repos/demo/dreams",
+                json!({"agent": "checker", "mode": "verify", "limit": 1}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{v}");
+            let handed = v["items"][0]["verdict"]["handle"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let entries = if left_out {
+                json!([{"verdict": handed, "reason": "the code cannot settle it"}])
+            } else {
+                json!([])
+            };
+            finish_left_out(e, &v, entries).await;
+            handed
+        }
+    };
+    let mut handed = vec![verify_one(true).await];
+    assert_eq!(
+        verify_one(false).await,
+        second,
+        "the one no second look left out comes first"
+    );
+    handed.push(verify_one(true).await);
+    handed.push(verify_one(true).await);
+    handed.push(verify_one(true).await);
+    assert_eq!(
+        handed,
+        [&first, &second, &first, &second].map(String::clone)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **An old dispute stops coming back once a run looked at the code as it is.** A `disputed`
+  verdict an older daemon accepted kept no hashes, so its record was compared with what it was
+  recorded against: when that code was gone, the record never waited and every review run was
+  handed it again, even when the second look rejected each re-look. Such a record is now
+  compared with what the newest finished review run that gave it a line saw at its start, and
+  waits until that code changes.
+- **A verdict a verify run left out waits behind the others.** A verify run is handed the
+  proposed verdicts no verify run left out first, then those one left out with a reason, the
+  one left out longest ago first, so one verdict a second look cannot settle no longer heads
+  every verify run. The section every run's `DREAM.md` gets now says to leave a verdict out
+  only when the code cannot settle it, and to disagree when part of it is wrong.
+- **`av dream` shows the whole agent command it runs.** Its first line now ends with what it
+  appends after the command (`--max-budget-usd`, `--model`, `--effort`):
+  `-> running claude -p ... --max-budget-usd 2.00 --model opus`.
 - **A judged record waits behind records no one has judged.** A record whose verdict in effect
   is `confirmed` or `disputed` is handed to a review run after every record without one,
   unless its anchored code changed since that verdict or its task's merge was reverted (or, for

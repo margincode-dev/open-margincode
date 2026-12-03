@@ -13,6 +13,10 @@
   resolved on its own. `ext::current_caller()` gives the caller to an extension's routes and MCP
   tools. With no resolver (the Community daemon) nothing changes: there is no caller, and
   `AllowAll` allows every `ActAs`.
+- **`av` carries a caller credential.** With `AV_CALLER` set (and not blank), `av` and its hooks
+  send it as the header `X-Av-Caller` on every request to the daemon, for an extension's
+  `CallerResolver`; the Community daemon ignores it. It is never printed, and a value that is not
+  printable ASCII is refused with an error that does not show it. Unset, requests are as before.
 
 ## 0.0.6 (2026-12-01)
 

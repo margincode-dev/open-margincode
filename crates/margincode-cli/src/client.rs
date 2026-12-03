@@ -53,6 +53,7 @@ pub struct Client {
     base: String,
     agent: ureq::Agent,
     token: Option<String>,
+    caller: Option<String>,
     warned: Cell<bool>,
     budget: Option<Budget>,
 }
@@ -92,12 +93,30 @@ fn is_timeout(e: &(dyn std::error::Error + 'static)) -> bool {
     false
 }
 
+/// `AV_CALLER`, the caller credential sent as `X-Av-Caller` (for an extension's
+/// `CallerResolver`): unset or blank is none. Its value is never shown, not even when refused.
+pub fn caller_from_env() -> Result<Option<String>> {
+    let Some(raw) = std::env::var_os("AV_CALLER") else {
+        return Ok(None);
+    };
+    match raw.to_str().map(str::trim) {
+        Some("") => Ok(None),
+        Some(v) if v.bytes().all(|b| b == b' ' || b == b'\t' || b.is_ascii_graphic()) => {
+            Ok(Some(v.to_owned()))
+        }
+        _ => Err(CliError::Local(
+            "AV_CALLER is not a valid HTTP header value (printable ASCII only); its value is not shown".into(),
+        )),
+    }
+}
+
 impl Client {
-    pub fn new(base: &str, token: Option<String>) -> Self {
+    pub fn new(base: &str, token: Option<String>, caller: Option<String>) -> Self {
         Client {
             base: base.trim_end_matches('/').to_owned(),
             agent: agent(CONNECT),
             token: token.filter(|t| !t.trim().is_empty()),
+            caller,
             warned: Cell::new(false),
             budget: None,
         }
@@ -109,6 +128,7 @@ impl Client {
             base: self.base.clone(),
             agent: agent(CONNECT),
             token: self.token.clone(),
+            caller: self.caller.clone(),
             warned: Cell::new(self.warned.get()),
             budget: Some(Budget {
                 total,
@@ -205,8 +225,12 @@ impl Client {
                 agent(CONNECT.min(left)).request(method, &url).timeout(left)
             }
         };
-        Ok(match &self.token {
+        let req = match &self.token {
             Some(t) => req.set("Authorization", &format!("Bearer {}", t.trim())),
+            None => req,
+        };
+        Ok(match &self.caller {
+            Some(c) => req.set("X-Av-Caller", c),
             None => req,
         })
     }

@@ -153,6 +153,7 @@ fn av_with(url: &str, cwd: &Path, args: &[&str]) -> Output {
         .env_remove("AV_SESSION")
         .env_remove("AV_AGENT")
         .env_remove("AV_TOKEN")
+        .env_remove("AV_CALLER")
         // the Stop hook's keep-busy wait is off unless a test turns it on
         .env("AV_HOOK_WAIT_SECS", "0")
         .envs(ROOMY_BUDGETS)
@@ -1937,6 +1938,88 @@ fn cli_sends_av_token() {
     assert!(o.status.success(), "{}", err(&o));
 }
 
+/// A stand-in daemon answering `body` to every request; it keeps each request's head (request
+/// line and headers, lower-cased).
+fn header_log(body: &'static str) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::Write as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = heads.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut conn) = conn else { continue };
+            let got = read_request(&mut conn);
+            let end = got
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .unwrap_or(got.len());
+            log.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&got[..end]).to_ascii_lowercase());
+            let _ = write!(
+                conn,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (url, heads)
+}
+
+#[test]
+fn cli_sends_av_caller_on_every_request() {
+    let (url, heads) = header_log(DISK);
+    let dir = TempDir::new().unwrap();
+    ok(av_env(
+        &url,
+        dir.path(),
+        &[("AV_CALLER", "caller-cred-1")],
+        &["disk"],
+    ));
+    let fixture = hook_fixture();
+    run_hook(
+        &url,
+        fixture.path(),
+        "session-start",
+        &[("AV_CALLER", "caller-cred-1")],
+    );
+    let heads = heads.lock().unwrap().clone();
+    assert!(heads.len() >= 2, "{heads:?}");
+    for head in &heads {
+        assert!(head.contains("\r\nx-av-caller: caller-cred-1"), "{head}");
+    }
+}
+
+#[test]
+fn cli_sends_no_av_caller_when_unset_or_empty() {
+    let (url, heads) = header_log(DISK);
+    let dir = TempDir::new().unwrap();
+    ok(av_env(&url, dir.path(), &[], &["disk"]));
+    ok(av_env(&url, dir.path(), &[("AV_CALLER", "")], &["disk"]));
+    ok(av_env(&url, dir.path(), &[("AV_CALLER", "  ")], &["disk"]));
+    let heads = heads.lock().unwrap().clone();
+    assert_eq!(heads.len(), 3, "{heads:?}");
+    for head in &heads {
+        assert!(!head.contains("x-av-caller"), "{head}");
+    }
+}
+
+#[test]
+fn cli_refuses_an_invalid_av_caller_without_showing_it() {
+    let (url, heads) = header_log(DISK);
+    let dir = TempDir::new().unwrap();
+    for bad in ["caller-cred\nsecret-part", "caller-cred\u{e9}secret-part"] {
+        let o = av_env(&url, dir.path(), &[("AV_CALLER", bad)], &["disk"]);
+        assert!(!o.status.success());
+        let shown = format!("{}{}", out(&o), err(&o));
+        assert!(shown.contains("AV_CALLER"), "{shown}");
+        assert!(!shown.contains("caller-cred"), "{shown}");
+        assert!(!shown.contains("secret-part"), "{shown}");
+    }
+    assert!(heads.lock().unwrap().is_empty());
+}
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -3705,6 +3788,7 @@ fn av_env(url: &str, cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Output 
         .env_remove("AV_SESSION")
         .env_remove("AV_AGENT")
         .env_remove("AV_TOKEN")
+        .env_remove("AV_CALLER")
         .env_remove("AV_DATABASE_URL")
         .env_remove("AV_STORE_ROOT")
         .env_remove("AV_WS_ROOT")
@@ -9419,6 +9503,7 @@ fn run_hook_with(
         .env_remove("AV_SESSION")
         .env_remove("AV_AGENT")
         .env_remove("AV_TOKEN")
+        .env_remove("AV_CALLER")
         .env_remove("GROK_HOOK_EVENT")
         .env_remove("GROK_SESSION_ID")
         .env_remove("CLAUDE_ENV_FILE")

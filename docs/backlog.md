@@ -7,6 +7,19 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-02: a token that is not a valid header value is printed in the error
+
+- **Where.** `crates/margincode-cli/src/client.rs`, `Client::request` (`Authorization: Bearer
+  $AV_TOKEN`), seen while adding `AV_CALLER`; any command, e.g. `av disk`.
+- **Seen.** With `AV_TOKEN` holding a control character, `av disk` printed `cannot reach the
+  Margincode daemon at ... (Bad Header: invalid header 'Authorization: Bearer <the whole
+  token>')`: ureq 2.12 checks the header when the request is sent and puts the whole header line
+  in its error, which `finish` shows as the transport error's detail.
+- **Ruled out.** `AV_CALLER` is checked before any request (`client::caller_from_env`), so its
+  value never reaches ureq's message.
+- **Guess.** The same check for the token in `run`, with an error that does not show it.
+- **Status.** Open.
+
 ## 2026-11-28: a hook in a remote checkout waits for the checkout's lock without a limit
 
 - **Where.** `crates/margincode-cli/src/remote.rs`, `lock` (`slots::wait_for` on `.git/av-lock`,

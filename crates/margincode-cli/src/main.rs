@@ -1908,7 +1908,7 @@ pub(crate) fn wait_import(client: &Client, name: &str) -> Result<Value> {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let client = Client::new(&cli.url, cli.token.clone());
+    let client = Client::new(&cli.url, cli.token.clone(), client::caller_from_env()?);
     match &cli.cmd {
         Cmd::Up => local::up(&client, &cli.url)?,
         Cmd::Down => local::down(&client, &cli.url)?,

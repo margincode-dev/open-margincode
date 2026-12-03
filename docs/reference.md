@@ -1154,10 +1154,14 @@ av verdict accept vd:1a2b3c4d                    # or reject; retract takes one 
 av dream undo <run id>                           # retracts everything a review run wrote
 ```
 
-`av dream` asks the daemon for a run, writes what the run is handed (`bundle.json`) and the
-instructions ([`integrations/dream/DREAM.md`](../integrations/dream/DREAM.md), built into the
-CLI; its SHA-256 is stored on the run as `instructions_sha`, and `av dream show <run id>` prints
-it) into `$AV_HOME/dreams/<run id>/`, and runs the command there with `AV_AGENT`, `AV_URL`,
+`av dream` asks the daemon for a run, writes what the run is handed (`bundle.json`; each item
+again in `items/`, one file each, `01-rec-1a2b3c4d.json` and so on, and `index.json` with the
+`count` and each item's record id, kind, summary, anchors, the `verdict` a verify run reviews,
+and its `file`) and the instructions
+([`integrations/dream/DREAM.md`](../integrations/dream/DREAM.md), built into the CLI, then a
+short section every run gets on reading one item at a time; the SHA-256 of what the run was
+handed is stored on it as `instructions_sha`, and `av dream show <run id>` prints it) into
+`$AV_HOME/dreams/<run id>/`, and runs the command there with `AV_AGENT`, `AV_URL`,
 `AV_REPO`, `AV_DREAM`, `AV_DREAM_DIR`, `AV_DREAM_MODE` (`review` or `verify`) and
 `AV_DREAM_ROUND` set. The agent has no workspace; it reads more of `main` with `av show`,
 `av log`, `av why` and `av search` (`--repo $AV_REPO`). It writes one file: `verdicts.json`
@@ -1189,7 +1193,7 @@ reviewer is `--agent` when one is named, else `user`.
   context, not evidence: a quote from them is refused, since the daemon cannot see them. `av`
   reads nothing under them and sends neither the paths nor their contents to the daemon. The
   run's `instructions_sha` is the hash of the `DREAM.md` it was handed, so a run without
-  `--also-read` gets the file and hash it always did. An agent CLI that asks before reading
+  `--also-read` is handed no such section. An agent CLI that asks before reading
   outside its working directory needs its own flag for them (Claude Code's `--add-dir`).
 - `--every D` runs a dream, then another every `D` (`30s`, `90m`, `24h`, `1d`; a bare number is
   seconds; not zero), counted from each run's start; a run that takes longer than `D` is
@@ -1243,6 +1247,11 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   reverted, its code changed) leads again. Each item carries the
   record with its standing, its task (goal, status, lifecycle events), the anchored code on
   `main` now, the other live records on the same anchors and earlier verdicts, word for word.
+  A symbol anchor's `code` is its lines (clipped at 6000 characters); an anchor with no symbol
+  is a whole file and gives its `lines` (a count) and `hash` (the anchored content hash, as
+  stored with records) instead of its text, which the agent reads with `av show`. `others` is
+  at most 8 records, those of the record's kind first, then those on one of its own anchors; an
+  `others` entry that is itself an item of the run has no `body`, since its item carries it.
   With `rules: true` (review runs only; `400` with `verify`) the run's `worklist` keeps
   `rules: true` and each item also carries `rules`: the articles in force (organisation first,
   then the repository's, by number), then the repository's conventions whose glob matches one of
@@ -1271,8 +1280,8 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
 A `promote` proposes a repository convention from a decision that states a rule for a set of
 paths. The agent is told about it only when the run asks: `av dream --promote` (review runs
 only; refused with `--verify`) appends a section on `promote` to that run's `DREAM.md`, and the
-run's `instructions_sha` is the hash of that copy. Without `--promote` (and `--also-read`) a run
-gets `DREAM.md` byte for byte as before. The daemon takes a `promote` from any review run.
+run's `instructions_sha` is the hash of that copy. Without `--promote` a run is handed no such
+section. The daemon takes a `promote` from any review run.
 
 Conventions are the one layer of a pack that is never dropped, so a promote is reviewed by
 name, by another agent or a person, never by the run that proposed it. A verify run is never
@@ -1293,8 +1302,8 @@ A `conflict` says a record tells agents the opposite of a rule in force: an arti
 convention that covers the record's anchors. The agent is told about it only when the run asks:
 `av dream --conflicts` (review runs only; refused with `--verify`; it may go with `--promote`)
 sends `rules: true` and appends a section on `conflict` to that run's `DREAM.md`, so its
-`instructions_sha` is the hash of that copy. A run without it gets `DREAM.md` and its bundle
-byte for byte as before. A conflict is reviewed by name only, under the same rules as a
+`instructions_sha` is the hash of that copy. A run without it gets no such section and no
+`rules` in its bundle. A conflict is reviewed by name only, under the same rules as a
 `promote`: a verify run is never handed one and a review of one that names a `dream` is `422`,
 and its proposer cannot review it. `against` is the rule's `conventions` row, so a conflict
 counts only while that row is in force: once the article is amended or repealed, or the

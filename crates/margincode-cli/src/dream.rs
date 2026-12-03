@@ -21,13 +21,26 @@ use sha2::{Digest, Sha256};
 use crate::client::{CliError, Client, Result};
 use margincode_agentrun::slots;
 
-/// What the dreaming agent reads; the hash of what a run was handed (this, plus `PROMOTE` with
-/// `--promote` and `ALSO_READ` with `--also-read`) is stored on the run, so a result traces to
-/// its instructions.
+/// What the dreaming agent reads; the hash of what a run was handed (this and `ITEMS`, plus
+/// `PROMOTE` with `--promote` and `ALSO_READ` with `--also-read`) is stored on the run, so a
+/// result traces to its instructions.
 pub const INSTRUCTIONS: &str = include_str!("../../../integrations/dream/DREAM.md");
 
-/// Appended to `DREAM.md` only in a run given `--also-read`, so every other run is handed
-/// `INSTRUCTIONS` as it is.
+/// Appended to `DREAM.md` in every run, so the file and its pinned hash stay as they were.
+const ITEMS: &str = "
+## One item at a time
+
+The items of `bundle.json` are also in `items/`, one file each, in the same order, and
+`index.json` lists them: `count`, then each item's `id`, `kind`, `summary`, `anchors` and
+`file`. Read one item's file at a time rather than the whole bundle.
+
+- A `code` entry of an anchor with no `symbol` is a whole file: it gives the file's `lines` and
+  `hash`, not its text. Read what you need of it with `av show PATH --repo $AV_REPO`.
+- `others` holds at most 8 records, those of the item's kind on its anchor first. An entry with
+  no `body` is one of your items: its whole text is in that item's file.
+";
+
+/// Appended to `DREAM.md` only in a run given `--also-read`.
 const ALSO_READ: &str = "
 ## More to read
 
@@ -106,9 +119,10 @@ do not propose it again. One that has `lapsed` was against the rule before it ch
 not count, so judge the record against the rule as it reads now.
 "#;
 
-/// What the agent reads as `DREAM.md`: `INSTRUCTIONS` as it is, unless the run asked for more.
+/// What the agent reads as `DREAM.md`: `INSTRUCTIONS` and `ITEMS`, and the sections the run
+/// asked for.
 pub fn instructions(promote: bool, conflicts: bool, also_read: bool) -> String {
-    let mut text = INSTRUCTIONS.to_owned();
+    let mut text = format!("{INSTRUCTIONS}{ITEMS}");
     if promote {
         text.push_str(PROMOTE);
     }
@@ -325,6 +339,42 @@ fn local(e: impl std::fmt::Display) -> CliError {
 
 fn write(path: &Path, text: &str) -> Result<()> {
     std::fs::write(path, text).map_err(|e| local(format!("{}: {e}", path.display())))
+}
+
+/// The bundle's items one file each (`items/01-rec-1a2b3c4d.json`, …) and `index.json`
+/// (`count`, then per item its record's id, kind, summary and anchors, the `verdict` a verify
+/// run reviews, and its `file`), so an agent can read one item at a time.
+fn write_items(dir: &Path, started: &Value) -> Result<()> {
+    let items = started["items"].as_array().map_or(&[][..], Vec::as_slice);
+    let into = dir.join("items");
+    std::fs::create_dir_all(&into).map_err(|e| local(format!("{}: {e}", into.display())))?;
+    let mut index = vec![];
+    for (n, item) in items.iter().enumerate() {
+        let rec = &item["record"];
+        let name: String = rec["id"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let file = format!("items/{:02}-{name}.json", n + 1);
+        write(
+            &dir.join(&file),
+            &serde_json::to_string_pretty(item).map_err(local)?,
+        )?;
+        let mut entry = json!({"id": rec["id"], "kind": rec["kind"], "summary": rec["summary"],
+                               "anchors": rec["anchors"]});
+        if let Some(vd) = item["verdict"]["handle"].as_str() {
+            entry["verdict"] = json!(vd);
+        }
+        entry["file"] = json!(file);
+        index.push(entry);
+    }
+    let index = json!({"count": items.len(), "items": index});
+    write(
+        &dir.join("index.json"),
+        &serde_json::to_string_pretty(&index).map_err(local)?,
+    )
 }
 
 fn short(id: &str) -> &str {
@@ -606,6 +656,7 @@ pub fn run(client: &Client, d: &Dream) -> Result<bool> {
     std::fs::create_dir_all(&dir).map_err(|e| fail(local(format!("{}: {e}", dir.display()))))?;
     let pretty = serde_json::to_string_pretty(&started).map_err(local)?;
     write(&dir.join("bundle.json"), &pretty).map_err(fail)?;
+    write_items(&dir, &started).map_err(fail)?;
     write(&dir.join("DREAM.md"), &told).map_err(fail)?;
     if !d.also_read.is_empty() {
         let list: String = d
@@ -843,19 +894,23 @@ mod tests {
         }
     }
 
-    /// DREAM.md as it was before `promote` existed (commit 8244812): what a run asked for
-    /// neither `--promote` nor `--also-read` is handed, byte for byte.
+    /// DREAM.md as it was before `promote` existed (commit 8244812): every run is handed it
+    /// byte for byte, then `ITEMS` and the sections it asked for.
     #[test]
-    fn a_plain_run_is_handed_dream_md_as_it_was() {
+    fn every_run_is_handed_dream_md_as_it_was_then_its_sections() {
         assert_eq!(
-            sha_hex(&instructions(false, false, false)),
+            sha_hex(INSTRUCTIONS),
             "f66dc2ec655cf8747df585d35c4dc8d0e7205f14ebd3220da50fc220aa6973aa"
         );
-        let promote = instructions(true, false, false);
-        assert!(
-            promote.starts_with(INSTRUCTIONS),
-            "DREAM.md's own text is kept"
+        let plain = instructions(false, false, false);
+        assert_eq!(plain, format!("{INSTRUCTIONS}{ITEMS}"));
+        // the bench's conflict check pins it too (`margincode_bench::conflict::PLAIN_SHA`)
+        assert_eq!(
+            sha_hex(&plain),
+            "8b0c9d11bb6a0178d53c78e416d9118220314a01a979e0add2ecf86ba76c5d86"
         );
+        let promote = instructions(true, false, false);
+        assert!(promote.starts_with(&plain), "DREAM.md's own text is kept");
         assert!(promote.contains("\"verdict\": \"promote\"") && promote.contains("at most 400"));
         assert!(!promote.contains("also-read.txt"));
         let both = instructions(true, false, true);
@@ -863,11 +918,28 @@ mod tests {
     }
 
     #[test]
-    fn a_run_without_also_read_is_handed_dream_md_as_it_is() {
-        assert_eq!(instructions(false, false, false), INSTRUCTIONS);
+    fn a_run_without_also_read_is_handed_no_also_read_section() {
+        let plain = instructions(false, false, false);
+        assert!(!plain.contains("also-read.txt"));
         let more = instructions(false, false, true);
-        assert!(more.starts_with(INSTRUCTIONS) && more.contains("also-read.txt"));
+        assert!(more.starts_with(&plain) && more.contains("also-read.txt"));
         assert!(more.contains("not evidence"));
+    }
+
+    #[test]
+    fn every_run_is_told_where_its_items_are_and_how_to_read_a_whole_file() {
+        for says in [
+            "`items/`",
+            "`index.json`",
+            "`count`",
+            "`lines`",
+            "av show PATH --repo $AV_REPO",
+            "at most 8",
+            "no `body`",
+        ] {
+            assert!(ITEMS.contains(says), "{says}");
+        }
+        assert!(!ITEMS.contains("margincode"));
     }
 
     /// `--conflicts` adds its section and nothing else: every run without it is handed what it
@@ -876,7 +948,7 @@ mod tests {
     fn a_run_without_conflicts_is_handed_the_instructions_it_had_before() {
         for promote in [false, true] {
             for also_read in [false, true] {
-                let mut before = INSTRUCTIONS.to_owned();
+                let mut before = format!("{INSTRUCTIONS}{ITEMS}");
                 if promote {
                     before.push_str(PROMOTE);
                 }

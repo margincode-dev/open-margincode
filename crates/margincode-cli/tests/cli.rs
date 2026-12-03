@@ -7811,6 +7811,27 @@ fn run_dir(home: &Path, keep: impl Fn(&Path) -> bool) -> (String, PathBuf) {
     (dir.file_name().unwrap().to_str().unwrap().to_owned(), dir)
 }
 
+/// The run's `index.json`, checked against `bundle.json`: one file per item, in its order.
+fn one_file_per_item(dir: &Path) -> serde_json::Value {
+    let read = |name: &str| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap()
+    };
+    let bundle = read("bundle.json");
+    let index = read("index.json");
+    let items = bundle["items"].as_array().unwrap();
+    assert_eq!(index["count"], items.len(), "{index}");
+    for (n, item) in items.iter().enumerate() {
+        let entry = &index["items"][n];
+        let id = item["record"]["id"].as_str().unwrap();
+        assert_eq!(entry["id"], id, "{index}");
+        assert_eq!(entry["kind"], item["record"]["kind"], "{index}");
+        let file = format!("items/{:02}-{}.json", n + 1, id.replace(':', "-"));
+        assert_eq!(entry["file"], file, "{index}");
+        assert_eq!(&read(&file), item);
+    }
+    index
+}
+
 fn word_after<'a>(text: &'a str, start: &str) -> &'a str {
     let at = text
         .find(start)
@@ -7858,6 +7879,11 @@ fn dream_posts_what_its_agent_wrote_and_a_verify_run_makes_it_effective() {
     );
     let bundle = std::fs::read_to_string(dir.join("bundle.json")).unwrap();
     assert!(bundle.contains("hello never shouts"), "{bundle}");
+    let index = one_file_per_item(&dir);
+    assert_eq!(
+        index["items"][0]["summary"], "hello never shouts",
+        "{index}"
+    );
     let shown = ok(av_home(&d, home, "dreamer", &["dream", "show", &id]));
     assert!(shown.contains("review demo by dreamer · done"), "{shown}");
     assert!(shown.contains("instructions "), "{shown}");
@@ -7899,6 +7925,8 @@ fn dream_posts_what_its_agent_wrote_and_a_verify_run_makes_it_effective() {
         ],
     ));
     assert!(got.contains(&format!("{vd} agreed -> effective")), "{got}");
+    let (_, verify_dir) = run_dir(home, |p| p != dir);
+    assert_eq!(one_file_per_item(&verify_dir)["items"][0]["verdict"], vd);
     let listed = ok(av_home(
         &d,
         home,
@@ -8127,7 +8155,7 @@ fn dream_also_read_names_directories_to_the_agent_and_sends_the_daemon_none() {
     )
     .unwrap();
 
-    // without --also-read the agent gets what it always got, and the run records its hash
+    // without --also-read the agent is told of no directory, and the run records its hash
     let script = format!("env | grep '^AV_DREAM_ALSO_READ=' > env.txt\n{FAKE_DREAMER}");
     let got = ok(av_home(
         &d,
@@ -8137,7 +8165,12 @@ fn dream_also_read_names_directories_to_the_agent_and_sends_the_daemon_none() {
     ));
     assert!(got.contains("done: 1 proposed"), "{got}");
     let (plain_id, plain) = run_dir(home, |_| true);
-    assert_eq!(std::fs::read(plain.join("DREAM.md")).unwrap(), shipped);
+    let plain_told = std::fs::read(plain.join("DREAM.md")).unwrap();
+    assert!(
+        plain_told.starts_with(&shipped),
+        "DREAM.md's own text is kept"
+    );
+    assert!(!String::from_utf8_lossy(&plain_told).contains("also-read.txt"));
     assert!(!plain.join("also-read.txt").exists());
     assert_eq!(std::fs::read_to_string(plain.join("env.txt")).unwrap(), "");
     let run: serde_json::Value = ureq::get(&format!("{}/v1/dreams/{plain_id}", d.url))
@@ -8145,7 +8178,7 @@ fn dream_also_read_names_directories_to_the_agent_and_sends_the_daemon_none() {
         .unwrap()
         .into_json()
         .unwrap();
-    assert_eq!(run["dream"]["instructions_sha"], hex(&shipped));
+    assert_eq!(run["dream"]["instructions_sha"], hex(&plain_told));
 
     // a relative path is made absolute; the agent learns of both directories
     let rel = marked.strip_prefix(transcripts.path()).unwrap();

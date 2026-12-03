@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A dream's bundle is smaller and comes one item at a time.** `av dream` also writes each
+  item as `items/01-rec-….json` and an `index.json` (`count`, then each item's id, kind,
+  summary, anchors and file), and every run's `DREAM.md` gains a short section on reading them
+  one at a time (`bundle.json` stays, so a run's `instructions_sha` changes; the file
+  `integrations/dream/DREAM.md` does not). In the bundle, an anchor with no symbol gives its
+  file's `lines` and `hash` instead of the file's first 6000 characters, and `others` is at most
+  8 records, the record's kind first, with no `body` for a record that is itself an item of the
+  run.
 - **The guard is told who sent a request.** For extensions: `AppState::with_caller_resolver`
   takes a `CallerResolver`, which names the caller of every request behind the token (`/v1`,
   `/mcp`, an extension's routes) from its headers, as an opaque `Caller { kind, id }`, or

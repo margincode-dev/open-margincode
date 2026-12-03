@@ -103,6 +103,9 @@ struct StartBody {
     /// also carries the rules that cover its record.
     #[serde(default)]
     rules: bool,
+    /// What `av dream --model`/`--effort` appended to the agent command; kept on the run.
+    model: Option<String>,
+    effort: Option<String>,
 }
 
 /// The rules in force that cover `rec`, as a run that asked is handed them: the articles
@@ -340,7 +343,7 @@ async fn start(
         )
         .into());
     }
-    let (worklist_json, items) = match mode {
+    let (mut worklist_json, items) = match mode {
         "review" => {
             let ranked = worklist(&st, &repo, &area, &trunk, limit).await?;
             let on_list: HashSet<RecordId> = ranked.iter().map(|(r, ..)| r.id).collect();
@@ -404,6 +407,11 @@ async fn start(
     };
     if items.is_empty() {
         return Ok(Json(json!({"dream": null, "items": [], "commit": trunk.0})));
+    }
+    for (key, given) in [("model", &b.model), ("effort", &b.effort)] {
+        if let Some(v) = given {
+            worklist_json[key] = json!(v);
+        }
     }
     let dream = st
         .pg

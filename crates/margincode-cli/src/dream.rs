@@ -259,8 +259,8 @@ pub fn check_budget(cmd: &[String], budget: Option<f64>) -> Result<()> {
 pub fn check_command(cmd: &[String]) -> Result<()> {
     if cmd.is_empty() {
         return Err(CliError::Local(
-            "dream needs an agent command after --, e.g. `av dream -- claude -p \"Read DREAM.md \
-             and do what it says\"`"
+            "dream needs an agent command after --, e.g. `av dream --model opus -- claude -p \
+             \"Read DREAM.md and do what it says\"`"
                 .into(),
         ));
     }
@@ -313,6 +313,9 @@ pub struct Dream<'a> {
     /// Appended to the agent command as `--max-budget-usd`.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub budget_usd: Option<f64>,
+    /// Appended to the agent command as `--model` and `--effort`, and kept on the run.
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
     /// `--promote`: the agent is told it may propose conventions (review runs only).
     pub promote: bool,
     /// `--conflicts`: the run is handed the rules that cover each record and told it may
@@ -331,14 +334,35 @@ impl Dream<'_> {
     }
 
     /// What `POST /v1/repos/{repo}/dreams` is sent: `rules` only for a run given `--conflicts`,
-    /// so every other run asks for what it asked for before.
+    /// and `model` and `effort` only when given, so every other run asks for what it asked for
+    /// before.
     fn start_body(&self, told: &str) -> Value {
         let mut body = json!({"agent": self.agent, "mode": self.mode(), "area": self.area,
                               "limit": self.limit, "instructions_sha": sha_hex(told)});
         if self.conflicts {
             body["rules"] = json!(true);
         }
+        for (key, given) in [("model", self.model), ("effort", self.effort)] {
+            if let Some(v) = given {
+                body[key] = json!(v);
+            }
+        }
         body
+    }
+
+    /// What is appended to the agent command, after everything given, in every round.
+    #[cfg(unix)]
+    fn appended(&self) -> Vec<String> {
+        let mut args = vec![];
+        if let Some(cap) = self.budget_usd {
+            args.extend(margincode_agentrun::command::max_budget_args(cap));
+        }
+        for (flag, given) in [("--model", self.model), ("--effort", self.effort)] {
+            if let Some(v) = given {
+                args.extend([flag.to_owned(), v.to_owned()]);
+            }
+        }
+        args
     }
 
     fn output(&self) -> (&'static str, &'static str) {
@@ -566,10 +590,7 @@ pub fn die_of_caught_signal(outcome: &Result<()>) {
 fn run_agent(d: &Dream, dir: &Path, id: &str, round: u32) -> Result<bool> {
     let (program, args) = d.cmd.split_first().expect("checked by run");
     let mut cmd = Command::new(program);
-    cmd.args(args);
-    if let Some(cap) = d.budget_usd {
-        cmd.args(margincode_agentrun::command::max_budget_args(cap));
-    }
+    cmd.args(args).args(d.appended());
     if !d.also_read.is_empty() {
         let joined = std::env::join_paths(d.also_read).map_err(local)?;
         cmd.env("AV_DREAM_ALSO_READ", joined);
@@ -1183,6 +1204,8 @@ mod tests {
             timeout: Duration::from_secs(60),
             max_agents: None,
             budget_usd: None,
+            model: None,
+            effort: None,
             promote: true,
             conflicts,
             also_read: &[],
@@ -1225,6 +1248,34 @@ mod tests {
         let asked = a_run(true).start_body("told");
         assert_eq!(asked["rules"], true);
         assert_eq!(asked.as_object().unwrap().len(), 6);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_and_effort_are_sent_and_appended_only_when_given() {
+        assert!(a_run(false).appended().is_empty());
+        let run = Dream {
+            model: Some("opus"),
+            effort: Some("high"),
+            budget_usd: Some(2.0),
+            ..a_run(false)
+        };
+        assert_eq!(
+            run.appended(),
+            [
+                "--max-budget-usd",
+                "2.00",
+                "--model",
+                "opus",
+                "--effort",
+                "high"
+            ]
+        );
+        let body = run.start_body("told");
+        assert_eq!(
+            (&body["model"], &body["effort"]),
+            (&json!("opus"), &json!("high"))
+        );
     }
 
     #[test]

@@ -13,6 +13,11 @@
   `left_out` (an older `av`) keeps the old rule: every record it was handed without a verdict
   waits. Update `av` together with the daemon for dreams: an older `av` is handed the smaller
   bundle below without the section of `DREAM.md` that explains it.
+- **`av dream --model M --effort E`.** Each flag, when given, is appended to the agent command
+  as Claude Code spells it (`--model M`, `--effort E`) in every round, kept on the run (the
+  start body's `model` and `effort`, in its `worklist`; an older daemon ignores them) and
+  printed by `av dream show`. Another agent CLI takes its own flags in the command after `--`.
+  The reference's dream examples name `--model opus` for the review run.
 - **A dream's bundle is smaller and comes one item at a time.** `av dream` also writes each
   item as `items/01-rec-….json` and an `index.json` (`count`, then each item's id, kind,
   summary, anchors and file), and every run's `DREAM.md` gains a short section on reading them

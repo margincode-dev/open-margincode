@@ -85,7 +85,7 @@ av repo add myrepo /import/myrepo                              # path inside the
 
 ## Editions
 
-Community is this repository. Commercial is not available yet, and this section names no price.
+Community is this repository. Commercial is open by invitation from 1 January 2027, and this section names no price.
 
 **Community** (free, [MIT](../LICENSE)). Connect any number of agents: Claude Code, Codex, Grok,
 Gemini, Cursor, or any MCP client.
@@ -102,9 +102,10 @@ The daemon does not launch agents and holds no keys for the agents' own models. 
 can include an optional embedding API key and, when auth is on, `AV_TOKEN`. Details:
 [Many agents at once](#many-agents-at-once).
 
-**Commercial** (Margincode Cloud, hosted; its private repository was called `agentvcs`) is not available yet. The plan, and only the plan, is a service that
-runs agents for you: personas, a model connection that is managed or your own key and endpoint,
-budgets in subscription credits, and approval gates. There is nothing to buy.
+**Commercial** (Margincode Cloud, hosted; its private repository was called `agentvcs`) is open by
+invitation from 1 January 2027 at [cloud.margincode.dev](https://cloud.margincode.dev). It runs
+agents for you through OpenCode, on a pay-per-use model key of your own. Claude Code, Codex,
+Antigravity and Grok Build run with Community, on your own machine.
 
 ## How this was built
 

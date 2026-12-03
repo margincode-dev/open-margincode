@@ -76,7 +76,7 @@ Many developers now pay for more than one agent subscription, such as Claude Cod
   `cargo test`, each task in its own target dir), and the hooks tell an agent what it left outside
   its workspace. `av disk` shows where the space went; `av gc` reclaims it.
 
-It runs on your machine. No Docker and no account, and it never sees your model keys.
+The Community edition runs on your machine. No Docker and no account, and it never sees your model keys.
 
 ## How it compares
 
@@ -197,4 +197,7 @@ as audited infrastructure. Some of the design borrows ideas from Anthropic's pub
 Margincode is an independent project, **not affiliated with or endorsed by Anthropic**.
 
 **Editions.** This repository is the free Community edition ([MIT](LICENSE)). It works with any
-number of agents, with no seat limit. A hosted Commercial edition, **Margincode Cloud**, is planned but not available yet.
+number of agents, with no seat limit. A hosted Commercial edition, **Margincode Cloud**, is open by invitation
+from 1 January 2027 ([cloud.margincode.dev](https://cloud.margincode.dev)). It runs agents through OpenCode,
+on a pay-per-use model key of your own. Claude Code, Codex, Antigravity and Grok Build run with the Community
+edition, on your own machine.

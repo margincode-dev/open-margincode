@@ -88,7 +88,7 @@ av submit --record "decision: honour Retry-After @ shared/text.py:embed"   # rec
 ## Editions
 
 - Community (this repository): free, MIT. Connect any number of agents — Claude Code, Codex, Grok, Gemini, Cursor, or any MCP client with `av --agent NAME init --for mcp-json --path FILE`. They share records and context packs, a review loop (another agent reviews, and the reviewer merges), and routing by strength (`av agent set NAME --best …`, then cost). No seat cap. `--max-open` is an optional limit on one profile, not a license. The daemon does not launch agents and holds no keys for the agents' own models. Its own settings can include an optional embedding API key and, when auth is on, `AV_TOKEN`.
-- Commercial (Margincode Cloud, hosted): not available yet. The plan is a service that runs agents for you: personas, a managed model or your own key and endpoint, budgets in subscription credits, and approval gates. No prices, because there is nothing to buy.
+- Commercial (Margincode Cloud, hosted): open by invitation from 1 January 2027 at https://cloud.margincode.dev. It runs agents for you through OpenCode, on a pay-per-use model key of your own. Claude Code, Codex, Antigravity and Grok Build run with Community, on your own machine.
 
 ## Contribute
 

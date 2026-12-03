@@ -56,8 +56,8 @@ async fn article(s: &PgStore, level: ConstitutionLevel<'_>, title: &str) -> Conv
         .unwrap()
 }
 
-async fn run(s: &PgStore) -> Uuid {
-    s.create_dream(NewDream {
+fn new_run() -> NewDream<'static> {
+    NewDream {
         repo: "demo",
         mode: "review",
         area: "",
@@ -65,10 +65,11 @@ async fn run(s: &PgStore) -> Uuid {
         instructions_sha: None,
         worklist: json!({}),
         lease_secs: 3600,
-    })
-    .await
-    .unwrap()
-    .id
+    }
+}
+
+async fn run(s: &PgStore) -> Uuid {
+    s.create_dream(new_run()).await.unwrap().id
 }
 
 async fn end(s: &PgStore, dream: Uuid) {
@@ -317,6 +318,38 @@ async fn a_waiting_conflict_keeps_its_record_off_the_worklist_until_its_rule_goe
     assert!(!listed(s.dream_candidates("demo", "", 400).await.unwrap()));
     s.remove_convention("demo", conv).await.unwrap();
     assert!(listed(s.dream_candidates("demo", "", 400).await.unwrap()));
+}
+
+/// Newer records that will wait (judged, or declined by a finished run) do not fill a scan and
+/// keep an older record nobody looked at off the worklist.
+#[tokio::test]
+async fn a_scan_reaches_an_older_record_before_newer_ones_that_wait() {
+    let (_db, s) = store().await;
+    let older = record(&s, "the oldest, never looked at").await;
+    let judged = record(&s, "judged and agreed").await;
+    let dream = run(&s).await;
+    let v = s
+        .insert_verdict(verdict(&judged, "confirmed", Some(dream)))
+        .await
+        .unwrap();
+    end(&s, dream).await;
+    agree(&s, &v, true).await;
+    let declined = record(&s, "handed and left without a line").await;
+    let dream = s
+        .create_dream(NewDream {
+            worklist: json!({"scores": {declined.id.0.to_string(): 1.0}}),
+            ..new_run()
+        })
+        .await
+        .unwrap()
+        .id;
+    end(&s, dream).await;
+
+    let scanned = s.dream_candidates("demo", "", 1).await.unwrap();
+    assert_eq!(scanned[0].record.id, older.id);
+    let all = s.dream_candidates("demo", "", 400).await.unwrap();
+    let ids: Vec<RecordId> = all.iter().map(|c| c.record.id).collect();
+    assert_eq!(ids, [older.id, declined.id, judged.id]);
 }
 
 #[tokio::test]

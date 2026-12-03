@@ -139,6 +139,10 @@ pub struct DreamCandidate {
     /// verdict on it and left it out (named it in `worklist.left_out`, or kept no `left_out`);
     /// `None` when no run did.
     pub declined_score: Option<f32>,
+    /// When the verdict in effect (`OriginFacts::verdict`) was made.
+    pub judged_at: Option<DateTime<Utc>>,
+    /// The newest revert or abandon of its task.
+    pub failed_at: Option<DateTime<Utc>>,
 }
 
 fn dream_from(r: &PgRow) -> Result<Dream> {
@@ -644,12 +648,14 @@ impl PgStore {
         self.get_verdict(verdict).await
     }
 
-    /// The live records of `repo` a dream may judge, newest first, at most `scan`: decisions,
-    /// attempts and notes written by agents (not mined from git), not superseded, not hidden
-    /// by a verdict in effect, with no verdict waiting for its review, and, with an `area`,
-    /// anchored under it. Each says the highest score at which a finished review run declined it
-    /// (was handed it, wrote no verdict on it, and named it in the worklist's `left_out`, or kept
-    /// no `left_out` at all), from the scores the run's worklist kept.
+    /// The live records of `repo` a dream may judge, at most `scan`: decisions, attempts and
+    /// notes written by agents (not mined from git), not superseded, not hidden by a verdict in
+    /// effect, with no verdict waiting for its review, and, with an `area`, anchored under it.
+    /// Those that may wait (a verdict in effect, or declined) come after the others, each part
+    /// newest first, so they never crowd an older record nobody looked at out of the scan. Each
+    /// says the highest score at which a finished review run declined it (was handed it, wrote
+    /// no verdict on it, and named it in the worklist's `left_out`, or kept no `left_out` at
+    /// all), from the scores the run's worklist kept.
     pub async fn dream_candidates(
         &self,
         repo: &str,
@@ -657,33 +663,46 @@ impl PgStore {
         scan: i64,
     ) -> Result<Vec<DreamCandidate>> {
         let rows = sqlx::query(&format!(
-            "SELECT {RECORD_COLS},
-                    EXISTS (SELECT 1 FROM record_verdicts v WHERE v.record_id = r.id)
-                      AS had_verdict,
-                    (SELECT max((d.worklist -> 'scores' ->> r.id::text)::float4)
-                       FROM dreams d
-                      WHERE d.repo = $1 AND d.mode = 'review' AND d.status = 'done'
-                        AND jsonb_exists(d.worklist -> 'scores', r.id::text)
-                        AND NOT EXISTS (SELECT 1 FROM record_verdicts v
-                                        WHERE v.record_id = r.id AND v.dream_id = d.id)
-                        AND (NOT jsonb_exists(d.worklist, 'left_out')
-                             OR jsonb_exists(d.worklist -> 'left_out', r.id::text)))
-                      AS declined_score
-             FROM records r JOIN tasks t ON t.id = r.task_id
-             WHERE t.repo = $1
-               AND r.kind IN ('decision', 'attempt', 'note')
-               AND r.author_agent <> $2
-               AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id)
-               AND NOT EXISTS (
-                 SELECT 1 FROM record_verdicts v WHERE v.record_id = r.id
-                   AND (({VERDICT_STATE}) = 'proposed'
-                        OR (({VERDICT_STATE}) = 'effective'
-                            AND v.verdict IN ('duplicate', 'outdated'))))
-               AND ($3 = '' OR EXISTS (
-                 SELECT 1 FROM anchors a WHERE a.record_id = r.id
-                   AND (a.path = $3 OR a.path LIKE replace(replace(replace($3,
-                        '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '/%')))
-             ORDER BY r.created_at DESC, r.id LIMIT $4"
+            "SELECT * FROM (
+               SELECT {RECORD_COLS},
+                      EXISTS (SELECT 1 FROM record_verdicts v WHERE v.record_id = r.id)
+                        AS had_verdict,
+                      (SELECT max((d.worklist -> 'scores' ->> r.id::text)::float4)
+                         FROM dreams d
+                        WHERE d.repo = $1 AND d.mode = 'review' AND d.status = 'done'
+                          AND jsonb_exists(d.worklist -> 'scores', r.id::text)
+                          AND NOT EXISTS (SELECT 1 FROM record_verdicts v
+                                          WHERE v.record_id = r.id AND v.dream_id = d.id)
+                          AND (NOT jsonb_exists(d.worklist, 'left_out')
+                               OR jsonb_exists(d.worklist -> 'left_out', r.id::text)))
+                        AS declined_score,
+                      jv.created_at AS judged_at,
+                      (SELECT max(e.at) FROM events e
+                        WHERE e.task_id = t.id AND e.kind IN ('revert', 'abandon')) AS failed_at
+               FROM records r JOIN tasks t ON t.id = r.task_id
+               LEFT JOIN LATERAL (
+                 SELECT v.created_at FROM record_verdicts v
+                  WHERE v.record_id = r.id AND v.verdict NOT IN ('promote', 'conflict')
+                    AND ({VERDICT_STATE}) = 'effective'
+                  ORDER BY v.created_at DESC, v.id LIMIT 1
+               ) jv ON true
+               WHERE t.repo = $1
+                 AND r.kind IN ('decision', 'attempt', 'note')
+                 AND r.author_agent <> $2
+                 AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM record_verdicts v WHERE v.record_id = r.id
+                     AND (({VERDICT_STATE}) = 'proposed'
+                          OR (({VERDICT_STATE}) = 'effective'
+                              AND v.verdict IN ('duplicate', 'outdated'))))
+                 AND ($3 = '' OR EXISTS (
+                   SELECT 1 FROM anchors a WHERE a.record_id = r.id
+                     AND (a.path = $3 OR a.path LIKE replace(replace(replace($3,
+                          '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '/%')))
+             ) q
+             ORDER BY q.judged_at IS NOT NULL OR q.declined_score IS NOT NULL,
+                      q.created_at DESC, q.id
+             LIMIT $4"
         ))
         .bind(repo)
         .bind(margincode_core::history::MINED_AUTHOR)
@@ -692,25 +711,30 @@ impl PgStore {
         .fetch_all(self.pool())
         .await
         .map_err(serr)?;
-        let flags: Vec<(bool, Option<f32>)> = rows
+        let flags = rows
             .iter()
             .map(|r| {
                 Ok((
                     r.try_get("had_verdict").map_err(serr)?,
-                    r.try_get::<Option<f32>, _>("declined_score")
-                        .map_err(serr)?,
+                    r.try_get("declined_score").map_err(serr)?,
+                    r.try_get("judged_at").map_err(serr)?,
+                    r.try_get("failed_at").map_err(serr)?,
                 ))
             })
-            .collect::<Result<_>>()?;
+            .collect::<Result<Vec<(bool, Option<f32>, _, _)>>>()?;
         let records = self.hydrate_records(rows).await?;
         Ok(records
             .into_iter()
             .zip(flags)
-            .map(|(record, (had_verdict, declined_score))| DreamCandidate {
-                record,
-                had_verdict,
-                declined_score,
-            })
+            .map(
+                |(record, (had_verdict, declined_score, judged_at, failed_at))| DreamCandidate {
+                    record,
+                    had_verdict,
+                    declined_score,
+                    judged_at,
+                    failed_at,
+                },
+            )
             .collect())
     }
 

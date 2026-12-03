@@ -1081,6 +1081,158 @@ async fn finish_left_out(e: &Env, d: &Value, left_out: Value) -> Value {
     ended["dream"]["worklist"]["left_out"].clone()
 }
 
+/// Merges a task that writes `text` to `main`'s `app/greeter.py`.
+async fn merge_greeter(e: &Env, title: &str, text: &str) {
+    let t = start_task(e, title).await;
+    std::fs::write(ws_dir(e, &t).join("app/greeter.py"), text).unwrap();
+    for (op, body) in [
+        (
+            "records",
+            json!({"kind": "note", "summary": title, "agent": "claude",
+                   "anchors": [{"path": "app/greeter.py"}]}),
+        ),
+        ("submit", json!({"agent": "claude"})),
+        (
+            "validate",
+            json!({"agent": "claude", "command": "pytest", "exit_code": 0}),
+        ),
+        (
+            "review",
+            json!({"reviewer": "reviewer", "verdict": "approve"}),
+        ),
+        ("merge", json!({"agent": "merger"})),
+    ] {
+        let (status, got) = post_json(e, &format!("/v1/tasks/{}/{op}", id(&t)), body).await;
+        assert_eq!(status, StatusCode::OK, "{op}: {got}");
+    }
+}
+
+const SHOUTING_GREETER: &str = "from util import format_name\n\nclass Greeter:\n    def hello(self, name):\n        return format_name(name) + \"!\"\n";
+
+/// Decisions `a` and another on `app/greeter.py` (so both share an anchor) and a `note` on
+/// `app/util.py`. The greeter then changes on `main`, and a review run gives `a` the verdict
+/// `kind`, which a person reviews (`agree`; `None`: nobody does). The run ends with no line on
+/// the others, so none of them waits. Answers the earlier task too.
+async fn judged_on_new_code(kind: &str, agree: Option<bool>) -> (Env, Value, Value, Value) {
+    let e = env().await;
+    let t = start_task(&e, "Earlier work").await;
+    let a = record_on(&e, &t, "decision", "hello never shouts", "app/greeter.py").await;
+    record_on(
+        &e,
+        &t,
+        "decision",
+        "greetings end with a stop",
+        "app/greeter.py",
+    )
+    .await;
+    let note = record_on(&e, &t, "note", "names keep their case", "app/util.py").await;
+    merge_greeter(&e, "Shouting hello", SHOUTING_GREETER).await;
+    let d = start_dream(&e, "review", "").await;
+    let mut verdict = json!({"record": handle(&a), "verdict": kind, "evidence": [code_quote()]});
+    if kind == "disputed" {
+        verdict["reason"] = json!("the greeter adds a mark");
+    }
+    let proposed = propose(&e, &d, verdict).await;
+    if let Some(agree) = agree {
+        let vd = proposed["verdict"]["handle"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{proposed}"));
+        let (status, body) = post_json(
+            &e,
+            &format!("/v1/verdicts/{vd}/review"),
+            json!({"reviewer": "owner", "agree": agree}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    finish_left_out(&e, &d, json!([])).await;
+    (e, t, a, note)
+}
+
+fn place(worklist: &Value, rec: &Value) -> usize {
+    worklist["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|r| *r == rec["id"])
+        .unwrap_or_else(|| panic!("{} is not handed: {worklist}", rec["id"]))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_judged_record_waits_behind_every_record_no_verdict_judged() {
+    for kind in ["confirmed", "disputed"] {
+        let (e, _, a, note) = judged_on_new_code(kind, Some(true)).await;
+        let d = start_dream(&e, "review", "").await;
+        let wl = &d["dream"]["worklist"];
+        let key = |r: &Value| r["id"].as_str().unwrap().to_owned();
+        assert!(
+            wl["scores"][key(&a)].as_f64() > wl["scores"][key(&note)].as_f64(),
+            "it scores above the note: {wl}"
+        );
+        assert_eq!(
+            place(wl, &a),
+            wl["records"].as_array().unwrap().len() - 1,
+            "after an agreed {kind}, the code unchanged since, it comes last: {wl}"
+        );
+        assert_eq!(wl["judged_before"], 1, "{wl}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_judged_record_leads_again_once_its_code_changes_after_the_verdict() {
+    for kind in ["confirmed", "disputed"] {
+        let (e, _, a, note) = judged_on_new_code(kind, Some(true)).await;
+        merge_greeter(
+            &e,
+            "Shouting hello twice",
+            &SHOUTING_GREETER.replace("+ \"!\"", "+ \"!!\""),
+        )
+        .await;
+        let d = start_dream(&e, "review", "").await;
+        let wl = &d["dream"]["worklist"];
+        assert!(
+            place(wl, &a) < place(wl, &note),
+            "after an agreed {kind}: {wl}"
+        );
+        assert_eq!(wl["judged_before"], 1, "{wl}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_whose_verdict_waits_for_its_review_is_not_handed() {
+    let (e, _, a, _) = judged_on_new_code("confirmed", None).await;
+    let d = start_dream(&e, "review", "").await;
+    let wl = &d["dream"]["worklist"];
+    assert!(
+        !wl["records"].as_array().unwrap().contains(&a["id"]),
+        "{wl}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_whose_verdict_a_second_look_rejected_does_not_wait() {
+    let (e, _, a, note) = judged_on_new_code("disputed", Some(false)).await;
+    let d = start_dream(&e, "review", "").await;
+    let wl = &d["dream"]["worklist"];
+    assert!(place(wl, &a) < place(wl, &note), "{wl}");
+    assert_eq!(wl["judged_before"], 0, "{wl}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_judged_record_whose_task_is_abandoned_after_the_verdict_leads_again() {
+    let (e, t, a, note) = judged_on_new_code("confirmed", Some(true)).await;
+    let (status, body) = post_json(
+        &e,
+        &format!("/v1/tasks/{}/abandon", id(&t)),
+        json!({"agent": "claude"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let d = start_dream(&e, "review", "").await;
+    let wl = &d["dream"]["worklist"];
+    assert!(place(wl, &a) < place(wl, &note), "{wl}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_verify_run_keeps_what_it_left_out_and_neither_mode_keeps_an_item_it_judged() {
     let e = env().await;

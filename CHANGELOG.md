@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A judged record waits behind records no one has judged.** A record whose verdict in effect
+  is `confirmed` or `disputed` is handed to a review run after every record without one,
+  unless its anchored code changed since that verdict or its task's merge was reverted (or its
+  work abandoned) since. When only such records are left, a run is still handed them. A
+  `disputed` verdict now keeps the hashes of the code it saw, as `confirmed` does. The 400
+  records a run is ranked over are taken from those that cannot wait first, so newer judged
+  records no longer keep older unjudged ones out. The run's `worklist` gains `judged_before`,
+  and `av dream` prints it in its first line: `20 to look at (3 judged before)`.
 - **A dream accounts for every item it is handed.** Every run's `DREAM.md` asks for a line on
   each item: a verdict, or a `left_out` entry with a short reason in `verdicts.json` (or
   `reviews.json`). An item with no line is listed as `missing` in `refused.json` and asked for

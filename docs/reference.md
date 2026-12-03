@@ -1173,7 +1173,9 @@ the SHA-256 of what the run was handed is stored on it as `instructions_sha`, an
 (`{"verdicts": [...]}`, the entries of the verdicts route below) in a review run, `reviews.json`
 (`{"reviews": [{verdict, agree, evidence}]}`) in a verify run, each with an optional
 `left_out` list (`[{record, reason}]`, `[{verdict, reason}]` in a verify run) for the items it
-could not judge. The CLI posts it and prints the daemon's answer per entry. What the daemon
+could not judge. `DREAM.md` tells the agent to look at every item, to give a `left_out` reason
+only for what the code cannot show about a record, and to give an item it has not looked at no
+line at all, so that the item keeps its place. The CLI posts it and prints the daemon's answer per entry. What the daemon
 refused is written to `refused.json` and the agent is run once more to correct it
 (`--fix-rounds N`, default 1; `0` never); an item with neither an entry the daemon took nor a
 `left_out` line with a reason is not accounted for, and the same round asks for a line on it
@@ -1195,7 +1197,8 @@ reviewer is `--agent` when one is named, else `user`.
   does); another CLI would refuse it, so give that one its own cap in the command instead. `X`
   is a positive number, at least 0.01, and is refused when the command already carries
   `--max-budget-usd`. The cap is the agent CLI's: the daemon stores counts,
-  never dollars.
+  never dollars. It caps each agent process, so a run with a fix round can spend up to the cap
+  once per round.
 - `--model M` and `--effort E` append `--model M` and `--effort E` to the agent command, as
   given, after everything else, in every round (and in every run of `--every`). They are
   Claude Code's flags (its `--effort` takes `low`, `medium`, `high`, `xhigh` or `max`); any
@@ -1219,7 +1222,7 @@ reviewer is `--agent` when one is named, else `user`.
   `409` because another run holds the area, a daemon out of reach for a moment) is printed and
   the loop goes on; it ends on Ctrl-C. One mode per process: `--verify --every D` repeats the
   verify pass.
-- The agent command runs in a process group of its own. SIGINT (Ctrl-C), SIGTERM, SIGHUP (a
+- On Unix the agent command runs in a process group of its own. SIGINT (Ctrl-C), SIGTERM, SIGHUP (a
   closed terminal) or SIGQUIT to `av dream` while it runs kills that whole group, ends the run
   as failed (its area is free) and ends `av dream`, an `--every` loop included: once that is
   done, `av` puts back the signal's earlier disposition and raises it again, so it dies of the
@@ -1227,6 +1230,14 @@ reviewer is `--agent` when one is named, else `user`.
   signal that lands as the agent ends cleanly starts no further fix round or run either. A
   signal `av dream` was started ignoring (a script's background job ignores SIGINT) stays
   ignored, and after each run the signals are what they were before it.
+- On Windows `av dream` starts the agent command itself, not through a shell, with the same
+  appended flags and variables, waits for it and kills it at `--timeout`; `--max-agents`
+  takes the same slots as `av watch`. There is no process group and no signal forwarding: at
+  `--timeout` only the command itself is killed, not what it started, and Ctrl-C ends `av`
+  without ending the run, which holds its area until its lease (`AV_DREAM_LEASE_SECS`, an hour
+  by default) runs out. The command runs in the run's directory, so a script agent is given
+  with its interpreter and a full path: `-- cmd /c C:\path\agent.cmd` or
+  `-- sh C:/path/agent.sh`.
 
 Two ways to schedule. Cron starts one run at a time:
 

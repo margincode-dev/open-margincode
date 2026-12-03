@@ -9,8 +9,14 @@
   first, so when only they are left, runs look at each again in turn. A `confirmed` or
   `disputed` verdict keeps the hashes of the code its run saw (a `confirmed` one used to keep
   `main`'s when it was posted). The 400 records a run is ranked over are taken from those that
-  do not wait first, so newer judged records no longer keep older unjudged ones out. The run's `worklist` gains `judged_before`,
-  and `av dream` prints it in its first line: `20 to look at (3 judged before)`.
+  do not wait first, so newer judged records no longer keep older unjudged ones out. The run's
+  `worklist` gains `judged_before`, and `av dream` prints it in its first line:
+  `20 to look at (3 judged before)`.
+- **A dream leaves an item out only for what the code cannot show.** The run's `DREAM.md` now
+  says that a `left_out` reason says what the code cannot show about the record, that an item
+  the agent has not looked at gets no line (it keeps its place and is asked for again), and that
+  there is no budget to save. `--budget-usd` caps each agent process, so a run with a fix round
+  can spend up to the cap once per round; the reference now says so.
 - **A dream accounts for every item it is handed.** Every run's `DREAM.md` asks for a line on
   each item: a verdict, or a `left_out` entry with a short reason in `verdicts.json` (or
   `reviews.json`). An item with no line is listed as `missing` in `refused.json` and asked for
@@ -35,6 +41,10 @@
   file's `lines` and `hash` instead of the file's first 6000 characters, and `others` is at most
   8 records, the record's kind first, with no `body` for a record that is itself an item of the
   run.
+- **`av dream` starts its agent on Windows.** It used to refuse ("only on Unix"). The agent
+  command runs in the run's directory with the run's variables and is killed at `--timeout`, as
+  `av watch` runs its command there: no process group, so what the command started itself is
+  not killed with it, and no signal forwarding.
 - **The guard is told who sent a request.** For extensions: `AppState::with_caller_resolver`
   takes a `CallerResolver`, which names the caller of every request behind the token (`/v1`,
   `/mcp`, an extension's routes) from its headers, as an opaque `Caller { kind, id }`, or

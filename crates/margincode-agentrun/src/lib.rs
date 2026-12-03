@@ -21,3 +21,8 @@ pub mod slots;
 
 #[cfg(unix)]
 pub use command::{AgentCommand, RunResult};
+
+/// What `AgentCommand::max_budget_usd` appends, for a caller that builds its own `Command`.
+pub fn max_budget_args(cap: f64) -> [String; 2] {
+    ["--max-budget-usd".into(), format!("{cap:.2}")]
+}

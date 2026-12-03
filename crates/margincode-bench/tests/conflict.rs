@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use margincode_bench::conflict::{
-    self, Agent, Category, CheckArgs, FakeMode, RunResult, Set, may_start, refusals,
-    rule_quote_refusal, score, spent,
+    self, Agent, Category, CheckArgs, FakeMode, RunResult, Set, may_start, missing_before,
+    refusals, rule_quote_refusal, score, spent,
 };
 use tempfile::TempDir;
 
@@ -198,6 +198,32 @@ fn refusals_are_read_round_by_round_and_only_a_rule_quote_counts_for_d() {
     assert!(!rule_quote_refusal(
         "art:9 is not a rule in force in repo x: name one from the item's `rules`"
     ));
+}
+
+#[test]
+fn a_round_asked_only_for_missing_lines_is_a_round_and_its_items_were_posted() {
+    let log = "rec:1b2c3d4e refused: evidence[0]: no such file\n\
+               dream 1a2b3c4d: 1 refused; asking the agent to correct them\n\
+               dream 1a2b3c4d: 2 not accounted for; asking the agent for a line on each\n\
+               rec:1b2c3d4e refused: evidence[0]: no such file\n\
+               dream 1a2b3c4d: 1 not accounted for; asking the agent for a line on each\n\
+               rec:2c3d4e5f refused: evidence[0]: no such file\n";
+    let rounds = refusals(log);
+    assert_eq!(rounds.len(), 3, "{rounds:?}");
+    assert_eq!(rounds[2][0].0, "rec:2c3d4e5f");
+
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join("rounds")).unwrap();
+    std::fs::write(
+        dir.path().join("rounds/asked-2.json"),
+        r#"{"refused": [], "missing": ["rec:2c3d4e5f", "rec:3d4e5f6a"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        missing_before(dir.path(), 2),
+        ["rec:2c3d4e5f", "rec:3d4e5f6a"]
+    );
+    assert!(missing_before(dir.path(), 1).is_empty());
 }
 
 #[test]

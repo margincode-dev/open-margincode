@@ -135,8 +135,9 @@ pub struct NewVerdict<'a> {
 pub struct DreamCandidate {
     pub record: Record,
     pub had_verdict: bool,
-    /// The highest score at which a review run that finished (`done`) was handed it and wrote
-    /// no verdict on it; `None` when no run did.
+    /// The highest score at which a review run that finished (`done`) was handed it, wrote no
+    /// verdict on it and left it out (named it in `worklist.left_out`, or kept no `left_out`);
+    /// `None` when no run did.
     pub declined_score: Option<f32>,
 }
 

@@ -1154,10 +1154,57 @@ struct FinishBody {
     left_out: Option<Vec<Value>>,
 }
 
-/// The left-out entries that name an item of the run and give a reason, as `{id: reason}`.
-async fn left_out_of(st: &AppState, d: &Dream, entries: &[Value]) -> Value {
+/// The one id of `ids` that `named` names, read as the verdicts route reads a record and the
+/// review route a verdict: a `rec:` handle (`vd:`, any case, in a verify run), or 6 or more hex
+/// characters of the id.
+fn named_id(ids: &HashSet<Uuid>, named: &str, review: bool) -> Option<Uuid> {
+    let named = named.trim();
+    let bare = if review {
+        named.strip_prefix("rec:").unwrap_or(named).to_lowercase()
+    } else {
+        let low = named.to_lowercase();
+        low.strip_prefix("vd:").unwrap_or(&low).to_owned()
+    }
+    .replace('-', "");
+    if bare.len() < 6 || bare.len() > 32 || !bare.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut hits = ids
+        .iter()
+        .filter(|id| id.simple().to_string().starts_with(&bare));
+    match (hits.next(), hits.next()) {
+        (Some(id), None) => Some(*id),
+        _ => None,
+    }
+}
+
+/// The left-out entries that name an item of the run it did not judge and give a reason, as
+/// `{id: reason}`.
+async fn left_out_of(st: &AppState, d: &Dream, entries: &[Value]) -> Result<Value> {
     let review = d.mode == "review";
     let on_list = worklist_ids(d, if review { "records" } else { "verdicts" });
+    let mut judged = HashSet::new();
+    if review {
+        for v in st
+            .pg
+            .list_verdicts(&d.repo, None, Some(d.id), None, 1000)
+            .await?
+        {
+            judged.insert(v.record_id.0);
+        }
+    } else {
+        for &v in &on_list {
+            if st
+                .pg
+                .verdict_reviews(v)
+                .await?
+                .iter()
+                .any(|r| r.dream == Some(d.id))
+            {
+                judged.insert(v);
+            }
+        }
+    }
     let mut kept = serde_json::Map::new();
     for e in entries {
         let reason: String = e["reason"]
@@ -1167,24 +1214,15 @@ async fn left_out_of(st: &AppState, d: &Dream, entries: &[Value]) -> Value {
             .chars()
             .take(MAX_SUMMARY_CHARS)
             .collect();
-        let Some(named) = e[if review { "record" } else { "verdict" }].as_str() else {
-            continue;
-        };
-        let named = named.trim();
-        let id = if review {
-            let bare = named.strip_prefix("rec:").unwrap_or(named);
-            st.store.find_record(bare).await.map(|r| r.id.0)
-        } else {
-            st.pg.find_verdict(named).await.map(|v| v.id)
-        };
-        if let Ok(id) = id
+        let named = e[if review { "record" } else { "verdict" }].as_str();
+        if let Some(id) = named.and_then(|n| named_id(&on_list, n, review))
             && !reason.is_empty()
-            && on_list.contains(&id)
+            && !judged.contains(&id)
         {
             kept.insert(id.to_string(), json!(reason));
         }
     }
-    Value::Object(kept)
+    Ok(Value::Object(kept))
 }
 
 async fn finish(
@@ -1196,7 +1234,7 @@ async fn finish(
     let d = st.pg.get_dream(id).await?;
     let status = if body.failed { "failed" } else { "done" };
     let kept = match &body.left_out {
-        Some(entries) => json!({"left_out": left_out_of(&st, &d, entries).await}),
+        Some(entries) => json!({"left_out": left_out_of(&st, &d, entries).await?}),
         None => json!({}),
     };
     let d = st

@@ -11,7 +11,8 @@
   `worklist`, and `av dream show` lists it. Only a record left out with a reason now waits
   behind the others; one a run never accounted for is handed again. A run finished without
   `left_out` (an older `av`) keeps the old rule: every record it was handed without a verdict
-  waits.
+  waits. Update `av` together with the daemon for dreams: an older `av` is handed the smaller
+  bundle below without the section of `DREAM.md` that explains it.
 - **A dream's bundle is smaller and comes one item at a time.** `av dream` also writes each
   item as `items/01-rec-….json` and an `index.json` (`count`, then each item's id, kind,
   summary, anchors and file), and every run's `DREAM.md` gains a short section on reading them

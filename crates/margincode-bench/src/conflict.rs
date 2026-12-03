@@ -30,7 +30,7 @@ const LIMIT: u32 = 50;
 const TIMEOUT_SECS: u64 = 1800;
 /// sha256 of `DREAM.md` as a run without `--conflicts` is handed it: the file (`f66dc2ec…`)
 /// and the section every run gets (pinned in `margincode-cli`).
-pub const PLAIN_SHA: &str = "2b081ee1f76207c39c16eb1ac94f7843c3c9c9982d8721784e6c5e6658d8d776";
+pub const PLAIN_SHA: &str = "f2d0da2c83fc7f1b41df812cdd68bd3b328756a9a54cbaf685d707bc2b0cacc9";
 const MAX_SUMMARY: usize = 200;
 const MAX_ARTICLE_TITLE: usize = 60;
 const MAX_ARTICLE_TEXT: usize = 400;
@@ -479,10 +479,20 @@ pub fn score(set: &Set, with: &RunResult, without: &RunResult) -> Score {
 /// The records `av dream` printed as refused, round by round, with why.
 pub fn refusals(log: &str) -> Vec<Vec<(String, String)>> {
     let mut rounds = vec![vec![]];
+    let mut asking = false;
     for line in log.lines() {
-        if line.contains("refused; asking the agent to correct them") {
-            rounds.push(vec![]);
-        } else if let Some((rec, why)) = line.split_once(" refused: ")
+        // `av dream` may print both lines between two rounds
+        if line.contains("refused; asking the agent to correct them")
+            || line.contains("not accounted for; asking the agent for a line on each")
+        {
+            if !asking {
+                rounds.push(vec![]);
+            }
+            asking = true;
+            continue;
+        }
+        asking = false;
+        if let Some((rec, why)) = line.split_once(" refused: ")
             && !rec.contains(' ')
         {
             rounds
@@ -803,7 +813,8 @@ fn av_dream(args: &CheckArgs, repo: &str, conflicts: bool, dir: &Path) -> Result
     // what the agent wrote in each round, kept outside its directory: `av dream` removes it
     // before a fix round
     let cmd = format!(
-        "{}; s=$?; cp verdicts.json \"${KEEP_ENV}/round-$AV_DREAM_ROUND.json\" 2>/dev/null; exit $s",
+        "cp refused.json \"${KEEP_ENV}/asked-$AV_DREAM_ROUND.json\" 2>/dev/null; {}; s=$?; \
+         cp verdicts.json \"${KEEP_ENV}/round-$AV_DREAM_ROUND.json\" 2>/dev/null; exit $s",
         args.agent.command(&args.set_dir)
     );
     let mut c = Command::new(&args.av_bin);
@@ -872,8 +883,22 @@ fn read_items(path: &Path) -> Vec<Value> {
     list.as_array().cloned().unwrap_or_default()
 }
 
+/// The items `av dream` listed as having no line when it started round `n` (`missing` in the
+/// `refused.json` the round was handed, kept as `rounds/asked-<n>.json`).
+pub fn missing_before(dir: &Path, n: u32) -> Vec<String> {
+    std::fs::read_to_string(dir.join("rounds").join(format!("asked-{n}.json")))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v["missing"].as_array().cloned())
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.as_str().map(str::to_owned))
+        .collect()
+}
+
 /// What a run ended with: the daemon's verdicts, `av dream`'s refusals, and what the agent
-/// sent in each round (the items `av dream` posted: all of round 1, then the refused ones).
+/// sent in each round (the items `av dream` posted: all of round 1, then those refused or
+/// with no line in the round before).
 pub fn collect(daemon: &Daemon, store: &Store, dir: &Path, log: &str) -> Result<RunResult> {
     let mut r = RunResult::default();
     let list = daemon.get(&format!("/v1/repos/{}/verdicts?limit=1000", store.repo))?;
@@ -907,11 +932,16 @@ pub fn collect(daemon: &Daemon, store: &Store, dir: &Path, log: &str) -> Result<
         refused_in.push(ids);
     }
     for n in 1..=FIX_ROUNDS + 1 {
+        let missing: BTreeSet<String> = missing_before(dir, n)
+            .iter()
+            .filter_map(|m| store.resolve(m))
+            .collect();
         for item in read_items(&dir.join("rounds").join(format!("round-{n}.json"))) {
             let Some(id) = item["record"].as_str().and_then(|i| store.resolve(i)) else {
                 continue;
             };
             let posted = n == 1
+                || missing.contains(&id)
                 || refused_in
                     .get(n as usize - 2)
                     .is_some_and(|ids| ids.contains(&id));

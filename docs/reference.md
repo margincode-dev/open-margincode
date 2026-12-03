@@ -1171,10 +1171,12 @@ the SHA-256 of what the run was handed is stored on it as `instructions_sha`, an
 `left_out` list (`[{record, reason}]`, `[{verdict, reason}]` in a verify run) for the items it
 could not judge. The CLI posts it and prints the daemon's answer per entry. What the daemon
 refused is written to `refused.json` and the agent is run once more to correct it
-(`--fix-rounds N`, default 1; `0` never); an item with neither an entry nor a `left_out` line
-with a reason is not accounted for, and the same round asks for a line on it (`missing` in
-`refused.json`, by handle). At the end `av dream` prints how many were proposed (or, verifying,
-refused), left out and not accounted for, and sends the left-out list when it finishes the run;
+(`--fix-rounds N`, default 1; `0` never); an item with neither an entry the daemon took nor a
+`left_out` line with a reason is not accounted for, and the same round asks for a line on it
+(`missing` in `refused.json`, by handle). A fix round posts only entries for items that still
+have no line, named in any form the daemon reads. At the end `av dream` prints how many were
+proposed, refused (a refusal counts until its item has a line, also when a later round drops
+the item), left out and not accounted for, and sends the left-out list when it finishes the run;
 `av dream show <run id>` lists it. With nothing to look at
 no agent is started. A command that fails, runs past `--timeout` (seconds, default 1800; keep it
 under the run's lease) or writes no file ends the run as failed: nothing of that round is
@@ -1348,10 +1350,14 @@ accepted; `av convention list` ends a promoted one with `(from vd:…)`.
   review run wrote. Packs are then what they were before, byte for byte.
 - `POST /v1/dreams/{id}/finish` ends a run (`{failed: true}` to say it failed). `left_out`
   (`[{record, reason}]`, `[{verdict, reason}]` in a verify run, optional) is what the agent
-  left out and why; the run keeps the entries that name one of its items and give a reason
-  (clipped at 200 characters) as `worklist.left_out`, `{id: reason}`, and an empty one when
-  none do. Without `left_out` (an `av` from before it) the run keeps none, and every record it
-  was handed without a verdict waits as before. `GET /v1/dreams/{id}`,
+  left out and why; the run keeps the entries that name one of its items it did not judge and
+  give a reason (clipped at 200 characters) as `worklist.left_out`, `{id: reason}`, and an
+  empty one when none do. An entry names its item as the verdicts and review routes do (a
+  handle, or 6 or more hex characters of the id). Without `left_out` (an `av` from before it)
+  the run keeps none, and every record it was handed without a verdict waits as before.
+  Update `av` together with the daemon for dreams: an older `av` is handed the bundle as this
+  daemon builds it (a whole file by its `lines` and `hash`, at most 8 `others`) without the
+  section of `DREAM.md` that explains it. `GET /v1/dreams/{id}`,
   `GET /v1/repos/{repo}/verdicts?state=&record=` and
   `GET /v1/verdicts/{id}` (one verdict with the record it judges and its `reviews`, oldest
   first: `reviewer`, `dream` (null for a person), `agree`, `evidence`) read them. Search and

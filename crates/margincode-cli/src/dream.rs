@@ -51,9 +51,10 @@ in the file you write: a verdict (in a verify run, a review), or, when you canno
 ```
 
 In a verify run a `left_out` entry names the verdict: `{"verdict": "vd:…", "reason": "…"}`.
-An item you leave out with a reason is handed to later runs only after the others. An item
-with no line at all is handed to the next run as if no one had looked at it. If `refused.json`
-lists `missing`, those items have no line yet: give each one a verdict or a `left_out` entry.
+In a review run, a record you leave out with a reason is handed to later runs only after the
+others, and a record with no line at all is handed to the next run as if no one had looked at
+it. If `refused.json` lists `missing`, those items have no line yet: give each one a verdict
+(a review) or a `left_out` entry.
 "#;
 
 /// Appended to `DREAM.md` only in a run given `--also-read`.
@@ -404,7 +405,16 @@ fn read_output(path: &Path, key: &str) -> Result<(Vec<Value>, Vec<Value>)> {
         .map_err(|e| local(format!("the agent wrote no {}: {e}", path.display())))?;
     let v: Value =
         serde_json::from_str(&text).map_err(|e| local(format!("{}: {e}", path.display())))?;
-    let left_out = v["left_out"].as_array().cloned().unwrap_or_default();
+    let left_out = match &v["left_out"] {
+        Value::Null => vec![],
+        Value::Array(a) => a.clone(),
+        _ => {
+            return Err(local(format!(
+                "{}: `left_out` must be a list, [{{...}}]",
+                path.display()
+            )));
+        }
+    };
     let entries = match &v {
         Value::Array(a) => a.clone(),
         Value::Object(o) if !o.contains_key(key) && o.contains_key("left_out") => vec![],
@@ -421,29 +431,37 @@ struct Refused {
     why: String,
 }
 
-/// What the agent wrote for one item it was handed.
+/// The line an item has: a verdict (a review) the daemon took, or a reason it was left out.
 #[derive(Clone, PartialEq)]
 enum Line {
     Judged,
-    Refused,
     LeftOut(String),
 }
 
-/// Which of the `handed` items (`rec:1a2b3c4d`, `vd:…`) the agent's `named` means: the handle,
-/// or the full id it stands for.
-fn item_of(handed: &[&str], named: &str) -> Option<usize> {
-    let bare = |s: &str| -> String {
+/// Which of the `handed` items (`rec:1a2b3c4d`, or `vd:…` when `verify`) the agent's `named`
+/// means, read as the daemon reads it: the `rec:` mark (`vd:`, any case), then 6 or more hex
+/// characters of the id, hyphens or not.
+fn item_of(handed: &[&str], named: &str, verify: bool) -> Option<usize> {
+    let bare = |s: &str| -> Option<String> {
         let s = s.trim();
-        let s = s
-            .strip_prefix("rec:")
-            .or_else(|| s.strip_prefix("vd:"))
-            .unwrap_or(s);
-        s.replace('-', "").to_lowercase()
+        let s = if verify {
+            let low = s.to_lowercase();
+            low.strip_prefix("vd:").unwrap_or(&low).to_owned()
+        } else {
+            s.strip_prefix("rec:").unwrap_or(s).to_lowercase()
+        }
+        .replace('-', "");
+        (s.len() >= 6 && s.len() <= 32 && s.chars().all(|c| c.is_ascii_hexdigit())).then_some(s)
     };
-    let named = bare(named);
-    handed
+    let named = bare(named)?;
+    let mut hits = handed
         .iter()
-        .position(|h| named.len() >= 8 && named.starts_with(&bare(h)))
+        .enumerate()
+        .filter(|(_, h)| bare(h).is_some_and(|h| h.starts_with(&named) || named.starts_with(&h)));
+    match (hits.next(), hits.next()) {
+        (Some((n, _)), None) => Some(n),
+        _ => None,
+    }
 }
 
 /// SIGINT and SIGTERM while an agent runs (a dream's, or `av watch`'s command): the agent runs in
@@ -602,7 +620,8 @@ fn run_agent(_: &Dream, _: &Path, _: &str, _: u32) -> Result<bool> {
     ))
 }
 
-fn post_verdicts(client: &Client, id: &str, items: &[Value]) -> Result<Vec<Refused>> {
+/// The daemon's answer to each entry, in order: `None` when it took it, else why it refused it.
+fn post_verdicts(client: &Client, id: &str, items: &[Value]) -> Result<Vec<Option<String>>> {
     if items.is_empty() {
         return Ok(vec![]);
     }
@@ -610,42 +629,40 @@ fn post_verdicts(client: &Client, id: &str, items: &[Value]) -> Result<Vec<Refus
         &format!("/v1/dreams/{id}/verdicts"),
         &json!({ "verdicts": items }),
     )?;
-    let mut refused = vec![];
-    for (item, res) in items
-        .iter()
-        .zip(r["results"].as_array().into_iter().flatten())
-    {
+    let mut answers = vec![];
+    for (n, item) in items.iter().enumerate() {
         let record = item["record"].as_str().unwrap_or("?");
+        let res = &r["results"][n];
         if res["accepted"] == true {
             println!(
                 "{record} {} -> {} proposed",
                 res["verdict"]["verdict"].as_str().unwrap_or_default(),
                 res["verdict"]["handle"].as_str().unwrap_or_default()
             );
+            answers.push(None);
         } else {
-            let why = res["why"].as_str().unwrap_or_default().to_owned();
+            let why = res["why"].as_str().unwrap_or("no answer").to_owned();
             println!("{record} refused: {why}");
-            refused.push(Refused {
-                item: item.clone(),
-                why,
-            });
+            answers.push(Some(why));
         }
     }
-    Ok(refused)
+    Ok(answers)
 }
 
-fn post_reviews(client: &Client, d: &Dream, id: &str, items: &[Value]) -> Result<Vec<Refused>> {
-    let mut refused = vec![];
+/// As `post_verdicts`, one review at a time.
+fn post_reviews(
+    client: &Client,
+    d: &Dream,
+    id: &str,
+    items: &[Value],
+) -> Result<Vec<Option<String>>> {
+    let mut answers = vec![];
     for item in items {
-        let mut refuse = |why: String| {
-            println!("{} refused: {why}", item["verdict"].as_str().unwrap_or("?"));
-            refused.push(Refused {
-                item: item.clone(),
-                why,
-            });
-        };
+        let named = item["verdict"].as_str().unwrap_or("?");
         let (Some(vd), Some(agree)) = (item["verdict"].as_str(), item["agree"].as_bool()) else {
-            refuse("a review needs `verdict` (vd:…) and `agree` (true or false)".into());
+            let why = "a review needs `verdict` (vd:…) and `agree` (true or false)";
+            println!("{named} refused: {why}");
+            answers.push(Some(why.to_owned()));
             continue;
         };
         let body = json!({"reviewer": d.agent, "agree": agree, "dream": id,
@@ -653,17 +670,23 @@ fn post_reviews(client: &Client, d: &Dream, id: &str, items: &[Value]) -> Result
         // the id is the agent's text: it goes into the path escaped, and names nothing else
         let path = format!("/v1/verdicts/{}/review", crate::urlencode(vd.trim()));
         match client.post(&path, &body) {
-            Ok(r) => println!(
-                "{vd} {} -> {}",
-                if agree { "agreed" } else { "disagreed" },
-                r["verdict"]["state"].as_str().unwrap_or_default()
-            ),
+            Ok(r) => {
+                println!(
+                    "{vd} {} -> {}",
+                    if agree { "agreed" } else { "disagreed" },
+                    r["verdict"]["state"].as_str().unwrap_or_default()
+                );
+                answers.push(None);
+            }
             // the daemon's refusal of one review is that review's answer, not the run's end
-            Err(CliError::Api { message, .. }) => refuse(message),
+            Err(CliError::Api { message, .. }) => {
+                println!("{named} refused: {message}");
+                answers.push(Some(message));
+            }
             Err(e) => return Err(e),
         }
     }
-    Ok(refused)
+    Ok(answers)
 }
 
 fn key_name(verify: bool) -> &'static str {
@@ -745,9 +768,18 @@ pub fn run(client: &Client, d: &Dream) -> Result<bool> {
             named.as_str().unwrap_or_default()
         })
         .collect();
+    let item = |e: &Value| key_of(e, d.verify).and_then(|k| item_of(&handed, k, d.verify));
+    let same = |a: &Refused, b: &Refused| match (item(&a.item), item(&b.item)) {
+        (None, None) => {
+            let k = key_of(&a.item, d.verify).map(str::trim);
+            k.is_some() && k == key_of(&b.item, d.verify).map(str::trim)
+        }
+        (x, y) => x.is_some() && x == y,
+    };
     let mut lines: Vec<Option<Line>> = vec![None; handed.len()];
-    let mut waiting: Option<(Vec<Refused>, Vec<usize>)> = None;
-    let mut refused_total = 0;
+    // refusals not yet answered: an item's until it has a line, another entry's until a
+    // round no longer writes it
+    let mut open: Vec<Refused> = vec![];
     for round in 1..=d.fix_rounds + 1 {
         if interrupted() {
             // a signal that landed as the last round ended: no new agent, the run fails
@@ -762,48 +794,62 @@ pub fn run(client: &Client, d: &Dream) -> Result<bool> {
             return Ok(false);
         }
         let (mut items, left_out) = read_output(&out, key).map_err(fail)?;
-        if let Some((refused, missing)) = &waiting {
-            // a fix round answers for what was refused or had no line, and nothing else
-            items.retain(|i| {
-                key_of(i, d.verify).is_some_and(|k| {
-                    refused.iter().any(|r| key_of(&r.item, d.verify) == Some(k))
-                        || item_of(&handed, k).is_some_and(|n| missing.contains(&n))
-                })
+        if round > 1 {
+            // a fix round answers for what has no line yet, and nothing else
+            items.retain(|i| match item(i) {
+                Some(n) => lines[n].is_none(),
+                None => {
+                    let k = key_of(i, d.verify).map(str::trim);
+                    k.is_some()
+                        && open
+                            .iter()
+                            .any(|r| key_of(&r.item, d.verify).map(str::trim) == k)
+                }
             });
         }
-        let refused = if d.verify {
+        let answers = if d.verify {
             post_reviews(client, d, id, &items)
         } else {
             post_verdicts(client, id, &items)
         }
         .map_err(fail)?;
-        for i in &items {
-            if let Some(n) = key_of(i, d.verify).and_then(|k| item_of(&handed, k))
-                && lines[n] != Some(Line::Judged)
-            {
-                let was_refused = refused.iter().any(|r| &r.item == i);
-                lines[n] = Some(if was_refused {
-                    Line::Refused
-                } else {
-                    Line::Judged
-                });
+        let mut refused: Vec<Refused> = vec![];
+        for (i, answer) in items.iter().zip(answers) {
+            match answer {
+                None => {
+                    if let Some(n) = item(i) {
+                        lines[n] = Some(Line::Judged);
+                    }
+                }
+                Some(why) => refused.push(Refused {
+                    item: i.clone(),
+                    why,
+                }),
             }
         }
         for e in &left_out {
             let reason = e["reason"].as_str().unwrap_or("").trim();
-            if let Some(n) = key_of(e, d.verify).and_then(|k| item_of(&handed, k))
+            if let Some(n) = item(e)
                 && !reason.is_empty()
                 && lines[n] != Some(Line::Judged)
             {
                 lines[n] = Some(Line::LeftOut(reason.to_owned()));
             }
         }
-        refused_total = refused.len();
-        let missing: Vec<usize> = (0..handed.len()).filter(|&n| lines[n].is_none()).collect();
-        if (refused.is_empty() && missing.is_empty()) || round > d.fix_rounds {
+        open.retain(|o| item(&o.item).is_some() && !refused.iter().any(|r| same(o, r)));
+        for r in refused {
+            if !open.iter().any(|o| same(o, &r)) {
+                open.push(r);
+            }
+        }
+        open.retain(|o| item(&o.item).is_none_or(|n| lines[n].is_none()));
+        let missing: Vec<usize> = (0..handed.len())
+            .filter(|&n| lines[n].is_none() && !open.iter().any(|o| item(&o.item) == Some(n)))
+            .collect();
+        if (open.is_empty() && missing.is_empty()) || round > d.fix_rounds {
             break;
         }
-        let list: Vec<Value> = refused
+        let list: Vec<Value> = open
             .iter()
             .map(|r| json!({"item": r.item, "why": r.why}))
             .collect();
@@ -812,11 +858,11 @@ pub fn run(client: &Client, d: &Dream) -> Result<bool> {
             .map_err(local)?;
         write(&dir.join("refused.json"), &text).map_err(fail)?;
         let _ = std::fs::remove_file(&out);
-        if !refused.is_empty() {
+        if !open.is_empty() {
             println!(
                 "dream {}: {} refused; asking the agent to correct them",
                 short(id),
-                refused.len()
+                open.len()
             );
         }
         if !missing.is_empty() {
@@ -826,8 +872,8 @@ pub fn run(client: &Client, d: &Dream) -> Result<bool> {
                 missing.len()
             );
         }
-        waiting = Some((refused, missing));
     }
+    let refused_total = open.len();
 
     let left_out: Vec<Value> = handed
         .iter()
@@ -1027,7 +1073,7 @@ mod tests {
         // the bench's conflict check pins it too (`margincode_bench::conflict::PLAIN_SHA`)
         assert_eq!(
             sha_hex(&plain),
-            "2b081ee1f76207c39c16eb1ac94f7843c3c9c9982d8721784e6c5e6658d8d776"
+            "f2d0da2c83fc7f1b41df812cdd68bd3b328756a9a54cbaf685d707bc2b0cacc9"
         );
         let promote = instructions(true, false, false);
         assert!(promote.starts_with(&plain), "DREAM.md's own text is kept");
@@ -1059,7 +1105,7 @@ mod tests {
             "a line for each one",
             "\"left_out\": [{\"record\": \"rec:1a2b3c4d\", \"reason\":",
             "`{\"verdict\": \"vd:…\", \"reason\": \"…\"}`",
-            "only after the others",
+            "In a review run, a record you leave out with a reason",
             "lists `missing`",
         ] {
             assert!(ITEMS.contains(says), "{says}");
@@ -1306,20 +1352,44 @@ mod tests {
             "everything left out"
         );
         assert!(read(r#"{"other": 1}"#).is_err());
+        for not_a_list in [
+            r#"{"left_out": {"rec:1": "x"}}"#,
+            r#"{"verdicts": [], "left_out": "rec:1"}"#,
+        ] {
+            assert!(read(not_a_list).is_err(), "{not_a_list}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn an_item_is_named_by_its_handle_or_its_full_id() {
-        let handed = ["rec:1a2b3c4d", "vd:5e6f7a8b"];
-        assert_eq!(item_of(&handed, "rec:1a2b3c4d"), Some(0));
-        assert_eq!(
-            item_of(&handed, " 1A2B3C4D-0000-4000-8000-000000000000"),
-            Some(0)
-        );
-        assert_eq!(item_of(&handed, "vd:5e6f7a8b"), Some(1));
-        for other in ["rec:1a2b", "rec:9a2b3c4d", "", "rec:"] {
-            assert_eq!(item_of(&handed, other), None, "{other:?}");
+    fn an_item_is_named_as_the_daemon_reads_a_name() {
+        let records = ["rec:1a2b3c4d", "rec:1a2b3cff", "rec:5e6f7a8b"];
+        for (named, n) in [
+            ("rec:1a2b3c4d", Some(0)),
+            (" rec:1A2B3C4D ", Some(0)),
+            ("1a2b3c4d-0000-4000-8000-000000000000", Some(0)),
+            ("1A2B3C4D00004000", Some(0)),
+            ("rec:5e6f7a", Some(2)),
+            ("5e6f7a", Some(2)),
+            ("rec:1a2b3c", None),
+            ("rec:5e6f7", None),
+            ("REC:5e6f7a8b", None),
+            ("vd:5e6f7a8b", None),
+            ("rec:9a2b3c4d", None),
+            ("", None),
+        ] {
+            assert_eq!(item_of(&records, named, false), n, "{named:?}");
+        }
+        let verdicts = ["vd:5e6f7a8b"];
+        for (named, n) in [
+            ("vd:5e6f7a8b", Some(0)),
+            ("VD:5E6F7A", Some(0)),
+            (" Vd:5e6f7a8b-0000-4000-8000-000000000000", Some(0)),
+            ("5e6f7a8b", Some(0)),
+            ("vd:5e6f7", None),
+            ("rec:5e6f7a8b", None),
+        ] {
+            assert_eq!(item_of(&verdicts, named, true), n, "{named:?}");
         }
     }
 }

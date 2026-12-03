@@ -8021,6 +8021,172 @@ fn a_dream_asks_again_for_items_with_no_line_and_keeps_what_was_left_out() {
     );
 }
 
+/// A stand-in agent that writes `rounds[n - 1]` to `out` in round n, with `$1` and `$2` the
+/// items' handles in order (`mark` is `rec` or `vd`) and `$u1` the first one in capitals.
+fn scripted(mark: &str, out: &str, rounds: &[&str]) -> String {
+    let mut s = format!(
+        "echo \"$AV_DREAM_ROUND\" >> rounds\nset -- $(grep -o '{mark}:[0-9a-f]*' index.json)\n\
+         u1=\"rec:$(echo \"${{1#rec:}}\" | tr a-f A-F)\"\ncase $AV_DREAM_ROUND in\n"
+    );
+    for (n, r) in rounds.iter().enumerate() {
+        s += &format!("{}) cat > {out} <<EOF\n{r}\nEOF\n;;\n", n + 1);
+    }
+    s + "esac\n"
+}
+
+const CONFIRM_1: &str = r#"{"record": "$1", "verdict": "confirmed", "evidence": [{"code": "app/greeter.py", "quote": "class Greeter:"}]}"#;
+const CONFIRM_2: &str = r#"{"record": "$2", "verdict": "confirmed", "evidence": [{"code": "app/greeter.py", "quote": "class Greeter:"}]}"#;
+const UNFOUND_U1: &str = r#"{"record": "$u1", "verdict": "confirmed", "evidence": [{"code": "app/greeter.py", "quote": "nowhere in the file"}]}"#;
+const LEAVE_2: &str = r#"{"record": "$2", "reason": "cannot tell from the code"}"#;
+
+/// Runs a review dream over two records with the agent `scripted` makes of `rounds`: what
+/// `av dream` printed and the rounds that ran.
+fn two_item_run(fix_rounds: &str, rounds: &[&str]) -> (String, String) {
+    let (d, home) = two_records_recorded();
+    let home = home.path();
+    let agent = scripted("rec", "verdicts.json", rounds);
+    let got = ok(av_home(
+        &d,
+        home,
+        "dreamer",
+        &[
+            "dream",
+            "--repo",
+            "demo",
+            "--fix-rounds",
+            fix_rounds,
+            "--",
+            "sh",
+            "-c",
+            &agent,
+        ],
+    ));
+    let (_, dir) = run_dir(home, |_| true);
+    (got, std::fs::read_to_string(dir.join("rounds")).unwrap())
+}
+
+#[test]
+fn a_fix_round_posts_a_verdict_for_a_missing_item_and_nothing_already_judged() {
+    let (got, rounds) = two_item_run(
+        "1",
+        &[
+            &format!(r#"{{"verdicts": [{CONFIRM_1}]}}"#),
+            &format!(r#"{{"verdicts": [{CONFIRM_1}, {CONFIRM_2}]}}"#),
+        ],
+    );
+    assert_eq!(rounds, "1\n2\n");
+    assert!(
+        got.contains("done: 2 proposed, 0 refused, 0 left out, 0 not accounted for"),
+        "{got}"
+    );
+}
+
+#[test]
+fn a_correction_counts_whatever_form_of_the_name_it_uses() {
+    let (got, _) = two_item_run(
+        "1",
+        &[
+            &format!(r#"{{"verdicts": [{UNFOUND_U1}], "left_out": [{LEAVE_2}]}}"#),
+            &format!(r#"{{"verdicts": [{CONFIRM_1}]}}"#),
+        ],
+    );
+    assert!(got.contains("1 refused; asking"), "{got}");
+    assert!(
+        got.contains("done: 1 proposed, 0 refused, 1 left out, 0 not accounted for"),
+        "{got}"
+    );
+}
+
+#[test]
+fn a_refused_item_the_agent_then_drops_is_asked_for_again_and_stays_counted() {
+    let (got, rounds) = two_item_run(
+        "2",
+        &[
+            &format!(r#"{{"verdicts": [{UNFOUND_U1}], "left_out": [{LEAVE_2}]}}"#),
+            r#"{"verdicts": []}"#,
+            r#"{"verdicts": []}"#,
+        ],
+    );
+    assert_eq!(rounds, "1\n2\n3\n");
+    assert!(
+        got.contains("done: 0 proposed, 1 refused, 1 left out, 1 not accounted for"),
+        "{got}"
+    );
+}
+
+#[test]
+fn an_item_taken_once_stays_judged_whatever_else_names_it() {
+    let (got, rounds) = two_item_run(
+        "1",
+        &[&format!(
+            r#"{{"verdicts": [{CONFIRM_1}, {CONFIRM_1}],
+                "left_out": [{{"record": "$1", "reason": "unsure"}}, {LEAVE_2}]}}"#
+        )],
+    );
+    assert_eq!(rounds, "1\n");
+    assert!(
+        got.contains("done: 1 proposed, 0 refused, 1 left out, 0 not accounted for"),
+        "{got}"
+    );
+}
+
+#[test]
+fn a_verify_run_keeps_what_its_agent_left_out() {
+    let (d, home) = two_records_recorded();
+    let home = home.path();
+    let agent = scripted(
+        "rec",
+        "verdicts.json",
+        &[&format!(
+            r#"{{"verdicts": [{CONFIRM_1}], "left_out": [{LEAVE_2}]}}"#
+        )],
+    );
+    ok(av_home(
+        &d,
+        home,
+        "dreamer",
+        &["dream", "--repo", "demo", "--", "sh", "-c", &agent],
+    ));
+    let (review, _) = run_dir(home, |_| true);
+    let why = "the quote is not where it says";
+    let agent = scripted(
+        "vd",
+        "reviews.json",
+        &[&format!(
+            r#"{{"reviews": [], "left_out": [{{"verdict": "$1", "reason": "{why}"}}]}}"#
+        )],
+    );
+    let got = ok(av_home(
+        &d,
+        home,
+        "checker",
+        &[
+            "dream", "--verify", "--repo", "demo", "--", "sh", "-c", &agent,
+        ],
+    ));
+    assert!(
+        got.contains("done: 0 refused, 1 left out, 0 not accounted for"),
+        "{got}"
+    );
+    let (id, dir) = run_dir(home, |p| !p.ends_with(&review));
+    let index = std::fs::read_to_string(dir.join("index.json")).unwrap();
+    let vd = word_after(&index, "vd:").trim_end_matches(['"', ',']);
+    let run: serde_json::Value = ureq::get(&format!("{}/v1/dreams/{id}", d.url))
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert_eq!(
+        run["dream"]["worklist"]["left_out"]
+            .as_object()
+            .map(|o| o.len()),
+        Some(1),
+        "{run}"
+    );
+    let shown = ok(av_home(&d, home, "checker", &["dream", "show", &id]));
+    assert!(shown.contains(&format!("left out {vd}  {why}")), "{shown}");
+}
+
 #[test]
 fn an_item_with_no_line_and_no_round_left_is_not_accounted_for() {
     let (d, home) = two_records_recorded();

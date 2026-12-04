@@ -288,6 +288,27 @@ impl PgStore {
         dream_from(&row)
     }
 
+    /// A repository's runs, newest first; `mode` keeps one mode's.
+    pub async fn latest_dreams(
+        &self,
+        repo: &str,
+        mode: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Dream>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {DREAM_COLS} FROM dreams
+             WHERE repo = $1 AND ($2::text IS NULL OR mode = $2)
+             ORDER BY started_at DESC, id DESC LIMIT $3"
+        ))
+        .bind(repo)
+        .bind(mode)
+        .bind(limit)
+        .fetch_all(self.pool())
+        .await
+        .map_err(serr)?;
+        rows.iter().map(dream_from).collect()
+    }
+
     /// Ends a dream with `status` and `counts`, adding `kept`'s keys to its worklist; only a
     /// running one (else `IllegalState`), or a `done` one being `undone`.
     pub async fn end_dream(

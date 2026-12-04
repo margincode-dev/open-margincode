@@ -12,6 +12,11 @@
 //! `$AV_HOME`: an agent runs only while its watch holds one of N slots
 //! (`margincode_agentrun::slots`, shared with anything else that starts agents on the host).
 //!
+//! `--dream D` runs a review dream of `--repo` when one is due (`dream::run_if_due`), before the
+//! look for work and inside the slot the watch holds, with the same command: the command tells
+//! the two apart by `AV_DREAM`. One try every `D` per watch, whatever came of it, so a command
+//! that fails a dream is not started again against the same limit.
+//!
 //! On Unix the command runs in a process group of its own, as `av dream`'s agent does: a signal
 //! to `av` while it runs kills that group and ends the watch (`dream::interrupt`). Outside the
 //! terminal's foreground group, a command that reads the terminal is stopped, so the command is
@@ -19,11 +24,12 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::client::{CliError, Client, Result};
+use crate::dream::{self, Dream, IfDue};
 use margincode_agentrun::slots;
 
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
@@ -38,8 +44,40 @@ pub struct Watch<'a> {
     pub max_runs: Option<u32>,
     pub once: bool,
     pub max_agents: Option<u32>,
+    /// `--dream`: how old the repository's last review may get.
+    pub dream: Option<Duration>,
     pub slots_dir: PathBuf,
+    pub dreams_dir: PathBuf,
     pub cmd: &'a [String],
+}
+
+/// The due review dream, with `av dream`'s defaults. `None`: none was due. The watch holds the
+/// slot, so the dream takes none.
+fn dream_if_due(client: &Client, w: &Watch, period: Duration) -> Result<Option<bool>> {
+    let d = Dream {
+        agent: w.agent,
+        url: w.url,
+        repo: w.repo.unwrap_or_default(),
+        verify: false,
+        area: None,
+        limit: None,
+        fix_rounds: 1,
+        timeout: Duration::from_secs(1800),
+        max_agents: None,
+        budget_usd: None,
+        model: None,
+        effort: None,
+        promote: false,
+        conflicts: false,
+        also_read: &[],
+        slots_dir: w.slots_dir.clone(),
+        dreams_dir: w.dreams_dir.clone(),
+        cmd: w.cmd,
+    };
+    Ok(match dream::run_if_due(client, &d, period)? {
+        IfDue::NotDue(_) => None,
+        IfDue::Ran(ok) => Some(ok),
+    })
 }
 
 fn peek(client: &Client, w: &Watch) -> Result<Option<Value>> {
@@ -103,6 +141,7 @@ pub fn run(client: &Client, w: &Watch) -> Result<()> {
     let mut runs = 0u32;
     let mut pause = w.every;
     let mut said_full = false;
+    let mut dream_tried: Option<Instant> = None;
     loop {
         // a slot first: while the host is full there is nothing to ask the daemon
         let slot = match w.max_agents {
@@ -133,6 +172,36 @@ pub fn run(client: &Client, w: &Watch) -> Result<()> {
                 }
             },
         };
+        if let Some(period) = w.dream
+            && dream_tried.is_none_or(|t| t.elapsed() >= period)
+        {
+            let ran = match dream_if_due(client, w, period) {
+                Ok(ran) => ran,
+                Err(e) if dream::interrupted() || w.once => return Err(e),
+                // out of reach: the look for work below says so and waits
+                Err(CliError::Unreachable { .. }) => None,
+                Err(e) => {
+                    eprintln!("watch: dream: {e}");
+                    Some(false)
+                }
+            };
+            if let Some(ok) = ran {
+                dream_tried = Some(Instant::now());
+                if !ok {
+                    eprintln!(
+                        "watch: the dream failed; the next try is in {}",
+                        dream::span(period)
+                    );
+                }
+                drop(slot);
+                runs += 1;
+                if w.once || w.max_runs.is_some_and(|m| runs >= m) {
+                    return Ok(());
+                }
+                std::thread::sleep(w.every);
+                continue;
+            }
+        }
         let would = match peek(client, w) {
             Ok(v) => v,
             Err(e) if w.once => return Err(e),

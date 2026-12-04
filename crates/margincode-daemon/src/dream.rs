@@ -50,7 +50,7 @@ static LEASE_SECS: LazyLock<u64> = LazyLock::new(|| {
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/repos/{repo}/dreams", post(start))
+        .route("/v1/repos/{repo}/dreams", post(start).get(latest))
         .route("/v1/repos/{repo}/verdicts", get(list))
         .route("/v1/dreams/{id}", get(show))
         .route("/v1/dreams/{id}/verdicts", post(propose))
@@ -1413,6 +1413,48 @@ async fn show(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<Val
         .map(verdict_json)
         .collect();
     Ok(Json(json!({"dream": d, "verdicts": verdicts})))
+}
+
+#[derive(Deserialize)]
+struct LatestQuery {
+    /// `review` or `verify`.
+    mode: Option<String>,
+    limit: Option<i64>,
+}
+
+/// A repository's runs, newest first, without what they were handed. `live` is a running run
+/// inside its lease; `started_secs_ago` is by the daemon's clock, so a client compares it with
+/// a period without reading its own.
+async fn latest(
+    State(st): State<AppState>,
+    Path(repo): Path<String>,
+    Query(q): Query<LatestQuery>,
+) -> ApiResult<Value> {
+    st.vcs.trunk(&repo).await?;
+    if let Some(mode) = q.mode.as_deref()
+        && mode != "review"
+        && mode != "verify"
+    {
+        return Err(AvError::Invalid(format!("mode {mode:?} is not review or verify")).into());
+    }
+    let now = chrono::Utc::now();
+    let dreams: Vec<Value> = st
+        .pg
+        .latest_dreams(
+            &repo,
+            q.mode.as_deref(),
+            q.limit.unwrap_or(20).clamp(1, 100),
+        )
+        .await?
+        .iter()
+        .map(|d| {
+            json!({"id": d.id, "mode": d.mode, "area": d.area, "agent": d.agent,
+                   "status": d.status, "live": PgStore::dream_live(d),
+                   "started_at": d.started_at, "finished_at": d.finished_at,
+                   "started_secs_ago": (now - d.started_at).num_seconds().max(0)})
+        })
+        .collect();
+    Ok(Json(json!({"dreams": dreams})))
 }
 
 /// One verdict (`id`: the full id or `vd:…`) with the record it judges and its reviews (oldest

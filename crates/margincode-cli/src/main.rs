@@ -590,6 +590,12 @@ enum Cmd {
         /// 0.8 GB per agent CLI plus 1.6 GB per build running at the same moment.
         #[arg(long, env = "AV_MAX_AGENTS", value_parser = clap::value_parser!(u32).range(1..))]
         max_agents: Option<u32>,
+        /// Before each look for work, run a review dream of --repo when one is due, as `av
+        /// dream --if-due D` does (30s, 90m, 24h, 1d), with the same command, in the dream's
+        /// directory with AV_DREAM set, holding the same agent slot. At most one try every D
+        /// per watch; it counts as a run.
+        #[arg(long, value_name = "D", value_parser = dream::parse_every, requires = "repo")]
+        dream: Option<std::time::Duration>,
         /// The agent command, after `--`.
         #[arg(last = true, required = true)]
         cmd: Vec<String>,
@@ -660,6 +666,12 @@ enum Cmd {
         /// run is printed and the next one comes all the same.
         #[arg(long, value_name = "D", value_parser = dream::parse_every)]
         every: Option<std::time::Duration>,
+        /// Run only when due: no run of this mode is running in the repository and the last one
+        /// that ran to its end started D or longer ago (30s, 90m, 24h, 1d), by the daemon's
+        /// list of runs and its clock. Not due: one line, exit 0, no agent. For a scheduler on
+        /// a machine that is not always on; whole-repository runs only.
+        #[arg(long, value_name = "D", value_parser = dream::parse_every, conflicts_with = "area")]
+        if_due: Option<std::time::Duration>,
         /// The agent command, after `--`. It runs in the run's directory, beside DREAM.md.
         #[arg(last = true)]
         cmd: Vec<String>,
@@ -3510,6 +3522,7 @@ fn run(cli: Cli) -> Result<()> {
             max_runs,
             once,
             max_agents,
+            dream,
             cmd,
         } => {
             let outcome = watch::run(
@@ -3522,7 +3535,9 @@ fn run(cli: Cli) -> Result<()> {
                     max_runs: *max_runs,
                     once: *once,
                     max_agents: *max_agents,
+                    dream: *dream,
                     slots_dir: Kind::Agents.host_dir(),
+                    dreams_dir: margincode_agentrun::slots::av_home().join("dreams"),
                     cmd,
                 },
             );
@@ -3593,6 +3608,7 @@ fn run(cli: Cli) -> Result<()> {
             effort,
             also_read,
             every,
+            if_due,
             promote,
             conflicts,
             cmd,
@@ -3624,15 +3640,25 @@ fn run(cli: Cli) -> Result<()> {
                 dreams_dir: margincode_agentrun::slots::av_home().join("dreams"),
                 cmd,
             };
+            let run = || match if_due {
+                None => dream::run(&client, &d),
+                Some(period) => match dream::run_if_due(&client, &d, *period)? {
+                    dream::IfDue::Ran(ok) => Ok(ok),
+                    dream::IfDue::NotDue(why) => {
+                        println!("{why}");
+                        Ok(true)
+                    }
+                },
+            };
             let outcome = match every {
-                None => match dream::run(&client, &d) {
+                None => match run() {
                     Ok(true) => Ok(()),
                     Ok(false) => Err(CliError::Local("the dream's agent command failed".into())),
                     Err(e) => Err(e),
                 },
                 Some(every) => dream::repeat(
                     *every,
-                    || dream::run(&client, &d),
+                    run,
                     |left| {
                         println!("dream: next run in {}", dream::span(left));
                         std::thread::sleep(left);

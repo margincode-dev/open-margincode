@@ -1223,6 +1223,17 @@ reviewer is `--agent` when one is named, else `user`.
   `409` because another run holds the area, a daemon out of reach for a moment) is printed and
   the loop goes on; it ends on Ctrl-C. One mode per process: `--verify --every D` repeats the
   verify pass.
+- `--if-due D` runs the dream only when one is due, for a scheduler on a machine that is not
+  always on. `av dream` asks the daemon for the repository's runs of its mode
+  (`GET /v1/repos/{repo}/dreams`) and starts none when one is running, or when the newest
+  whole-repository run that ran to its end (`done`, or `undone` since) started less than `D`
+  ago, by the daemon's clock. It then prints one line (`dream: not due: …`) and exits 0, and
+  the agent command is not started. A run that failed does not count, so the next call tries
+  again. A machine that was off for several periods runs once when it is back, not once per
+  period missed. Two machines that see "due" at the same moment start one run: the daemon
+  refuses the second (`409`), which is also "not due". `--verify --if-due D` looks at verify
+  runs only. Not with `--area`. With `--every E` the check is made every `E`:
+  `--every 1h --if-due 24h` looks hourly and runs daily.
 - On Unix the agent command runs in a process group of its own. SIGINT (Ctrl-C), SIGTERM, SIGHUP (a
   closed terminal) or SIGQUIT to `av dream` while it runs kills that whole group, ends the run
   as failed (its area is free) and ends `av dream`, an `--every` loop included: once that is
@@ -1256,6 +1267,12 @@ av --agent claude dream --repo myrepo --every 24h --model opus --budget-usd 2 --
 av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.md and do what it says"
 ```
 
+- `GET /v1/repos/{repo}/dreams?mode=&limit=` lists the repository's runs, newest first
+  (`limit` 20 by default, at most 100; `mode` `review` or `verify` keeps one mode's):
+  `{dreams: [{id, mode, area, agent, status, live, started_at, finished_at,
+  started_secs_ago}]}`, without what each run was handed. `live` is a `running` run inside its
+  lease; `started_secs_ago` is counted on the daemon's clock. It writes nothing and names no
+  agent, so no guard is asked. `av dream --if-due` and `av watch --dream` read it.
 - `POST /v1/repos/{repo}/dreams` `{agent, mode?, area?, limit?, rules?, model?, effort?}` starts a run and answers what it
   is to look at. `model` and `effort`, when sent, are kept in the run's `worklist` as they are;
   the daemon does nothing else with them. `mode` is `review` (the default) or `verify`; `area` is a path prefix (the whole
@@ -1465,6 +1482,7 @@ av agent set muse --best ui --can docs --cost 1
 av --agent claude watch -- claude
 av --agent grok watch --every 30 -- grok -p "take your next av job"
 av --agent muse watch -- muse
+av --agent claude watch --repo myrepo --dream 24h -- claude -p "If DREAM.md is in this directory, read it and do what it says; otherwise take your next av task"
 ```
 
 `--agent NAME` (or `AV_AGENT`) is that CLI's name when it calls `next`. `av agent set NAME
@@ -1484,6 +1502,16 @@ group and ends the watch, and `av` then dies of the signal. A signal that lands 
 ends cleanly starts no further run, and one `av watch` was started ignoring stays ignored. The
 command is not in the terminal's foreground group, so one that reads the terminal is stopped:
 `av watch` is for headless agents.
+`av watch --repo R --dream D` also keeps the repository reviewed: before each look for work it
+runs a review dream of `R` when one is due, as `av dream --if-due D` decides it, with `av
+dream`'s defaults, inside the slot the watch holds. The dream runs the watch's own command, in
+the run's directory beside `DREAM.md`, with `AV_DREAM` set, so the command must serve both: a
+prompt such as `"If DREAM.md is in this directory, read it and do what it says; otherwise take
+your next av task"`, or a script that looks at `$AV_DREAM`. A watch tries a dream at most once
+every `D`, whatever came of it (done, failed, nothing to review), so a command that fails is
+not started again at once; a dream counts as a run for `--once` and `--max-runs`. It proposes
+verdicts only: the second look stays `av dream --verify` under another name, or `av verdict
+accept`. `--dream` needs `--repo`.
 `av watch --max-agents N` (or `AV_MAX_AGENTS`) caps the agents running at once on the host,
 across every watch that shares `$AV_HOME`: a watch runs its command only while it holds one of
 N lock files in `$AV_HOME/agents`, and the OS releases a dead watch's lock. With no free slot

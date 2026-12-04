@@ -10495,3 +10495,132 @@ fn a_skipping_post_edit_does_not_stamp_a_checkpoint() {
     assert!(err(&o).contains("skipped"), "{}", err(&o));
     assert_eq!(last_checkpoint_ms(&fixture.path().join("ws")), None);
 }
+
+const EMPTY_VERDICTS: &str = "echo '{\"verdicts\": []}' > verdicts.json";
+
+#[test]
+fn dream_if_due_runs_only_when_the_last_run_of_its_mode_is_older_than_the_period() {
+    let (d, home) = decision_recorded();
+    let home = home.path();
+    let dream = |agent: &str, args: &[&str], script: &str| {
+        let mut all = vec!["dream", "--repo", "demo"];
+        all.extend(args);
+        all.extend(["--", "sh", "-c", script]);
+        av_home(&d, home, agent, &all)
+    };
+    let runs = || std::fs::read_dir(home.join("dreams")).unwrap().count();
+
+    // a run that failed did not review the repository: the next one is still due
+    let o = dream("dreamer", &["--if-due", "1d"], "exit 3");
+    assert!(!o.status.success(), "no run yet, so due: {}", out(&o));
+    std::fs::remove_dir_all(home.join("dreams")).unwrap();
+    let got = ok(dream("dreamer", &["--if-due", "1d"], FAKE_DREAMER));
+    assert!(got.contains("done: 1 proposed"), "{got}");
+    let got = ok(dream("dreamer", &["--if-due", "1d"], "touch ran-again"));
+    assert!(
+        got.contains("dream: not due: the last review run of demo started ")
+            && got.contains(" ago, within 1d"),
+        "{got}"
+    );
+    assert_eq!(got.lines().count(), 1, "{got}");
+    assert!(!home.join("ran-again").exists() && runs() == 1, "{got}");
+
+    // a review run says nothing about when the verdicts were last verified
+    let got = ok(dream(
+        "checker",
+        &["--verify", "--if-due", "1d"],
+        FAKE_VERIFIER,
+    ));
+    assert!(got.contains("agreed -> effective"), "{got}");
+    let got = ok(dream("checker", &["--verify", "--if-due", "1d"], "false"));
+    assert!(
+        got.contains("not due: the last verify run of demo"),
+        "{got}"
+    );
+    assert_eq!(runs(), 2);
+
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let got = ok(dream("dreamer", &["--if-due", "1s"], EMPTY_VERDICTS));
+    assert!(got.contains("1 to look at"), "older than 1s, so due: {got}");
+    assert_eq!(runs(), 3);
+
+    let o = dream("dreamer", &["--if-due", "1d", "--area", "app"], "true");
+    assert!(
+        !o.status.success() && err(&o).contains("--area"),
+        "{}",
+        err(&o)
+    );
+    let o = dream("dreamer", &["--if-due=0"], "true");
+    assert!(
+        !o.status.success() && err(&o).contains("--if-due"),
+        "{}",
+        err(&o)
+    );
+}
+
+#[test]
+fn dream_if_due_is_not_due_while_a_run_of_its_mode_is_running() {
+    let (d, home) = decision_recorded();
+    let home = home.path();
+    let started: serde_json::Value = ureq::post(&format!("{}/v1/repos/demo/dreams", d.url))
+        .send_json(serde_json::json!({"agent": "other"}))
+        .unwrap()
+        .into_json()
+        .unwrap();
+    let id = started["dream"]["id"].as_str().unwrap();
+    let got = ok(av_home(
+        &d,
+        home,
+        "dreamer",
+        &[
+            "dream",
+            "--repo",
+            "demo",
+            "--if-due",
+            "1s",
+            "--",
+            "sh",
+            "-c",
+            "touch ran",
+        ],
+    ));
+    assert_eq!(
+        got.trim(),
+        format!("dream: not due: review run {} is running in demo", &id[..8])
+    );
+    assert!(!home.join("ran").exists() && !home.join("dreams").exists());
+}
+
+#[test]
+fn watch_dream_runs_a_due_review_with_the_watched_command_before_it_looks_for_work() {
+    let (d, home) = decision_recorded();
+    let home = home.path();
+    let script = format!(
+        "if [ -z \"$AV_DREAM\" ]; then touch \"$AV_HOME/took-work\"; exit 0; fi\n{FAKE_DREAMER}"
+    );
+    let watch = |args: &[&str]| {
+        let mut all = vec!["watch", "--once", "--max-agents", "1"];
+        all.extend(args);
+        all.extend(["--", "sh", "-c", &script]);
+        av_home(&d, home, "dreamer", &all)
+    };
+    let got = ok(watch(&["--repo", "demo", "--dream", "1d"]));
+    assert!(got.contains("review demo: 1 to look at"), "{got}");
+    assert!(got.contains("done: 1 proposed"), "{got}");
+    let (_, dir) = run_dir(home, |_| true);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("rounds")).unwrap(),
+        "review demo 1 dreamer\nreview demo 2 dreamer\n"
+    );
+
+    let got = ok(watch(&["--repo", "demo", "--dream", "1d"]));
+    assert!(got.starts_with("watch: "), "not due, so no dream: {got}");
+    run_dir(home, |_| true);
+
+    let o = watch(&["--dream", "1d"]);
+    assert!(
+        !o.status.success() && err(&o).contains("--repo"),
+        "{}",
+        err(&o)
+    );
+}

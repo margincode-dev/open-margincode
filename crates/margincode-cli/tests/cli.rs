@@ -7734,6 +7734,50 @@ fn submit_from_a_checkout_sends_its_edits_first() {
 }
 
 #[test]
+fn a_validation_in_a_checkout_is_at_the_head_submit_has_when_the_command_wrote_files() {
+    let (d, _ws, _host, dir) = cloned();
+    std::fs::write(dir.join("app/wave.py"), "def wave():\n    return 1\n").unwrap();
+    let v = ok(av(
+        &d,
+        &dir,
+        &["validate", "--", "sh", "-c", "echo cached > app/wave.cache"],
+    ));
+    let validated = v.split("at head ").nth(1).unwrap_or_else(|| panic!("{v}"));
+    let validated = validated.split_whitespace().next().unwrap().to_owned();
+    assert_eq!(validated.len(), 12, "{v}");
+    let s = ok(av(
+        &d,
+        &dir,
+        &["submit", "--record", "decision: add wave @ app/wave.py"],
+    ));
+    assert!(
+        s.contains(&format!("head {validated}")),
+        "validated at {validated}: {s}"
+    );
+}
+
+#[test]
+fn dream_show_and_undo_take_the_short_id() {
+    let (d, home) = decision_recorded();
+    let home = home.path();
+    ok(av_home(
+        &d,
+        home,
+        "dreamer",
+        &["dream", "--repo", "demo", "--", "sh", "-c", FAKE_DREAMER],
+    ));
+    let (id, _) = run_dir(home, |_| true);
+    let short = &id[..8];
+    let shown = ok(av_home(&d, home, "dreamer", &["dream", "show", short]));
+    assert!(shown.contains("review demo by dreamer · done"), "{shown}");
+    let o = av_home(&d, home, "dreamer", &["dream", "show", "0000000"]);
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(err(&o).contains("dream 0000000"), "{}", err(&o));
+    let undone = ok(av_home(&d, home, "dreamer", &["dream", "undo", short]));
+    assert!(undone.contains("undone: 1 verdicts retracted"), "{undone}");
+}
+
+#[test]
 fn task_start_with_checkout_makes_the_checkout_instead_of_using_the_workspace() {
     let d = start_daemon();
     let host = TempDir::new().unwrap();

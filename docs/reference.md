@@ -1156,7 +1156,7 @@ av --agent grok dream --verify --repo myrepo -- grok -p "Read DREAM.md and do wh
 av verdict list --repo myrepo --state proposed   # or decide yourself:
 av verdict show vd:1a2b3c4d                      # the verdict, its quotes, the record it judges
 av verdict accept vd:1a2b3c4d                    # or reject; retract takes one back in any state
-av dream undo <run id>                           # retracts everything a review run wrote
+av dream undo <run id>                           # retracts everything a review run wrote (the short id works)
 ```
 
 The review run names the stronger model (`--model opus`) because it has to read every item it is

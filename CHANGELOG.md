@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **`av init` works against a daemon on another machine.** With `AV_URL` on another host it
+  needed a git repository and then sent that directory's path to the daemon, which cannot read
+  it (`400`); only `--name` with a repo the daemon had got through. Now it runs in any directory
+  and sends no path of this machine: its repo is `--name`, else the one named after this git
+  root when the daemon has it, and with neither it wires the agent, says `no repo added` and
+  lists the daemon's repos. A `--name` the daemon does not have is an error that lists them.
+  `--source PATH` adds a repo as before. A daemon on this machine is unchanged.
+- **`av init --for codex|grok|gemini|cursor|antigravity|opencode` writes the caller's agent
+  name.** The `X-Av-Agent` header was always the CLI's own name, so two people's OpenCode on one
+  daemon were one agent. It is now `--agent` (or `AV_AGENT`) when given, and the CLI's own name
+  as before when not.
 - **Extensions are asked before every write a dream makes.** Only a verdict's review asked
   the `MergeGuard`. Now `POST /v1/repos/{repo}/dreams` and `POST /v1/dreams/{id}/verdicts` ask
   whether the caller may act as the run's agent (`Guarded::ActAs`, as a task's start does);

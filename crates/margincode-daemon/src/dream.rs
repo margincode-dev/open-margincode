@@ -358,6 +358,7 @@ async fn start(
         )
         .into());
     }
+    st.may_act_as(b.agent.trim()).await?;
     let (mut worklist_json, items) = match mode {
         "review" => {
             let ranked = worklist(&st, &repo, &area, &trunk, limit).await?;
@@ -937,6 +938,7 @@ async fn propose(
 ) -> ApiResult<Value> {
     let d = st.pg.get_dream(id).await?;
     live(&d, "review")?;
+    st.may_act_as(&d.agent).await?;
     let on_list = worklist_ids(&d, "records");
     let mut results = Vec::with_capacity(b.verdicts.len());
     for item in &b.verdicts {
@@ -1053,6 +1055,7 @@ async fn review(
             kind: &v.verdict,
             record: &rec,
             agree: b.agree,
+            author: &v.author_agent,
         },
         by: b.reviewer.trim(),
         dream: b.dream,
@@ -1123,6 +1126,54 @@ struct ByBody {
     by: String,
 }
 
+/// Asks the guard whether `by` may take `v` back, from the undo of `dream` when that is set.
+async fn may_retract(
+    st: &AppState,
+    repo: &str,
+    v: &VerdictRow,
+    rec: &Record,
+    by: &str,
+    dream: Option<Uuid>,
+) -> Result<()> {
+    let reviews = st.pg.verdict_reviews(v.id).await?;
+    let review = reviews.last();
+    let action = crate::Guarded::MemoryWrite {
+        repo,
+        action: crate::MemoryAction::VerdictRetract {
+            verdict: v.id,
+            kind: &v.verdict,
+            record: rec,
+            author: &v.author_agent,
+            state: &v.state,
+            reviewer: review.map(|r| r.reviewer.as_str()),
+            review_dream: review.and_then(|r| r.dream),
+        },
+        by,
+        dream,
+    };
+    st.ask_guard(action).await.map_err(|reason| {
+        AvError::IllegalState(format!("cannot retract {}: {reason}", vd_handle(v.id)))
+    })
+}
+
+/// Asks the guard whether `by` may end the run `d` with `status`.
+async fn may_end(st: &AppState, d: &Dream, status: &str, by: &str) -> Result<()> {
+    let action = crate::Guarded::MemoryWrite {
+        repo: &d.repo,
+        action: crate::MemoryAction::DreamEnd {
+            agent: &d.agent,
+            mode: &d.mode,
+            status,
+        },
+        by,
+        dream: Some(d.id),
+    };
+    let verb = if status == "undone" { "undo" } else { "finish" };
+    st.ask_guard(action)
+        .await
+        .map_err(|reason| AvError::IllegalState(format!("cannot {verb} dream {}: {reason}", d.id)))
+}
+
 async fn retract_one(
     st: &AppState,
     repo: &str,
@@ -1170,6 +1221,7 @@ async fn retract(
     }
     let rec = st.store.get_record(v.record_id).await?;
     let repo = repo_of(&st, &rec).await?;
+    may_retract(&st, &repo, &v, &rec, b.by.trim(), None).await?;
     retract_one(&st, &repo, &v, b.by.trim(), None).await?;
     Ok(Json(
         json!({"verdict": verdict_json(&st.pg.get_verdict(v.id).await?)}),
@@ -1282,6 +1334,7 @@ async fn finish(
     let body = body.map(|Json(b)| b).unwrap_or_default();
     let d = st.pg.get_dream(id).await?;
     let status = if body.failed { "failed" } else { "done" };
+    may_end(&st, &d, status, &d.agent).await?;
     let kept = match &body.left_out {
         Some(entries) => json!({"left_out": left_out_of(&st, &d, entries).await?}),
         None => json!({}),
@@ -1316,17 +1369,21 @@ async fn undo(
         )
         .into());
     }
-    let mut retracted = 0;
-    for v in st
+    let by = b.by.trim();
+    may_end(&st, &d, "undone", by).await?;
+    let mut taken = st
         .pg
         .list_verdicts(&d.repo, None, Some(d.id), None, 1000)
-        .await?
-    {
-        if v.state == "retraction" || v.state == "retracted" {
-            continue;
-        }
+        .await?;
+    taken.retain(|v| v.state != "retraction" && v.state != "retracted");
+    for v in &taken {
+        let rec = st.store.get_record(v.record_id).await?;
+        may_retract(&st, &d.repo, v, &rec, by, Some(d.id)).await?;
+    }
+    let mut retracted = 0;
+    for v in taken {
         // a verdict retracted by hand since the list was read is already taken back
-        match retract_one(&st, &d.repo, &v, b.by.trim(), Some(d.id)).await {
+        match retract_one(&st, &d.repo, &v, by, Some(d.id)).await {
             Ok(_) => retracted += 1,
             Err(AvError::Conflict(_)) => {}
             Err(e) => return Err(e.into()),

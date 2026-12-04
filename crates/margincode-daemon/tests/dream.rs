@@ -1756,7 +1756,9 @@ async fn a_verify_run_reviews_what_another_run_proposed_with_a_quote_of_its_own(
     );
 }
 
-/// A guard with a policy for shared memory: only `owner` reviews verdicts, `grok` supersedes nothing.
+/// A guard with a policy for shared memory: only `owner` reviews verdicts; `grok` supersedes
+/// nothing, takes no verdict back and ends no run; what `owner` accepted by name only `owner`
+/// takes back.
 #[derive(Default)]
 struct MemoryPolicy(std::sync::Mutex<Vec<String>>);
 
@@ -1785,6 +1787,29 @@ impl margincode_daemon::MergeGuard for MemoryPolicy {
             } => (
                 format!("review {kind} of {:?} agree={agree}", record.summary),
                 by != "owner",
+            ),
+            MemoryAction::VerdictRetract {
+                kind,
+                author,
+                state,
+                reviewer,
+                review_dream,
+                ..
+            } => (
+                format!(
+                    "retract {kind} ({state}, proposed by {author}, reviewed by {})",
+                    reviewer.unwrap_or("no one")
+                ),
+                by == "grok"
+                    || (reviewer == Some("owner") && review_dream.is_none() && by != "owner"),
+            ),
+            MemoryAction::DreamEnd {
+                agent,
+                mode,
+                status,
+            } => (
+                format!("end {agent}'s {mode} run as {status}"),
+                by == "grok",
             ),
             MemoryAction::Rule { .. } => return Ok(()),
         };
@@ -1907,6 +1932,125 @@ async fn a_guard_can_refuse_a_memory_write_and_nothing_is_written() {
             "demo: review outdated of \"hello never shouts\" agree=true by owner",
             "demo: supersede \"the greeter is sync\" by grok",
             "demo: supersede \"the greeter is sync\" by claude",
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guard_can_refuse_a_retraction_and_the_end_of_a_run_and_nothing_is_written() {
+    let guard = std::sync::Arc::new(MemoryPolicy::default());
+    let g = guard.clone();
+    let e = env_with(move |s| s.with_merge_guard(g)).await;
+    let (earlier, _) = two_tasks(&e).await;
+    let rec = record_on(
+        &e,
+        &earlier,
+        "decision",
+        "hello never shouts",
+        "app/greeter.py",
+    )
+    .await;
+    let other = record_on(
+        &e,
+        &earlier,
+        "note",
+        "the greeter is sync",
+        "app/greeter.py",
+    )
+    .await;
+    let (status, d) = post_json(
+        &e,
+        "/v1/repos/demo/dreams",
+        json!({"agent": "grok", "mode": "review"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    let run = format!("/v1/dreams/{}", dream_id(&d));
+    let accepted = propose(
+        &e,
+        &d,
+        json!({"record": handle(&rec), "verdict": "disputed",
+               "reason": "the greeter adds no mark at all", "evidence": [code_quote()]}),
+    )
+    .await;
+    let vd = accept(&e, &accepted).await["verdict"]["handle"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let waiting = propose(
+        &e,
+        &d,
+        json!({"record": handle(&other), "verdict": "outdated", "evidence": [code_quote()]}),
+    )
+    .await;
+    let waiting = waiting["verdict"]["handle"].as_str().unwrap().to_owned();
+
+    let refused = |status: StatusCode, body: &Value, what: &str, who: &str| {
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(
+            error.contains(what) && error.contains(&format!("{who} may not change shared memory")),
+            "{body}"
+        );
+    };
+    let states = || async {
+        let (_, shown) = call(&e.app, "GET", &run, None).await;
+        let state_of = |handle: &str| {
+            shown["verdicts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["handle"] == handle)
+                .unwrap_or_else(|| panic!("{handle}: {shown}"))["state"]
+                .clone()
+        };
+        (
+            shown["dream"]["status"].clone(),
+            state_of(&vd),
+            state_of(&waiting),
+        )
+    };
+    let untouched = (json!("running"), json!("effective"), json!("proposed"));
+
+    let retract = format!("/v1/verdicts/{vd}/retract");
+    let (status, body) = post_json(&e, &retract, json!({"by": "grok"})).await;
+    refused(status, &body, &format!("cannot retract {vd}"), "grok");
+    // what a person accepted is not another name's to take back, alone or with its run
+    let (status, body) = post_json(&e, &retract, json!({"by": "claude"})).await;
+    refused(status, &body, &format!("cannot retract {vd}"), "claude");
+    let (status, body) = post_json(&e, &format!("{run}/undo"), json!({"by": "claude"})).await;
+    refused(status, &body, &format!("cannot retract {vd}"), "claude");
+    let (status, body) = post_json(&e, &format!("{run}/undo"), json!({"by": "grok"})).await;
+    refused(status, &body, "cannot undo dream", "grok");
+    // a finish carries no name: the run's agent ends it
+    let (status, body) = post_json(&e, &format!("{run}/finish"), json!({})).await;
+    refused(status, &body, "cannot finish dream", "grok");
+    assert_eq!(states().await, untouched);
+
+    let (status, body) = post_json(&e, &format!("{run}/undo"), json!({"by": "owner"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["retracted"], 2, "{body}");
+    assert_eq!(
+        states().await,
+        (json!("undone"), json!("retracted"), json!("retracted"))
+    );
+
+    let accepted = "retract disputed (effective, proposed by grok, reviewed by owner)";
+    let proposed = "retract outdated (proposed, proposed by grok, reviewed by no one)";
+    assert_eq!(
+        *guard.0.lock().unwrap(),
+        [
+            "demo: review disputed of \"hello never shouts\" agree=true by owner".to_owned(),
+            format!("demo: {accepted} by grok"),
+            format!("demo: {accepted} by claude"),
+            "demo: end grok's review run as undone by claude from a run".to_owned(),
+            format!("demo: {proposed} by claude from a run"),
+            format!("demo: {accepted} by claude from a run"),
+            "demo: end grok's review run as undone by grok from a run".to_owned(),
+            "demo: end grok's review run as done by grok from a run".to_owned(),
+            "demo: end grok's review run as undone by owner from a run".to_owned(),
+            format!("demo: {proposed} by owner from a run"),
+            format!("demo: {accepted} by owner from a run"),
         ]
     );
 }

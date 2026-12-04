@@ -92,8 +92,10 @@ pub enum Guarded<'a> {
     },
     /// A caller would act as `agent`: start a task under that name (`POST /v1/tasks`), claim a
     /// task (`POST /v1/tasks/{id}/claim`), take work with `next` (`POST /v1/backlog/next`, dry
-    /// runs too, after alias resolution) or open an MCP session (`initialize`: `X-Av-Agent`, else
-    /// `clientInfo.name`, after alias resolution). Asked before anything is written; a refusal
+    /// runs too, after alias resolution), open an MCP session (`initialize`: `X-Av-Agent`, else
+    /// `clientInfo.name`, after alias resolution), start a dream under that name
+    /// (`POST /v1/repos/{repo}/dreams`) or propose verdicts in a run that name started
+    /// (`POST /v1/dreams/{id}/verdicts`). Asked before anything is written; a refusal
     /// is HTTP 422, and an MCP session is then not opened.
     ActAs { agent: &'a str },
 }
@@ -130,12 +132,40 @@ pub enum MemoryAction<'a> {
     /// The one review of a proposed verdict (`verdict` is its id, `kind` what it says of
     /// `record`: `confirmed`, `disputed`, `duplicate`, `outdated`, `promote` or `conflict`; the
     /// last two are reviewed by name only, never with `dream`). With `agree` it takes effect in
-    /// packs; without, it never does. `by` is the reviewer.
+    /// packs; without, it never does. `by` is the reviewer, `author` the agent name the verdict
+    /// was proposed under (its run's agent), so a guard that knows whose each name is can tell a
+    /// second look from the proposer's own.
     VerdictReview {
         verdict: Uuid,
         kind: &'a str,
         record: &'a Record,
         agree: bool,
+        author: &'a str,
+    },
+    /// `by` would take back `verdict` (`kind` as for `VerdictReview`), which packs then show
+    /// `record` without: `POST /v1/verdicts/{id}/retract`, or, with `dream` the run being
+    /// undone, one of the verdicts `POST /v1/dreams/{id}/undo` takes back (asked for each, after
+    /// that run's `DreamEnd`, before any is written). `author` is the name it was proposed
+    /// under and `state` what it is now: `proposed`, `effective`, `rejected` or `lapsed`.
+    /// `reviewer` is who gave its review, if it has one, and `review_dream` the verify run that
+    /// review came from (`None` with a `reviewer`: a review by name, a person's or an agent's).
+    VerdictRetract {
+        verdict: Uuid,
+        kind: &'a str,
+        record: &'a Record,
+        author: &'a str,
+        state: &'a str,
+        reviewer: Option<&'a str>,
+        review_dream: Option<Uuid>,
+    },
+    /// The run `dream` (always set), started under `agent` in `mode` (`review` or `verify`),
+    /// would end with `status`: `done` or `failed` (`POST /v1/dreams/{id}/finish`, which carries
+    /// no name, so `by` is `agent`), or `undone` (`POST /v1/dreams/{id}/undo`, `by` the name
+    /// the request gave). Asked before anything is written.
+    DreamEnd {
+        agent: &'a str,
+        mode: &'a str,
+        status: &'a str,
     },
     /// A rule agents are held to would change: an article of `repo`'s own constitution (`POST`,
     /// `PUT`, `DELETE /v1/repos/{name}/constitution/articles…`), or a required convention
@@ -187,9 +217,10 @@ pub enum RuleChange<'a> {
 }
 
 /// Asked before a submit, a review verdict, an approval, a merge, the acceptance of a proposed
-/// backlog item, a write to shared memory (a supersede, a verdict's review, a change to an
-/// article or a required convention), a caller's change to the backup or advance of trunk
-/// (`Guarded::Backup`) and an agent name a caller takes (`Guarded::ActAs`). The daemon asks
+/// backlog item, a write to shared memory (a supersede, a verdict's review or retraction, the
+/// end of a dream, a change to an article or a required convention), a caller's change to the
+/// backup or advance of trunk (`Guarded::Backup`) and an agent name a caller takes
+/// (`Guarded::ActAs`). The daemon asks
 /// `check_as`, which is told the request's caller and by default asks `check`. `Err(reason)`
 /// refuses the request with HTTP 422 and the reason; the task (or item, record or verdict) stays
 /// as it was. A review verdict asks `Review` first and, for an approval, `Approve`

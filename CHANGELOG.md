@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Extensions are asked before every write a dream makes.** Only a verdict's review asked
+  the `MergeGuard`. Now `POST /v1/repos/{repo}/dreams` and `POST /v1/dreams/{id}/verdicts` ask
+  whether the caller may act as the run's agent (`Guarded::ActAs`, as a task's start does);
+  `POST /v1/verdicts/{id}/retract` asks `MemoryAction::VerdictRetract` (the verdict's author,
+  its state, who reviewed it and from which run); `POST /v1/dreams/{id}/finish` and `undo` ask
+  `MemoryAction::DreamEnd`, and an undo then asks `VerdictRetract` for each verdict it would
+  take back, before it writes any. A refusal is `422` and nothing is written. `AllowAll` allows
+  all of it, so Community behaves as before. For extensions: `MemoryAction::VerdictReview` has
+  a new field `author` (the name the verdict was proposed under), and a guard with an
+  exhaustive `match` on `MemoryAction` needs the two new arms.
 - **An old dispute stops coming back once a run looked at the code as it is.** A `disputed`
   verdict an older daemon accepted kept no hashes, so its record was compared with what it was
   recorded against: when that code was gone, the record never waited and every review run was

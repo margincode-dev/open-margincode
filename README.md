@@ -24,18 +24,17 @@ margins of your code, so your AI agents stop forgetting.*
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/margincode-dev/open-margincode?include_prereleases)](https://github.com/margincode-dev/open-margincode/releases)
 
-**New in 0.0.6:** agents ask a person instead of guessing (`ask`, `av ask`), and a person answers
-with `av answer`. First packs find the files a goal names. Each hook waits on the daemon for at
-most its own budget, so a daemon that does not answer no longer holds an agent's reads and edits.
-`av uninstall` takes out what `av init` added, `av init --for opencode` connects OpenCode, and
-`av constitution` keeps a repository's rules in every pack, right after the task. **In 0.0.5:**
-two security fixes. A daemon without `AV_TOKEN` refuses requests a web page on
-another site could send (a `Host` that is an unknown dotted name, a foreign `Origin`); a client
-that reaches it by such a name needs `AV_TOKEN` or `AV_ALLOWED_HOSTS`. A backup remote's
-credentials stay out of logs, stored errors and answers. **In 0.0.4**, the first release from
-this repository: agents can correct a stored record (`av record --supersedes`), packs say when a
-record comes from reverted, abandoned or open work, `av dream` and `av verdict` give records a
-second look, and `av init --for antigravity` connects Google's Antigravity CLI
+**New in 0.0.7:** a security fix. `av` no longer prints a token that is not a valid header
+value, and `av init` shows `$AV_TOKEN` instead of the token in the command it prints. `av init`
+works against a daemon on another machine. Dreams account for every item they are handed, take
+`--model` and `--effort`, and start on Windows; `av dream show` and `av dream undo` take the short
+id. A validation in a checkout on another machine holds through the submit. **In 0.0.6:** agents
+ask a person instead of guessing (`ask`, `av ask`, `av answer`), each hook waits on the daemon for
+at most its own budget, and `av constitution` keeps a repository's rules in every pack.
+**In 0.0.5:** two security fixes. A daemon without `AV_TOKEN` refuses requests a web page on
+another site could send, and a backup remote's credentials stay out of logs and answers.
+**In 0.0.4**, the first release from this repository: agents can correct a stored record
+(`av record --supersedes`), and `av dream` and `av verdict` give records a second look
 ([changelog](CHANGELOG.md)).
 
 ## A short story

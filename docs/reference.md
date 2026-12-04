@@ -27,7 +27,18 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.6:** agents ask a person instead of guessing (the MCP tool `ask` or `av ask`: two to
+**New in 0.0.7:** a security fix: `av` refuses a `--token` or `AV_TOKEN` that is not a valid HTTP
+header value with an error that names `AV_TOKEN` but does not show it, and `av init` shows
+`$AV_TOKEN` instead of the token in the `claude mcp add` command it prints. `av init` works
+against a daemon on another machine: it sends no path of this machine, its repo is `--name` or the
+one named after this git root, and with neither it wires the agent and lists the daemon's repos.
+`av init --for codex|grok|gemini|cursor|antigravity|opencode` writes `--agent` as the agent's name.
+Dreams ([A second look at records](#a-second-look-at-records-dreams-and-verdicts)) account for
+every item they are handed, with a verdict or a `left_out` reason, take `--model` and `--effort`,
+start their agent on Windows, read a smaller bundle one item at a time, and hand records no one has
+judged before judged ones; `av dream show` and `av dream undo` take the short id. A validation in
+a checkout on another machine holds through the submit.
+**In 0.0.6:** agents ask a person instead of guessing (the MCP tool `ask` or `av ask`: two to
 four options and the one the agent recommends), and a person answers with `av answer`; how
 readily an agent carries on is set per agent (`av agent set NAME --ask-level`) or by
 `AV_ASK_LEVEL` ([Questions for a person](#questions-for-a-person)). First packs find the files a

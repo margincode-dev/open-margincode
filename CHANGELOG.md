@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 0.0.7 (2026-12-04)
+
+A security fix: `av` no longer prints a `--token` or `AV_TOKEN` that is not a valid header value,
+and `av init` shows `$AV_TOKEN` instead of the token in the `claude mcp add` command it prints.
+`av init` works against a daemon on another machine: it sends no path of this machine and picks
+its repo by `--name` or this git root's name, and `av init --for codex` (and grok, gemini, cursor,
+antigravity, opencode) writes `--agent` (or `AV_AGENT`) as the agent's name. Dreams account for every item they are handed (a
+verdict or a `left_out` reason), take `--model` and `--effort`, start their agent on Windows, get
+a smaller bundle with one file per item, and hand records no one has judged before judged ones.
+`av dream show` and `av dream undo` take the short id `av dream` prints. A validation in a
+checkout on another machine holds through the submit. No new migrations. Update `av` together
+with the daemon for dreams. For extensions: `AppState::with_caller_resolver` names the caller of
+every request and the guard is asked `check_as(action, caller)`; a guard that matches `Guarded`
+without a wildcard needs a `Guarded::ActAs` arm, one with an exhaustive `match` on `MemoryAction`
+needs the `VerdictRetract` and `DreamEnd` arms, and `MemoryAction::VerdictReview` has a new field
+`author`. `av` sends `AV_CALLER` as `X-Av-Caller`, which the Community daemon ignores.
+
 - **`av dream show` and `av dream undo` take the short id.** They needed the run's full id,
   while `av dream` prints the first 8 characters. `GET /v1/dreams/{id}` and
   `POST /v1/dreams/{id}/undo` now take a prefix of 6 or more hex characters, as verdicts do:

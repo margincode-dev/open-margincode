@@ -1407,7 +1407,12 @@ accepted; `av convention list` ends a promoted one with `(from vd:…)`.
 - An extension's `MergeGuard` is asked before a review is written (`Guarded::MemoryWrite` with
   `MemoryAction::VerdictReview`, and with `Supersede` before a record supersedes another,
   `answer: true` when it is a person's answer to a question); its
-  refusal is `422` and the verdict stays proposed. Community's own guard allows both.
+  refusal is `422` and the verdict stays proposed. It is asked the same way before a verdict
+  is taken back (`MemoryAction::VerdictRetract`, with the verdict's author, its state and who
+  reviewed it; an undo asks for each verdict of the run before it writes any) and before a run
+  ends (`MemoryAction::DreamEnd`: `finish` and `undo`); and whether the caller may act as the
+  run's agent (`Guarded::ActAs`) before a run starts and before its verdicts are written.
+  Community's own guard allows all of them.
 - Verdicts apply to what other tasks' agents read. The reading task's own records and records
   mined from git are shown as before.
 

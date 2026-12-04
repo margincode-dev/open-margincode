@@ -355,6 +355,98 @@ async fn the_guard_can_refuse_a_caller_acting_as_an_agent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_dream_is_started_and_proposed_to_only_by_a_caller_that_may_act_as_its_agent() {
+    let (e, seen) = guarded(true).await;
+    let refused = |status: StatusCode, body: &Value| {
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("cannot act as mallory: this caller may not act as mallory"),
+            "{body}"
+        );
+    };
+    let t = start_task(&e, "Upper names").await;
+    let (status, rec) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/records", id(&t)),
+        Some(
+            json!({"kind": "decision", "summary": "names are upper case", "agent": "claude",
+                    "anchors": [{"path": "app/greeter.py"}]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rec}");
+
+    let start = json!({"agent": "mallory", "mode": "review"});
+    let (status, body) = as_key(&e, "eve", "POST", "/v1/repos/demo/dreams", start.clone()).await;
+    refused(status, &body);
+    let (status, d) = as_key(&e, "mallory", "POST", "/v1/repos/demo/dreams", start).await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    // had the refused start made a run, this one would be refused: one review run per area
+    let run = format!("/v1/dreams/{}", d["dream"]["id"].as_str().unwrap());
+
+    let verdicts = json!({"verdicts": [{"record": rec["id"], "verdict": "confirmed",
+        "evidence": [{"code": "app/greeter.py", "quote": "return format_name(name)"}]}]});
+    let (status, body) = as_key(
+        &e,
+        "eve",
+        "POST",
+        &format!("{run}/verdicts"),
+        verdicts.clone(),
+    )
+    .await;
+    refused(status, &body);
+    let (_, shown) = call(&e.app, "GET", &run, None).await;
+    assert_eq!(shown["verdicts"], json!([]), "{shown}");
+    let (status, body) = as_key(&e, "mallory", "POST", &format!("{run}/verdicts"), verdicts).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["results"][0]["accepted"], true, "{body}");
+
+    let (status, body) = as_key(&e, "mallory", "POST", &format!("{run}/finish"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let vd = shown_handle(&e, &run).await;
+    let (status, body) = as_key(
+        &e,
+        "eve",
+        "POST",
+        &format!("/v1/verdicts/{vd}/retract"),
+        json!({"by": "eve"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = as_key(
+        &e,
+        "eve",
+        "POST",
+        &format!("{run}/undo"),
+        json!({"by": "eve"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for (what, caller, times) in [
+        ("act as mallory", "eve", 2),
+        ("act as mallory", "mallory", 2),
+        ("memory", "mallory", 1),
+        ("memory", "eve", 2),
+    ] {
+        let asked = seen
+            .asked()
+            .iter()
+            .filter(|(w, c)| w == what && c.as_deref() == Some(&format!("key:{caller}")))
+            .count();
+        assert_eq!(asked, times, "{what} by {caller}: {:?}", seen.asked());
+    }
+}
+
+async fn shown_handle(e: &Env, run: &str) -> String {
+    let (_, shown) = call(&e.app, "GET", run, None).await;
+    shown["verdicts"][0]["handle"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn over_mcp_each_request_is_resolved_on_its_own() {
     let (e, seen) = guarded(true).await;
     let (status, sid, body) = mcp(&e, &[(KEY, "m1"), ("x-av-agent", "claude")], initialize()).await;

@@ -84,6 +84,10 @@ fn start_daemon() -> Daemon {
 }
 
 fn start_daemon_with(token: Option<&str>) -> Daemon {
+    start_daemon_on("127.0.0.1", token)
+}
+
+fn start_daemon_on(host: &'static str, token: Option<&str>) -> Daemon {
     let token = token.map(str::to_owned);
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -121,7 +125,7 @@ fn start_daemon_with(token: Option<&str>) -> Daemon {
                 ws.path().to_path_buf(),
             )
             .with_token(token);
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let listener = tokio::net::TcpListener::bind((host, 0)).await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             ready_tx
                 .send((url, ws.path().to_path_buf(), src.path().to_path_buf()))
@@ -2118,6 +2122,128 @@ fn init_prints_the_claude_mcp_command_without_the_token() {
         calls.contains("--header Authorization: Bearer tok-cred-7"),
         "claude itself is given the token: {calls}"
     );
+}
+
+/// A home for `av init`: every agent CLI's config lands under it.
+fn init_home() -> (TempDir, Vec<(&'static str, String)>) {
+    let home = TempDir::new().unwrap();
+    let at = |sub: &str| home.path().join(sub).to_str().unwrap().to_owned();
+    let env = vec![
+        ("HOME", at("")),
+        ("USERPROFILE", at("")),
+        ("XDG_CONFIG_HOME", at(".config")),
+        ("CODEX_HOME", at(".codex")),
+    ];
+    (home, env)
+}
+
+fn init_as(url: &str, cwd: &Path, env: &[(&'static str, String)], args: &[&str]) -> Output {
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    av_env(url, cwd, &env, args)
+}
+
+/// A daemon on another machine reads paths on its own side: `av init` there wires the agent
+/// from any directory and sends no path of this machine as a repo.
+// macOS has no 127.0.0.2 without an alias; it is how these tests reach a daemon by an address
+// `av` does not take for this machine.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn init_against_a_daemon_on_another_host_needs_no_repo_here() {
+    let d = start_daemon_on("127.0.0.2", None);
+    let scratch = TempDir::new().unwrap();
+    ok(av(
+        &d,
+        scratch.path(),
+        &["repo", "add", "demo", d.src.to_str().unwrap()],
+    ));
+    let (home, env) = init_home();
+    let init = ["--agent", "nia-codex", "init", "--for", "codex"];
+
+    let plain = ok(init_as(&d.url, scratch.path(), &env, &init));
+    assert!(plain.contains("no repo added"), "{plain}");
+    assert!(plain.contains("(it has: demo)"), "{plain}");
+    assert!(plain.contains("--checkout DIR"), "{plain}");
+    let config = std::fs::read_to_string(home.path().join(".codex/config.toml")).unwrap();
+    assert!(config.contains(&format!("{}/mcp", d.url)), "{config}");
+
+    let notes = scratch.path().join("notes");
+    std::fs::create_dir(&notes).unwrap();
+    git(&notes, &["init", "-q", "-b", "main"]);
+    let other = ok(init_as(&d.url, &notes, &env, &init));
+    assert!(other.contains("no repo added"), "{other}");
+    let repos = ok(av(&d, scratch.path(), &["repo", "list"]));
+    assert!(!repos.contains("notes"), "{repos}");
+
+    let same = scratch.path().join("demo");
+    std::fs::create_dir(&same).unwrap();
+    git(&same, &["init", "-q", "-b", "main"]);
+    let found = ok(init_as(&d.url, &same, &env, &init));
+    assert!(found.contains("repo demo already added"), "{found}");
+    assert!(found.contains("av task start --repo demo"), "{found}");
+
+    let named = ok(init_as(
+        &d.url,
+        scratch.path(),
+        &env,
+        &["init", "--name", "demo", "--for", "codex"],
+    ));
+    assert!(named.contains("repo demo already added"), "{named}");
+
+    let missing = init_as(
+        &d.url,
+        scratch.path(),
+        &env,
+        &["init", "--name", "nope", "--for", "codex"],
+    );
+    assert!(!missing.status.success());
+    let said = err(&missing);
+    assert!(said.contains("has no repo `nope` (it has: demo)"), "{said}");
+    assert!(
+        said.contains("--name") && said.contains("--source"),
+        "{said}"
+    );
+}
+
+#[test]
+fn init_writes_the_callers_agent_name_and_each_clis_own_by_default() {
+    let (url, _heads) = header_log("{}");
+    let repo = TempDir::new().unwrap();
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    let files = [
+        ("codex", ".codex/config.toml"),
+        ("grok", ".grok/config.toml"),
+        ("gemini", ".gemini/settings.json"),
+        ("cursor", ".cursor/mcp.json"),
+        ("antigravity", ".gemini/config/mcp_config.json"),
+        ("opencode", ".config/opencode/opencode.json"),
+    ];
+    let mut init = vec!["init", "--name", "demo"];
+    for (cli, _) in files {
+        init.extend(["--for", cli]);
+    }
+    let agent_header = |home: &Path, file: &str| {
+        let text = std::fs::read_to_string(home.join(file)).unwrap();
+        let line = text
+            .lines()
+            .find(|l| l.contains("X-Av-Agent"))
+            .unwrap_or_else(|| panic!("no X-Av-Agent in {file}: {text}"));
+        line.to_owned()
+    };
+
+    let (home, env) = init_home();
+    ok(init_as(&url, repo.path(), &env, &init));
+    for (cli, file) in files {
+        let line = agent_header(home.path(), file);
+        assert!(line.contains(&format!("\"{cli}\"")), "{file}: {line}");
+    }
+
+    let (home, mut env) = init_home();
+    env.push(("AV_AGENT", "ana-laptop".to_owned()));
+    ok(init_as(&url, repo.path(), &env, &init));
+    for (_, file) in files {
+        let line = agent_header(home.path(), file);
+        assert!(line.contains("\"ana-laptop\""), "{file}: {line}");
+    }
 }
 
 #[cfg(unix)]

@@ -1957,6 +1957,9 @@ fn run(cli: Cli) -> Result<()> {
                 &cli.agent,
             )?;
             if *mine_history > 0 {
+                let repo = repo.ok_or_else(|| {
+                    CliError::Local("--mine-history needs a repo: pass --name".into())
+                })?;
                 mine_history_of(&client, &repo, *mine_history)?;
             }
         }

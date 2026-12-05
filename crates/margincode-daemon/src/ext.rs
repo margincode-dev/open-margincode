@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use margincode_core::routing::BacklogEntry;
-use margincode_core::{AvEvent, Convention, IntentStore, Record, Task, Verdict};
+use margincode_core::routing::{BacklogEntry, Profile};
+use margincode_core::{AvEvent, Convention, IntentStore, Record, RepoSettings, Task, Verdict};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -98,6 +98,38 @@ pub enum Guarded<'a> {
     /// (`POST /v1/dreams/{id}/verdicts`). Asked before anything is written; a refusal
     /// is HTTP 422, and an MCP session is then not opened.
     ActAs { agent: &'a str },
+    /// A caller would write the routing profile of `agent` (`ProfileAction`), the name in the
+    /// path, trimmed. A profile decides which work `next` offers that name and which other
+    /// names it answers to. Asked after the daemon's own checks (a managed profile is `409`, a
+    /// profile to remove that is not there `404`) and before anything is written, so a refusal
+    /// leaves the profile and its ask level as they were. `AppState::put_profile` and
+    /// `set_ask_level` do not ask.
+    ProfileWrite {
+        agent: &'a str,
+        action: ProfileAction<'a>,
+    },
+    /// A caller would change `repo`'s settings (`PUT /v1/repos/{name}/settings`): `current` is
+    /// what is stored and `proposed` what the request would store, so the fields that differ
+    /// are the change (none may). The route carries no actor. Asked before anything is written.
+    SettingsWrite {
+        repo: &'a str,
+        current: &'a RepoSettings,
+        proposed: &'a RepoSettings,
+    },
+}
+
+/// What `Guarded::ProfileWrite` would do.
+#[derive(Debug, Clone, Copy)]
+pub enum ProfileAction<'a> {
+    /// `PUT /v1/agents/{name}`: `profile` as it would be stored, in place of `current`
+    /// (`None`: there is no such profile yet). The request's `ask_level` is not shown.
+    Put {
+        profile: &'a Profile,
+        current: Option<&'a Profile>,
+    },
+    /// `DELETE /v1/agents/{name}`: `current` removed; with `force`, also when that name still
+    /// owns unfinished tasks.
+    Delete { current: &'a Profile, force: bool },
 }
 
 /// What `Guarded::Backup` would do. A `remote` is shown without the user and password a URL may
@@ -219,8 +251,9 @@ pub enum RuleChange<'a> {
 /// Asked before a submit, a review verdict, an approval, a merge, the acceptance of a proposed
 /// backlog item, a write to shared memory (a supersede, a verdict's review or retraction, the
 /// end of a dream, a change to an article or a required convention), a caller's change to the
-/// backup or advance of trunk (`Guarded::Backup`) and an agent name a caller takes
-/// (`Guarded::ActAs`). The daemon asks
+/// backup or advance of trunk (`Guarded::Backup`), an agent name a caller takes
+/// (`Guarded::ActAs`), a write to an agent's profile (`Guarded::ProfileWrite`) and a change to a
+/// repository's settings (`Guarded::SettingsWrite`). The daemon asks
 /// `check_as`, which is told the request's caller and by default asks `check`. `Err(reason)`
 /// refuses the request with HTTP 422 and the reason; the task (or item, record or verdict) stays
 /// as it was. A review verdict asks `Review` first and, for an approval, `Approve`

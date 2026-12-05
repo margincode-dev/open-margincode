@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Extensions are asked before an agent's profile or a repository's settings change.**
+  `PUT` and `DELETE /v1/agents/{name}` ask the `MergeGuard` `Guarded::ProfileWrite` (the name,
+  and as `ProfileAction` the profile as it would be stored beside the one stored now, or the
+  one to remove and `force`); `PUT /v1/repos/{name}/settings` asks `Guarded::SettingsWrite`
+  (the settings stored now and as they would be). Both are asked with the request's caller
+  (`check_as`) before anything is written; a refusal is `422` and nothing changes. `AllowAll`
+  allows both, so Community behaves as before. For extensions: a guard with an exhaustive
+  `match` on `Guarded` needs the two new arms.
+
 - **`av dream show` and `av dream undo` take the short id.** They needed the run's full id,
   while `av dream` prints the first 8 characters. `GET /v1/dreams/{id}` and
   `POST /v1/dreams/{id}/undo` now take a prefix of 6 or more hex characters, as verdicts do:

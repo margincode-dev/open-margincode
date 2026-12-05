@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 0.0.7 (2026-12-05)
+
+`av init` works against a daemon on another machine: it runs in any directory, sends no path of
+this machine, and writes the caller's agent name (`--agent` or `AV_AGENT`) into the agent's
+config. An MCP session opened in a checkout uses the one open task its agent owns, so a `record`
+without `task_id` after `av checkout` is no longer refused. A validation in a checkout on
+another machine holds through the submit. Dreams: a run accounts for every item it is handed (a
+verdict or a `left_out` reason), its bundle is smaller and comes one file per item, a judged
+record waits behind records no one has judged, and an old dispute or a left-out verdict no
+longer heads every run; `av dream --model M --effort E`, `av dream --if-due D` and `av watch
+--dream D`; `av dream show` and `undo` take the short id; `av dream` starts its agent on
+Windows. `av` sends `AV_CALLER` as `X-Av-Caller` when it is set. One security fix: `av` no
+longer prints an invalid token, and `av init` no longer prints the token in the `claude mcp
+add` command it shows. No migration. Update `av` together with the daemon for dreams. For
+extensions: `AppState::with_caller_resolver` and `MergeGuard::check_as` tell the guard who sent
+a request; a guard that matches `Guarded` without a wildcard needs arms for `ActAs`,
+`ProfileWrite` and `SettingsWrite`, one that matches `MemoryAction` needs `VerdictRetract` and
+`DreamEnd`, and `MemoryAction::VerdictReview` has a new field `author` (a pattern needs `..`).
+
 - **An MCP session in a checkout finds its task.** A task started by the CLI (`av checkout`,
   `av next --checkout`, `av task start`) was unknown to the agent's MCP session, so its first
   `record` without `task_id` was refused with `no task: pass task_id, or call start_task or

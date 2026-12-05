@@ -24,7 +24,10 @@ margins of your code, so your AI agents stop forgetting.*
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/margincode-dev/open-margincode?include_prereleases)](https://github.com/margincode-dev/open-margincode/releases)
 
-**New in 0.0.6:** agents ask a person instead of guessing (`ask`, `av ask`), and a person answers
+**New in 0.0.7:** `av init` works against a daemon on another machine, and an MCP session opened
+in a checkout finds its task. A dream accounts for every item it is handed, hands judged records
+after the ones no one has judged, can run when it is due (`av dream --if-due`, `av watch
+--dream`), and starts its agent on Windows. **In 0.0.6:** agents ask a person instead of guessing (`ask`, `av ask`), and a person answers
 with `av answer`. First packs find the files a goal names. Each hook waits on the daemon for at
 most its own budget, so a daemon that does not answer no longer holds an agent's reads and edits.
 `av uninstall` takes out what `av init` added, `av init --for opencode` connects OpenCode, and

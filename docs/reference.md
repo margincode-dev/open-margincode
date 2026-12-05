@@ -27,7 +27,15 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.6:** agents ask a person instead of guessing (the MCP tool `ask` or `av ask`: two to
+**New in 0.0.7:** `av init` works against a daemon on another machine: it runs in any directory,
+sends no path of this machine and writes the caller's agent name (`--agent` or `AV_AGENT`). An
+MCP session opened in a checkout uses the one open task its agent owns. A dream accounts for
+every item it is handed (a verdict or a `left_out` reason), gets a smaller bundle with one file
+per item, and is handed judged records after the ones no one has judged; `av dream --model M
+--effort E`, `av dream --if-due D` and `av watch --dream D` are new, `av dream show` and `undo`
+take the short id, and `av dream` starts its agent on Windows. `av` no longer prints an invalid
+token.
+**In 0.0.6:** agents ask a person instead of guessing (the MCP tool `ask` or `av ask`: two to
 four options and the one the agent recommends), and a person answers with `av answer`; how
 readily an agent carries on is set per agent (`av agent set NAME --ask-level`) or by
 `AV_ASK_LEVEL` ([Questions for a person](#questions-for-a-person)). First packs find the files a

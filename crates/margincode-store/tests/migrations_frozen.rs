@@ -149,6 +149,10 @@ const FROZEN: &[(&str, &str)] = &[
         "0036_question.sql",
         "48394650af1da73b2ddf24c9498cb153584980b69c7254763c6df7b99e31c685",
     ),
+    (
+        "0037_paused.sql",
+        "d84d9b317f35fc51701f0d65504e0a6330eb2a69dd25120899c31fc173b6ecda",
+    ),
 ];
 
 #[test]

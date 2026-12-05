@@ -4639,6 +4639,7 @@ fn init_installs_grok_hooks_unless_claude_settings_already_load_them() {
 
     let claude = ok(av_env(&d.url, &d.src, &env, &["init", "--name", "demo"]));
     assert!(claude.contains("Claude Code hooks:"), "{claude}");
+    assert!(claude.contains("AV_HOOK_WAIT_SECS=0"), "{claude}");
     assert!(!hooks_path.exists(), "both files would fire the Stop hook");
     let installed = read(&home.path().join(".claude/settings.json"));
     assert!(

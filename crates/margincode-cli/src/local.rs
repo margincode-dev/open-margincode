@@ -372,6 +372,9 @@ pub fn init(
             Agent::Claude => {
                 install_claude_hooks(&path)?;
                 println!("Claude Code hooks: {}", path.display());
+                println!(
+                    "  a one-shot run (claude -p) waits at its end for more work: run it with AV_HOOK_WAIT_SECS=0"
+                );
                 // the default name is no one's: MCP then names the session after the client
                 claude_mcp(&mcp_url, token, named);
             }

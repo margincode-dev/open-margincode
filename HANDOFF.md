@@ -119,7 +119,7 @@ say otherwise.
 
 ## 1. Merged
 
-All on `main`; per-feature detail is in `CHANGELOG.md` (the `Unreleased` section, `0.0.6`, `0.0.5`, `0.0.4`, `0.0.3` and `0.0.2`).
+All on `main`; per-feature detail is in `CHANGELOG.md` (the `Unreleased` section, `0.0.7`, `0.0.6`, `0.0.5`, `0.0.4`, `0.0.3` and `0.0.2`).
 
 - **Plan 7**, overlay index scopes: `bench/results/2026-10-30-e2-overlay/`.
 - **Plan 8**, routing (backlog, agent profiles, `av next`) and **Plan 9**, the review loop (`next`
@@ -147,6 +147,11 @@ All on `main`; per-feature detail is in `CHANGELOG.md` (the `Unreleased` section
   first packs that find the files a goal names (#123), hook budgets (#119, #120), `av uninstall` (#118), OpenCode
   (#103, #104), the constitution and conflict verdicts (#105, #109), pack outcomes (#106), `next` `skip_tasks` (#115)
   and the daemon's git without hooks or secrets (#111). Migrations 0033 to 0036.
+- **Release 0.0.7** (tag `release/0.0.7`, 2026-12-05): `av init` against a daemon on another machine (#138), an MCP
+  session that finds its checkout's task (#142), dreams that account for every item and let judged records wait
+  (#128-#133, #136), `av dream --if-due` and `av watch --dream` (#139), the short id and the checkout's validation
+  (#140), the caller told to the guard (#125, #126), the guard asked before a dream's writes, a profile or a
+  repository's settings change (#137, #141), and `av` never printing the token (#127). No migration.
 
 ## 2. Open
 

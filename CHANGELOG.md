@@ -5,7 +5,7 @@
 - **Three texts corrected.** `submit`'s closing line no longer says who reviews with which
   command: it reads `in review: a reviewer approves it or asks for changes; nothing else to do`,
   which is also true where a person decides. The MCP tools' `task_id` description names the
-  default since the entry below: the session's task or its agent's open one. `av up`
+  default since 0.0.7: the session's task or its agent's open one. `av up`
   printed a dashboard address with `//ui` when `AV_URL` ended in `/`; `av up` and `av init` now
   build it the same way.
 

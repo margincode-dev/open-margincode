@@ -477,7 +477,8 @@ async fn repo_arg(st: &AppState, s: &McpSession, args: &Value) -> Result<String,
 
 /// The task a tool acts on and the generation to write under (only for the session's own tasks).
 /// Without `task_id`: the session's task; when it holds several, the one still open, and when
-/// more than one is open, an error that names them rather than a guess.
+/// more than one is open, an error that names them rather than a guess. A session that holds
+/// none (its task was started by the CLI, as in a checkout) gets its agent's one open task.
 async fn target(
     st: &AppState,
     s: &McpSession,
@@ -488,9 +489,7 @@ async fn target(
         return Ok((t.to_owned(), generation));
     }
     let Some(last) = s.tasks.last() else {
-        return Err(invalid(
-            "no task: pass `task_id`, or call start_task or claim_task first",
-        ));
+        return agents_open_task(st, s).await;
     };
     if s.tasks.len() == 1 {
         return Ok(last.clone());
@@ -521,6 +520,37 @@ async fn target(
             "this session holds several open tasks ({}): pass `task_id` (a slug works)",
             open.iter()
                 .map(|(_, _, n)| n.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
+/// The one open task the session's agent owns, written to as with `task_id`: under no claim
+/// generation, and remembered nowhere, so a second open task is seen by the next call.
+async fn agents_open_task(
+    st: &AppState,
+    s: &McpSession,
+) -> Result<(String, Option<i64>), RpcError> {
+    // An unnamed session has its client's name, which every session of that client shares.
+    let open = if s.named {
+        st.pg
+            .open_tasks_of(&s.agent)
+            .await
+            .map_err(|e| invalid(e.to_string()))?
+    } else {
+        Vec::new()
+    };
+    match open.as_slice() {
+        [task] => Ok((task.id.to_string(), None)),
+        [] => Err(invalid(
+            "no task: pass `task_id`, or call start_task or claim_task first",
+        )),
+        many => Err(invalid(format!(
+            "no task: {} owns several open tasks ({}): pass `task_id` (a slug works)",
+            s.agent,
+            many.iter()
+                .map(|t| format!("{}/{}", t.repo, t.slug))
                 .collect::<Vec<_>>()
                 .join(", ")
         ))),

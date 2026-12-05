@@ -2180,7 +2180,10 @@ opens with a warning naming the culprit merge.
   command, the daemon records its exit code), `sync`, `abandon`, `list_conventions`, `why` (the task, goal and decisions behind a line of
   main), and the workspace-free reads `read_file`, `list_files`, `diff` and `log` (any commit: `main`, `task:<slug>` or a
   commit id). Each MCP connection is its own ledger session and
-  remembers the task it started or claimed (and the claim generation its writes carry); the agent name is the
+  remembers the task it started or claimed (and the claim generation its writes carry). A session that holds
+  no task (the task was started by the CLI, as in a checkout made by `av checkout` or `av next --checkout`)
+  and was opened with an `X-Av-Agent` header uses the one open task that agent owns, as if `task_id` named
+  it; when the agent owns several, the refusal names them, and it never uses a task another name owns. The agent name is the
   client's name, or an `X-Av-Agent` header. Checked with Claude Code 2.1.308: `claude mcp list` shows `av`
   connected against a locally started daemon.
   A `start_task` the client gave up on is not lost. A first pack can take longer than the client's

@@ -494,6 +494,19 @@ impl PgStore {
             .collect()
     }
 
+    /// The tasks `owner` holds open, in every repo, by repo and slug.
+    pub async fn open_tasks_of(&self, owner: &str) -> Result<Vec<Task>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {TASK_COLS} FROM tasks WHERE owner_agent = $1 AND status = 'open'
+             ORDER BY repo, slug"
+        ))
+        .bind(owner)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        rows.iter().map(task_from_row).collect()
+    }
+
     /// Deletes the ledgers and expand totals of sessions that wrote nothing for `idle`; returns
     /// how many sessions were removed.
     pub async fn prune_sessions(&self, idle: std::time::Duration) -> Result<u64> {

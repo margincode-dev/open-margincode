@@ -505,7 +505,7 @@ fn add_repo(
     Ok(name)
 }
 
-fn git_root() -> Result<PathBuf> {
+pub fn git_root() -> Result<PathBuf> {
     let out = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .output()

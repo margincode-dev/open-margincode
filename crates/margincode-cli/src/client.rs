@@ -418,7 +418,13 @@ impl Client {
             Ok(resp) => self
                 .read_body(resp)
                 .map_err(|e| e.to_string())
-                .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+                .and_then(|b| {
+                    if b.is_empty() {
+                        Ok(Value::Null)
+                    } else {
+                        serde_json::from_slice(&b).map_err(|e| e.to_string())
+                    }
+                })
                 .map_err(|e| CliError::Local(format!("bad response from daemon: {e}"))),
             Err(ureq::Error::Status(status, resp)) => {
                 let daemon = resp.header("x-av-version").map(str::to_owned);

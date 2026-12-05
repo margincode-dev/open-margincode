@@ -9,6 +9,7 @@ mod dream;
 mod footprint;
 mod hook;
 mod local;
+mod login;
 mod notes;
 mod outcomes;
 mod remote;
@@ -34,7 +35,8 @@ use taskfile::{Claim, TaskFile};
     about = "Margincode: context-first version control for coding agents"
 )]
 struct Cli {
-    /// Daemon address.
+    /// Daemon address. Without it (or AV_URL): the address `av login` bound to this repository,
+    /// else the default.
     #[arg(
         long,
         env = "AV_URL",
@@ -51,7 +53,8 @@ struct Cli {
     /// Agent name recorded on tasks and records.
     #[arg(long, env = "AV_AGENT", default_value = local::DEFAULT_AGENT, global = true)]
     agent: String,
-    /// Bearer token for a daemon started with AV_TOKEN.
+    /// Bearer token for a daemon started with AV_TOKEN. Without it: the token `av login` stored
+    /// for exactly the daemon address in use.
     #[arg(long, env = "AV_TOKEN", global = true, hide_env_values = true)]
     token: Option<String>,
     /// Claim generation writes are made under (default: from .av-task; refused when this agent has a name and the file names another owner).
@@ -107,6 +110,34 @@ enum Cmd {
         /// Print what would change, and change nothing.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Sign in at a shared daemon's address from this machine: prints a code and opens the
+    /// browser, waits for the approval there, stores the token in $AV_HOME/credentials.json, then
+    /// in a git repository binds it to that login and does what `av init` does.
+    Login {
+        /// The address to sign in at.
+        #[arg(value_name = "URL")]
+        address: String,
+        /// Repo name, as for `av init`.
+        #[arg(long)]
+        name: Option<String>,
+        /// Agent CLI to wire, as for `av init --for` (repeatable). Default: claude.
+        #[arg(long = "for", value_enum)]
+        agents: Vec<agents::Agent>,
+        /// Leave Claude Code's settings alone.
+        #[arg(long)]
+        no_claude: bool,
+        /// Print the sign-in address only (also when AV_NO_BROWSER is set).
+        #[arg(long)]
+        no_browser: bool,
+    },
+    /// Revoke the stored token, then forget the login and the repositories bound to it. Does not
+    /// undo `av init` (`av uninstall` does).
+    Logout {
+        /// The login's address, or the address given to `av login` (default: the login bound to
+        /// this repository).
+        #[arg(value_name = "URL")]
+        address: Option<String>,
     },
     /// Register a git repository (path as seen by the daemon).
     Repo {
@@ -1933,12 +1964,62 @@ pub(crate) fn wait_import(client: &Client, name: &str) -> Result<Value> {
     }
 }
 
-fn run(cli: Cli) -> Result<()> {
-    let token = client::token(cli.token.as_deref())?;
-    let client = Client::new(&cli.url, token.clone(), client::caller_from_env()?);
+/// The agent CLIs `av init` (or `av login`) wires: `--for`, else Claude Code.
+fn agents_to_wire(
+    agents: &[agents::Agent],
+    no_claude: bool,
+    path: Option<&std::path::Path>,
+) -> Result<Vec<agents::Agent>> {
+    let mut agents = if agents.is_empty() {
+        vec![agents::Agent::Claude]
+    } else {
+        agents.to_vec()
+    };
+    agents.dedup();
+    if no_claude {
+        agents.retain(|a| *a != agents::Agent::Claude);
+    }
+    if agents.contains(&agents::Agent::McpJson) && path.is_none() {
+        return Err(CliError::Local("--for mcp-json needs --path FILE".into()));
+    }
+    if path.is_some() && !agents.contains(&agents::Agent::McpJson) {
+        return Err(CliError::Local("--path is only for --for mcp-json".into()));
+    }
+    Ok(agents)
+}
+
+/// `url_given`: the address came from `--url` or `AV_URL`, not the default.
+fn run(cli: Cli, url_given: bool) -> Result<()> {
+    let target = login::resolve(
+        url_given.then_some(cli.url.as_str()),
+        client::token(cli.token.as_deref())?,
+        std::env::current_dir().ok().as_deref(),
+    )?;
+    let (url, token) = (target.url.clone(), target.token.clone());
+    run_cmd(cli, url, token).map_err(|e| target.explain(e))
+}
+
+fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
+    let client = Client::new(&url, token.clone(), client::caller_from_env()?);
     match &cli.cmd {
-        Cmd::Up => local::up(&client, &cli.url)?,
-        Cmd::Down => local::down(&client, &cli.url)?,
+        Cmd::Up => local::up(&client, &url)?,
+        Cmd::Down => local::down(&client, &url)?,
+        Cmd::Login {
+            address,
+            name,
+            agents,
+            no_claude,
+            no_browser,
+        } => login::login(login::LoginArgs {
+            address,
+            repo_name: name.as_deref(),
+            agents: &agents_to_wire(agents, *no_claude, None)?,
+            no_browser: *no_browser,
+            agent_name: &cli.agent,
+        })?,
+        Cmd::Logout { address } => {
+            login::logout(address.as_deref(), std::env::current_dir().ok().as_deref())?
+        }
         Cmd::Init {
             name,
             agents,
@@ -1947,24 +2028,10 @@ fn run(cli: Cli) -> Result<()> {
             mine_history,
             source,
         } => {
-            let mut agents = if agents.is_empty() {
-                vec![agents::Agent::Claude]
-            } else {
-                agents.clone()
-            };
-            agents.dedup();
-            if *no_claude {
-                agents.retain(|a| *a != agents::Agent::Claude);
-            }
-            if agents.contains(&agents::Agent::McpJson) && path.is_none() {
-                return Err(CliError::Local("--for mcp-json needs --path FILE".into()));
-            }
-            if path.is_some() && !agents.contains(&agents::Agent::McpJson) {
-                return Err(CliError::Local("--path is only for --for mcp-json".into()));
-            }
+            let agents = agents_to_wire(agents, *no_claude, path.as_deref())?;
             let repo = local::init(
                 &client,
-                &cli.url,
+                &url,
                 token.as_deref(),
                 local::Repo {
                     name: name.as_deref(),
@@ -3544,7 +3611,7 @@ fn run(cli: Cli) -> Result<()> {
                 &client,
                 &watch::Watch {
                     agent: &cli.agent,
-                    url: &cli.url,
+                    url: &url,
                     repo: repo.as_deref(),
                     every: std::time::Duration::from_secs((*every).max(1)),
                     max_runs: *max_runs,
@@ -3637,7 +3704,7 @@ fn run(cli: Cli) -> Result<()> {
             let also_read = dream::also_read_dirs(also_read)?;
             let d = dream::Dream {
                 agent: &cli.agent,
-                url: &cli.url,
+                url: &url,
                 repo: &repo,
                 verify: *verify,
                 area: area.as_deref(),
@@ -3858,7 +3925,11 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let matches = <Cli as clap::CommandFactory>::command().get_matches();
+    let url_given = matches.value_source("url") != Some(clap::parser::ValueSource::DefaultValue);
+    let cli =
+        <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    match run(cli, url_given) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("av: {e}");

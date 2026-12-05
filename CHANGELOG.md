@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **`av login URL` and `av logout`.** A daemon that offers a sign-in no longer needs a token
+  copied by hand: `av login URL` prints a code, opens the browser, waits for the approval there,
+  stores the token in `$AV_HOME/credentials.json` (mode `0600` on Unix) and, in a git repository,
+  binds the repository to that login and does what `av init` does. From then on every `av` run in
+  that repository or below it, hooks included, uses that address and token with no `AV_URL` or
+  `AV_TOKEN`. `--url`/`AV_URL` and `--token`/`AV_TOKEN` still come first, and a stored token is
+  sent only to the address it was stored for. A second `av login` at the same address reuses a
+  token that still works. `av logout [URL]` revokes the token and forgets the login and its
+  repositories. The sign-in protocol (three JSON routes, shaped like RFC 8628) is in
+  `docs/reference.md`; the Community daemon does not serve it, and `av login` against it says to
+  use `AV_TOKEN`. An answer with an empty body (`204`) is now read as success by every command.
 - **A one-shot run is told about the Stop hook's wait.** `av hook stop` waits up to
   `AV_HOOK_WAIT_SECS` (default 600 s) for more work, so a `claude -p` started by hand in a checkout
   with the hooks sits that long after its work is done. `av init --for claude` now prints one line

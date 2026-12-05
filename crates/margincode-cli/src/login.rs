@@ -1,0 +1,506 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::agents::Agent;
+use crate::client::{CliError, Client, Result};
+use crate::local;
+
+pub const DEFAULT_URL: &str = "http://127.0.0.1:7420";
+
+/// `$AV_HOME/credentials.json`: the logins by the address `av` uses for each, and the git roots
+/// bound to one of them.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Credentials {
+    #[serde(default)]
+    pub logins: BTreeMap<String, Login>,
+    #[serde(default)]
+    pub repos: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Login {
+    /// The address given to `av login`.
+    pub issuer: String,
+    pub token: String,
+    #[serde(default)]
+    pub expires_at: String,
+    #[serde(default)]
+    pub account: String,
+    #[serde(default)]
+    pub org: String,
+}
+
+/// The address and token one `av` run uses, and the stored login the token came from.
+pub struct Target {
+    pub url: String,
+    pub token: Option<String>,
+    pub stored: Option<Login>,
+}
+
+impl Target {
+    /// A 401 to a stored token says how to get a new one.
+    pub fn explain(&self, e: CliError) -> CliError {
+        match (&e, &self.stored) {
+            (CliError::Api { status: 401, .. }, Some(login)) => CliError::Local(format!(
+                "{e}\nthe stored login for {} was refused (expired or revoked): sign in again with \
+                 `av login {}`",
+                self.url, login.issuer
+            )),
+            _ => e,
+        }
+    }
+}
+
+fn path() -> PathBuf {
+    margincode_agentrun::slots::av_home().join("credentials.json")
+}
+
+fn local(m: impl Into<String>) -> CliError {
+    CliError::Local(m.into())
+}
+
+fn same_address(url: &str) -> &str {
+    url.trim().trim_end_matches('/')
+}
+
+fn load(path: &Path) -> Result<Option<Credentials>> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(local(format!("cannot read {}: {e}", path.display()))),
+    };
+    serde_json::from_slice(&bytes).map(Some).map_err(|e| {
+        local(format!(
+            "{} is not valid ({e}): fix it, or remove it and run `av login` again",
+            path.display()
+        ))
+    })
+}
+
+/// Written whole beside the file, then renamed over it; on Unix readable by the owner alone.
+/// With nothing left in it the file is removed.
+fn save(path: &Path, creds: &Credentials) -> Result<()> {
+    let failed = |e: std::io::Error| local(format!("cannot write {}: {e}", path.display()));
+    if creds.logins.is_empty() && creds.repos.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(e)),
+            _ => Ok(()),
+        };
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
+        _ => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let text = serde_json::to_string_pretty(creds).expect("credentials serialize");
+    options
+        .open(&tmp)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()))
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(failed)
+}
+
+/// `p` canonical, without the `\\?\` Windows puts before a drive letter there.
+fn real(p: &Path) -> Option<PathBuf> {
+    let p = std::fs::canonicalize(p).ok()?;
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => Some(PathBuf::from(rest)),
+        _ => Some(p),
+    }
+}
+
+/// The address bound to `dir` or its nearest ancestor that has one.
+fn bound<'a>(creds: &'a Credentials, dir: &Path) -> Option<&'a String> {
+    if creds.repos.is_empty() {
+        return None;
+    }
+    let dir = real(dir)?;
+    dir.ancestors()
+        .find_map(|p| creds.repos.get(p.to_string_lossy().as_ref()))
+}
+
+/// Where this run goes: `url` (flag or `AV_URL`) or the address bound to `cwd`, else
+/// [`DEFAULT_URL`]; `token` (flag or `AV_TOKEN`) or the one stored for exactly that address.
+/// The file is read only when one of the two is missing.
+pub fn resolve(url: Option<&str>, token: Option<String>, cwd: Option<&Path>) -> Result<Target> {
+    let url = url.map(str::trim).filter(|u| !u.is_empty());
+    if let (Some(url), Some(_)) = (url, &token) {
+        return Ok(Target {
+            url: url.to_owned(),
+            token,
+            stored: None,
+        });
+    }
+    let creds = load(&path())?.unwrap_or_default();
+    Ok(pick(&creds, url, token, cwd))
+}
+
+fn pick(
+    creds: &Credentials,
+    url: Option<&str>,
+    token: Option<String>,
+    cwd: Option<&Path>,
+) -> Target {
+    let url = url
+        .map(str::to_owned)
+        .or_else(|| cwd.and_then(|d| bound(creds, d)).cloned())
+        .unwrap_or_else(|| DEFAULT_URL.to_owned());
+    if token.is_some() {
+        return Target {
+            url,
+            token,
+            stored: None,
+        };
+    }
+    let stored = creds.logins.get(same_address(&url)).cloned();
+    Target {
+        url,
+        token: stored.as_ref().map(|l| l.token.clone()),
+        stored,
+    }
+}
+
+#[derive(Deserialize)]
+struct Start {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    verification_uri_complete: Option<String>,
+    expires_in: u64,
+    #[serde(default = "five")]
+    interval: u64,
+}
+
+fn five() -> u64 {
+    5
+}
+
+#[derive(Deserialize)]
+struct Granted {
+    token: String,
+    url: String,
+    #[serde(default)]
+    expires_at: String,
+    #[serde(default)]
+    account: String,
+    #[serde(default)]
+    org: String,
+}
+
+fn machine_name() -> String {
+    ["COMPUTERNAME", "HOSTNAME"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .map(|v| v.trim().to_owned())
+        .find(|v| !v.is_empty())
+        .unwrap_or_else(|| "this machine".to_owned())
+}
+
+/// Opens `url` in the browser; one that does not open is not an error.
+fn open_browser(url: &str) {
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else {
+        Command::new("xdg-open")
+    };
+    let _ = cmd
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+fn start(issuer: &Client, base: &str) -> Result<Start> {
+    match issuer.post("/auth/cli/start", &json!({ "name": machine_name() })) {
+        Ok(v) => serde_json::from_value(v)
+            .map_err(|e| local(format!("{base} answered the sign-in start badly: {e}"))),
+        // a daemon without sign-in: no such route, or its token check runs first
+        Err(CliError::Api {
+            status: 401 | 404 | 405,
+            ..
+        }) => Err(local(format!(
+            "{base} has no sign-in for `av login`. If its daemon was started with a token, pass \
+             that token in AV_TOKEN (or --token) and set AV_URL={base}"
+        ))),
+        Err(e) => Err(e),
+    }
+}
+
+fn wait_for_token(issuer: &Client, start: &Start) -> Result<Granted> {
+    let expired = || local("the sign-in code expired before it was approved: run `av login` again");
+    let deadline = Instant::now() + Duration::from_secs(start.expires_in);
+    let mut interval = Duration::from_secs(start.interval);
+    loop {
+        std::thread::sleep(interval);
+        if Instant::now() >= deadline {
+            return Err(expired());
+        }
+        let e = match issuer.post(
+            "/auth/cli/token",
+            &json!({ "device_code": start.device_code }),
+        ) {
+            Ok(v) => {
+                return serde_json::from_value(v)
+                    .map_err(|e| local(format!("the sign-in answered badly: {e}")));
+            }
+            Err(e) => e,
+        };
+        let code = match &e {
+            CliError::Api {
+                status: 400, body, ..
+            } => body["error"].as_str().unwrap_or_default(),
+            _ => "",
+        };
+        match code {
+            "authorization_pending" => {}
+            "slow_down" => interval += Duration::from_secs(5),
+            "access_denied" => return Err(local("the sign-in was denied in the browser")),
+            "expired_token" => return Err(expired()),
+            _ => return Err(e),
+        }
+    }
+}
+
+/// The one stored login of `issuer` whose token still works (an authorised read on its address).
+fn working_login(creds: &Credentials, issuer: &str) -> Option<(String, Login)> {
+    let mut of_issuer = creds.logins.iter().filter(|(_, l)| l.issuer == issuer);
+    let (url, login) = of_issuer.next()?;
+    if of_issuer.next().is_some() {
+        return None;
+    }
+    let client = Client::new(url, Some(login.token.clone()), None);
+    client
+        .get("/v1/repos", &[])
+        .ok()
+        .map(|_| (url.clone(), login.clone()))
+}
+
+pub struct LoginArgs<'a> {
+    pub address: &'a str,
+    pub repo_name: Option<&'a str>,
+    pub agents: &'a [Agent],
+    pub no_browser: bool,
+    pub agent_name: &'a str,
+}
+
+pub fn login(args: LoginArgs) -> Result<()> {
+    let base = same_address(args.address).to_owned();
+    let file = path();
+    let mut creds = load(&file)?.unwrap_or_default();
+    let (url, login) = match working_login(&creds, &base) {
+        Some(found) => {
+            println!("already signed in at {base}");
+            found
+        }
+        None => {
+            let issuer = Client::new(&base, None, None);
+            let start = start(&issuer, &base)?;
+            println!(
+                "To sign in, open {} and enter the code {}",
+                start.verification_uri, start.user_code
+            );
+            let open = start
+                .verification_uri_complete
+                .as_deref()
+                .unwrap_or(&start.verification_uri);
+            let no_browser =
+                args.no_browser || std::env::var_os("AV_NO_BROWSER").is_some_and(|v| !v.is_empty());
+            if !no_browser {
+                open_browser(open);
+            }
+            println!("Approve it only if you started this login. Waiting...");
+            let granted = wait_for_token(&issuer, &start)?;
+            let url = same_address(&granted.url).to_owned();
+            let login = Login {
+                issuer: base.clone(),
+                token: granted.token,
+                expires_at: granted.expires_at,
+                account: granted.account,
+                org: granted.org,
+            };
+            creds.logins.insert(url.clone(), login.clone());
+            (url, login)
+        }
+    };
+    println!(
+        "signed in as {} in {}; av uses {url}",
+        login.account, login.org
+    );
+    let root = local::git_root().ok().and_then(|r| real(&r));
+    let Some(root) = root else {
+        save(&file, &creds)?;
+        println!("Run `av login {base}` in a git repository to use this login there.");
+        return Ok(());
+    };
+    creds
+        .repos
+        .insert(root.to_string_lossy().into_owned(), url.clone());
+    save(&file, &creds)?;
+    println!("{} now uses {url}", root.display());
+    let client = Client::new(
+        &url,
+        Some(login.token.clone()),
+        crate::client::caller_from_env()?,
+    );
+    local::init(
+        &client,
+        &url,
+        Some(&login.token),
+        local::Repo {
+            name: args.repo_name,
+            source: None,
+        },
+        args.agents,
+        None,
+        args.agent_name,
+    )?;
+    Ok(())
+}
+
+/// Revokes the token (best effort) and forgets the login and the repositories bound to it.
+/// `address` is a login's address or the address given to `av login`; with none, the login
+/// bound to `cwd`.
+pub fn logout(address: Option<&str>, cwd: Option<&Path>) -> Result<()> {
+    let file = path();
+    let mut creds = load(&file)?.unwrap_or_default();
+    let urls: Vec<String> = match address.map(same_address) {
+        Some(a) => creds
+            .logins
+            .iter()
+            .filter(|(url, l)| url.as_str() == a || l.issuer == a)
+            .map(|(url, _)| url.clone())
+            .collect(),
+        None => cwd
+            .and_then(|d| bound(&creds, d))
+            .filter(|url| creds.logins.contains_key(url.as_str()))
+            .into_iter()
+            .cloned()
+            .collect(),
+    };
+    if urls.is_empty() {
+        return Err(local(match address {
+            Some(a) => format!("no stored login for {a}"),
+            None => "no login is bound to this directory: name one, `av logout URL`".to_owned(),
+        }));
+    }
+    for url in &urls {
+        let login = creds.logins.remove(url).expect("listed above");
+        let issuer = Client::new(&login.issuer, Some(login.token), None);
+        match issuer.delete("/auth/cli/token") {
+            Ok(_) => println!("token revoked at {}", login.issuer),
+            Err(e) => eprintln!(
+                "av: could not revoke the token at {} ({e}); it is forgotten here",
+                login.issuer
+            ),
+        }
+        println!("signed out of {url}");
+    }
+    creds.repos.retain(|_, url| !urls.contains(url));
+    save(&file, &creds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn creds(dir: &Path, url: &str) -> Credentials {
+        let mut c = Credentials::default();
+        c.logins.insert(
+            url.to_owned(),
+            Login {
+                issuer: "http://issuer.test".into(),
+                token: "fake-stored".into(),
+                expires_at: String::new(),
+                account: String::new(),
+                org: String::new(),
+            },
+        );
+        c.repos.insert(
+            real(dir).unwrap().to_string_lossy().into_owned(),
+            url.to_owned(),
+        );
+        c
+    }
+
+    #[test]
+    fn a_bound_directory_and_its_subdirectories_use_the_stored_login() {
+        let repo = tempfile::TempDir::new().unwrap();
+        let sub = repo.path().join("a/b");
+        std::fs::create_dir_all(&sub).unwrap();
+        let c = creds(repo.path(), "http://cell.test/o/acme");
+        for dir in [repo.path(), sub.as_path()] {
+            let t = pick(&c, None, None, Some(dir));
+            assert_eq!(t.url, "http://cell.test/o/acme");
+            assert_eq!(t.token.as_deref(), Some("fake-stored"));
+            assert!(t.stored.is_some());
+        }
+    }
+
+    #[test]
+    fn an_unbound_directory_gets_the_default_and_no_token() {
+        let repo = tempfile::TempDir::new().unwrap();
+        let elsewhere = tempfile::TempDir::new().unwrap();
+        let c = creds(repo.path(), "http://cell.test/o/acme");
+        let t = pick(&c, None, None, Some(elsewhere.path()));
+        assert_eq!(t.url, DEFAULT_URL);
+        assert_eq!(t.token, None);
+        let t = pick(&c, None, None, None);
+        assert_eq!((t.url.as_str(), t.token), (DEFAULT_URL, None));
+    }
+
+    #[test]
+    fn the_stored_token_goes_to_its_own_address_only_and_a_given_one_wins() {
+        let repo = tempfile::TempDir::new().unwrap();
+        let c = creds(repo.path(), "http://cell.test/o/acme");
+        let t = pick(&c, Some("http://other.test"), None, Some(repo.path()));
+        assert_eq!((t.url.as_str(), t.token), ("http://other.test", None));
+        let t = pick(&c, Some("http://cell.test/o/acme/"), None, None);
+        assert_eq!(t.token.as_deref(), Some("fake-stored"));
+        let t = pick(&c, None, Some("fake-given".into()), Some(repo.path()));
+        assert_eq!(t.url, "http://cell.test/o/acme");
+        assert_eq!(t.token.as_deref(), Some("fake-given"));
+        assert!(t.stored.is_none());
+    }
+
+    #[test]
+    fn no_file_means_nothing_stored() {
+        let dir = tempfile::TempDir::new().unwrap();
+        assert!(
+            load(&dir.path().join("credentials.json"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn saving_replaces_the_file_whole_and_removes_it_when_empty() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("av/credentials.json");
+        let c = creds(dir.path(), "http://cell.test/o/acme");
+        save(&file, &c).unwrap();
+        save(&file, &c).unwrap();
+        let back = load(&file).unwrap().unwrap();
+        assert_eq!(back.logins["http://cell.test/o/acme"].token, "fake-stored");
+        assert!(!file.with_extension("json.tmp").exists());
+        save(&file, &Credentials::default()).unwrap();
+        assert!(!file.exists());
+    }
+}

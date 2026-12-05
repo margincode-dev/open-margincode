@@ -163,7 +163,7 @@ pub(crate) struct SubmitBody {
 
 /// Fixed copy: agents read this verbatim.
 const NEXT_IN_REVIEW: &str =
-    "in review: a reviewer runs av review to approve or request changes; nothing else to do";
+    "in review: a reviewer approves it or asks for changes; nothing else to do";
 
 /// Turns a submit's inline records into `RecordBody`s authored by `agent`; errors name the index.
 fn inline_records(agent: &str, raw: Vec<Value>) -> Result<Vec<RecordBody>> {

@@ -109,7 +109,7 @@ nothing. `start_task` with no title or goal gives your next job; to review: `rev
 tests in its workspace, `validate`, `post_review`, then `merge` if approved.";
 
 fn tools() -> Value {
-    let task_id = json!({"type": "string", "description": "Task id (default: the task this session started or claimed)."});
+    let task_id = json!({"type": "string", "description": "Task id (default: this session's or your agent's open task)."});
     let repo = json!({"type": "string", "description": "Default: the task's repo."});
     let at =
         json!({"type": "string", "description": "main (default), task:<slug> or a commit id."});

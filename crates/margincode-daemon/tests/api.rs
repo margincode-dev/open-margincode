@@ -796,12 +796,11 @@ async fn submit_says_what_comes_next() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let next = body["next"].as_str().unwrap_or_default();
-    assert!(next.contains("av") && next.contains("review"), "{body}");
     assert_eq!(
-        next,
-        "in review: a reviewer runs av review to approve or request changes; nothing else to do",
+        next, "in review: a reviewer approves it or asks for changes; nothing else to do",
         "{body}"
     );
+    assert!(!next.contains("av review"), "{body}");
     assert!(!next.contains("av next"), "{body}");
 }
 

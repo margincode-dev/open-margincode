@@ -553,7 +553,9 @@ the suspected cause, marked as a guess; the status.
   starts outside it. The pack or the messages could name the `task_id` for MCP callers (a change
   to the hook text), and the `shell` `create.before` hook (entry above) could give the model's
   shell `AV_URL`, `AV_AGENT` and `AV_TOKEN`.
-- **Status.** Open.
+- **Status.** The MCP half is fixed by #142 (seen again in a checkout on 2026-12-04: a session
+  that named its agent and holds no task now uses that agent's one open task). Open: `av record`
+  from the model's shell under OpenCode.
 
 ## 2026-11-22: OpenCode's automatic compaction is untested with the plugin
 

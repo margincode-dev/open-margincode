@@ -2412,7 +2412,7 @@ impl IntentStore for PgStore {
              WHERE t.repo = $1
                AND r.tsv @@ plainto_tsquery('english', $2)
                AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id)
-             ORDER BY ts_rank(r.tsv, plainto_tsquery('english', $2)) DESC, r.id
+             ORDER BY ts_rank(r.tsv, plainto_tsquery('english', $2)) DESC, r.created_at DESC, r.summary COLLATE \"C\", r.id
              LIMIT $3"
         ))
         .bind(repo)

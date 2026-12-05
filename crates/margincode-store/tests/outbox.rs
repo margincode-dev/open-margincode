@@ -222,6 +222,48 @@ async fn fts_finds_repo_record_and_hides_superseded_and_other_repo() {
 }
 
 #[tokio::test]
+async fn fts_equal_rank_ties_order_newest_first_then_by_summary() {
+    let (_db, s) = store().await;
+    let demo = s.create_task(task("demo", "Fts ties")).await.unwrap();
+    let body = "exponential backoff for the embedder";
+    let mut ids = Vec::new();
+    for summary in ["same alpha", "same beta", "same gamma"] {
+        ids.push(
+            s.add_record(record(demo.id, summary, body, None))
+                .await
+                .unwrap()
+                .id
+                .0,
+        );
+    }
+    ids.sort();
+    // Put the smallest UUID on the oldest record and the smaller tied UUID on "beta" so sorting by
+    // random id ASC reverses both tie-breakers.
+    let older = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap();
+    let newer = chrono::DateTime::parse_from_rfc3339("2026-01-02T00:00:00Z").unwrap();
+    for (id, summary, at) in [
+        (ids[0], "older note", older),
+        (ids[1], "newer beta", newer),
+        (ids[2], "newer alpha", newer),
+    ] {
+        sqlx::query("UPDATE records SET summary = $1, created_at = $2 WHERE id = $3")
+            .bind(summary)
+            .bind(at)
+            .bind(id)
+            .execute(s.pool())
+            .await
+            .unwrap();
+    }
+
+    let hits = s
+        .search_records_fts("demo", "embedder backoff", 10)
+        .await
+        .unwrap();
+    let summaries: Vec<&str> = hits.iter().map(|r| r.summary.as_str()).collect();
+    assert_eq!(summaries, vec!["newer alpha", "newer beta", "older note"]);
+}
+
+#[tokio::test]
 async fn claim_is_fifo_and_holds_the_row() {
     let (_db, s) = store().await;
     let t = s.create_task(task("demo", "Claim")).await.unwrap();

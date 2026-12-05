@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A profile can be paused.** `av agent set NAME … --paused` (`PUT /v1/agents/{name}` with
+  `"paused": true`) says the agent takes no work for now: `next` gives it no backlog item,
+  handoff, abandoned or conflicted task of another agent and no review, it holds no reserve
+  window, an item that prefers it is routed as if it preferred nobody, and its tags no longer
+  keep a review or a handoff waiting for it. A task sent back to it with requested changes and
+  its own conflicted tasks are still offered; its tasks, records and name are untouched. Setting
+  the profile again without `--paused` (or with `"paused": false`) restores it. A body without
+  the field means not paused, so older clients behave as before; `GET /v1/agents` returns
+  `paused` and `av agent list` marks such a line `paused`. Migration `0037_paused.sql` adds the
+  column (`false` for existing profiles). For extensions: `Profile` has the new field `paused`.
 - **Three texts corrected.** `submit`'s closing line no longer says who reviews with which
   command: it reads `in review: a reviewer approves it or asks for changes; nothing else to do`,
   which is also true where a person decides. The MCP tools' `task_id` description names the

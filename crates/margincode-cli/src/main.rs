@@ -772,6 +772,9 @@ enum AgentCmd {
         /// option costs more than this task's work) or `carry_on`. Default: AV_ASK_LEVEL.
         #[arg(long)]
         ask_level: Option<String>,
+        /// It takes no new work and holds no reserve window until set again without this.
+        #[arg(long)]
+        paused: bool,
     },
     /// Remove a profile. Refused while the agent owns open, handed-off, in-review or conflicted tasks,
     /// unless `--force`.
@@ -1673,6 +1676,9 @@ fn agent_line(a: &Value) -> String {
     }
     if let Some(l) = a["ask_level"].as_str() {
         line.push_str(&format!("  ask_level {l}"));
+    }
+    if a["paused"] == true {
+        line.push_str("  paused");
     }
     line
 }
@@ -3281,12 +3287,13 @@ fn run(cli: Cli) -> Result<()> {
                     aliases,
                     max_open,
                     ask_level,
+                    paused,
                 },
         } => {
             let r = client.put(
                 &format!("/v1/agents/{name}"),
                 &json!({"best": best, "can": can, "cost_rank": cost, "aliases": aliases,
-                        "max_open": max_open, "ask_level": ask_level}),
+                        "max_open": max_open, "ask_level": ask_level, "paused": paused}),
             )?;
             println!("{}", agent_line(&r["agent"]));
         }

@@ -69,6 +69,8 @@ struct AgentBody {
     /// `ask_first`, `balanced` or `carry_on`; left out, the daemon's default (`AV_ASK_LEVEL`).
     #[serde(default)]
     ask_level: Option<String>,
+    #[serde(default)]
+    paused: bool,
 }
 
 fn default_cost_rank() -> i32 {
@@ -125,6 +127,7 @@ async fn put_agent(
         aliases: b.aliases,
         max_open: b.max_open,
         managed_by: None,
+        paused: b.paused,
     };
     let action = crate::ProfileAction::Put {
         profile: &profile,
@@ -881,7 +884,9 @@ async fn task_needs(st: &AppState, task: &Task) -> Result<Vec<String>> {
 }
 
 fn others_can(owner: &str, needs: &[String], profiles: &[Profile]) -> bool {
-    profiles.iter().any(|p| p.name != owner && p.can_do(needs))
+    profiles
+        .iter()
+        .any(|p| !p.paused && p.name != owner && p.can_do(needs))
 }
 
 /// Whether `agent` can do work that needs `needs`; with no profile, only untagged work.
@@ -911,6 +916,9 @@ async fn review_choices(
         .pg
         .list_tasks(repo, Some(TaskStatus::InReview), 500)
         .await?;
+    if routing::is_paused(profiles, agent) {
+        rows.clear();
+    }
     rows.sort_by(|a, b| {
         a.created_at
             .cmp(&b.created_at)

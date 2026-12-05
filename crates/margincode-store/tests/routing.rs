@@ -18,6 +18,7 @@ fn profile(name: &str, best: &[&str], can: &[&str], cost: i32) -> Profile {
         aliases: vec![],
         max_open: None,
         managed_by: None,
+        paused: false,
     }
 }
 
@@ -460,4 +461,43 @@ async fn open_tasks_are_counted_per_owner_across_repos() {
     assert_eq!(repos, ["a", "b"]);
     assert!(open.iter().all(|t| t.id != submitted.id));
     assert!(s.open_tasks_of("nobody").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn paused_is_stored_and_read_back() {
+    let (_db, store) = store().await;
+    let mut p = profile("muse", &[], &["code"], 1);
+    store.put_profile(&p).await.unwrap();
+    assert!(!store.list_profiles().await.unwrap()[0].paused);
+    p.paused = true;
+    store.put_profile(&p).await.unwrap();
+    assert!(store.list_profiles().await.unwrap()[0].paused);
+    p.paused = false;
+    store.put_profile(&p).await.unwrap();
+    assert!(!store.list_profiles().await.unwrap()[0].paused);
+}
+
+#[tokio::test]
+async fn the_paused_migration_applies_to_a_database_with_profiles() {
+    let (db, store) = store().await;
+    store
+        .put_profile(&profile("muse", &[], &["code"], 1))
+        .await
+        .unwrap();
+    // back to the schema before 0037, with the row in place
+    sqlx::query("ALTER TABLE agent_profiles DROP COLUMN paused")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 37")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    drop(store);
+
+    let store = PgStore::connect(&db.url).await.unwrap();
+    let got = store.list_profiles().await.unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].name, "muse");
+    assert!(!got[0].paused);
 }

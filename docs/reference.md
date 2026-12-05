@@ -1492,7 +1492,10 @@ av --agent claude watch --repo myrepo --dream 24h -- claude -p "If DREAM.md is i
 
 `--agent NAME` (or `AV_AGENT`) is that CLI's name when it calls `next`. `av agent set NAME
 --best …` is how `next` routes by strength: an item goes first to the agent whose `best`
-tags cover what it needs. `av agent rm NAME` removes a profile (`DELETE /v1/agents/{name}`).
+tags cover what it needs. `--paused` (`"paused": true` in `PUT /v1/agents/{name}`; left out, it
+is `false`) takes a profile out of routing: no new work or review from `next`, no reserve window,
+and an item that prefers it is routed as if it preferred nobody; what it already has stays.
+`av agent rm NAME` removes a profile (`DELETE /v1/agents/{name}`).
 An unknown name is an error. So is removing an agent that still owns an open, handed-off,
 in-review or conflicted task, unless `av agent rm NAME --force` (the tasks stay). A profile an extension
 manages cannot be removed here, the same as `av agent set`. An extension's `MergeGuard` is
@@ -1550,6 +1553,7 @@ av agent set muse --can code,docs --cost 1
 av agent set grok --best image --can ui --cost 2 --alias grok-shell-av
 av agent set cursor --best code --can tests,ui,docs --cost 3 --max-open 2   # at most 2 open tasks
 av agent set grok --best image --can ui --cost 2 --ask-level ask_first   # every question waits for a person
+av agent set grok --best image --can ui --cost 2 --paused   # no new work and no reserve window; set it again without --paused to resume
 av post --repo pantry --title "Redraw the logo" --goal "..." --needs image   # to the backlog
 av post --repo pantry --title "Use the new logo" --goal "..." --after redraw-the-logo   # not offered until that item merges; `av backlog` says "waiting on"
 av target add --repo pantry --title "Ship v1" --due 2026-12-01   # something the team works toward

@@ -6157,6 +6157,17 @@ fn agent_set_and_list_show_the_profiles_cheapest_first() {
     assert!(lines[0].contains("aliases muse-code,muse-cli"), "{list}");
     assert!(lines[1].starts_with("claude"), "{list}");
     assert!(lines[1].contains("best code,tests"), "{list}");
+    ok(av(
+        &d,
+        scratch.path(),
+        &[
+            "agent", "set", "claude", "--best", "code", "--cost", "4", "--paused",
+        ],
+    ));
+    let list = ok(av(&d, scratch.path(), &["agent", "list"]));
+    let lines: Vec<&str> = list.lines().collect();
+    assert!(!lines[0].contains("paused"), "{list}");
+    assert!(lines[1].ends_with("  paused"), "{list}");
 }
 
 #[test]

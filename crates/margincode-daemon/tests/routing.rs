@@ -1553,6 +1553,7 @@ fn managed(name: &str, by: Option<&str>) -> margincode_core::routing::Profile {
         aliases: vec![],
         max_open: None,
         managed_by: by.map(str::to_owned),
+        paused: false,
     }
 }
 
@@ -2608,4 +2609,67 @@ async fn an_empty_skip_list_is_the_same_as_none() {
     let body = next_with(&e, "grok", json!({"skip_tasks": []})).await;
     assert_eq!(body["from"], "abandoned", "{body}");
     assert_eq!(body["task"]["id"], t["task"]["id"]);
+}
+
+async fn set_paused(e: &Env, name: &str, best: &[&str], cost: i32, paused: bool) -> Value {
+    let (status, body) = call(
+        &e.app,
+        "PUT",
+        &format!("/v1/agents/{name}"),
+        Some(json!({"best": best, "cost_rank": cost, "paused": paused})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["agent"].clone()
+}
+
+#[tokio::test]
+async fn paused_round_trips_and_a_put_without_it_means_not_paused() {
+    let e = env().await;
+    let a = set_paused(&e, "claude", &["code"], 4, true).await;
+    assert_eq!(a["paused"], true, "{a}");
+    assert_eq!(agent(&e, "claude").await["paused"], true);
+
+    put_agent(&e, "claude", &["code"], &[], 4).await;
+    assert_eq!(agent(&e, "claude").await["paused"], false);
+}
+
+#[tokio::test]
+async fn a_paused_agent_gets_no_work_and_holds_no_reserve_until_it_is_unpaused() {
+    let e = env().await;
+    put_agent(&e, "muse", &[], &["code"], 1).await;
+    set_paused(&e, "claude", &["code"], 4, true).await;
+    post_item(&e, "demo", "first", &["code"], 600).await;
+    assert_eq!(backlog(&e, "").await[0]["best_agent"], "muse");
+    let (_, body) = next(&e, "claude").await;
+    assert_eq!(body["task"], Value::Null, "{body}");
+    let (status, body) = next(&e, "muse").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["task"]["title"], "first", "{body}");
+
+    set_paused(&e, "claude", &["code"], 4, false).await;
+    post_item(&e, "demo", "second", &["code"], 600).await;
+    assert_eq!(
+        backlog(&e, "?state=queued").await[0]["best_agent"],
+        "claude"
+    );
+    let (_, body) = next(&e, "muse").await;
+    assert_eq!(body["task"], Value::Null, "{body}");
+    let (_, body) = next(&e, "claude").await;
+    assert_eq!(body["task"]["title"], "second", "{body}");
+}
+
+#[tokio::test]
+async fn a_paused_agent_does_not_keep_a_review_from_the_others() {
+    let e = env().await;
+    put_agent(&e, "claude", &["code"], &[], 4).await;
+    put_agent(&e, "grok", &["code"], &[], 2).await;
+    put_agent(&e, "muse", &[], &["docs"], 1).await;
+    let t = take_and_submit(&e, "claude", "loud", &["code"]).await;
+    set_paused(&e, "grok", &["code"], 2, true).await;
+    let (_, body) = next(&e, "grok").await;
+    assert_eq!(body["task"], Value::Null, "{body}");
+    let (_, body) = next(&e, "muse").await;
+    assert_eq!(body["from"], "review", "{body}");
+    assert_eq!(body["task"]["id"], t["task"]["id"], "{body}");
 }

@@ -1167,11 +1167,12 @@ impl IntentStore for PgStore {
             ));
         }
         sqlx::query(
-            "INSERT INTO agent_profiles (name, best, can, cost_rank, aliases, max_open, managed_by)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
+            "INSERT INTO agent_profiles
+                 (name, best, can, cost_rank, aliases, max_open, managed_by, paused)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
              ON CONFLICT (name) DO UPDATE
              SET best = $2, can = $3, cost_rank = $4, aliases = $5, max_open = $6,
-                 managed_by = $7",
+                 managed_by = $7, paused = $8",
         )
         .bind(name)
         .bind(best)
@@ -1180,6 +1181,7 @@ impl IntentStore for PgStore {
         .bind(aliases)
         .bind(p.max_open)
         .bind(&p.managed_by)
+        .bind(p.paused)
         .execute(&self.pool)
         .await
         .map_err(serr)?;
@@ -1218,8 +1220,8 @@ impl IntentStore for PgStore {
 
     async fn list_profiles(&self) -> Result<Vec<routing::Profile>> {
         let rows = sqlx::query(
-            "SELECT name, best, can, cost_rank, aliases, max_open, managed_by FROM agent_profiles
-             ORDER BY cost_rank, name",
+            "SELECT name, best, can, cost_rank, aliases, max_open, managed_by, paused
+             FROM agent_profiles ORDER BY cost_rank, name",
         )
         .fetch_all(&self.pool)
         .await
@@ -1234,6 +1236,7 @@ impl IntentStore for PgStore {
                     aliases: r.try_get("aliases").map_err(serr)?,
                     max_open: r.try_get("max_open").map_err(serr)?,
                     managed_by: r.try_get("managed_by").map_err(serr)?,
+                    paused: r.try_get("paused").map_err(serr)?,
                 })
             })
             .collect()

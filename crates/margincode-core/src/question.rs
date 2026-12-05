@@ -352,6 +352,7 @@ mod tests {
             aliases: vec!["Claude".into()],
             max_open: None,
             managed_by: None,
+            paused: false,
         };
         let profiles = [careful];
         assert!(same_agent(&profiles, "claude", "Claude"));
@@ -371,6 +372,7 @@ mod tests {
             aliases: aliases.iter().map(|a| a.to_string()).collect(),
             max_open: None,
             managed_by: None,
+            paused: false,
         };
         let profiles = [profile("cheap", &["claude"]), profile("claude", &[])];
         assert!(!same_agent(&profiles, "claude", "cheap"));
@@ -388,6 +390,7 @@ mod tests {
             aliases: aliases.iter().map(|a| a.to_string()).collect(),
             max_open: None,
             managed_by: None,
+            paused: false,
         };
         let listed = [profile("beta", &["claude"]), profile("alpha", &["CLAUDE"])];
         assert!(same_agent(&listed, "Claude", "beta"));

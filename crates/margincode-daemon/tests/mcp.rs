@@ -2062,39 +2062,57 @@ async fn a_session_named_only_by_its_client_gets_none() {
 async fn a_claims_file_is_named_in_the_write_that_hands_out_its_generation() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
     let e = env().await;
     let s = connect_named(&e, "claude").await;
     let t = started_and_handed_off(&e, &s, "claude").await;
     let path = ws_dir(&e, &t).join(".av-task");
-    let done = Arc::new(AtomicBool::new(false));
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let claimed = Arc::new(AtomicBool::new(false));
     let watcher = {
-        let done = done.clone();
+        let claimed = claimed.clone();
         std::thread::spawn(move || {
             let (mut seen, mut unnamed) = (0u32, Vec::new());
-            while !done.load(Ordering::SeqCst) {
-                let Ok(text) = std::fs::read_to_string(&path) else {
-                    continue;
-                };
-                let Ok(tf) = serde_json::from_str::<Value>(&text) else {
-                    continue;
-                };
-                if tf["generation"] == 2 {
-                    seen += 1;
-                    if tf["agent"] != "grok" {
-                        unnamed.push(text);
+            let mut ready = Some(ready_tx);
+            let mut claimed_at = None;
+            loop {
+                if let Ok(text) = std::fs::read_to_string(&path)
+                    && let Ok(tf) = serde_json::from_str::<Value>(&text)
+                {
+                    if let Some(tx) = ready.take() {
+                        let _ = tx.send(());
                     }
+                    if tf["generation"] == 2 {
+                        seen += 1;
+                        if tf["agent"] != "grok" {
+                            unnamed.push(text);
+                        }
+                    }
+                }
+                if claimed.load(Ordering::SeqCst) {
+                    if seen > 0
+                        || claimed_at.get_or_insert_with(Instant::now).elapsed()
+                            >= Duration::from_secs(10)
+                    {
+                        break;
+                    }
+                    std::thread::yield_now();
                 }
             }
             (seen, unnamed)
         })
     };
+    tokio::time::timeout(Duration::from_secs(10), ready_rx)
+        .await
+        .expect("watcher never read the task file before claim")
+        .unwrap();
     let g = connect_named(&e, "grok").await;
-    let claimed = text(&tool(&e, &g, "claim_task", json!({"task_id": t["task"]["id"]})).await);
-    assert!(claimed.contains("generation: 2"), "{claimed}");
-    // keep reading a moment after, as a hook would
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    done.store(true, Ordering::SeqCst);
-    let (seen, unnamed) = watcher.join().unwrap();
+    let resp = text(&tool(&e, &g, "claim_task", json!({"task_id": t["task"]["id"]})).await);
+    assert!(resp.contains("generation: 2"), "{resp}");
+    claimed.store(true, Ordering::SeqCst);
+    let (seen, unnamed) = tokio::task::spawn_blocking(move || watcher.join().unwrap())
+        .await
+        .unwrap();
     assert!(seen > 0, "the watcher never read generation 2");
     assert!(unnamed.is_empty(), "generation 2 named nobody: {unnamed:?}");
 }

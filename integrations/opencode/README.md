@@ -25,7 +25,8 @@ This is the shape `opencode mcp add av --global --url … --header …` writes i
 for 2.x only: 1.x read `mcp.av`, which `av init` leaves alone if it finds one.
 
 **Headers.** `X-Av-Agent: opencode` names the MCP session, so work routes to the agent profile
-`opencode`. With `AV_TOKEN` set, `av init` also writes `"Authorization": "Bearer <the token>"`:
+`opencode`. `av --agent NAME init --for opencode` (or `AV_AGENT`) writes NAME there instead: on a
+daemon several people use, give each person's OpenCode its own name. With `AV_TOKEN` set, `av init` also writes `"Authorization": "Bearer <the token>"`:
 the token itself, not `{env:AV_TOKEN}`. OpenCode expands `{env:…}` in its server process, and by
 default that is its background service, not the shell you start `opencode` in; a header
 `Bearer {env:AV_TOKEN}` reached the daemon as an empty `Bearer`. On Linux and macOS `av init` then

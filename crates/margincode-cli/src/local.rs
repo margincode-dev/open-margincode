@@ -282,7 +282,50 @@ pub struct Repo<'a> {
     pub source: Option<&'a str>,
 }
 
-/// `mcp_json` is the file for [`Agent::McpJson`]; `agent_name` is written as `X-Av-Agent`.
+/// The repo of `av init` against a daemon on another machine. That daemon reads `git_source` on
+/// its own side, so this directory is never sent as one: the repo is `name`, else the one named
+/// after this git root, when the daemon has it, and none otherwise.
+fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<String>> {
+    let wanted = name
+        .map(str::to_owned)
+        .or_else(|| git_root().ok().map(|root| repo_name(&root)));
+    if let Some(repo) = &wanted
+        && client
+            .get(&format!("/v1/repos/{repo}/log"), &[("limit", "1")])
+            .is_ok()
+    {
+        println!("repo {repo} already added");
+        return Ok(wanted);
+    }
+    let has: Vec<String> = client
+        .get("/v1/repos", &[])
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| r["name"].as_str().map(str::to_owned))
+        .collect();
+    let has = if has.is_empty() {
+        "none it lists".to_owned()
+    } else {
+        has.join(", ")
+    };
+    if let Some(repo) = name {
+        return Err(local(format!(
+            "the daemon at {url} has no repo `{repo}` (it has: {has}). It reads paths on its own \
+             machine, so `av init` adds no repo from this one: pass --name with a repo it has, or \
+             --source PATH with the path as the daemon sees it"
+        )));
+    }
+    println!(
+        "no repo added: the daemon at {url} reads paths on its own machine, not this one (it \
+         has: {has}). To add one, pass --source PATH with the path as the daemon sees it"
+    );
+    Ok(None)
+}
+
+/// `mcp_json` is the file for [`Agent::McpJson`]; `agent_name` is written as `X-Av-Agent`, and
+/// each agent CLI's own name is when none was given. The repo's name, if there is one.
 pub fn init(
     client: &Client,
     url: &str,
@@ -291,6 +334,126 @@ pub fn init(
     agents: &[Agent],
     mcp_json: Option<&Path>,
     agent_name: &str,
+) -> Result<Option<String>> {
+    let repo = if local_port(url).is_none() && source.is_none() {
+        if !healthy(client) {
+            return Err(CliError::Unreachable {
+                url: url.to_owned(),
+                detail: "no answer on /healthz".into(),
+            });
+        }
+        remote_repo(client, url, name)?
+    } else {
+        Some(add_repo(client, url, name, source)?)
+    };
+    let named = (agent_name != DEFAULT_AGENT).then_some(agent_name);
+    let mcp_url = format!("{}/mcp", url.trim_end_matches('/'));
+    let codex_home = env_path("CODEX_HOME");
+    let xdg_config_home = env_path("XDG_CONFIG_HOME");
+    for &agent in agents {
+        let path = match agent {
+            Agent::McpJson => mcp_json
+                .ok_or_else(|| local("--for mcp-json needs --path FILE"))?
+                .to_path_buf(),
+            other => other
+                .config_path(&home(), codex_home.clone(), xdg_config_home.clone())
+                .expect("every agent but mcp-json has a home config"),
+        };
+        let token_set = token.is_some();
+        match agent {
+            Agent::Claude => {
+                install_claude_hooks(&path)?;
+                println!("Claude Code hooks: {}", path.display());
+                // the default name is no one's: MCP then names the session after the client
+                claude_mcp(&mcp_url, token, named);
+            }
+            Agent::Codex => {
+                agents::install_codex(&path, &mcp_url, named.unwrap_or("codex"), token_set)?
+            }
+            Agent::Grok => {
+                agents::install_grok(&path, &mcp_url, named.unwrap_or("grok"), token_set)?;
+                let home_dir = home();
+                let hooks_path = home_dir.join(".grok/hooks/av.json");
+                if install_grok_hooks(&home_dir, agents.contains(&Agent::Claude))? {
+                    println!("Grok Build hooks: {}", hooks_path.display());
+                } else {
+                    println!(
+                        "Grok Build hooks: skipped, already reachable from {}",
+                        home_dir.join(".claude/settings.json").display()
+                    );
+                }
+            }
+            Agent::Gemini => {
+                agents::install_gemini(&path, &mcp_url, named.unwrap_or("gemini"), token_set)?
+            }
+            Agent::Cursor => {
+                agents::install_cursor(&path, &mcp_url, named.unwrap_or("cursor"), token_set)?
+            }
+            Agent::Antigravity => {
+                agents::install_antigravity(&path, &mcp_url, named.unwrap_or("antigravity"), token)?
+            }
+            Agent::Opencode => {
+                // first, so a config av cannot edit (the entry then added by hand) has the hooks
+                let av_bin = std::env::current_exe()
+                    .map_err(|e| local(format!("cannot find av's own path: {e}")))?;
+                let config_dir = path.parent().expect("the config file is in a directory");
+                let plugin = agents::install_opencode_plugin(config_dir, &av_bin)?;
+                println!("OpenCode plugin: {}", plugin.display());
+                agents::install_opencode(&path, &mcp_url, named.unwrap_or("opencode"), token)?;
+            }
+            Agent::McpJson => agents::install_mcp_json(&path, &mcp_url, agent_name, token_set)?,
+        }
+        if agent != Agent::Claude {
+            let note = match (agent, token_set) {
+                (_, false) => "",
+                (Agent::Antigravity | Agent::Opencode, true) => {
+                    " (the token is written into the file: run `av init` again when it changes)"
+                }
+                (_, true) => " (reads the token from AV_TOKEN when it starts)",
+            };
+            println!(
+                "{} MCP server `{}`: {}{note}",
+                agent.name(),
+                agents::SERVER,
+                path.display(),
+            );
+        }
+        // OpenCode loads opencode.jsonc after opencode.json, and the later file's server wins
+        let jsonc = path.with_extension("jsonc");
+        if agent == Agent::Opencode && jsonc.exists() {
+            println!(
+                "OpenCode also reads {}: an mcp.servers.av entry there overrides this one",
+                jsonc.display()
+            );
+        }
+    }
+    // a task's workspace is on the daemon's machine: from another one, work in a checkout
+    let (checkout, dir) = if local_port(url).is_none() {
+        (" --checkout DIR", "DIR")
+    } else {
+        ("", "<the workspace it prints>")
+    };
+    println!(
+        "Other MCP clients: streamable HTTP at {mcp_url}, or\n  \
+         av --agent NAME init --for mcp-json --path FILE\n\
+         \n\
+         Next: start a task and work in its workspace (or let the agent call the `start_task` tool):\n  \
+         av task start --repo {} --title \"Add retry\" --goal \"retry failed calls with backoff\"{checkout}\n  \
+         cd {dir} && claude   (or codex, grok, gemini, cursor-agent, agy, opencode)\n\
+         Dashboard: {}/ui",
+        repo.as_deref().unwrap_or("NAME"),
+        url.trim_end_matches('/')
+    );
+    Ok(repo)
+}
+
+/// Starts the daemon if this machine's is down, then adds the git repository of this directory
+/// (or `source`) unless the daemon has one of that name.
+fn add_repo(
+    client: &Client,
+    url: &str,
+    name: Option<&str>,
+    source: Option<&str>,
 ) -> Result<String> {
     let root = git_root()?;
     let source = source.map_or_else(|| root.to_string_lossy().into_owned(), str::to_owned);
@@ -328,90 +491,6 @@ pub fn init(
             r["indexed_files"]
         );
     }
-    let mcp_url = format!("{}/mcp", url.trim_end_matches('/'));
-    let codex_home = env_path("CODEX_HOME");
-    let xdg_config_home = env_path("XDG_CONFIG_HOME");
-    for &agent in agents {
-        let path = match agent {
-            Agent::McpJson => mcp_json
-                .ok_or_else(|| local("--for mcp-json needs --path FILE"))?
-                .to_path_buf(),
-            other => other
-                .config_path(&home(), codex_home.clone(), xdg_config_home.clone())
-                .expect("every agent but mcp-json has a home config"),
-        };
-        match agent {
-            Agent::Claude => {
-                install_claude_hooks(&path)?;
-                println!("Claude Code hooks: {}", path.display());
-                // the default name is no one's: MCP then names the session after the client
-                let named = (agent_name != DEFAULT_AGENT).then_some(agent_name);
-                claude_mcp(&mcp_url, token, named);
-            }
-            Agent::Codex => agents::install_codex(&path, &mcp_url, token.is_some())?,
-            Agent::Grok => {
-                agents::install_grok(&path, &mcp_url, token.is_some())?;
-                let home_dir = home();
-                let hooks_path = home_dir.join(".grok/hooks/av.json");
-                if install_grok_hooks(&home_dir, agents.contains(&Agent::Claude))? {
-                    println!("Grok Build hooks: {}", hooks_path.display());
-                } else {
-                    println!(
-                        "Grok Build hooks: skipped, already reachable from {}",
-                        home_dir.join(".claude/settings.json").display()
-                    );
-                }
-            }
-            Agent::Gemini => agents::install_gemini(&path, &mcp_url, token.is_some())?,
-            Agent::Cursor => agents::install_cursor(&path, &mcp_url, token.is_some())?,
-            Agent::Antigravity => agents::install_antigravity(&path, &mcp_url, token)?,
-            Agent::Opencode => {
-                // first, so a config av cannot edit (the entry then added by hand) has the hooks
-                let av_bin = std::env::current_exe()
-                    .map_err(|e| local(format!("cannot find av's own path: {e}")))?;
-                let config_dir = path.parent().expect("the config file is in a directory");
-                let plugin = agents::install_opencode_plugin(config_dir, &av_bin)?;
-                println!("OpenCode plugin: {}", plugin.display());
-                agents::install_opencode(&path, &mcp_url, token)?;
-            }
-            Agent::McpJson => {
-                agents::install_mcp_json(&path, &mcp_url, agent_name, token.is_some())?
-            }
-        }
-        if agent != Agent::Claude {
-            let note = match (agent, token.is_some()) {
-                (_, false) => "",
-                (Agent::Antigravity | Agent::Opencode, true) => {
-                    " (the token is written into the file: run `av init` again when it changes)"
-                }
-                (_, true) => " (reads the token from AV_TOKEN when it starts)",
-            };
-            println!(
-                "{} MCP server `{}`: {}{note}",
-                agent.name(),
-                agents::SERVER,
-                path.display(),
-            );
-        }
-        // OpenCode loads opencode.jsonc after opencode.json, and the later file's server wins
-        let jsonc = path.with_extension("jsonc");
-        if agent == Agent::Opencode && jsonc.exists() {
-            println!(
-                "OpenCode also reads {}: an mcp.servers.av entry there overrides this one",
-                jsonc.display()
-            );
-        }
-    }
-    println!(
-        "Other MCP clients: streamable HTTP at {mcp_url}, or\n  \
-         av --agent NAME init --for mcp-json --path FILE\n\
-         \n\
-         Next: start a task and work in its workspace (or let the agent call the `start_task` tool):\n  \
-         av task start --repo {name} --title \"Add retry\" --goal \"retry failed calls with backoff\"\n  \
-         cd <the workspace it prints> && claude   (or codex, grok, gemini, cursor-agent, agy, opencode)\n\
-         Dashboard: {}/ui",
-        url.trim_end_matches('/')
-    );
     Ok(name)
 }
 
@@ -1199,19 +1278,21 @@ mod tests {
         let path = config(home, agent);
         match agent {
             Agent::Claude => install_claude_hooks(&path).unwrap(),
-            Agent::Codex => agents::install_codex(&path, URL, true).unwrap(),
+            Agent::Codex => agents::install_codex(&path, URL, "codex", true).unwrap(),
             Agent::Grok => {
-                agents::install_grok(&path, URL, true).unwrap();
+                agents::install_grok(&path, URL, "grok", true).unwrap();
                 // false, and no hooks file, when Claude's settings already load av's hooks
                 install_grok_hooks(home, false).unwrap();
             }
-            Agent::Gemini => agents::install_gemini(&path, URL, true).unwrap(),
-            Agent::Cursor => agents::install_cursor(&path, URL, true).unwrap(),
-            Agent::Antigravity => agents::install_antigravity(&path, URL, Some("t0k3n")).unwrap(),
+            Agent::Gemini => agents::install_gemini(&path, URL, "gemini", true).unwrap(),
+            Agent::Cursor => agents::install_cursor(&path, URL, "cursor", true).unwrap(),
+            Agent::Antigravity => {
+                agents::install_antigravity(&path, URL, "antigravity", Some("t0k3n")).unwrap()
+            }
             Agent::Opencode => {
                 agents::install_opencode_plugin(path.parent().unwrap(), Path::new("/opt/av"))
                     .unwrap();
-                agents::install_opencode(&path, URL, Some("t0k3n")).unwrap();
+                agents::install_opencode(&path, URL, "opencode", Some("t0k3n")).unwrap();
             }
             Agent::McpJson => agents::install_mcp_json(&path, URL, "muse", true).unwrap(),
         }
@@ -1388,7 +1469,7 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
         }
         for _ in 0..2 {
-            agents::install_antigravity(&path, URL, None).unwrap();
+            agents::install_antigravity(&path, URL, "antigravity", None).unwrap();
             assert!(
                 std::fs::read_to_string(&path)
                     .unwrap()
@@ -1523,7 +1604,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let path = config(home.path(), Agent::Antigravity);
         write(&path, "");
-        agents::install_antigravity(&path, URL, None).unwrap();
+        agents::install_antigravity(&path, URL, "antigravity", None).unwrap();
         let spelled = home
             .path()
             .join(".gemini/config/../config/./mcp_config.json");

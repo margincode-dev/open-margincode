@@ -714,7 +714,7 @@ enum ContextCmd {
 enum DreamCmd {
     /// Take back every verdict a review run wrote: packs are what they were before it.
     Undo {
-        /// The run's id, as `av dream` printed it.
+        /// The run's id, or the short one `av dream` printed first.
         id: String,
     },
     /// A run and the verdicts it wrote.
@@ -1969,6 +1969,9 @@ fn run(cli: Cli) -> Result<()> {
                 &cli.agent,
             )?;
             if *mine_history > 0 {
+                let repo = repo.ok_or_else(|| {
+                    CliError::Local("--mine-history needs a repo: pass --name".into())
+                })?;
                 mine_history_of(&client, &repo, *mine_history)?;
             }
         }
@@ -2779,6 +2782,11 @@ fn run(cli: Cli) -> Result<()> {
                 );
             }
             drop(slot);
+            // what the commands wrote in a remote checkout goes with the next submit: send it
+            // now, so the validation is at the head that submit has
+            if not_owner.is_none() {
+                remote::push_if_remote(&client, &task, generation, &root)?;
+            }
             let r = client.post_as(
                 &format!("/v1/tasks/{task}/validate"),
                 &json!({"agent": cli.agent, "command": command.join(" "), "exit_code": code,

@@ -309,6 +309,30 @@ impl PgStore {
         rows.iter().map(dream_from).collect()
     }
 
+    /// A dream by its full id or a hex prefix of 6 or more characters.
+    pub async fn find_dream(&self, id_or_prefix: &str) -> Result<Dream> {
+        let typed = id_or_prefix.trim().to_lowercase().replace('-', "");
+        if typed.len() < 6 || typed.len() > 32 || !typed.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(AvError::Invalid(format!(
+                "{id_or_prefix:?} is not a dream id (6 or more hex characters)"
+            )));
+        }
+        let rows = sqlx::query(
+            "SELECT id FROM dreams WHERE replace(id::text, '-', '') LIKE $1 || '%' LIMIT 2",
+        )
+        .bind(&typed)
+        .fetch_all(self.pool())
+        .await
+        .map_err(serr)?;
+        match rows.as_slice() {
+            [] => Err(AvError::NotFound(format!("dream {id_or_prefix}"))),
+            [one] => self.get_dream(one.try_get("id").map_err(serr)?).await,
+            _ => Err(AvError::Invalid(format!(
+                "{id_or_prefix:?} names more than one dream; give more of the id"
+            ))),
+        }
+    }
+
     /// Ends a dream with `status` and `counts`, adding `kept`'s keys to its worklist; only a
     /// running one (else `IllegalState`), or a `done` one being `undone`.
     pub async fn end_dream(

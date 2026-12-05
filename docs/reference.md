@@ -520,7 +520,12 @@ and an embedder (below); packs then rank by structure and Postgres full-text.
 directory (as an import job it polls, so size is no problem) and wires the named agent CLIs
 (default: Claude Code). `--for mcp-json` also needs `--path FILE`. `--source PATH` imports PATH
 as the daemon sees it instead of this directory's git root: a daemon in Docker reads its own
-mounts, so give it `/import/NAME`. A repo already added is left as it is. See
+mounts, so give it `/import/NAME`. A repo already added is left as it is. When `AV_URL` is a
+daemon on another machine (any host but `localhost`, `127.0.0.1` or `[::1]`), `av init` runs in
+any directory and sends no path of this machine: it wires the agent CLIs, and its repo is
+`--name`, else the one named after this directory's git root when the daemon has it. With
+neither it says `no repo added` and lists the daemon's repos; a `--name` the daemon does not have
+is an error that lists them; `--source PATH` still adds PATH as the daemon sees it. See
 [Agent integrations](#agent-integrations) and [Many agents at once](#many-agents-at-once).
 
 `av uninstall [--for AGENT]... [--path FILE] [--dry-run]` undoes the agent wiring of `av init`
@@ -1151,7 +1156,7 @@ av --agent grok dream --verify --repo myrepo -- grok -p "Read DREAM.md and do wh
 av verdict list --repo myrepo --state proposed   # or decide yourself:
 av verdict show vd:1a2b3c4d                      # the verdict, its quotes, the record it judges
 av verdict accept vd:1a2b3c4d                    # or reject; retract takes one back in any state
-av dream undo <run id>                           # retracts everything a review run wrote
+av dream undo <run id>                           # retracts everything a review run wrote (the short id works)
 ```
 
 The review run names the stronger model (`--model opus`) because it has to read every item it is
@@ -1523,9 +1528,11 @@ the others wait (it says so once on stderr), so a burst of checks after a merge 
 builds at a time. Only `av validate` takes a build slot; an agent running `cargo test` itself
 does not.
 
-The dedicated writers put a fixed `X-Av-Agent` header (`codex`, `grok`, `gemini`, `cursor`,
-`antigravity`, `opencode`). `--for mcp-json` writes the `--agent` name into that header, so a client without its own
-writer still routes as itself. Set a profile under that same name.
+Every writer puts the `--agent` (or `AV_AGENT`) name into the `X-Av-Agent` header. Without one,
+the dedicated writers use the CLI's own name (`codex`, `grok`, `gemini`, `cursor`, `antigravity`,
+`opencode`), which is enough for one person's machine. Where several people share a daemon, give
+each CLI a name of your own (`av --agent ana-opencode init --for opencode`): two people's
+`opencode` are one agent to the daemon. Set a profile under that same name.
 
 The reserve window, review order and `--max-open` are in the next section.
 
@@ -2260,7 +2267,7 @@ opens with a warning naming the culprit merge.
   `~/.gemini/settings.json` or `~/.cursor/mcp.json`, keeps everything else in the file and the
   previous one as `*.bak`. With `AV_TOKEN` set, the file only names the variable (Codex
   `bearer_token_env_var`, Grok and Gemini `${AV_TOKEN}`, Cursor `${env:AV_TOKEN}` in a header),
-  never the token. All four also get a fixed `X-Av-Agent` header (`codex`, `grok`, `gemini`, `cursor`).
+  never the token. All four also get an `X-Av-Agent` header: the `--agent` (or `AV_AGENT`) name, else `codex`, `grok`, `gemini` or `cursor`.
   An empty or blank config file is read as `{}`. Codex, Gemini and Cursor get no hooks: they call `start_task`/`claim_task` and
   `get_context` themselves. Grok gets `SessionStart` and `Stop` in `~/.grok/hooks/av.json` unless
   `~/.claude/settings.json` already loads them (Grok runs both; see `integrations/grok/README.md`
@@ -2268,7 +2275,7 @@ opens with a warning naming the culprit merge.
   `integrations/<agent>/README.md`. All of them
   share one memory, so a dead end Claude recorded is in the pack Codex gets.
 - **Antigravity** (`agy`): `av init --for antigravity` merges `mcpServers.av` with the `/mcp` `url`
-  and `headers` (`X-Av-Agent: antigravity`) into `~/.gemini/config/mcp_config.json` (shipped as an
+  and `headers` (`X-Av-Agent`: the `--agent` name, else `antigravity`) into `~/.gemini/config/mcp_config.json` (shipped as an
   empty file), keeping the rest and the previous file as `*.bak`. Antigravity's docs give no
   environment-variable expansion in that file, so with `AV_TOKEN` set the `Authorization` header holds the
   token itself, as Claude Code's `claude mcp add --header` does; on Unix the file and its `*.bak`
@@ -2276,7 +2283,7 @@ opens with a warning naming the culprit merge.
   `agy mcp add --help` and the docs shipped with the CLI, not yet run against a real `agy`. No hooks: what each of its hook events reads
   on stdout differs from what `av hook …` prints (`integrations/antigravity/README.md`).
 - **OpenCode** (2.x): `av init --for opencode` merges `mcp.servers.av` (`type` `remote`, the `/mcp`
-  `url`, `headers` with `X-Av-Agent: opencode`) into `$XDG_CONFIG_HOME/opencode/opencode.json`
+  `url`, `headers` with `X-Av-Agent`: the `--agent` name, else `opencode`) into `$XDG_CONFIG_HOME/opencode/opencode.json`
   (default `~/.config/opencode`, on Windows too), keeping the rest and the previous file as `*.bak`.
   OpenCode expands `{env:…}` in its server process, by default a background service that does not
   see the shell's `AV_TOKEN`, so with `AV_TOKEN` set the `Authorization` header holds the token

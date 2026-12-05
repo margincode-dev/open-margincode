@@ -1354,13 +1354,13 @@ async fn finish(
 }
 
 /// Retracts every verdict a review run wrote and marks the run `undone`: packs are then what
-/// they were before it.
+/// they were before it. `id`: the full id or a prefix of it.
 async fn undo(
     State(st): State<AppState>,
-    Path(id): Path<Uuid>,
+    Path(id): Path<String>,
     Json(b): Json<ByBody>,
 ) -> ApiResult<Value> {
-    let d = st.pg.get_dream(id).await?;
+    let d = st.pg.find_dream(&id).await?;
     if d.mode != "review" {
         return Err(AvError::IllegalState(
             "only a review run is undone; to take back what a verify run agreed to, retract \
@@ -1391,7 +1391,7 @@ async fn undo(
     }
     let d = st
         .pg
-        .end_dream(id, "undone", d.counts.clone(), &json!({}))
+        .end_dream(d.id, "undone", d.counts.clone(), &json!({}))
         .await?;
     feed(
         &st,
@@ -1403,8 +1403,8 @@ async fn undo(
     Ok(Json(json!({"dream": d, "retracted": retracted})))
 }
 
-async fn show(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<Value> {
-    let d = st.pg.get_dream(id).await?;
+async fn show(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
+    let d = st.pg.find_dream(&id).await?;
     let verdicts: Vec<Value> = st
         .pg
         .list_verdicts(&d.repo, None, Some(d.id), None, 1000)

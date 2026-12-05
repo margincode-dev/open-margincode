@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **`av dream show` and `av dream undo` take the short id.** They needed the run's full id,
+  while `av dream` prints the first 8 characters. `GET /v1/dreams/{id}` and
+  `POST /v1/dreams/{id}/undo` now take a prefix of 6 or more hex characters, as verdicts do:
+  `404` when no run has it, `400` when more than one does.
+- **A validation in a checkout on another machine holds through the submit.** When the command
+  or a check wrote files there (`__pycache__`, say), the validation was recorded at the head
+  before they existed, the next `av submit` sent them and moved the head, and approval was
+  refused until `av validate` ran again. `av validate` now sends the checkout's files once more
+  after the commands ran, so it attests the head that `av submit` has, as it always did in the
+  daemon's own workspace. Files the checkout's `.gitignore` covers are not sent, as before.
+- **`av init` works against a daemon on another machine.** With `AV_URL` on another host it
+  needed a git repository and then sent that directory's path to the daemon, which cannot read
+  it (`400`); only `--name` with a repo the daemon had got through. Now it runs in any directory
+  and sends no path of this machine: its repo is `--name`, else the one named after this git
+  root when the daemon has it, and with neither it wires the agent, says `no repo added` and
+  lists the daemon's repos. A `--name` the daemon does not have is an error that lists them.
+  `--source PATH` adds a repo as before. A daemon on this machine is unchanged.
+- **`av init --for codex|grok|gemini|cursor|antigravity|opencode` writes the caller's agent
+  name.** The `X-Av-Agent` header was always the CLI's own name, so two people's OpenCode on one
+  daemon were one agent. It is now `--agent` (or `AV_AGENT`) when given, and the CLI's own name
+  as before when not.
 - **A dream that runs when it is due.** `av dream --if-due D` starts a run only when none of
   its mode is running in the repository and the last whole-repository one that ran to its end
   started `D` or longer ago; otherwise it prints one line and exits 0. `av watch --repo R

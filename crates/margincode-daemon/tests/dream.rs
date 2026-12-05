@@ -3434,3 +3434,37 @@ async fn an_agreed_conflict_ranks_its_record_low_and_names_the_rule_until_the_ru
     );
     assert!(hidden.get("overruled").is_none(), "{hidden}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_is_shown_and_undone_by_a_prefix_of_its_id() {
+    let e = env().await;
+    let (earlier, _) = two_tasks(&e).await;
+    record_on(
+        &e,
+        &earlier,
+        "decision",
+        "hello never shouts",
+        "app/greeter.py",
+    )
+    .await;
+    let d = start_dream(&e, "review", "").await;
+    let id = dream_id(&d);
+    let (status, body) = call(&e.app, "GET", &format!("/v1/dreams/{}", &id[..8]), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["dream"]["id"], id.as_str(), "{body}");
+    let (status, body) = call(&e.app, "GET", "/v1/dreams/000000", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = call(&e.app, "GET", "/v1/dreams/abc", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, body) = post_json(&e, &format!("/v1/dreams/{id}/finish"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post_json(
+        &e,
+        &format!("/v1/dreams/{}/undo", &id[..8]),
+        json!({"by": "dreamer"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["dream"]["status"], "undone", "{body}");
+}

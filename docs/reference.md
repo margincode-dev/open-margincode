@@ -2251,7 +2251,9 @@ opens with a warning naming the culprit merge.
   Code's `claude-code`), so the hook does not offer it its own task as a review. An unnamed session in a task
   it does not own (a previous owner still running after a claim over MCP) is asked for as the owner too; give
   such sessions a name (`AV_AGENT`). If nothing fits yet it keeps looking every 15 s for up to `AV_HOOK_WAIT_SECS`
-  (default 600; `0` turns this off; `av watch` sets `0` for the agents it starts), which costs no model tokens, then lets the stop through. It continues one
+  (default 600; `0` turns this off; `av watch` sets `0` for the agents it starts), which costs no model tokens, then lets the stop through. A one-shot run
+  started by hand, such as `claude -p`, therefore sits for up to that long after its work is done: set
+  `AV_HOOK_WAIT_SECS=0` for it (`AV_HOOK_WAIT_SECS=0 claude -p …`). It continues one
   agent session at most `AV_HOOK_MAX_CONTINUES` times (default 20, counted in `.av-task`), and a daemon that
   cannot be reached allows the stop (below). `install.sh` sets the hook's timeout to `AV_HOOK_WAIT_SECS` + 60 s,
   so run it again after changing the wait: `AV_HOOK_WAIT_SECS=120 integrations/claude-code/install.sh`.

@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use crate::common::*;
 use axum::body::Body;
 use axum::http::HeaderMap;
-use margincode_daemon::{Caller, CallerResolver, Guarded, MergeGuard};
+use margincode_daemon::{Caller, CallerResolver, Guarded, MergeGuard, ProfileAction};
 use tower::ServiceExt;
 
 const KEY: &str = "x-test-key";
@@ -24,7 +24,8 @@ impl CallerResolver for HeaderKey {
     }
 }
 
-/// Notes every question with its caller; only the caller `mallory` may act as `mallory`.
+/// Notes every question with its caller; only the caller `mallory` may act as `mallory` or
+/// write the profile `mallory`, and only the caller `admin` changes a repository's settings.
 #[derive(Default)]
 struct Seen(Mutex<Vec<(String, Option<String>)>>);
 
@@ -56,6 +57,23 @@ impl MergeGuard for Seen {
             Guarded::AcceptBacklog { .. } => "accept".into(),
             Guarded::MemoryWrite { .. } => "memory".into(),
             Guarded::Backup { .. } => "backup".into(),
+            Guarded::ProfileWrite { agent, action } => match action {
+                ProfileAction::Put { current: None, .. } => format!("create profile {agent}"),
+                ProfileAction::Put { profile, .. } => {
+                    format!("change profile {agent} to cost {}", profile.cost_rank)
+                }
+                ProfileAction::Delete { force, .. } => {
+                    format!("delete profile {agent} force={force}")
+                }
+            },
+            Guarded::SettingsWrite {
+                repo,
+                current,
+                proposed,
+            } => format!(
+                "settings of {repo}: check {:?} to {:?}",
+                current.check_command, proposed.check_command
+            ),
         };
         self.0
             .lock()
@@ -65,6 +83,18 @@ impl MergeGuard for Seen {
             && caller.is_none_or(|c| c.id != "mallory")
         {
             return Err("this caller may not act as mallory".into());
+        }
+        if let Guarded::ProfileWrite {
+            agent: "mallory", ..
+        } = action
+            && caller.is_none_or(|c| c.id != "mallory")
+        {
+            return Err("this caller may not write mallory's profile".into());
+        }
+        if let Guarded::SettingsWrite { .. } = action
+            && caller.is_none_or(|c| c.id != "admin")
+        {
+            return Err("only an admin changes settings".into());
         }
         Ok(())
     }
@@ -439,6 +469,112 @@ async fn a_dream_is_started_and_proposed_to_only_by_a_caller_that_may_act_as_its
             .count();
         assert_eq!(asked, times, "{what} by {caller}: {:?}", seen.asked());
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_guard_can_refuse_a_write_to_an_agent_profile_and_nothing_changes() {
+    let (e, seen) = guarded(true).await;
+    let mallory = || async {
+        let (_, listed) = call(&e.app, "GET", "/v1/agents", None).await;
+        listed["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "mallory")
+            .cloned()
+    };
+    let refused = |status: StatusCode, body: &Value, verb: &str| {
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(
+            body["error"].as_str().unwrap(),
+            format!(
+                "not allowed now: cannot {verb} agent mallory: this caller may not write mallory's profile"
+            ),
+        );
+    };
+
+    let put = json!({"best": ["code"], "cost_rank": 2});
+    let (status, body) = as_key(&e, "eve", "PUT", "/v1/agents/mallory", put.clone()).await;
+    refused(status, &body, "change");
+    assert_eq!(mallory().await, None);
+    let (status, body) = as_key(&e, "mallory", "PUT", "/v1/agents/mallory", put).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stored = mallory().await.unwrap();
+
+    let (status, body) = as_key(
+        &e,
+        "eve",
+        "PUT",
+        "/v1/agents/mallory",
+        json!({"cost_rank": 1, "aliases": ["eve-claude"], "ask_level": "ask_first"}),
+    )
+    .await;
+    refused(status, &body, "change");
+    let (status, body) = call_with(
+        &e.app,
+        "DELETE",
+        "/v1/agents/mallory?force=true",
+        None,
+        &[(KEY, "eve")],
+    )
+    .await;
+    refused(status, &body, "remove");
+    assert_eq!(mallory().await, Some(stored));
+
+    let (status, body) = as_key(
+        &e,
+        "mallory",
+        "PUT",
+        "/v1/agents/mallory",
+        json!({"cost_rank": 3}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call_with(
+        &e.app,
+        "DELETE",
+        "/v1/agents/mallory",
+        None,
+        &[(KEY, "mallory")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(mallory().await, None);
+    assert_eq!(
+        seen.asked(),
+        [
+            ("create profile mallory", "eve"),
+            ("create profile mallory", "mallory"),
+            ("change profile mallory to cost 1", "eve"),
+            ("delete profile mallory force=true", "eve"),
+            ("change profile mallory to cost 3", "mallory"),
+            ("delete profile mallory force=false", "mallory"),
+        ]
+        .map(|(what, key)| (what.to_owned(), Some(format!("key:{key}"))))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_guard_can_refuse_a_change_to_a_repository_s_settings_and_nothing_changes() {
+    let (e, seen) = guarded(true).await;
+    let (_, before) = call(&e.app, "GET", "/v1/repos/demo/settings", None).await;
+    let change = json!({"check_command": "cargo test", "carry_globs": ["docs/**"],
+                        "agent_posts": "propose"});
+    let (status, body) = as_key(&e, "eve", "PUT", "/v1/repos/demo/settings", change.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"],
+        "not allowed now: cannot change the settings of demo: only an admin changes settings"
+    );
+    let (_, after) = call(&e.app, "GET", "/v1/repos/demo/settings", None).await;
+    assert_eq!(after, before);
+
+    let (status, body) = as_key(&e, "admin", "PUT", "/v1/repos/demo/settings", change).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["check_command"], "cargo test", "{body}");
+    let what = "settings of demo: check None to Some(\"cargo test\")";
+    assert!(seen.saw(what, Some("eve")), "{:?}", seen.asked());
+    assert!(seen.saw(what, Some("admin")), "{:?}", seen.asked());
 }
 
 async fn shown_handle(e: &Env, run: &str) -> String {

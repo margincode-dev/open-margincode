@@ -90,11 +90,11 @@ async fn put_agent(
     // nor shadowed by a name or a new alias that is one of its names in any case; an alias the
     // profile already has stays, since a managed profile may have taken it later
     let profiles = st.store.list_profiles().await?;
-    let kept: Vec<String> = profiles
+    let current = profiles.iter().find(|p| p.name == name).cloned();
+    let kept: Vec<String> = current
         .iter()
-        .find(|p| p.name == name)
-        .map(|p| p.aliases.iter().map(|a| fold_name(a)).collect())
-        .unwrap_or_default();
+        .flat_map(|p| p.aliases.iter().map(|a| fold_name(a)))
+        .collect();
     let given: Vec<String> = std::iter::once(fold_name(&name))
         .chain(
             b.aliases
@@ -117,8 +117,7 @@ async fn put_agent(
         ))
         .into());
     }
-    // through the state, which wakes waiting `next` calls the change may now fit
-    st.put_profile(&Profile {
+    let profile = Profile {
         name: name.clone(),
         best: b.best,
         can: b.can,
@@ -126,8 +125,14 @@ async fn put_agent(
         aliases: b.aliases,
         max_open: b.max_open,
         managed_by: None,
-    })
-    .await?;
+    };
+    let action = crate::ProfileAction::Put {
+        profile: &profile,
+        current: current.as_ref(),
+    };
+    may_write_profile(&st, &name, action, "change").await?;
+    // through the state, which wakes waiting `next` calls the change may now fit
+    st.put_profile(&profile).await?;
     st.store.set_ask_level(&name, ask_level).await?;
     let stored = st
         .store
@@ -140,6 +145,18 @@ async fn put_agent(
         None => Value::Null,
     };
     Ok(Json(json!({ "agent": agent })))
+}
+
+/// Asks the guard about a write to the profile `agent`; a refusal is `IllegalState` (HTTP 422).
+async fn may_write_profile(
+    st: &AppState,
+    agent: &str,
+    action: crate::ProfileAction<'_>,
+    verb: &str,
+) -> margincode_core::Result<()> {
+    st.ask_guard(crate::Guarded::ProfileWrite { agent, action })
+        .await
+        .map_err(|reason| AvError::IllegalState(format!("cannot {verb} agent {agent}: {reason}")))
 }
 
 #[derive(Deserialize)]
@@ -169,12 +186,17 @@ async fn delete_agent(
     let Some(profile) = stored else {
         return Err(AvError::NotFound(format!("agent {name}")).into());
     };
-    if let Some(manager) = profile.managed_by {
+    if let Some(manager) = &profile.managed_by {
         return Err(AvError::Conflict(format!(
             "agent {name} is managed by {manager}; change it there"
         ))
         .into());
     }
+    let action = crate::ProfileAction::Delete {
+        current: &profile,
+        force: q.force,
+    };
+    may_write_profile(&st, &name, action, "remove").await?;
     st.store.delete_profile(&name, q.force).await?;
     st.work_changed();
     Ok(Json(json!({ "removed": name })))

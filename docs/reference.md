@@ -1495,7 +1495,10 @@ av --agent claude watch --repo myrepo --dream 24h -- claude -p "If DREAM.md is i
 tags cover what it needs. `av agent rm NAME` removes a profile (`DELETE /v1/agents/{name}`).
 An unknown name is an error. So is removing an agent that still owns an open, handed-off,
 in-review or conflicted task, unless `av agent rm NAME --force` (the tasks stay). A profile an extension
-manages cannot be removed here, the same as `av agent set`. `av watch`, once per agent,
+manages cannot be removed here, the same as `av agent set`. An extension's `MergeGuard` is
+asked before a profile is written or removed (`Guarded::ProfileWrite`, with the name, the profile
+as it would be stored and the one stored now); a refusal is a `422` that changes nothing. Without
+an extension nothing is asked. `av watch`, once per agent,
 starts that CLI only when something fits it and sets `AV_AGENT` for the command. It also sets
 `AV_HOOK_WAIT_SECS=0` for the command unless `av watch` itself has that variable set: the watch
 is what waits for the next piece of work, so the Stop hook of the agent it started does not also
@@ -1625,7 +1628,10 @@ requeue`) puts it back to `queued` with no task, under the same title, for the n
 reserve window starts when it is accepted, and it ranks as that new.
 The repo setting `agent_posts` (`PUT /v1/repos/{name}/settings`, `av repo settings NAME
 --agent-posts queue|propose`; default `queue`) decides what becomes of an agent's post: with
-`propose`, every post by an agent lands as `proposed` whatever it asked. A post is an agent's when
+`propose`, every post by an agent lands as `proposed` whatever it asked. An extension's
+`MergeGuard` is asked before any of a repo's settings change (`Guarded::SettingsWrite`, with the
+settings stored now and as they would be: `carry_globs`, `check_command`, `agent_posts`); a
+refusal is a `422` that changes nothing, and without an extension nothing is asked. A post is an agent's when
 it comes through `post_backlog` (the tool sends `from_agent: true`) or its `posted_by` is an agent
 profile's name or alias; anyone's explicit `propose` is always honoured. A proposed item counts
 toward its target only once accepted (`GET /v1/targets` reports it apart, as `proposed`); an item

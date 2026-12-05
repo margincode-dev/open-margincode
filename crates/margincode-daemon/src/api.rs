@@ -1410,7 +1410,8 @@ async fn put_settings(
     Path(repo): Path<String>,
     Json(b): Json<SettingsBody>,
 ) -> ApiResult<RepoSettings> {
-    let mut s = st.store.repo_settings(&repo).await?;
+    let current = st.store.repo_settings(&repo).await?;
+    let mut s = current.clone();
     if let Some(globs) = b.carry_globs {
         s.carry_globs = globs;
     }
@@ -1420,6 +1421,14 @@ async fn put_settings(
     if let Some(posts) = b.agent_posts {
         s.agent_posts = posts.trim().parse()?;
     }
+    let action = crate::Guarded::SettingsWrite {
+        repo: &repo,
+        current: &current,
+        proposed: &s,
+    };
+    st.ask_guard(action).await.map_err(|reason| {
+        AvError::IllegalState(format!("cannot change the settings of {repo}: {reason}"))
+    })?;
     st.store.set_repo_settings(&repo, &s).await?;
     Ok(Json(s))
 }

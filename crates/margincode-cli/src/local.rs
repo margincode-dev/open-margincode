@@ -53,6 +53,10 @@ fn local_port(url: &str) -> Option<u16> {
     matches!(host, "localhost" | "127.0.0.1" | "[::1]").then_some(port)
 }
 
+fn dashboard(url: &str) -> String {
+    format!("{}/ui", url.trim_end_matches('/'))
+}
+
 fn daemon_bin() -> Result<PathBuf> {
     if let Some(bin) = env_path("AV_DAEMON_BIN") {
         return Ok(bin);
@@ -81,7 +85,10 @@ fn daemon_bin() -> Result<PathBuf> {
 
 pub fn up(client: &Client, url: &str) -> Result<()> {
     if healthy(client) {
-        println!("daemon already running at {url} (dashboard: {url}/ui)");
+        println!(
+            "daemon already running at {url} (dashboard: {})",
+            dashboard(url)
+        );
         return Ok(());
     }
     let port = local_port(url).ok_or_else(|| {
@@ -151,8 +158,9 @@ pub fn up(client: &Client, url: &str) -> Result<()> {
         std::thread::sleep(Duration::from_millis(200));
     }
     println!(
-        "daemon running at {url} (pid {}; dashboard: {url}/ui; log: {})",
+        "daemon running at {url} (pid {}; dashboard: {}; log: {})",
         child.id(),
+        dashboard(url),
         log_path.display()
     );
     Ok(())
@@ -440,9 +448,9 @@ pub fn init(
          Next: start a task and work in its workspace (or let the agent call the `start_task` tool):\n  \
          av task start --repo {} --title \"Add retry\" --goal \"retry failed calls with backoff\"{checkout}\n  \
          cd {dir} && claude   (or codex, grok, gemini, cursor-agent, agy, opencode)\n\
-         Dashboard: {}/ui",
+         Dashboard: {}",
         repo.as_deref().unwrap_or("NAME"),
-        url.trim_end_matches('/')
+        dashboard(url)
     );
     Ok(repo)
 }
@@ -1110,6 +1118,22 @@ mod tests {
         assert_eq!(local_port("http://127.0.0.1:9000/"), Some(9000));
         assert_eq!(local_port("http://localhost"), Some(80));
         assert_eq!(local_port("http://av.example.com:7420"), None);
+    }
+
+    #[test]
+    fn dashboard_is_under_the_configured_daemon_address() {
+        assert_eq!(
+            dashboard("http://localhost:7420"),
+            "http://localhost:7420/ui"
+        );
+        assert_eq!(
+            dashboard("http://127.0.0.1:9000/"),
+            "http://127.0.0.1:9000/ui"
+        );
+        assert_eq!(
+            dashboard("https://av.example.com/o/harbor/"),
+            "https://av.example.com/o/harbor/ui"
+        );
     }
 
     #[test]

@@ -437,7 +437,7 @@ fn submit_with_record_flags_records_and_submits_in_one_call() {
     ));
     assert!(stdout.contains("submitted (in_review)"), "{stdout}");
     assert!(
-        stdout.contains("av review"),
+        stdout.contains("a reviewer approves it or asks for changes"),
         "the daemon's next step: {stdout}"
     );
     assert!(stdout.contains("recorded 1"), "{stdout}");
@@ -2163,6 +2163,10 @@ fn init_against_a_daemon_on_another_host_needs_no_repo_here() {
     assert!(plain.contains("no repo added"), "{plain}");
     assert!(plain.contains("(it has: demo)"), "{plain}");
     assert!(plain.contains("--checkout DIR"), "{plain}");
+    assert!(
+        plain.contains(&format!("Dashboard: {}/ui", d.url)),
+        "{plain}"
+    );
     let config = std::fs::read_to_string(home.path().join(".codex/config.toml")).unwrap();
     assert!(config.contains(&format!("{}/mcp", d.url)), "{config}");
 
@@ -4856,6 +4860,8 @@ fn up_starts_a_background_daemon_and_down_stops_it() {
 
     let again = ok(av_env(&url, home.path(), &env, &["up"]));
     assert!(again.contains("already running"), "{again}");
+    let slash = ok(av_env(&format!("{url}/"), home.path(), &env, &["up"]));
+    assert!(slash.contains(&format!("(dashboard: {url}/ui)")), "{slash}");
 
     let down = ok(av_env(&url, home.path(), &env, &["down"]));
     assert!(down.contains("daemon stopped"), "{down}");

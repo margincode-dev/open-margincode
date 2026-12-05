@@ -810,6 +810,101 @@ async fn x_av_task_header_pins_the_session_to_a_task() {
     assert_eq!(body["error"]["code"], -32602, "{body}");
 }
 
+async fn named(e: &Env, agent: &str) -> String {
+    let (status, sid, body) = initialize_with(e, ("x-av-agent", agent)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sid.expect("session id")
+}
+
+/// How many of the task's records say `summary`.
+async fn recorded(e: &Env, t: &Value, summary: &str) -> usize {
+    let task = margincode_core::TaskId(id(t).parse().unwrap());
+    margincode_core::IntentStore::task_records(&*e.store, task)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.summary == summary)
+        .count()
+}
+
+fn no_task(reply: &Value) -> &str {
+    assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    reply["error"]["message"].as_str().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_without_a_task_writes_to_its_agents_one_open_task() {
+    let e = env().await;
+    let t = start_task(&e, "Improve greeting").await;
+    let s = named(&e, "claude").await;
+    let note = json!({"kind": "note", "summary": "from a checkout"});
+    let said = text(&tool(&e, &s, "record", note.clone()).await);
+    assert!(said.starts_with("recorded rec:"), "{said}");
+    assert_eq!(recorded(&e, &t, "from a checkout").await, 1);
+    let pack = text(&tool(&e, &s, "get_context", json!({})).await);
+    assert!(pack.contains("Improve greeting"), "{pack}");
+
+    // a second open task: nothing is guessed, and the refusal names both
+    let u = start_task(&e, "Quieter farewell").await;
+    let refused = tool(&e, &s, "record", note.clone()).await;
+    let msg = no_task(&refused);
+    for t in [&t, &u] {
+        assert!(msg.contains(&format!("demo/{}", slug(t))), "{msg}");
+    }
+    assert!(msg.contains("pass `task_id`"), "{msg}");
+    assert_eq!(recorded(&e, &t, "from a checkout").await, 1);
+    assert_eq!(recorded(&e, &u, "from a checkout").await, 0);
+    let mut named_task = note.clone();
+    named_task["task_id"] = json!(format!("demo/{}", slug(&u)));
+    text(&tool(&e, &s, "record", named_task).await);
+    assert_eq!(recorded(&e, &u, "from a checkout").await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_without_a_task_never_uses_another_names_task() {
+    let e = env().await;
+    let t = start_task(&e, "Improve greeting").await;
+    let note = json!({"kind": "note", "summary": "not mine"});
+    let old = "no task: pass `task_id`, or call start_task or claim_task first";
+    let other = named(&e, "grok").await;
+    assert_eq!(
+        no_task(&tool(&e, &other, "record", note.clone()).await),
+        old
+    );
+    // a client that did not name itself shares its name with every session of that client
+    let unnamed = connect(&e, "claude").await;
+    assert_eq!(
+        no_task(&tool(&e, &unnamed, "record", note.clone()).await),
+        old
+    );
+    assert_eq!(recorded(&e, &t, "not mine").await, 0);
+
+    // a task in review is not open
+    let e = env().await;
+    submitted(&e, "Improve greeting").await;
+    let s = named(&e, "claude").await;
+    assert_eq!(no_task(&tool(&e, &s, "record", note).await), old);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sessions_own_task_comes_before_its_agents_other_open_task() {
+    let e = env().await;
+    let elsewhere = start_task(&e, "Improve greeting").await;
+    let s = named(&e, "claude").await;
+    let own = tool(
+        &e,
+        &s,
+        "start_task",
+        json!({"repo": "demo", "title": "Quieter farewell", "goal": "Say less"}),
+    )
+    .await;
+    text(&own);
+    text(&tool(&e, &s, "record", json!({"kind": "note", "summary": "mine"})).await);
+    assert_eq!(recorded(&e, &elsewhere, "mine").await, 0);
+    let pack = text(&tool(&e, &s, "get_context", json!({})).await);
+    assert!(pack.contains("quieter-farewell"), "{pack}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn mcp_packs_are_800_tokens_of_signatures_unless_asked() {
     let e = env().await;

@@ -455,4 +455,9 @@ async fn open_tasks_are_counted_per_owner_across_repos() {
     assert_eq!(s.count_open_tasks("claude").await.unwrap(), 2);
     assert_eq!(s.count_open_tasks("grok").await.unwrap(), 1);
     assert_eq!(s.count_open_tasks("nobody").await.unwrap(), 0);
+    let open = s.open_tasks_of("claude").await.unwrap();
+    let repos: Vec<&str> = open.iter().map(|t| t.repo.as_str()).collect();
+    assert_eq!(repos, ["a", "b"]);
+    assert!(open.iter().all(|t| t.id != submitted.id));
+    assert!(s.open_tasks_of("nobody").await.unwrap().is_empty());
 }

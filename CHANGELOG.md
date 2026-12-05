@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **An MCP session in a checkout finds its task.** A task started by the CLI (`av checkout`,
+  `av next --checkout`, `av task start`) was unknown to the agent's MCP session, so its first
+  `record` without `task_id` was refused with `no task: pass task_id, or call start_task or
+  claim_task first`. A session that holds no task and was opened with an `X-Av-Agent` header (the
+  entries `av init` writes have one) now uses the one open task its agent owns, exactly as if
+  `task_id` named it. When the agent owns several open tasks the call is still refused, and the
+  message names them (`repo/slug`, which `task_id` takes). Unchanged: a session that started or
+  claimed a task, a call with `task_id`, a session named only by its client, and a task owned by
+  another name or not open.
+
 - **Extensions are asked before an agent's profile or a repository's settings change.**
   `PUT` and `DELETE /v1/agents/{name}` ask the `MergeGuard` `Guarded::ProfileWrite` (the name,
   and as `ProfileAction` the profile as it would be stored beside the one stored now, or the

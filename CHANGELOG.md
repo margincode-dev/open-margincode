@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Three texts corrected.** `submit`'s closing line no longer says who reviews with which
+  command: it reads `in review: a reviewer approves it or asks for changes; nothing else to do`,
+  which is also true where a person decides. The MCP tools' `task_id` description names the
+  default since the entry below: the session's task or its agent's open one. `av up`
+  printed a dashboard address with `//ui` when `AV_URL` ended in `/`; `av up` and `av init` now
+  build it the same way.
 - **An MCP session in a checkout finds its task.** A task started by the CLI (`av checkout`,
   `av next --checkout`, `av task start`) was unknown to the agent's MCP session, so its first
   `record` without `task_id` was refused with `no task: pass task_id, or call start_task or

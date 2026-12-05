@@ -1438,6 +1438,11 @@ async fn the_tool_list_stays_small() {
         bytes <= 11_900,
         "tools/list is {bytes} bytes; it was 11,900 after `ask`"
     );
+    let record = community.iter().find(|t| t["name"] == "record").unwrap();
+    assert_eq!(
+        record["inputSchema"]["properties"]["task_id"]["description"],
+        "Task id (default: this session's or your agent's open task)."
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

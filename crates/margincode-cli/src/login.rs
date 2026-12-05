@@ -68,6 +68,48 @@ fn same_address(url: &str) -> &str {
     url.trim().trim_end_matches('/')
 }
 
+/// The host of `url`: no scheme, user, port or path; an IPv6 address without its brackets.
+fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or("", |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    }
+}
+
+/// A token is sent over https, or over plain http to this machine only.
+fn token_may_go_to(url: &str) -> bool {
+    let url = url.trim().to_ascii_lowercase();
+    if url.starts_with("https://") {
+        return true;
+    }
+    if !url.starts_with("http://") {
+        return false;
+    }
+    let host = host_of(&url);
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// What the browser may be handed: a server-supplied `file:` address, another scheme or an
+/// option (`-…`) would reach the opener as such.
+fn web_page(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+/// Agents whose MCP entry, as `av init` writes it, takes the token from `AV_TOKEN` instead of
+/// holding it.
+fn reads_av_token(agent: Agent) -> bool {
+    matches!(
+        agent,
+        Agent::Codex | Agent::Grok | Agent::Gemini | Agent::Cursor | Agent::McpJson
+    )
+}
+
 fn load(path: &Path) -> Result<Option<Credentials>> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
@@ -230,8 +272,21 @@ fn open_browser(url: &str) {
 
 fn start(issuer: &Client, base: &str) -> Result<Start> {
     match issuer.post("/auth/cli/start", &json!({ "name": machine_name() })) {
-        Ok(v) => serde_json::from_value(v)
-            .map_err(|e| local(format!("{base} answered the sign-in start badly: {e}"))),
+        Ok(v) => {
+            let start: Start = serde_json::from_value(v)
+                .map_err(|e| local(format!("{base} answered the sign-in start badly: {e}")))?;
+            let pages = [
+                Some(&start.verification_uri),
+                start.verification_uri_complete.as_ref(),
+            ];
+            if pages.into_iter().flatten().all(|p| web_page(p)) {
+                Ok(start)
+            } else {
+                Err(local(format!(
+                    "refused: {base} answered with a sign-in page that is not an http or https address"
+                )))
+            }
+        }
         // a daemon without sign-in: no such route, or its token check runs first
         Err(CliError::Api {
             status: 401 | 404 | 405,
@@ -303,6 +358,12 @@ pub struct LoginArgs<'a> {
 
 pub fn login(args: LoginArgs) -> Result<()> {
     let base = same_address(args.address).to_owned();
+    if !token_may_go_to(&base) {
+        return Err(local(format!(
+            "refused: {base} is not an https address, and av login sends a token over plain http \
+             only to this machine (localhost, 127.x.x.x, ::1)"
+        )));
+    }
     let file = path();
     let mut creds = load(&file)?.unwrap_or_default();
     let (url, login) = match working_login(&creds, &base) {
@@ -329,6 +390,12 @@ pub fn login(args: LoginArgs) -> Result<()> {
             println!("Approve it only if you started this login. Waiting...");
             let granted = wait_for_token(&issuer, &start)?;
             let url = same_address(&granted.url).to_owned();
+            if !token_may_go_to(&url) {
+                return Err(local(format!(
+                    "refused: the server answered with an address that is not https ({url}); \
+                     nothing was stored"
+                )));
+            }
             let login = Login {
                 issuer: base.clone(),
                 token: granted.token,
@@ -372,6 +439,21 @@ pub fn login(args: LoginArgs) -> Result<()> {
         None,
         args.agent_name,
     )?;
+    let from_env: Vec<&str> = args
+        .agents
+        .iter()
+        .filter(|a| reads_av_token(**a))
+        .map(|a| a.name())
+        .collect();
+    if !from_env.is_empty() {
+        println!(
+            "{}: av's MCP entry for these agents reads the token from AV_TOKEN in their own \
+             environment, which av login does not set, so they are refused until AV_TOKEN holds \
+             the token stored for {url} in {}.",
+            from_env.join(", "),
+            file.display()
+        );
+    }
     Ok(())
 }
 
@@ -478,6 +560,51 @@ mod tests {
         assert_eq!(t.url, "http://cell.test/o/acme");
         assert_eq!(t.token.as_deref(), Some("fake-given"));
         assert!(t.stored.is_none());
+    }
+
+    #[test]
+    fn a_token_goes_over_https_or_to_this_machine_only() {
+        for fine in [
+            "https://cell.test/o/acme",
+            "HTTPS://cell.test",
+            "http://localhost:7420",
+            "http://127.0.0.1:7420/o/x",
+            "http://127.0.0.2",
+            "http://[::1]:7420",
+            "http://user@127.0.0.1:9",
+        ] {
+            assert!(token_may_go_to(fine), "{fine}");
+        }
+        for refused in [
+            "http://cell.test",
+            "http://localhost.cell.test",
+            "http://127.0.0.1.cell.test",
+            "http://10.0.0.1:7420",
+            "http://127.0.0.1@cell.test",
+            "ftp://127.0.0.1",
+            "cell.test",
+            "",
+        ] {
+            assert!(!token_may_go_to(refused), "{refused}");
+        }
+    }
+
+    #[test]
+    fn only_a_web_page_is_opened() {
+        for fine in ["https://cell.test/cli", "http://127.0.0.1:9/cli?code=A-B"] {
+            assert!(web_page(fine), "{fine}");
+        }
+        for refused in [
+            "file:///etc/passwd",
+            "-a Calculator",
+            "javascript:alert(1)",
+            "mailto:x@y",
+            "httpx://cell.test",
+            " https://cell.test",
+            "",
+        ] {
+            assert!(!web_page(refused), "{refused}");
+        }
     }
 
     #[test]

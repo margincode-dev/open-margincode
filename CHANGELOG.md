@@ -12,7 +12,11 @@
   token that still works. `av logout [URL]` revokes the token and forgets the login and its
   repositories. The sign-in protocol (three JSON routes, shaped like RFC 8628) is in
   `docs/reference.md`; the Community daemon does not serve it, and `av login` against it says to
-  use `AV_TOKEN`. An answer with an empty body (`204`) is now read as success by every command.
+  use `AV_TOKEN`. A token is sent only over https or to this machine: `av login` refuses any
+  other plain-http address, before asking and in the answer. It opens only an `http(s)://` page.
+  When it wires Codex, Grok, Gemini or Cursor it says that their MCP entry reads `AV_TOKEN`
+  from their environment, which a login does not set. An answer with an empty body (`204`) is
+  now read as success by every command.
 - **A one-shot run is told about the Stop hook's wait.** `av hook stop` waits up to
   `AV_HOOK_WAIT_SECS` (default 600 s) for more work, so a `claude -p` started by hand in a checkout
   with the hooks sits that long after its work is done. `av init --for claude` now prints one line

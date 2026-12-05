@@ -7,6 +7,21 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-05: a remote checkout outside the repository does not use the stored login
+
+- **Where.** `crates/margincode-cli/src/login.rs` (`resolve`, `bound`), with `av task start
+  --checkout DIR` or `av remote clone TASK DIR`; noticed while writing `av login` (#147).
+- **Seen.** By reading the code, not in a run: `av login` binds the git root of the repository
+  it runs in, and an `av` run finds its address through the nearest parent directory bound in
+  `credentials.json`. A checkout made in a directory outside that repository has no bound
+  parent, so `av` and the hooks there use `http://127.0.0.1:7420` and no token, unless
+  `AV_URL` (and the stored token for that address) or `AV_TOKEN` is set. A checkout made inside
+  the repository is under its binding and works.
+- **Ruled out.** Nothing tested yet.
+- **Guess.** When `--checkout` or `remote clone` runs with a stored login, bind the new
+  checkout's directory to the same address.
+- **Status.** Open.
+
 ## 2026-12-02: a token that is not a valid header value is printed in the error
 
 - **Where.** `crates/margincode-cli/src/client.rs`, `Client::request` (`Authorization: Bearer

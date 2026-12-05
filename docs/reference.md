@@ -564,8 +564,13 @@ av login https://daemon.example.com [--name NAME] [--for AGENT]... [--no-claude]
 av logout [URL]
 ```
 
+A token never travels in clear over a network: `av login` refuses, before any request, an
+address that is not `https://` unless its host is this machine (`localhost`, any `127.x.x.x`,
+`[::1]`), and it stores nothing when the server answers with such an address for `av` to use.
+
 `av login URL` asks the address for a short code, prints the code and the page to enter it on,
-and opens that page in the browser (not with `--no-browser` or when `AV_NO_BROWSER` is set; a
+and opens that page in the browser (only an `http://` or `https://` page: any other answer is
+refused; not with `--no-browser` or when `AV_NO_BROWSER` is set; a
 browser that does not open is no error, the printed address is enough). The machine's name
 (`COMPUTERNAME`, else `HOSTNAME`, else `this machine`) is sent with the request so the page can
 show it; approve only a login you started yourself. `av` waits for the approval, stores the token
@@ -609,7 +614,8 @@ How every `av` run picks its address and token:
 So a login changes nothing outside the repositories bound to it, and the hooks (`av hook …`, run
 by the agent in the repository) reach the daemon with no `AV_URL` or `AV_TOKEN` in the agent's
 environment. An agent CLI that reads its MCP server's token from `AV_TOKEN` (Codex, Grok,
-Gemini, Cursor, the `mcp-json` file) still needs that variable; Claude Code, Antigravity and OpenCode get
+Gemini, Cursor, the `mcp-json` file) still needs that variable, and `av login` says so when it
+wires one; Claude Code, Antigravity and OpenCode get
 the token written into their own configuration, as with `av init`. When a stored token is refused
 (`401`), the message says to run `av login` with the address it was signed in at.
 

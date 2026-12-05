@@ -11175,3 +11175,87 @@ fn a_refused_stored_login_says_to_sign_in_again() {
         err(&o)
     );
 }
+
+#[test]
+fn login_refuses_a_plain_http_address_that_is_not_this_machine() {
+    let home = TempDir::new().unwrap();
+    let dir = TempDir::new().unwrap();
+    let o = av_signed(
+        home.path(),
+        dir.path(),
+        &[],
+        &["login", "http://login.example.invalid"],
+    );
+    assert!(!o.status.success(), "{}", out(&o));
+    let e = err(&o);
+    assert!(e.contains("is not an https address"), "{e}");
+    assert!(
+        !e.contains("cannot reach"),
+        "refused before any request: {e}"
+    );
+    assert!(credentials(home.path()).is_none());
+}
+
+#[test]
+fn login_stores_no_token_for_a_plain_http_address_elsewhere() {
+    let s = login_server(vec![granted("http://daemon.example.invalid/o/acme")]);
+    let home = TempDir::new().unwrap();
+    let dir = TempDir::new().unwrap();
+    let o = av_signed(home.path(), dir.path(), &[], &["login", &s.url]);
+    assert!(!o.status.success(), "{}", out(&o));
+    let (stdout, stderr) = (out(&o), err(&o));
+    assert!(
+        stderr.contains("answered with an address that is not https"),
+        "{stderr}"
+    );
+    assert!(
+        !stdout.contains(FAKE_LOGIN_TOKEN) && !stderr.contains(FAKE_LOGIN_TOKEN),
+        "{stdout}\n{stderr}"
+    );
+    assert!(credentials(home.path()).is_none());
+}
+
+const READS_AV_TOKEN: &str = "reads the token from AV_TOKEN in their own environment";
+
+#[test]
+fn login_names_the_agents_that_read_the_token_from_av_token() {
+    let (daemon, _) = header_log("[]");
+    let s = login_server(vec![granted(&daemon)]);
+
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+    let codex = ok(av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &["login", &s.url, "--no-claude", "--for", "codex"],
+    ));
+    assert!(codex.contains(READS_AV_TOKEN), "{codex}");
+    assert!(codex.contains("Codex"), "{codex}");
+    assert!(!codex.contains(FAKE_LOGIN_TOKEN), "{codex}");
+
+    let home = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let added = home.path().join("added");
+    write_script(
+        &bin.path().join("claude"),
+        &format!(
+            "#!/bin/sh\ncase \"$2\" in\n  get) [ -f {added} ] ;;\n  add) touch {added} ;;\nesac\n",
+            added = added.display()
+        ),
+    );
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let repo = git_repo();
+    let claude = ok(av_signed(
+        home.path(),
+        repo.path(),
+        &[("PATH", path.as_str())],
+        &["login", &s.url],
+    ));
+    assert!(claude.contains("MCP server `av`: added"), "{claude}");
+    assert!(!claude.contains(READS_AV_TOKEN), "{claude}");
+}

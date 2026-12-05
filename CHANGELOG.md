@@ -23,6 +23,14 @@
   name.** The `X-Av-Agent` header was always the CLI's own name, so two people's OpenCode on one
   daemon were one agent. It is now `--agent` (or `AV_AGENT`) when given, and the CLI's own name
   as before when not.
+- **A dream that runs when it is due.** `av dream --if-due D` starts a run only when none of
+  its mode is running in the repository and the last whole-repository one that ran to its end
+  started `D` or longer ago; otherwise it prints one line and exits 0. `av watch --repo R
+  --dream D` does the same for a review dream before each look for work, with the watch's own
+  command (`AV_DREAM` is set for a dream) and inside the watch's slot, at most one try every
+  `D`. Both read the new `GET /v1/repos/{repo}/dreams?mode=&limit=`, which lists a
+  repository's runs newest first (`id`, `mode`, `area`, `agent`, `status`, `live`,
+  `started_at`, `finished_at`, `started_secs_ago`). No migration and no new extension point.
 - **Extensions are asked before every write a dream makes.** Only a verdict's review asked
   the `MergeGuard`. Now `POST /v1/repos/{repo}/dreams` and `POST /v1/dreams/{id}/verdicts` ask
   whether the caller may act as the run's agent (`Guarded::ActAs`, as a task's start does);

@@ -326,6 +326,74 @@ async fn one_run_of_a_mode_per_area_at_a_time() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 }
 
+async fn latest(e: &Env, query: &str) -> Value {
+    let (status, body) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/repos/demo/dreams{query}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repositorys_runs_are_listed_newest_first_without_what_they_were_handed() {
+    let e = env().await;
+    assert_eq!(latest(&e, "").await, json!({"dreams": []}));
+    let (status, body) = call(&e.app, "GET", "/v1/repos/nowhere/dreams", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = call(&e.app, "GET", "/v1/repos/demo/dreams?mode=pages", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (earlier, _) = two_tasks(&e).await;
+    record_on(
+        &e,
+        &earlier,
+        "decision",
+        "hello never shouts",
+        "app/greeter.py",
+    )
+    .await;
+    let first = start_dream(&e, "review", "").await;
+    let body = latest(&e, "").await;
+    assert_eq!(body["dreams"].as_array().unwrap().len(), 1, "{body}");
+    let run = &body["dreams"][0];
+    assert_eq!(run["id"], first["dream"]["id"], "{body}");
+    assert_eq!(run["mode"], "review", "{body}");
+    assert_eq!(run["area"], "", "{body}");
+    assert_eq!(run["agent"], "dreamer", "{body}");
+    assert_eq!(run["status"], "running", "{body}");
+    assert_eq!(run["live"], true, "{body}");
+    assert_eq!(run["started_at"], first["dream"]["started_at"], "{body}");
+    assert!(run["finished_at"].is_null(), "{body}");
+    assert!(run["started_secs_ago"].as_i64().unwrap() < 60, "{body}");
+    assert!(run.get("worklist").is_none(), "{body}");
+
+    let (status, body) = post_json(
+        &e,
+        &format!("/v1/dreams/{}/finish", dream_id(&first)),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let second = start_dream(&e, "review", "app").await;
+    let body = latest(&e, "?mode=review").await;
+    let runs = body["dreams"].as_array().unwrap();
+    assert_eq!(runs.len(), 2, "{body}");
+    assert_eq!(runs[0]["id"], second["dream"]["id"], "{body}");
+    assert_eq!(runs[0]["area"], "app", "{body}");
+    assert_eq!(runs[1]["id"], first["dream"]["id"], "{body}");
+    assert_eq!(runs[1]["status"], "done", "{body}");
+    assert_eq!(runs[1]["live"], false, "{body}");
+    assert!(runs[1]["finished_at"].is_string(), "{body}");
+    let body = latest(&e, "?limit=1").await;
+    assert_eq!(body["dreams"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body["dreams"][0]["id"], second["dream"]["id"], "{body}");
+    assert_eq!(latest(&e, "?mode=verify").await, json!({"dreams": []}));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_verdict_is_refused_unless_its_evidence_is_found_word_for_word() {
     let e = env().await;

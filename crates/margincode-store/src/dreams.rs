@@ -288,6 +288,27 @@ impl PgStore {
         dream_from(&row)
     }
 
+    /// A repository's runs, newest first; `mode` keeps one mode's.
+    pub async fn latest_dreams(
+        &self,
+        repo: &str,
+        mode: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Dream>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {DREAM_COLS} FROM dreams
+             WHERE repo = $1 AND ($2::text IS NULL OR mode = $2)
+             ORDER BY started_at DESC, id DESC LIMIT $3"
+        ))
+        .bind(repo)
+        .bind(mode)
+        .bind(limit)
+        .fetch_all(self.pool())
+        .await
+        .map_err(serr)?;
+        rows.iter().map(dream_from).collect()
+    }
+
     /// A dream by its full id or a hex prefix of 6 or more characters.
     pub async fn find_dream(&self, id_or_prefix: &str) -> Result<Dream> {
         let typed = id_or_prefix.trim().to_lowercase().replace('-', "");

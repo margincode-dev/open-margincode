@@ -8,7 +8,8 @@
 //!
 //! `--also-read` directories are named to the agent (`also-read.txt`, `AV_DREAM_ALSO_READ` and a
 //! section appended to that run's `DREAM.md`); nothing under them is read or sent here.
-//! `--every` is [`repeat`] around [`run`].
+//! `--every` is [`repeat`] around [`run`]; `--if-due` is [`run_if_due`], which `av watch --dream`
+//! calls too.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1014,6 +1015,58 @@ pub fn run(client: &Client, d: &Dream) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+/// Why no whole-repository run of this mode is due in `repo`, by the daemon's list of its runs
+/// and the daemon's clock: one is running, or the newest that ran to its end (`done`, or
+/// `undone` since) started less than `period` ago. A failed run does not count. `None`: due.
+fn not_due(client: &Client, repo: &str, mode: &str, period: Duration) -> Result<Option<String>> {
+    let r = client.get(
+        &format!("/v1/repos/{repo}/dreams"),
+        &[("mode", mode), ("limit", "100")],
+    )?;
+    let runs = r["dreams"].as_array().map_or(&[][..], Vec::as_slice);
+    if let Some(live) = runs.iter().find(|d| d["live"] == true) {
+        return Ok(Some(format!(
+            "dream: not due: {mode} run {} is running in {repo}",
+            short(live["id"].as_str().unwrap_or_default())
+        )));
+    }
+    let ended = runs
+        .iter()
+        .find(|d| d["area"] == "" && matches!(d["status"].as_str(), Some("done") | Some("undone")));
+    let ago = ended.and_then(|d| d["started_secs_ago"].as_u64());
+    Ok(match ago {
+        Some(ago) if ago < period.as_secs() => Some(format!(
+            "dream: not due: the last {mode} run of {repo} started {} ago, within {}",
+            span(Duration::from_secs(ago)),
+            span(period)
+        )),
+        _ => None,
+    })
+}
+
+/// What `--if-due` did: the line that says why nothing ran, or [`run`]'s answer.
+pub enum IfDue {
+    NotDue(String),
+    Ran(bool),
+}
+
+/// `--if-due`: [`run`] only when [`not_due`] finds no reason. A start the daemon refuses because
+/// another run took the area in between (two machines saw "due" at once) is not due either.
+pub fn run_if_due(client: &Client, d: &Dream, period: Duration) -> Result<IfDue> {
+    check_command(d.cmd)?;
+    if let Some(why) = not_due(client, d.repo, d.mode(), period)? {
+        return Ok(IfDue::NotDue(why));
+    }
+    match run(client, d) {
+        Err(CliError::Api {
+            status: 409,
+            message,
+            ..
+        }) => Ok(IfDue::NotDue(format!("dream: not due: {message}"))),
+        ran => ran.map(IfDue::Ran),
+    }
 }
 
 pub fn verdict_line(v: &Value) -> String {

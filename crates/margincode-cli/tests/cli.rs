@@ -11405,3 +11405,121 @@ fn login_replaces_the_agent_entries_that_hold_a_token() {
         assert!(!now.contains("fake-old-token"), "{}: {now}", file.display());
     }
 }
+
+#[test]
+fn search_and_why_mark_disputed_and_overruled_records() {
+    let (d, ws, scratch) = started();
+    let home = TempDir::new().unwrap();
+    let path = ws.join("app/greeter.py");
+    let orig = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("# marked line\n{orig}")).unwrap();
+    ok(av(
+        &d,
+        &ws,
+        &[
+            "record",
+            "--kind",
+            "decision",
+            "--summary",
+            "hello never shouts",
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+    ok(av(&d, &ws, &["submit"]));
+    ok(av(&d, &ws, &["validate", "--", "true"]));
+    ok(av_as(&d, &ws, "rev", &["review", "--verdict", "approve"]));
+    ok(av_as(&d, &ws, "rev", &["merge"]));
+
+    ok(av(
+        &d,
+        scratch.path(),
+        &[
+            "constitution",
+            "add",
+            "--repo",
+            "demo",
+            "--title",
+            "Greet loudly",
+            "--reason",
+            "agreed",
+            "Every greeting ends with an exclamation mark.",
+        ],
+    ));
+    let accept_proposed = || {
+        let listed = ok(av_home(
+            &d,
+            home.path(),
+            "owner",
+            &["verdict", "list", "--repo", "demo", "--state", "proposed"],
+        ));
+        let vd = word_after(&listed, "vd:")
+            .trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != ':')
+            .to_owned();
+        ok(av_home(
+            &d,
+            home.path(),
+            "owner",
+            &["verdict", "accept", &vd],
+        ));
+    };
+    let dispute_agent = r#"
+rec=$(grep -o 'rec:[0-9a-f]*' bundle.json | head -1)
+printf '{"verdicts": [{"record": "%s", "verdict": "disputed", "reason": "hello returns the name as given", "evidence": [{"code": "app/greeter.py", "quote": "def hello(self, name):"}]}]}' "$rec" > verdicts.json
+"#;
+    ok(av_home(
+        &d,
+        home.path(),
+        "dreamer",
+        &["dream", "--repo", "demo", "--", "sh", "-c", dispute_agent],
+    ));
+    accept_proposed();
+    let conflict_agent = r#"
+rec=$(grep -o 'rec:[0-9a-f]*' bundle.json | head -1)
+printf '{"verdicts": [{"record": "%s", "verdict": "conflict", "against": "art:1", "reason": "says hello never shouts", "evidence": [{"record": "%s", "quote": "hello never shouts"}, {"rule": "art:1", "quote": "Every greeting ends with an exclamation mark."}]}]}' "$rec" "$rec" > verdicts.json
+"#;
+    ok(av_home(
+        &d,
+        home.path(),
+        "dreamer",
+        &[
+            "dream",
+            "--repo",
+            "demo",
+            "--conflicts",
+            "--",
+            "sh",
+            "-c",
+            conflict_agent,
+        ],
+    ));
+    accept_proposed();
+
+    let search = ok(av(
+        &d,
+        scratch.path(),
+        &["search", "--repo", "demo", "hello shouts"],
+    ));
+    assert!(
+        search.contains("(disputed: hello returns the name as given, vd:"),
+        "{search}"
+    );
+    assert!(
+        search.contains("(overruled by art:1: says hello never shouts, vd:"),
+        "{search}"
+    );
+
+    let why = ok(av(
+        &d,
+        scratch.path(),
+        &["why", "--repo", "demo", "app/greeter.py:1"],
+    ));
+    assert!(
+        why.contains("(disputed: hello returns the name as given, vd:"),
+        "{why}"
+    );
+    assert!(
+        why.contains("(overruled by art:1: says hello never shouts, vd:"),
+        "{why}"
+    );
+}

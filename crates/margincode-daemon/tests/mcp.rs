@@ -2232,3 +2232,127 @@ async fn ask_from_a_client_named_session_on_an_unnamed_task_takes_the_owners_lev
     let parked = text(&tool(&e, &s, "ask", cache_question("outside", &t["task"]["id"])).await);
     assert!(parked.starts_with(PARKS), "{parked}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_history_marks_disputed_and_overruled_records() {
+    let e = env().await;
+    let t = start_task(&e, "Search verdicts").await;
+    let (status, rec) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/records", id(&t)),
+        Some(json!({
+            "kind": "decision",
+            "summary": "hello never shouts",
+            "body": "kept quiet",
+            "agent": "claude",
+            "anchors": [{"path": "app/greeter.py"}]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rec}");
+    let rec_handle = format!("rec:{}", &rec["id"].as_str().unwrap().replace('-', "")[..8]);
+    let article = "Every greeting ends with an exclamation mark.";
+    let (status, art) = call(
+        &e.app,
+        "POST",
+        "/v1/repos/demo/constitution/articles",
+        Some(json!({
+            "title": "Greet loudly",
+            "text": article,
+            "reason": "agreed",
+            "by": "owner"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{art}");
+
+    let mut handles = Vec::new();
+    for (rules, verdict) in [
+        (
+            false,
+            json!({
+                "record": rec_handle,
+                "verdict": "disputed",
+                "reason": "the greeter adds no mark at all",
+                "evidence": [{"code": "app/greeter.py", "quote": "def hello(self, name):"}]
+            }),
+        ),
+        (
+            true,
+            json!({
+                "record": rec_handle,
+                "verdict": "conflict",
+                "against": "art:1",
+                "reason": "says hello never shouts",
+                "evidence": [
+                    {"record": rec_handle, "quote": "hello never shouts"},
+                    {"rule": "art:1", "quote": article}
+                ]
+            }),
+        ),
+    ] {
+        let (status, dream) = call(
+            &e.app,
+            "POST",
+            "/v1/repos/demo/dreams",
+            Some(json!({"agent": "dreamer", "mode": "review", "rules": rules})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{dream}");
+        let dream_id = dream["dream"]["id"].as_str().unwrap();
+        let (status, proposed) = call(
+            &e.app,
+            "POST",
+            &format!("/v1/dreams/{dream_id}/verdicts"),
+            Some(json!({ "verdicts": [verdict] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{proposed}");
+        let res = &proposed["results"][0];
+        assert_eq!(res["accepted"], true, "{res}");
+        let vid = res["verdict"]["id"].as_str().unwrap();
+        let (status, rev) = call(
+            &e.app,
+            "POST",
+            &format!("/v1/verdicts/{vid}/review"),
+            Some(json!({"agree": true, "reviewer": "owner", "by_human": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{rev}");
+        handles.push(rev["verdict"]["handle"].as_str().unwrap().to_owned());
+        let (status, fin) = call(
+            &e.app,
+            "POST",
+            &format!("/v1/dreams/{dream_id}/finish"),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{fin}");
+    }
+
+    let s = connect(&e, "claude-code").await;
+    let out = text(
+        &tool(
+            &e,
+            &s,
+            "search_history",
+            json!({"repo": "demo", "query": "hello shouts"}),
+        )
+        .await,
+    );
+    assert!(
+        out.contains(&format!(
+            "(disputed: the greeter adds no mark at all, {})",
+            handles[0]
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "(overruled by art:1: says hello never shouts, {})",
+            handles[1]
+        )),
+        "{out}"
+    );
+}

@@ -317,7 +317,10 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** A conflict-only gap: the same holds for `disputed`, so these places were left as
   they are to keep the two consistent.
 - **Guess.** These views predate verdicts and were never passed `Origins`.
-- **Status.** Open.
+- **Status.** Fixed on branch `verdict-marks`: shared `margincode_core::standing::verdict_marks`
+  (and `verdict_mark_from_json`) now formats disputed and overruled marks for packs,
+  `av expand task:<slug>`, `av search`, MCP `search_history`, and `av why` (`derived::why` attaches
+  `verdict` and `overruled` via `api::attach_verdicts`). Tests cover all four places.
 
 ## 2026-11-24: a first pack for a change to packs named no file of the packer
 

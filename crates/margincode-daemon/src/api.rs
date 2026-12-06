@@ -717,6 +717,28 @@ async fn list_records(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiRe
     ))
 }
 
+pub(crate) fn attach_verdicts(
+    v: &mut Value,
+    facts: Option<&margincode_core::standing::OriginFacts>,
+) {
+    let Some(facts) = facts else { return };
+    if let Some(verdict) = facts.verdict.as_ref() {
+        v["verdict"] = json!(verdict);
+        v["verdict"]["handle"] = json!(verdict.handle());
+    }
+    if !facts.overruled.is_empty() {
+        v["overruled"] = facts
+            .overruled
+            .iter()
+            .map(|o| {
+                let mut one = json!(o);
+                one["handle"] = json!(o.handle());
+                one
+            })
+            .collect();
+    }
+}
+
 /// Records as JSON, each with `standing` (`{origin, factor}`): what became of its task, and the
 /// multiplier that gives its score in packs (`margincode_core::standing`); `verdict` and
 /// `overruled` when a verdict is in effect on it.
@@ -734,21 +756,7 @@ async fn with_standing(st: &AppState, records: Vec<Record>) -> Result<Vec<Value>
             if let Some(s) = standing {
                 v["standing"] = json!(s);
             }
-            if let Some(verdict) = origins.get(&r.id).and_then(|f| f.verdict.as_ref()) {
-                v["verdict"] = json!(verdict);
-                v["verdict"]["handle"] = json!(verdict.handle());
-            }
-            if let Some(facts) = origins.get(&r.id).filter(|f| !f.overruled.is_empty()) {
-                v["overruled"] = facts
-                    .overruled
-                    .iter()
-                    .map(|o| {
-                        let mut one = json!(o);
-                        one["handle"] = json!(o.handle());
-                        one
-                    })
-                    .collect();
-            }
+            attach_verdicts(&mut v, origins.get(&r.id));
             v
         })
         .collect())

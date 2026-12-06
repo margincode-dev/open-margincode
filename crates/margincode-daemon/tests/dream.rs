@@ -3468,3 +3468,121 @@ async fn a_run_is_shown_and_undone_by_a_prefix_of_its_id() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["dream"]["status"], "undone", "{body}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn expanding_a_task_marks_its_disputed_and_overruled_records() {
+    let e = env().await;
+    let (earlier, reader) = two_tasks(&e).await;
+    let rec = record_on(
+        &e,
+        &earlier,
+        "decision",
+        "hello never shouts",
+        "app/greeter.py",
+    )
+    .await;
+    add_article(&e).await;
+    let plain = start_dream(&e, "review", "").await;
+    let disputed = propose(
+        &e,
+        &plain,
+        json!({"record": handle(&rec), "verdict": "disputed",
+               "reason": "the greeter adds no mark at all", "evidence": [code_quote()]}),
+    )
+    .await;
+    let vd_disputed = accept(&e, &disputed).await["verdict"]["handle"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    end_run(&e, &plain, "finish").await;
+    let asked = start_asking(&e).await;
+    let conflict = propose(&e, &asked, conflict_of(&rec, "art:1", ARTICLE_TEXT)).await;
+    let vd_conflict = accept(&e, &conflict).await["verdict"]["handle"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    end_run(&e, &asked, "finish").await;
+
+    let slug = earlier["task"]["slug"].as_str().unwrap();
+    let (status, body) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/tasks/{}/items/task:{slug}", id(&reader)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let full = body["full"].as_str().unwrap();
+    assert!(
+        full.contains(&format!(
+            "(disputed: the greeter adds no mark at all, {vd_disputed})"
+        )),
+        "{full}"
+    );
+    assert!(
+        full.contains(&format!(
+            "(overruled by art:1: says hello never shouts, {vd_conflict})"
+        )),
+        "{full}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn why_carries_disputed_and_overruled_verdicts_on_a_tasks_records() {
+    let e = env().await;
+    let t = start_task(&e, "Why verdicts").await;
+    let path = ws_dir(&e, &t).join("app/greeter.py");
+    let orig = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("# marked line\n{orig}")).unwrap();
+    let rec = record_on(&e, &t, "decision", "hello never shouts", "app/greeter.py").await;
+    for (op, body) in [
+        ("submit", json!({"agent": "claude"})),
+        (
+            "validate",
+            json!({"agent": "claude", "command": "pytest", "exit_code": 0}),
+        ),
+        (
+            "review",
+            json!({"reviewer": "reviewer", "verdict": "approve"}),
+        ),
+        ("merge", json!({"agent": "merger"})),
+    ] {
+        let (status, got) = post_json(&e, &format!("/v1/tasks/{}/{op}", id(&t)), body).await;
+        assert_eq!(status, StatusCode::OK, "{op}: {got}");
+    }
+    add_article(&e).await;
+    let plain = start_dream(&e, "review", "").await;
+    let disputed = propose(
+        &e,
+        &plain,
+        json!({"record": handle(&rec), "verdict": "disputed",
+               "reason": "the greeter adds no mark at all", "evidence": [code_quote()]}),
+    )
+    .await;
+    let vd_disputed = accept(&e, &disputed).await["verdict"]["handle"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    end_run(&e, &plain, "finish").await;
+    let asked = start_asking(&e).await;
+    let conflict = propose(&e, &asked, conflict_of(&rec, "art:1", ARTICLE_TEXT)).await;
+    let vd_conflict = accept(&e, &conflict).await["verdict"]["handle"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    end_run(&e, &asked, "finish").await;
+
+    let (status, body) = call(
+        &e.app,
+        "GET",
+        "/v1/repos/demo/why?path=app/greeter.py&line=1",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let row = &body["records"][0];
+    assert_eq!(row["verdict"]["kind"], "disputed", "{body}");
+    assert_eq!(row["verdict"]["handle"], vd_disputed, "{body}");
+    assert_eq!(row["overruled"][0]["rule"], "art:1", "{body}");
+    assert_eq!(row["overruled"][0]["handle"], vd_conflict, "{body}");
+}

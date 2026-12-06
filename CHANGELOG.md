@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Equal-rank search ties order deterministically.** Full-text record search (`av search` and
+  MCP `search_history`) now breaks equal `ts_rank` ties newest first (`created_at DESC`) and then
+  by summary (`COLLATE "C"`), instead of falling back to random UUID order (`id`).
 - **A one-shot run is told about the Stop hook's wait.** `av hook stop` waits up to
   `AV_HOOK_WAIT_SECS` (default 600 s) for more work, so a `claude -p` started by hand in a checkout
   with the hooks sits that long after its work is done. `av init --for claude` now prints one line

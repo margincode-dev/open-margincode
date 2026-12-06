@@ -110,7 +110,7 @@ impl VerdictKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectiveVerdict {
     pub id: uuid::Uuid,
     pub kind: VerdictKind,
@@ -128,6 +128,60 @@ impl EffectiveVerdict {
     pub fn handle(&self) -> String {
         format!("vd:{}", &self.id.simple().to_string()[..8])
     }
+}
+
+const OVERRULINGS_SHOWN: usize = 2;
+
+/// Verdict suffixes for a record's printed line: `(short, long)`, where `short` is for a pack
+/// handle and `long` carries each verdict's reason and `vd:` handle. Only `disputed` and
+/// `overruled` mark a record; any other verdict kind produces nothing.
+pub fn verdict_marks(
+    verdict: Option<&EffectiveVerdict>,
+    overruled: &[Overruling],
+) -> (String, String) {
+    let disputed = verdict.filter(|v| v.kind == VerdictKind::Disputed);
+    let (short, long) = match disputed {
+        Some(v) if v.reason.is_empty() => (
+            " (disputed)".to_owned(),
+            format!(" (disputed, {})", v.handle()),
+        ),
+        Some(v) => (
+            " (disputed)".to_owned(),
+            format!(" (disputed: {}, {})", v.reason, v.handle()),
+        ),
+        None => (String::new(), String::new()),
+    };
+    match overruled {
+        [] => (short, long),
+        all => {
+            let shown = &all[..all.len().min(OVERRULINGS_SHOWN)];
+            let more = match all.len() - shown.len() {
+                0 => String::new(),
+                n => format!(", +{n} more"),
+            };
+            let rules: Vec<&str> = shown.iter().map(|o| o.rule.as_str()).collect();
+            let why: Vec<String> = shown
+                .iter()
+                .map(|o| match o.reason.as_str() {
+                    "" => format!("{}, {}", o.rule, o.handle()),
+                    r => format!("{}: {r}, {}", o.rule, o.handle()),
+                })
+                .collect();
+            let more_long = more.replacen(',', ";", 1);
+            (
+                format!("{short} (overruled by {}{more})", rules.join(", ")),
+                format!("{long} (overruled by {}{more_long})", why.join("; ")),
+            )
+        }
+    }
+}
+
+/// Long verdict mark parsed from a record JSON object's `verdict` and `overruled` fields.
+pub fn verdict_mark_from_json(rec: &serde_json::Value) -> String {
+    let verdict: Option<EffectiveVerdict> = serde_json::from_value(rec["verdict"].clone()).ok();
+    let overruled: Vec<Overruling> =
+        serde_json::from_value(rec["overruled"].clone()).unwrap_or_default();
+    verdict_marks(verdict.as_ref(), &overruled).1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]

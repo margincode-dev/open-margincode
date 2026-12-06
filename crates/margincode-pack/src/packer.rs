@@ -747,14 +747,21 @@ impl Packer {
                 t.owner_agent,
                 t.goal
             );
-            for rec in self.store.task_records(t.id).await? {
-                if rec.kind != margincode_core::RecordKind::Intent {
-                    out.push('\n');
-                    out.push_str(
-                        &record_texts(&rec, false, false, Default::default()).1
-                            [Tier::Summary as usize],
-                    );
-                }
+            let recs: Vec<_> = self
+                .store
+                .task_records(t.id)
+                .await?
+                .into_iter()
+                .filter(|r| r.kind != margincode_core::RecordKind::Intent)
+                .collect();
+            let origins =
+                crate::assemble::Origins::load(&*self.store, &recs, self.plain_records).await?;
+            for rec in &recs {
+                out.push('\n');
+                out.push_str(
+                    &record_texts(rec, false, false, origins.whence(rec, task.id)).1
+                        [Tier::Summary as usize],
+                );
             }
             return Ok(out);
         }

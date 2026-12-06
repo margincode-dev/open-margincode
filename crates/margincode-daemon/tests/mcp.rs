@@ -453,12 +453,12 @@ async fn malformed_arguments_return_jsonrpc_error_and_write_nothing() {
         &e,
         &s,
         "record",
-        json!({"kind": "note", "summary": "s".repeat(201)}),
+        json!({"kind": "note", "summary": "s".repeat(70 * 1024)}),
     )
     .await;
     assert_eq!(
         long_summary["error"]["code"], -32602,
-        "{}",
+        "summary over 64 KiB still fails after fitting into body: {}",
         long_summary["error"]
     );
     let status: Value =
@@ -2402,4 +2402,109 @@ async fn search_history_and_why_mark_disputed_and_overruled_records() {
         )),
         "{why}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_record_submit_and_post_review_fit_overlong_summaries() {
+    use margincode_core::IntentStore;
+    let e = env().await;
+    let t = start_task(&e, "Long summary handling").await;
+    let s = connect_named(&e, "claude").await;
+    let tid = id(&t);
+
+    // 1. `record` with >200 char summary + existing body.
+    let long_rec = format!(
+        "Keep retries bounded at three attempts so a failing upstream never stalls the worker. {}",
+        "Extra context on why this limit was chosen after observing queue backlogs. ".repeat(3)
+    );
+    assert!(long_rec.chars().count() > margincode_core::MAX_SUMMARY_CHARS);
+    let r = tool(
+        &e,
+        &s,
+        "record",
+        json!({
+            "task_id": tid,
+            "kind": "decision",
+            "summary": long_rec,
+            "body": "existing detail",
+            "anchors": [{"path": "app/greeter.py"}]
+        }),
+    )
+    .await;
+    let said = text(&r);
+    assert!(said.starts_with("recorded rec:"), "{said}");
+    assert!(said.contains("the whole text is in body"), "{said}");
+
+    // Edit a file so `submit` has changes, then submit with an overlong inline record.
+    let path = ws_dir(&e, &t).join("app/greeter.py");
+    let orig = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("# touched\n{orig}")).unwrap();
+
+    let long_inline = format!(
+        "Inline submit note explaining the file change in detail. {}",
+        "More detail that pushes the summary comfortably over two hundred characters. ".repeat(3)
+    );
+    assert!(long_inline.chars().count() > margincode_core::MAX_SUMMARY_CHARS);
+    let sub = tool(
+        &e,
+        &s,
+        "submit",
+        json!({
+            "task_id": tid,
+            "records": [{"kind": "note", "summary": long_inline, "anchors": [{"path": "app/greeter.py"}]}]
+        }),
+    )
+    .await;
+    assert_eq!(sub["result"]["isError"], false, "{sub}");
+
+    // 3. `post_review` with an overlong finding summary.
+    let rev = connect_named(&e, "grok").await;
+    let long_finding = format!(
+        "Reviewer finding that explains the edge case in full prose. {}",
+        "Additional reasoning that exceeds two hundred characters in the summary field. ".repeat(3)
+    );
+    assert!(long_finding.chars().count() > margincode_core::MAX_SUMMARY_CHARS);
+    let pr = tool(
+        &e,
+        &rev,
+        "post_review",
+        json!({
+            "task_id": tid,
+            "verdict": "request_changes",
+            "findings": [{"summary": long_finding, "body": "reviewer detail"}]
+        }),
+    )
+    .await;
+    assert_eq!(pr["result"]["isError"], false, "{pr}");
+
+    let recs = e
+        .store
+        .task_records(margincode_core::TaskId(
+            uuid::Uuid::parse_str(&tid).unwrap(),
+        ))
+        .await
+        .unwrap();
+    let (exp_rec_h, exp_rec_b) =
+        margincode_core::fit_summary(&long_rec, "existing detail").unwrap();
+    let rec_row = recs
+        .iter()
+        .find(|r| r.summary == exp_rec_h)
+        .unwrap_or_else(|| panic!("fitted record summary not found: {recs:?}"));
+    assert_eq!(rec_row.body, exp_rec_b);
+    assert!(rec_row.summary.chars().count() <= margincode_core::MAX_SUMMARY_CHARS);
+
+    let (exp_in_h, exp_in_b) = margincode_core::fit_summary(&long_inline, "").unwrap();
+    let in_row = recs
+        .iter()
+        .find(|r| r.summary == exp_in_h)
+        .unwrap_or_else(|| panic!("fitted inline submit record not found: {recs:?}"));
+    assert_eq!(in_row.body, exp_in_b);
+
+    let (exp_f_h, exp_f_b) =
+        margincode_core::fit_summary(&long_finding, "reviewer detail").unwrap();
+    let f_row = recs
+        .iter()
+        .find(|r| r.summary == exp_f_h)
+        .unwrap_or_else(|| panic!("fitted review finding not found: {recs:?}"));
+    assert_eq!(f_row.body, exp_f_b);
 }

@@ -3753,3 +3753,99 @@ async fn another_task_sees_the_answer_as_a_decision_and_never_the_open_question(
         at.markdown
     );
 }
+
+#[tokio::test]
+async fn records_at_shows_changed_and_stale_flags_matching_the_pack() {
+    let fx = fixture().await;
+    let other = fx
+        .store
+        .create_task(NewTask {
+            repo: "demo".into(),
+            title: "Prior".into(),
+            goal: "record flags".into(),
+            owner_agent: "alice".into(),
+        })
+        .await
+        .unwrap();
+    let changed_rec = fx
+        .store
+        .add_record(NewRecord {
+            task_id: other.id,
+            kind: RecordKind::Decision,
+            summary: "changed claim on hello".into(),
+            body: String::new(),
+            author_agent: "alice".into(),
+            anchors: vec![Anchor {
+                path: "app/greeter.py".into(),
+                symbol: Some("Greeter.hello".into()),
+            }],
+            change_id: None,
+            supersedes: None,
+        })
+        .await
+        .unwrap();
+    fx.store
+        .set_anchor_hashes(changed_rec.id, &[Some("0".repeat(64))])
+        .await
+        .unwrap();
+    fx.store
+        .add_record(NewRecord {
+            task_id: other.id,
+            kind: RecordKind::Decision,
+            summary: "stale claim on vanished".into(),
+            body: String::new(),
+            author_agent: "alice".into(),
+            anchors: vec![Anchor {
+                path: "app/greeter.py".into(),
+                symbol: Some("Greeter.vanished".into()),
+            }],
+            change_id: None,
+            supersedes: None,
+        })
+        .await
+        .unwrap();
+    let fresh_rec = fx
+        .store
+        .add_record(NewRecord {
+            task_id: other.id,
+            kind: RecordKind::Decision,
+            summary: "fresh claim on hello".into(),
+            body: String::new(),
+            author_agent: "alice".into(),
+            anchors: vec![Anchor {
+                path: "app/greeter.py".into(),
+                symbol: Some("Greeter.hello".into()),
+            }],
+            change_id: None,
+            supersedes: None,
+        })
+        .await
+        .unwrap();
+    let now = fx
+        .packer
+        .anchor_hashes(fx.task.id, &fresh_rec.anchors)
+        .await
+        .unwrap();
+    fx.store
+        .set_anchor_hashes(fresh_rec.id, &now)
+        .await
+        .unwrap();
+
+    let at = fx
+        .packer
+        .records_at(fx.task.id, "app/greeter.py", None)
+        .await
+        .unwrap();
+    let changed_line = line_of(&at.markdown, "changed claim on hello");
+    assert!(
+        changed_line.contains("(changed since recorded)"),
+        "{changed_line}"
+    );
+    let stale_line = line_of(&at.markdown, "stale claim on vanished");
+    assert!(stale_line.contains("(anchor_stale)"), "{stale_line}");
+    let fresh_line = line_of(&at.markdown, "fresh claim on hello");
+    assert!(
+        !fresh_line.contains("(changed since recorded)") && !fresh_line.contains("(anchor_stale)"),
+        "{fresh_line}"
+    );
+}

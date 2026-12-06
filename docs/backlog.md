@@ -865,7 +865,7 @@ the suspected cause, marked as a guess; the status.
   `SessionStart`, `PostToolUse` and `Stop`; `pre-read` could hand over its records only in a
   `reason` beside a decision it would have to make for the user. Not built
   because nothing here can run `agy` to check it.
-- **Status.** Fixed on branch `antigravity-hooks`: `av hook` detects Antigravity's camelCase
+- **Status.** Fixed in #153: `av hook` detects Antigravity's camelCase
   stdin (`conversationId` / `hookEventName`) and emits `injectSteps` (`SessionStart`), `{}`
   (`PostToolUse`), and `{"decision": "continue", "reason": …}` / `{}` (`Stop`, honoring
   `continuationActive` and `USER_CANCELED`/`ERROR`); `av init --for antigravity` installs those

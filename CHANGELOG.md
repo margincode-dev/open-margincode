@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **MCP `record`, `submit`, and `post_review` fit overlong summaries.** Summaries over 200
+  characters sent to the MCP `record` tool, `submit` inline `records`, or `post_review` `findings`
+  are now cut to a headline with `fit_summary` and kept whole in `body`, matching the CLI; the
+  64 KiB field-size cap still applies to the resulting body.
 - **A pack in a checkout names the checkout.** Packs and bundles asked for from a checkout on
   another host (`av task start --checkout`, `av next --checkout`, `av remote clone`) said
   `Workspace:` with the daemon's path, which does not exist there. `av context`, the session-start

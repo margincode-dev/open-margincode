@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Pre-read hook shows changed and stale anchor flags.** `GET /v1/tasks/{id}/records/at` (the
+  pre-read hook's answer) now shows `(changed since recorded)` and `(anchor_stale)` matching the
+  context pack, via a shared anchor-flag helper (`assemble::record_flags`).
 - **A pack in a checkout names the checkout.** Packs and bundles asked for from a checkout on
   another host (`av task start --checkout`, `av next --checkout`, `av remote clone`) said
   `Workspace:` with the daemon's path, which does not exist there. `av context`, the session-start

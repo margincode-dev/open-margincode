@@ -755,8 +755,10 @@ MSYS_NO_PATHCONV=1 av init --source /import/NAME   # the path the daemon reads, 
 export AV_AGENT=claude   # the agent named in .av-task; another name is refused, none only warns
 ```
 
-Git Bash converts only arguments: a Windows program such as Python cannot open a `/c/...` path
-found in a file or a variable, so give it `C:/...` (`cygpath -m`).
+Git Bash converts only arguments: on Windows, `av` itself accepts `/c/...` Git Bash paths for
+local file and directory flags (such as `av record --json FILE`, `--path FILE`, and `--checkout
+DIR`), even under `MSYS_NO_PATHCONV=1`. Other Windows programs such as Python still cannot open a
+`/c/...` path found in a file or a variable, so give them `C:/...` (`cygpath -m`).
 
 To run the repo's tests in a container against a task's workspace, see "Running the bar in a container"
 in `CONTRIBUTING.md`.

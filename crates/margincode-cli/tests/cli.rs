@@ -11436,3 +11436,189 @@ fn login_replaces_the_agent_entries_that_hold_a_token() {
         assert!(!now.contains("fake-old-token"), "{}: {now}", file.display());
     }
 }
+
+#[test]
+fn no_cli_error_command_or_login_path_prints_a_token() {
+    let assert_no_leak = |label: &str, o: &Output, markers: &[&str]| {
+        let stdout = out(o);
+        let stderr = err(o);
+        for m in markers {
+            assert!(
+                !stdout.contains(m) && !stderr.contains(m),
+                "{label} leaked token marker {m:?}:\nstdout: {stdout}\nstderr: {stderr}"
+            );
+        }
+    };
+
+    // 1. Stored login with a control character in credentials.json must never leak through
+    //    either a normal command (`av disk`) or `av logout`.
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+    let repo_real = std::fs::canonicalize(repo.path()).unwrap();
+    let bad_stored = "fake-stored-bad\ntoken-never-print";
+    let (daemon, _) = header_log("[]");
+    let creds = serde_json::json!({
+        "logins": {
+            daemon.clone(): {
+                "issuer": daemon.clone(),
+                "token": bad_stored,
+                "expires_at": "2027-03-05T00:00:00Z",
+                "account": "ana@example.com",
+                "org": "acme"
+            }
+        },
+        "repos": {
+            repo_real.to_string_lossy().to_string(): daemon.clone()
+        }
+    });
+    let av_home = home.path().join("av-home");
+    std::fs::create_dir_all(&av_home).unwrap();
+    std::fs::write(
+        av_home.join("credentials.json"),
+        serde_json::to_string(&creds).unwrap(),
+    )
+    .unwrap();
+    let run_with_home = |env: &[(&str, &str)], args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_av"));
+        c.current_dir(repo.path())
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("AV_HOME", &av_home)
+            .env("AV_NO_BROWSER", "1")
+            .env_remove("AV_URL")
+            .env_remove("AV_TOKEN")
+            .env_remove("AV_CALLER");
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c.args(args).output().unwrap()
+    };
+
+    let disk = run_with_home(&[], &["disk"]);
+    assert!(!disk.status.success(), "bad stored token must fail");
+    assert_no_leak(
+        "av disk with bad stored token",
+        &disk,
+        &["fake-stored-bad", "token-never-print"],
+    );
+
+    let logout = run_with_home(&[], &["logout"]);
+    assert!(logout.status.success(), "{}", err(&logout));
+    assert_no_leak(
+        "av logout with bad stored token",
+        &logout,
+        &["fake-stored-bad", "token-never-print"],
+    );
+
+    // 2. `av login` receiving a token with a control character must refuse it without storing
+    //    or printing it.
+    let bad_granted = "fake-granted-bad\rtoken-never-print";
+    let bad_grant = (
+        200,
+        serde_json::to_string(&serde_json::json!({
+            "token": bad_granted,
+            "url": daemon,
+            "expires_at": "2027-03-05T00:00:00Z",
+            "account": "ana@example.com",
+            "org": "acme"
+        }))
+        .unwrap(),
+    );
+    let s = login_server(vec![bad_grant]);
+    let login = run_with_home(&[], &["login", &s.url]);
+    assert!(
+        !login.status.success(),
+        "malformed granted token must fail: {}",
+        out(&login)
+    );
+    assert_no_leak(
+        "av login with bad granted token",
+        &login,
+        &["fake-granted-bad", "token-never-print"],
+    );
+    assert!(
+        !av_home.join("credentials.json").exists(),
+        "bad granted token must not be stored"
+    );
+
+    // 3. `av --help` must never print AV_TOKEN.
+    let help = run_with_home(&[("AV_TOKEN", "fake-help-token-never-print")], &["--help"]);
+    assert!(help.status.success(), "{}", err(&help));
+    assert_no_leak("av --help", &help, &["fake-help-token-never-print"]);
+}
+
+/// `av init --token` for every agent, with the Claude Code CLI missing and then failing, prints
+/// no token, and the configs that read it from the environment never hold it.
+#[cfg(unix)]
+#[test]
+fn init_for_every_agent_prints_no_token_and_env_configs_hold_none() {
+    let (url, _heads) = header_log("{}");
+    let repo = TempDir::new().unwrap();
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    let bin = TempDir::new().unwrap();
+    std::os::unix::fs::symlink(which("git"), bin.path().join("git")).unwrap();
+    let (home, mut env) = init_home();
+    env.push(("PATH", bin.path().to_str().unwrap().to_owned()));
+    let init_token = "fake-init-token-never-print";
+    let mcp_json = home.path().join("custom-mcp.json");
+    let mut args = vec!["--token", init_token, "init", "--name", "demo"];
+    for cli in [
+        "claude",
+        "codex",
+        "grok",
+        "gemini",
+        "cursor",
+        "antigravity",
+        "opencode",
+        "mcp-json",
+    ] {
+        args.extend(["--for", cli]);
+    }
+    args.extend(["--path", mcp_json.to_str().unwrap()]);
+    // Antigravity and OpenCode cannot expand an environment variable in their files, so those
+    // hold the literal token by design (owner-only); they are left out here.
+    let env_configs = [
+        home.path().join(".codex/config.toml"),
+        home.path().join(".grok/config.toml"),
+        home.path().join(".gemini/settings.json"),
+        home.path().join(".cursor/mcp.json"),
+        mcp_json.clone(),
+    ];
+
+    for (label, wired) in [
+        ("missing claude", "Claude Code CLI not found"),
+        ("failing claude", "`claude mcp add` failed"),
+    ] {
+        if label == "failing claude" {
+            write_script(&bin.path().join("claude"), "#!/bin/sh\nexit 1\n");
+        }
+        let o = init_as(&url, repo.path(), &env, &args);
+        let (stdout, stderr) = (out(&o), err(&o));
+        assert!(
+            o.status.success(),
+            "av init ({label}):\nstdout: {stdout}\nstderr: {stderr}"
+        );
+        assert!(stdout.contains(wired), "av init ({label}): {stdout}");
+        assert!(
+            stdout.contains("\"Authorization: Bearer $AV_TOKEN\""),
+            "av init ({label}): {stdout}"
+        );
+        assert!(
+            stdout.contains("reads the token from AV_TOKEN when it starts"),
+            "av init ({label}): {stdout}"
+        );
+        assert!(
+            !stdout.contains(init_token) && !stderr.contains(init_token),
+            "av init ({label}) leaked the token:\nstdout: {stdout}\nstderr: {stderr}"
+        );
+        for cfg in &env_configs {
+            let text = std::fs::read_to_string(cfg)
+                .unwrap_or_else(|e| panic!("av init ({label}) wrote no {}: {e}", cfg.display()));
+            assert!(
+                text.contains("AV_TOKEN") && !text.contains(init_token),
+                "{} must reference AV_TOKEN, never hold the literal token:\n{text}",
+                cfg.display()
+            );
+        }
+    }
+}

@@ -9,6 +9,16 @@
   forwards stderr warnings on success, and skips `av checkpoint` when `av context` times out.
   Remote checkout hooks (`post-edit`, `stop`) bound waiting on `.git/av-lock` to their hook
   budget and count that wait against it.
+- **Verdict marks in `why`, `search`, `search_history`, and `expand task:`.** Accepted
+  `disputed` and `overruled` verdict marks now show in `av search`, MCP `search_history`,
+  `av why`, MCP `why`, and `av expand task:<slug>` through one shared formatter
+  (`margincode_core::standing::verdict_marks`), matching context packs. `av expand task:<slug>`
+  also prints each record's origin label (`open`, `abandoned`, etc.), matching `rec:`
+  expansion and packs.
+- **A rebuilt pack no longer back-references the discarded build.** When main moves during
+  `pack_for_task` and the pack is rebuilt, the session ledger and receipt are now written only
+  for the returned pack (`Packer::build_uncommitted` + `Packer::commit`), so the rebuilt pack
+  never cites items as `↩ … (sent earlier)` from the discarded attempt.
 - **Stored and granted login tokens are validated before reaching HTTP errors.** Tokens loaded
   from `$AV_HOME/credentials.json` (used by commands and `av logout`) and tokens returned by
   `av login` are now validated as printable ASCII before being stored or sent, and `Client`

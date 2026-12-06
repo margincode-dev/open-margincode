@@ -331,7 +331,11 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** A conflict-only gap: the same holds for `disputed`, so these places were left as
   they are to keep the two consistent.
 - **Guess.** These views predate verdicts and were never passed `Origins`.
-- **Status.** Open.
+- **Status.** Fixed in #151: shared `margincode_core::standing::verdict_marks`
+  (and `verdict_mark_from_json`) now formats disputed and overruled marks for packs,
+  `av expand task:<slug>` (which also shows origin labels matching packs and `rec:` expansion),
+  `av search`, MCP `search_history`, `av why`, and MCP `why` (`derived::why` attaches `verdict`
+  and `overruled` via `api::attach_verdicts`). Tests cover every place.
 
 ## 2026-11-24: a first pack for a change to packs named no file of the packer
 
@@ -530,7 +534,9 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing: no test builds a pack while main moves.
 - **Guess.** The first build's ledger write should not happen (or be undone) when its pack is
   discarded. A change to the packer or the daemon's pack path, not made here.
-- **Status.** Open.
+- **Status.** Fixed in #155: `Packer::build_uncommitted` defers session
+  ledger and receipt writes until `Packer::commit`, and `pack_for_task` commits only the pack it
+  returns. Tested by `swarm::a_pack_rebuilt_when_main_moves_does_not_reference_the_discarded_pack`.
 
 ## 2026-11-23: two test-path rules, the packer's and the benchmark's
 

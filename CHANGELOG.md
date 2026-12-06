@@ -15,7 +15,10 @@
   use `AV_TOKEN`. A token is sent only over https or to this machine: `av login` refuses any
   other plain-http address, before asking and in the answer. It opens only an `http(s)://` page.
   When it wires Codex, Grok, Gemini or Cursor it says that their MCP entry reads `AV_TOKEN`
-  from their environment, which a login does not set. An answer with an empty body (`204`) is
+  from their environment, which a login does not set. It replaces an `av` entry Claude Code
+  already has, so the entry never keeps an earlier login's token. When the daemon has
+  repositories but none named like this directory, `av init` (and so `av login`) lists them and
+  says to pass `--name` instead of `--source`. An answer with an empty body (`204`) is
   now read as success by every command.
 - **A one-shot run is told about the Stop hook's wait.** `av hook stop` waits up to
   `AV_HOOK_WAIT_SECS` (default 600 s) for more work, so a `claude -p` started by hand in a checkout

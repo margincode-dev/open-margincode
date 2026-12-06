@@ -568,25 +568,34 @@ A token never travels in clear over a network: `av login` refuses, before any re
 address that is not `https://` unless its host is this machine (`localhost`, any `127.x.x.x`,
 `[::1]`), and it stores nothing when the server answers with such an address for `av` to use.
 
-`av login URL` asks the address for a short code, prints the code and the page to enter it on,
-and opens that page in the browser (only an `http://` or `https://` page: any other answer is
+`av login URL` asks the address for a short code, prints the code and the page to enter it on
+(and, when the server gives one, the link that carries the code, the one to paste on another
+machine), and opens that page in the browser (only an `http://` or `https://` page: any other answer is
 refused; not with `--no-browser` or when `AV_NO_BROWSER` is set; a
 browser that does not open is no error, the printed address is enough). The machine's name
-(`COMPUTERNAME`, else `HOSTNAME`, else `this machine`) is sent with the request so the page can
+(`COMPUTERNAME`, else `HOSTNAME`, else `HOST`, else what the `hostname` command prints, else
+`this machine`) is sent with the request so the page can
 show it; approve only a login you started yourself. `av` waits for the approval, stores the token
 it is given, prints the account, the organisation and the address it will use, never the token,
 and then, in a git repository, binds that repository's root to the login and does what `av init`
-does (`--name`, `--for` and `--no-claude` as there). Outside a repository it stores the login and
+does (`--name`, `--for` and `--no-claude` as there). Unlike `av init`, it replaces an `av` entry
+Claude Code already has (`claude mcp remove`, then `add`), so the entry holds this login's
+address and token; the other agents' entries are rewritten by `av init` anyway. When the daemon
+has repositories but none named like this directory, it lists them and says to pass `--name`.
+Outside a repository it stores the login and
 says to run it again in one. When exactly one stored login of the same address still works (an
 authorised `GET /v1/repos` on its address), `av login` reuses it and opens no browser: a second
 repository or a worktree is bound in a second. A denied or expired code stops it with a message,
 and nothing is stored. An address without sign-in (a Community daemon answers `404`, or `401`
-when it was started with a token) gets a message that points to `AV_URL` and `AV_TOKEN`.
+when it was started with a token; a server can also have sign-in switched off) gets a message
+saying so, and that a daemon started with a token takes it in `AV_TOKEN`.
 
 `av logout URL` asks the address to revoke the token (best effort: a failure is printed, the
 login is forgotten anyway), then removes the login and every repository bound to it. `URL` is
 the address given to `av login` or the one `av` uses; with no `URL`, the login bound to the
-current repository. It does not undo `av init` (`av uninstall` does).
+current repository. It does not undo `av init` (`av uninstall` does): it says that the agent
+CLIs' own configs still name the address and, where they hold it, the revoked token, and that
+the repositories that were bound now go to the default address unless `AV_URL` is set.
 
 The logins are kept in `$AV_HOME/credentials.json`, written whole to a temporary file and renamed
 over the old one, created readable by the owner alone (mode `0600`) on Unix; on Windows the file

@@ -242,13 +242,34 @@ struct Granted {
     org: String,
 }
 
+/// The name the approval page shows. Bash does not export `HOSTNAME` and zsh calls it `HOST`,
+/// so the `hostname` command comes after them.
 fn machine_name() -> String {
-    ["COMPUTERNAME", "HOSTNAME"]
-        .iter()
-        .filter_map(|k| std::env::var(k).ok())
-        .map(|v| v.trim().to_owned())
-        .find(|v| !v.is_empty())
-        .unwrap_or_else(|| "this machine".to_owned())
+    pick_machine_name(
+        |k| std::env::var(k).ok(),
+        || {
+            Command::new("hostname")
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        },
+    )
+}
+
+fn pick_machine_name(
+    var: impl Fn(&str) -> Option<String>,
+    hostname: impl FnOnce() -> Option<String>,
+) -> String {
+    let named = |v: Option<String>| v.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    for key in ["COMPUTERNAME", "HOSTNAME", "HOST"] {
+        if let Some(v) = named(var(key)) {
+            return v;
+        }
+    }
+    named(hostname()).unwrap_or_else(|| "this machine".to_owned())
 }
 
 /// Opens `url` in the browser; one that does not open is not an error.
@@ -292,8 +313,8 @@ fn start(issuer: &Client, base: &str) -> Result<Start> {
             status: 401 | 404 | 405,
             ..
         }) => Err(local(format!(
-            "{base} has no sign-in for `av login`. If its daemon was started with a token, pass \
-             that token in AV_TOKEN (or --token) and set AV_URL={base}"
+            "{base} offers no sign-in for `av login`: it has none, or it is switched off there. \
+             For a daemon started with a token, give that token in AV_TOKEN (or --token) instead"
         ))),
         Err(e) => Err(e),
     }
@@ -378,6 +399,9 @@ pub fn login(args: LoginArgs) -> Result<()> {
                 "To sign in, open {} and enter the code {}",
                 start.verification_uri, start.user_code
             );
+            if let Some(link) = &start.verification_uri_complete {
+                println!("  or open this link, which carries the code: {link}");
+            }
             let open = start
                 .verification_uri_complete
                 .as_deref()
@@ -427,6 +451,12 @@ pub fn login(args: LoginArgs) -> Result<()> {
         Some(login.token.clone()),
         crate::client::caller_from_env()?,
     );
+    // `av init` leaves an existing Claude Code entry alone; it may hold another login's token
+    if args.agents.contains(&Agent::Claude)
+        && let Err(e) = local::claude_mcp_remove(false)
+    {
+        eprintln!("av: {e}");
+    }
     local::init(
         &client,
         &url,
@@ -494,8 +524,20 @@ pub fn logout(address: Option<&str>, cwd: Option<&Path>) -> Result<()> {
             ),
         }
         println!("signed out of {url}");
+        println!(
+            "The agent CLIs' own configs still name {url} and, where they hold it, the now \
+             revoked token, until `av uninstall` or a new `av login`."
+        );
     }
+    let bound_before = creds.repos.len();
     creds.repos.retain(|_, url| !urls.contains(url));
+    let unbound = bound_before - creds.repos.len();
+    if unbound > 0 {
+        println!(
+            "Every repository that was bound to it ({unbound}) now goes to the default address, \
+             {DEFAULT_URL}, unless AV_URL is set."
+        );
+    }
     save(&file, &creds)
 }
 
@@ -587,6 +629,39 @@ mod tests {
         ] {
             assert!(!token_may_go_to(refused), "{refused}");
         }
+    }
+
+    #[test]
+    fn the_machine_name_comes_from_the_environment_then_the_hostname_command() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let cmd = || Some("box-from-command\n".to_owned());
+        let all = env(&[
+            ("COMPUTERNAME", "win"),
+            ("HOSTNAME", "bash"),
+            ("HOST", "zsh"),
+        ]);
+        assert_eq!(pick_machine_name(all, cmd), "win");
+        assert_eq!(
+            pick_machine_name(env(&[("HOSTNAME", "bash"), ("HOST", "zsh")]), cmd),
+            "bash"
+        );
+        assert_eq!(
+            pick_machine_name(env(&[("HOSTNAME", " "), ("HOST", "zsh")]), cmd),
+            "zsh"
+        );
+        assert_eq!(pick_machine_name(env(&[]), cmd), "box-from-command");
+        assert_eq!(pick_machine_name(env(&[]), || None), "this machine");
+        assert_eq!(
+            pick_machine_name(env(&[]), || Some("\n".into())),
+            "this machine"
+        );
     }
 
     #[test]

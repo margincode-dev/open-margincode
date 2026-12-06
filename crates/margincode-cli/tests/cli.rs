@@ -11862,3 +11862,169 @@ fn init_for_every_agent_prints_no_token_and_env_configs_hold_none() {
         }
     }
 }
+
+#[test]
+fn antigravity_hooks_emit_its_json_and_init_installs_them() {
+    let (d, ws, scratch) = started();
+    let home = TempDir::new().unwrap();
+    let repo = TempDir::new().unwrap();
+    let git = |args: &[&str]| {
+        let o = Command::new("git")
+            .current_dir(repo.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}: {}", err(&o));
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    std::fs::write(repo.path().join("README.md"), "hi\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "init"]);
+
+    let init_out = ok(av_env(
+        &d.url,
+        repo.path(),
+        &[
+            ("HOME", home.path().to_str().unwrap()),
+            ("AV_HOME", scratch.path().to_str().unwrap()),
+        ],
+        &["init", "--for", "antigravity"],
+    ));
+    assert!(init_out.contains("Antigravity hooks:"), "{init_out}");
+    let hooks_path = home.path().join(".gemini/config/hooks.json");
+    let hooks: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&hooks_path).unwrap()).unwrap();
+    assert!(hooks["av"]["SessionStart"].is_array(), "{hooks}");
+    assert!(hooks["av"]["PostToolUse"].is_array(), "{hooks}");
+    assert!(hooks["av"]["Stop"].is_array(), "{hooks}");
+    assert!(hooks["av"].get("PreToolUse").is_none(), "{hooks}");
+
+    let run_agy = |sub: &str, payload: serde_json::Value| -> serde_json::Value {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_av"))
+            .args(["--url", &d.url, "hook", sub])
+            .current_dir(scratch.path())
+            .env("HOME", home.path())
+            .env("AV_HOME", scratch.path())
+            .env("AV_FOOTPRINT", "off")
+            .env("AV_HOOK_WAIT_SECS", "0")
+            .env_remove("AV_TASK")
+            .env_remove("AV_AGENT")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .unwrap();
+        let o = child.wait_with_output().unwrap();
+        assert!(o.status.success(), "{sub}: {}", err(&o));
+        let text = out(&o);
+        serde_json::from_str(&text)
+            .unwrap_or_else(|e| panic!("{sub} stdout was not JSON ({e}): {text:?}"))
+    };
+
+    // SessionStart inside a task injects the pack as a systemMessage step.
+    let ss = run_agy(
+        "session-start",
+        serde_json::json!({
+            "conversationId": "conv-agy-1",
+            "hookEventName": "SessionStart",
+            "cwd": ws,
+        }),
+    );
+    let injected = ss["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(injected.contains("## Task"), "{ss}");
+    assert!(injected.contains("av: before your final message"), "{ss}");
+
+    // PostToolUse checkpoints an edited file and prints `{}`.
+    let path = ws.join("app/greeter.py");
+    let orig = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        format!("{orig}\ndef farewell():\n    return 'bye'\n"),
+    )
+    .unwrap();
+    let pe = run_agy(
+        "post-edit",
+        serde_json::json!({
+            "conversationId": "conv-agy-1",
+            "hookEventName": "PostToolUse",
+            "toolCall": {"id": "t1", "name": "edit_file", "args": {"Path": path}},
+            "cwd": ws,
+        }),
+    );
+    assert_eq!(pe, serde_json::json!({}), "{pe}");
+    let status = ok(av(&d, &ws, &["status"]));
+    assert!(status.contains("app/greeter.py"), "{status}");
+
+    // Stop nudges to record using `decision: "continue"`.
+    let st = run_agy(
+        "stop",
+        serde_json::json!({
+            "conversationId": "conv-agy-1",
+            "hookEventName": "Stop",
+            "continuationActive": false,
+            "terminationReason": "NO_TOOL_CALL",
+            "cwd": ws,
+        }),
+    );
+    assert_eq!(st["decision"], "continue", "{st}");
+    assert!(
+        st["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no record explains"),
+        "{st}"
+    );
+
+    // Stop with continuationActive=true or USER_CANCELED allows stopping with `{}`.
+    let st_active = run_agy(
+        "stop",
+        serde_json::json!({
+            "conversationId": "conv-agy-2",
+            "hookEventName": "Stop",
+            "continuationActive": true,
+            "terminationReason": "NO_TOOL_CALL",
+            "cwd": ws,
+        }),
+    );
+    assert_eq!(st_active, serde_json::json!({}), "{st_active}");
+
+    let st_cancel = run_agy(
+        "stop",
+        serde_json::json!({
+            "conversationId": "conv-agy-3",
+            "hookEventName": "Stop",
+            "continuationActive": false,
+            "terminationReason": "USER_CANCELED",
+            "cwd": ws,
+        }),
+    );
+    assert_eq!(st_cancel, serde_json::json!({}), "{st_cancel}");
+
+    // Outside a task, all three hooks still return valid JSON `{}`.
+    for (sub, ev) in [
+        ("session-start", "SessionStart"),
+        ("post-edit", "PostToolUse"),
+        ("stop", "Stop"),
+    ] {
+        let empty = run_agy(
+            sub,
+            serde_json::json!({
+                "conversationId": "conv-outside",
+                "hookEventName": ev,
+                "cwd": scratch.path(),
+            }),
+        );
+        assert_eq!(empty, serde_json::json!({}), "{sub}: {empty}");
+    }
+}

@@ -2410,12 +2410,16 @@ opens with a warning naming the culprit merge.
   share one memory, so a dead end Claude recorded is in the pack Codex gets.
 - **Antigravity** (`agy`): `av init --for antigravity` merges `mcpServers.av` with the `/mcp` `url`
   and `headers` (`X-Av-Agent`: the `--agent` name, else `antigravity`) into `~/.gemini/config/mcp_config.json` (shipped as an
-  empty file), keeping the rest and the previous file as `*.bak`. Antigravity's docs give no
-  environment-variable expansion in that file, so with `AV_TOKEN` set the `Authorization` header holds the
+  empty file) and installs `SessionStart`, `PostToolUse` (edit/write tools), and `Stop` hooks
+  under `"av"` in `~/.gemini/config/hooks.json`, keeping the rest of both files and the previous
+  copies as `*.bak`. `av hook` detects Antigravity's camelCase payload (`conversationId` /
+  `hookEventName`) and prints Antigravity's JSON contract (`injectSteps` with a `systemMessage` on
+  `SessionStart`, `{}` on `PostToolUse`, `{"decision": "continue", "reason": …}` or `{}` on `Stop`,
+  allowing `USER_CANCELED` and `ERROR` stops). `PreToolUse` (`pre-read`) is not installed because
+  Antigravity requires a permission `decision` and has no context-only field. Antigravity's docs give no
+  environment-variable expansion in `mcp_config.json`, so with `AV_TOKEN` set the `Authorization` header holds the
   token itself, as Claude Code's `claude mcp add --header` does; on Unix the file and its `*.bak`
-  are then made owner-only, and `av init` says to run it again when the token changes. From
-  `agy mcp add --help` and the docs shipped with the CLI, not yet run against a real `agy`. No hooks: what each of its hook events reads
-  on stdout differs from what `av hook …` prints (`integrations/antigravity/README.md`).
+  are then made owner-only, and `av init` says to run it again when the token changes (`integrations/antigravity/README.md`).
 - **OpenCode** (2.x): `av init --for opencode` merges `mcp.servers.av` (`type` `remote`, the `/mcp`
   `url`, `headers` with `X-Av-Agent`: the `--agent` name, else `opencode`) into `$XDG_CONFIG_HOME/opencode/opencode.json`
   (default `~/.config/opencode`, on Windows too), keeping the rest and the previous file as `*.bak`.

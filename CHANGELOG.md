@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Antigravity hooks.** `av hook` detects Antigravity's camelCase hook payloads
+  (`conversationId` / `hookEventName`) and writes Antigravity's JSON contract (`injectSteps` on
+  `SessionStart`, `{}` on `PostToolUse`, `{"decision": "continue", "reason": …}` or `{}` on
+  `Stop`, honoring `continuationActive` and `USER_CANCELED`/`ERROR`). `av init --for antigravity`
+  installs those three hooks under `"av"` in `~/.gemini/config/hooks.json` (with `cmd /c` syntax
+  on Windows), and `av uninstall --for antigravity` removes them; `PreToolUse` stays omitted
+  because Antigravity has no context-only field there.
 - **Pre-read hook shows changed and stale anchor flags.** `GET /v1/tasks/{id}/records/at` (the
   pre-read hook's answer) now shows `(changed since recorded)` and `(anchor_stale)` matching the
   context pack, via a shared anchor-flag helper (`assemble::record_flags`).

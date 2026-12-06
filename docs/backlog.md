@@ -900,7 +900,13 @@ the suspected cause, marked as a guess; the status.
   `SessionStart`, `PostToolUse` and `Stop`; `pre-read` could hand over its records only in a
   `reason` beside a decision it would have to make for the user. Not built
   because nothing here can run `agy` to check it.
-- **Status.** Open. `av init --for antigravity` installs no hooks.
+- **Status.** Fixed in #153: `av hook` detects Antigravity's camelCase
+  stdin (`conversationId` / `hookEventName`) and emits `injectSteps` (`SessionStart`), `{}`
+  (`PostToolUse`), and `{"decision": "continue", "reason": …}` / `{}` (`Stop`, honoring
+  `continuationActive` and `USER_CANCELED`/`ERROR`); `av init --for antigravity` installs those
+  three hooks under `"av"` in `~/.gemini/config/hooks.json` (with `cmd /c` syntax on Windows) and
+  `av uninstall` removes them. `PreToolUse` stays omitted because Antigravity requires a permission
+  decision with no context-only field.
 
 ## 2026-11-19: a Workers Builds preview failed with "preview already exists"
 

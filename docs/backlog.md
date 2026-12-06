@@ -513,7 +513,7 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing: no test builds a pack while main moves.
 - **Guess.** The first build's ledger write should not happen (or be undone) when its pack is
   discarded. A change to the packer or the daemon's pack path, not made here.
-- **Status.** Fixed on branch `pack-rebuild-ledger`: `Packer::build_uncommitted` defers session
+- **Status.** Fixed in #155: `Packer::build_uncommitted` defers session
   ledger and receipt writes until `Packer::commit`, and `pack_for_task` commits only the pack it
   returns. Tested by `swarm::a_pack_rebuilt_when_main_moves_does_not_reference_the_discarded_pack`.
 

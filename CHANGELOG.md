@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A rebuilt pack no longer back-references the discarded build.** When main moves during
+  `pack_for_task` and the pack is rebuilt, the session ledger and receipt are now written only
+  for the returned pack (`Packer::build_uncommitted` + `Packer::commit`), so the rebuilt pack
+  never cites items as `↩ … (sent earlier)` from the discarded attempt.
 - **A pack in a checkout names the checkout.** Packs and bundles asked for from a checkout on
   another host (`av task start --checkout`, `av next --checkout`, `av remote clone`) said
   `Workspace:` with the daemon's path, which does not exist there. `av context`, the session-start

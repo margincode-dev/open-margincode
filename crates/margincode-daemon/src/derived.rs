@@ -206,30 +206,18 @@ pub(crate) async fn why(
         }
         // imported history: what was mined from that commit (`av repo add --mine-history`)
         None => match crate::history::history_task(&st, &repo).await? {
-            Some(h) => {
-                let recs: Vec<_> = st
-                    .store
-                    .task_records(h.id)
-                    .await?
-                    .into_iter()
-                    .filter(|r| r.change_id.as_ref().is_some_and(|c| c.0 == change))
-                    .collect();
-                let ids: Vec<_> = recs.iter().map(|r| r.id).collect();
-                let origins = st.store.record_origins(&ids).await?;
-                recs.into_iter()
-                    .map(|r| {
-                        let mut v = json!({
-                            "id": format!("rec:{}", &r.id.0.simple().to_string()[..8]),
-                            "kind": r.kind.as_str(),
-                            "summary": r.summary,
-                            "by": r.author_agent,
-                            "origin": "git history",
-                        });
-                        crate::api::attach_verdicts(&mut v, origins.get(&r.id));
-                        v
-                    })
-                    .collect()
-            }
+            Some(h) => st
+                .store
+                .task_records(h.id)
+                .await?
+                .into_iter()
+                .filter(|r| r.change_id.as_ref().is_some_and(|c| c.0 == change))
+                .map(|r| {
+                    json!({"id": format!("rec:{}", &r.id.0.simple().to_string()[..8]),
+                           "kind": r.kind.as_str(), "summary": r.summary, "by": r.author_agent,
+                           "origin": "git history"})
+                })
+                .collect(),
             None => vec![],
         },
     };

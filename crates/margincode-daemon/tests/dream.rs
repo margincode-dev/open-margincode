@@ -3514,6 +3514,10 @@ async fn expanding_a_task_marks_its_disputed_and_overruled_records() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let full = body["full"].as_str().unwrap();
     assert!(
+        full.contains("decision, open: hello never shouts"),
+        "task expansion also shows origin label for another unmerged task: {full}"
+    );
+    assert!(
         full.contains(&format!(
             "(disputed: the greeter adds no mark at all, {vd_disputed})"
         )),

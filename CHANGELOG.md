@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Verdict marks in `why`, `search`, `search_history`, and `expand task:`.** Accepted
+  `disputed` and `overruled` verdict marks now show in `av search`, MCP `search_history`,
+  `av why`, MCP `why`, and `av expand task:<slug>` through one shared formatter
+  (`margincode_core::standing::verdict_marks`), matching context packs. `av expand task:<slug>`
+  also prints each record's origin label (`open`, `abandoned`, etc.), matching `rec:`
+  expansion and packs.
 - **A pack in a checkout names the checkout.** Packs and bundles asked for from a checkout on
   another host (`av task start --checkout`, `av next --checkout`, `av remote clone`) said
   `Workspace:` with the daemon's path, which does not exist there. `av context`, the session-start

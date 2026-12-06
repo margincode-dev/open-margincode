@@ -2234,9 +2234,12 @@ async fn ask_from_a_client_named_session_on_an_unnamed_task_takes_the_owners_lev
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn search_history_marks_disputed_and_overruled_records() {
+async fn search_history_and_why_mark_disputed_and_overruled_records() {
     let e = env().await;
     let t = start_task(&e, "Search verdicts").await;
+    let path = ws_dir(&e, &t).join("app/greeter.py");
+    let orig = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("# marked line\n{orig}")).unwrap();
     let (status, rec) = call(
         &e.app,
         "POST",
@@ -2251,6 +2254,27 @@ async fn search_history_marks_disputed_and_overruled_records() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{rec}");
+    for (op, body) in [
+        ("submit", json!({"agent": "claude"})),
+        (
+            "validate",
+            json!({"agent": "claude", "command": "pytest", "exit_code": 0}),
+        ),
+        (
+            "review",
+            json!({"reviewer": "reviewer", "verdict": "approve"}),
+        ),
+        ("merge", json!({"agent": "merger"})),
+    ] {
+        let (status, got) = call(
+            &e.app,
+            "POST",
+            &format!("/v1/tasks/{}/{op}", id(&t)),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{op}: {got}");
+    }
     let rec_handle = format!("rec:{}", &rec["id"].as_str().unwrap().replace('-', "")[..8]);
     let article = "Every greeting ends with an exclamation mark.";
     let (status, art) = call(
@@ -2354,5 +2378,28 @@ async fn search_history_marks_disputed_and_overruled_records() {
             handles[1]
         )),
         "{out}"
+    );
+    let why = text(
+        &tool(
+            &e,
+            &s,
+            "why",
+            json!({"repo": "demo", "path": "app/greeter.py", "line": 1}),
+        )
+        .await,
+    );
+    assert!(
+        why.contains(&format!(
+            "(disputed: the greeter adds no mark at all, {})",
+            handles[0]
+        )),
+        "{why}"
+    );
+    assert!(
+        why.contains(&format!(
+            "(overruled by art:1: says hello never shouts, {})",
+            handles[1]
+        )),
+        "{why}"
     );
 }

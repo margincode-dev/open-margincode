@@ -1990,9 +1990,33 @@ fn agents_to_wire(
 
 /// `url_given`: the address came from `--url` or `AV_URL`, not the default.
 fn run(cli: Cli, url_given: bool) -> Result<()> {
+    let env_token = client::token(cli.token.as_deref())?;
+    // `login` and `logout` manage `credentials.json` directly and must work even when a stored
+    // token there is invalid, so the user can sign out or replace it.
+    match &cli.cmd {
+        Cmd::Login {
+            address,
+            name,
+            agents,
+            no_claude,
+            no_browser,
+        } => {
+            return login::login(login::LoginArgs {
+                address,
+                repo_name: name.as_deref(),
+                agents: &agents_to_wire(agents, *no_claude, None)?,
+                no_browser: *no_browser,
+                agent_name: &cli.agent,
+            });
+        }
+        Cmd::Logout { address } => {
+            return login::logout(address.as_deref(), std::env::current_dir().ok().as_deref());
+        }
+        _ => {}
+    }
     let target = login::resolve(
         url_given.then_some(cli.url.as_str()),
-        client::token(cli.token.as_deref())?,
+        env_token,
         std::env::current_dir().ok().as_deref(),
     )?;
     let (url, token) = (target.url.clone(), target.token.clone());
@@ -2004,22 +2028,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
     match &cli.cmd {
         Cmd::Up => local::up(&client, &url)?,
         Cmd::Down => local::down(&client, &url)?,
-        Cmd::Login {
-            address,
-            name,
-            agents,
-            no_claude,
-            no_browser,
-        } => login::login(login::LoginArgs {
-            address,
-            repo_name: name.as_deref(),
-            agents: &agents_to_wire(agents, *no_claude, None)?,
-            no_browser: *no_browser,
-            agent_name: &cli.agent,
-        })?,
-        Cmd::Logout { address } => {
-            login::logout(address.as_deref(), std::env::current_dir().ok().as_deref())?
-        }
+        Cmd::Login { .. } | Cmd::Logout { .. } => unreachable!("handled in run"),
         Cmd::Init {
             name,
             agents,
@@ -3082,10 +3091,11 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             }
             for h in hits {
                 println!(
-                    "rec:{} {}: {} (task {})",
+                    "rec:{} {}: {}{} (task {})",
                     short(s(&h["id"])),
                     s(&h["kind"]),
                     s(&h["summary"]),
+                    margincode_core::standing::verdict_mark_from_json(&h),
                     short(s(&h["task_id"]))
                 );
             }
@@ -3229,20 +3239,22 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 println!("task {}: {}", s(&r["task"]["slug"]), s(&r["task"]["goal"]));
                 for rec in r["records"].as_array().into_iter().flatten() {
                     println!(
-                        "- {} {}: {}",
+                        "- {} {}: {}{}",
                         s(&rec["id"]),
                         s(&rec["kind"]),
-                        s(&rec["summary"])
+                        s(&rec["summary"]),
+                        margincode_core::standing::verdict_mark_from_json(rec),
                     );
                 }
             } else {
                 println!("(not from an av task: imported history)");
                 for rec in r["records"].as_array().into_iter().flatten() {
                     println!(
-                        "- {} {} from git history: {}",
+                        "- {} {} from git history: {}{}",
                         s(&rec["id"]),
                         s(&rec["kind"]),
-                        s(&rec["summary"])
+                        s(&rec["summary"]),
+                        margincode_core::standing::verdict_mark_from_json(rec),
                     );
                 }
             }

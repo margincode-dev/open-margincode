@@ -99,6 +99,16 @@ pub struct Packer {
     plain_records: bool,
 }
 
+/// A built pack whose session ledger entries and receipt have not been persisted yet.
+/// Call [`Packer::commit`] once the pack is the one being returned, or drop it to discard without
+/// writing to the session ledger or storing a receipt.
+pub struct PendingPack {
+    pack: Pack,
+    session: Option<String>,
+    delivered: Vec<(String, Tier)>,
+    receipt: Option<NewReceipt>,
+}
+
 impl Packer {
     pub fn new(vcs: Arc<dyn Vcs>, store: Arc<dyn IntentStore>, index: Arc<dyn CodeIndex>) -> Self {
         Self::with_semantic(vcs, store, index, None)
@@ -138,6 +148,13 @@ impl Packer {
     }
 
     pub async fn build(&self, req: PackRequest) -> Result<Pack> {
+        let pending = self.build_uncommitted(req).await?;
+        self.commit(pending).await
+    }
+
+    /// Builds a pack without writing the session ledger or storing a receipt. Call
+    /// [`Packer::commit`] once the caller decides to return it.
+    pub async fn build_uncommitted(&self, req: PackRequest) -> Result<PendingPack> {
         let empty = |degraded| Pack {
             markdown: String::new(),
             tokens: 0,
@@ -147,7 +164,12 @@ impl Packer {
             session_expand_tokens: 0,
         };
         if req.budget_tokens == 0 {
-            return Ok(empty(vec![]));
+            return Ok(PendingPack {
+                pack: empty(vec![]),
+                session: None,
+                delivered: vec![],
+                receipt: None,
+            });
         }
         let task = self.store.get_task(req.task_id).await?;
         let mut gathered = gather(
@@ -245,10 +267,11 @@ impl Packer {
             },
         );
 
-        if let Some(session) = &req.session {
-            self.store.ledger_put(session, &delivered(&chosen)).await?;
-        }
         let mut pack = empty(gathered.degraded);
+        pack.markdown = markdown;
+        pack.tokens = tokens;
+        pack.omitted = alloc.omitted.clone();
+        let delivered = delivered(&chosen);
         let receipt = NewReceipt {
             task_id: task.id,
             session: req.session.clone().unwrap_or_default(),
@@ -267,19 +290,37 @@ impl Packer {
                     tokens: estimate_tokens(item.text(*tier), req.family),
                 })
                 .collect(),
-            omitted: alloc.omitted.clone(),
+            omitted: alloc.omitted,
         };
-        // A pack without its receipt is still a good pack: report, do not fail.
-        match self.store.add_receipt(receipt).await {
-            Ok(id) => pack.receipt = Some(id),
-            Err(_) => pack.degraded.push("receipt".to_owned()),
+        Ok(PendingPack {
+            pack,
+            session: req.session,
+            delivered,
+            receipt: Some(receipt),
+        })
+    }
+
+    /// Persists the session ledger and receipt for a pack built with [`Packer::build_uncommitted`].
+    pub async fn commit(&self, pending: PendingPack) -> Result<Pack> {
+        let PendingPack {
+            mut pack,
+            session,
+            delivered,
+            receipt,
+        } = pending;
+        if let Some(session) = &session {
+            self.store.ledger_put(session, &delivered).await?;
         }
-        if let Some(session) = &req.session {
+        // A pack without its receipt is still a good pack: report, do not fail.
+        if let Some(receipt) = receipt {
+            match self.store.add_receipt(receipt).await {
+                Ok(id) => pack.receipt = Some(id),
+                Err(_) => pack.degraded.push("receipt".to_owned()),
+            }
+        }
+        if let Some(session) = &session {
             pack.session_expand_tokens = self.store.expand_tokens(session).await.unwrap_or(0);
         }
-        pack.markdown = markdown;
-        pack.tokens = tokens;
-        pack.omitted = alloc.omitted;
         Ok(pack)
     }
 
@@ -717,14 +758,21 @@ impl Packer {
                 t.owner_agent,
                 t.goal
             );
-            for rec in self.store.task_records(t.id).await? {
-                if rec.kind != margincode_core::RecordKind::Intent {
-                    out.push('\n');
-                    out.push_str(
-                        &record_texts(&rec, false, false, Default::default()).1
-                            [Tier::Summary as usize],
-                    );
-                }
+            let recs: Vec<_> = self
+                .store
+                .task_records(t.id)
+                .await?
+                .into_iter()
+                .filter(|r| r.kind != margincode_core::RecordKind::Intent)
+                .collect();
+            let origins =
+                crate::assemble::Origins::load(&*self.store, &recs, self.plain_records).await?;
+            for rec in &recs {
+                out.push('\n');
+                out.push_str(
+                    &record_texts(rec, false, false, origins.whence(rec, task.id)).1
+                        [Tier::Summary as usize],
+                );
             }
             return Ok(out);
         }

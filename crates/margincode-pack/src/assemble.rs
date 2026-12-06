@@ -135,8 +135,6 @@ pub(crate) struct Whence<'a> {
     pub overruled: &'a [Overruling],
 }
 
-const OVERRULINGS_SHOWN: usize = 2;
-
 pub(crate) struct Gathered {
     pub items: Vec<Item>,
     pub degraded: Vec<String>,
@@ -410,40 +408,7 @@ pub(crate) fn record_texts(
             None => rec.kind.as_str().to_owned(),
         },
     };
-    let (short, long) = match whence.disputed {
-        Some(v) if v.reason.is_empty() => (
-            " (disputed)".to_owned(),
-            format!(" (disputed, {})", v.handle()),
-        ),
-        Some(v) => (
-            " (disputed)".to_owned(),
-            format!(" (disputed: {}, {})", v.reason, v.handle()),
-        ),
-        None => (String::new(), String::new()),
-    };
-    let (short, long) = match whence.overruled {
-        [] => (short, long),
-        all => {
-            let shown = &all[..all.len().min(OVERRULINGS_SHOWN)];
-            let more = match all.len() - shown.len() {
-                0 => String::new(),
-                n => format!(", +{n} more"),
-            };
-            let rules: Vec<&str> = shown.iter().map(|o| o.rule.as_str()).collect();
-            let why: Vec<String> = shown
-                .iter()
-                .map(|o| match o.reason.as_str() {
-                    "" => format!("{}, {}", o.rule, o.handle()),
-                    r => format!("{}: {r}, {}", o.rule, o.handle()),
-                })
-                .collect();
-            let more_long = more.replacen(',', ";", 1);
-            (
-                format!("{short} (overruled by {}{more})", rules.join(", ")),
-                format!("{long} (overruled by {}{more_long})", why.join("; ")),
-            )
-        }
-    };
+    let (short, long) = margincode_core::standing::verdict_marks(whence.disputed, whence.overruled);
     let handle = format!("- {id} {kind}: {}{flag}{short}", clip(&rec.summary, 70));
     let mut summary = format!("- {id} {kind}: {}{flag}{long}", rec.summary);
     if !rec.anchors.is_empty() {

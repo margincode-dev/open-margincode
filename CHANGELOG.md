@@ -6,6 +6,13 @@
   characters sent to the MCP `record` tool, `submit` inline `records`, or `post_review` `findings`
   are now cut to a headline with `fit_summary` and kept whole in `body`, matching the CLI; the
   64 KiB field-size cap still applies to the resulting body.
+- **`av` on Windows reads Git Bash `/c/...` paths.** Local file and directory arguments on Windows
+  (`av record --json FILE`, `--path`, `--checkout`, `remote clone`, `--also-read`, `--work-dir`)
+  now accept Git Bash / MSYS drive paths such as `/c/Users/...` even when `MSYS_NO_PATHCONV=1` is
+  set or Git Bash does not rewrite the flag value.
+- **`margincode-daemon --version` and `--help`.** `margincode-daemon --version` (`-V`) and
+  `--help` (`-h`) now print the version or usage and exit 0 without reading daemon configuration
+  or opening a database or port; unexpected arguments exit 2 instead of starting a daemon.
 - **Bounded timeouts for `av`, `av-wrap.sh`, and remote hook locks.** `av` honours
   `AV_TIMEOUT_SECS` (per-request timeout in whole seconds, default `300`, also bounding long
   polls). `integrations/generic/av-wrap.sh` bounds its `av` calls with `AV_WRAP_TIMEOUT_SECS`

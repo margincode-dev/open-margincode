@@ -6971,7 +6971,41 @@ fn validate_waits_for_a_free_build_slot_on_the_host() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let stderr_pipe = child.stderr.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let reader = std::thread::spawn(move || {
+            use std::io::BufRead;
+            let mut all = String::new();
+            let mut lines = std::io::BufReader::new(stderr_pipe);
+            let mut line = String::new();
+            while lines.read_line(&mut line).unwrap_or(0) > 0 {
+                let _ = tx.send(line.clone());
+                all.push_str(&line);
+                line.clear();
+            }
+            all
+        });
+        let want = "all 1 build slots on this host are in use; waiting";
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut saw_waiting = false;
+        let mut seen = String::new();
+        while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(line) => {
+                    seen.push_str(&line);
+                    if line.contains(want) {
+                        saw_waiting = true;
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+            }
+        }
+        assert!(
+            saw_waiting,
+            "validate never reported waiting for the held build slot: {seen}"
+        );
         assert!(
             !ws.join("built").exists(),
             "the only build slot is held: the command must wait"
@@ -6982,13 +7016,10 @@ fn validate_waits_for_a_free_build_slot_on_the_host() {
         );
         drop(held);
         let o = child.wait_with_output().unwrap();
-        assert!(o.status.success(), "{}", err(&o));
+        let stderr = reader.join().unwrap();
+        assert!(o.status.success(), "{stderr}");
         assert!(ws.join("built").exists(), "{}", out(&o));
-        assert!(
-            err(&o).contains("all 1 build slots on this host are in use; waiting"),
-            "{}",
-            err(&o)
-        );
+        assert!(stderr.contains(want), "{stderr}");
     }
 }
 

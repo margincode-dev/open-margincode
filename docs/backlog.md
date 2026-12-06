@@ -682,7 +682,10 @@ the suspected cause, marked as a guess; the status.
   container (the host's load was not recorded). The other 176 tests of the binary
   passed. The same build's run before it passed, and five runs of the test alone passed (each
   about 5.8 s).
-- **Status.** Open.
+- **Status.** Fixed in #159: `validate_waits_for_a_free_build_slot_on_the_host` now reads
+  `child.stderr` until `"all 1 build slots on this host are in use; waiting"` arrives before
+  checking that nothing built and releasing the held slot, removing the 1.5 s sleep. Passed 100
+  consecutive runs under load and verified to fail when build-slot waiting is bypassed.
 
 ## 2026-11-21: the installer and the formula install on a glibc that is too old
 

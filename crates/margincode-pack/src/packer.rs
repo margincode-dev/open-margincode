@@ -535,13 +535,24 @@ impl Packer {
             && recs
                 .iter()
                 .any(|&r| correctable(r) && !is_sent(&short_id("rec", &r.id.0)));
+        let head = (!task.head_change.0.is_empty()).then_some(&task.head_change);
         let (mut lines, mut ids) = (vec![], vec![]);
         let mut shows_correctable = false;
         for rec in recs {
-            let (id, texts) = record_texts(rec, false, false, origins.whence(rec, task.id));
+            let id = short_id("rec", &rec.id.0);
             if is_sent(&id) {
                 continue;
             }
+            let (stale, changed) = crate::assemble::record_flags(
+                &*self.index,
+                &*self.vcs,
+                &task.repo,
+                &task.slug,
+                head,
+                &origins.judged(rec, task.id),
+            )
+            .await?;
+            let (id, texts) = record_texts(rec, stale, changed, origins.whence(rec, task.id));
             // The answer is measured whole: rows joined cost more than the sum of each alone
             // (their line breaks), which over twenty short rows is more than a row.
             lines.push(texts[Tier::Summary as usize].clone());

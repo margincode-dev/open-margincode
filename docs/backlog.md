@@ -64,7 +64,8 @@ the suspected cause, marked as a guess; the status.
   `av login` now pass `client::stored_token` before reaching `ureq` or disk, `Client::request`
   validates headers as defense-in-depth, and `Client::finish` scrubs any transport error detail.
   Covered by `no_cli_error_command_or_login_path_prints_a_token` across `credentials.json`,
-  `av logout`, `av login`, `av --help`, and `av init` for every agent.
+  `av logout`, `av login` and `av --help`, and on Unix by
+  `init_for_every_agent_prints_no_token_and_env_configs_hold_none` for `av init` with every agent.
 
 ## 2026-11-28: a hook in a remote checkout waits for the checkout's lock without a limit
 

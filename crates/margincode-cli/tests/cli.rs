@@ -11545,59 +11545,76 @@ fn no_cli_error_command_or_login_path_prints_a_token() {
     let help = run_with_home(&[("AV_TOKEN", "fake-help-token-never-print")], &["--help"]);
     assert!(help.status.success(), "{}", err(&help));
     assert_no_leak("av --help", &help, &["fake-help-token-never-print"]);
+}
 
-    // 4. `av init` across every agent (including missing and failing `claude` CLI) must never
-    //    print the token to stdout/stderr, and env-based configs must never contain it on disk.
+/// `av init --token` for every agent, with the Claude Code CLI missing and then failing, prints
+/// no token, and the configs that read it from the environment never hold it.
+#[cfg(unix)]
+#[test]
+fn init_for_every_agent_prints_no_token_and_env_configs_hold_none() {
+    let (url, _heads) = header_log("{}");
+    let repo = TempDir::new().unwrap();
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    let bin = TempDir::new().unwrap();
+    std::os::unix::fs::symlink(which("git"), bin.path().join("git")).unwrap();
+    let (home, mut env) = init_home();
+    env.push(("PATH", bin.path().to_str().unwrap().to_owned()));
     let init_token = "fake-init-token-never-print";
     let mcp_json = home.path().join("custom-mcp.json");
-    let fail_bin = TempDir::new().unwrap();
-    write_script(&fail_bin.path().join("claude"), "#!/bin/sh\nexit 1\n");
-    for (label, path_env) in [
-        ("missing claude", "/nonexistent-bin-dir"),
-        ("failing claude", fail_bin.path().to_str().unwrap()),
+    let mut args = vec!["--token", init_token, "init", "--name", "demo"];
+    for cli in [
+        "claude",
+        "codex",
+        "grok",
+        "gemini",
+        "cursor",
+        "antigravity",
+        "opencode",
+        "mcp-json",
     ] {
-        let o = run_with_home(
-            &[("PATH", path_env)],
-            &[
-                "--url",
-                &daemon,
-                "--token",
-                init_token,
-                "init",
-                "--for",
-                "claude",
-                "--for",
-                "codex",
-                "--for",
-                "grok",
-                "--for",
-                "gemini",
-                "--for",
-                "cursor",
-                "--for",
-                "antigravity",
-                "--for",
-                "opencode",
-                "--for",
-                "mcp-json",
-                "--path",
-                mcp_json.to_str().unwrap(),
-            ],
-        );
-        assert_no_leak(&format!("av init ({label})"), &o, &[init_token]);
+        args.extend(["--for", cli]);
     }
-    for env_cfg in [
+    args.extend(["--path", mcp_json.to_str().unwrap()]);
+    // Antigravity and OpenCode cannot expand an environment variable in their files, so those
+    // hold the literal token by design (owner-only); they are left out here.
+    let env_configs = [
         home.path().join(".codex/config.toml"),
-        home.path().join(".grok/settings.json"),
+        home.path().join(".grok/config.toml"),
         home.path().join(".gemini/settings.json"),
         home.path().join(".cursor/mcp.json"),
-        mcp_json,
+        mcp_json.clone(),
+    ];
+
+    for (label, wired) in [
+        ("missing claude", "Claude Code CLI not found"),
+        ("failing claude", "`claude mcp add` failed"),
     ] {
-        if let Ok(text) = std::fs::read_to_string(&env_cfg) {
+        if label == "failing claude" {
+            write_script(&bin.path().join("claude"), "#!/bin/sh\nexit 1\n");
+        }
+        let o = init_as(&url, repo.path(), &env, &args);
+        let (stdout, stderr) = (out(&o), err(&o));
+        assert!(o.status.success(), "av init ({label}):\nstdout: {stdout}\nstderr: {stderr}");
+        assert!(stdout.contains(wired), "av init ({label}): {stdout}");
+        assert!(
+            stdout.contains("\"Authorization: Bearer $AV_TOKEN\""),
+            "av init ({label}): {stdout}"
+        );
+        assert!(
+            stdout.contains("reads the token from AV_TOKEN when it starts"),
+            "av init ({label}): {stdout}"
+        );
+        assert!(
+            !stdout.contains(init_token) && !stderr.contains(init_token),
+            "av init ({label}) leaked the token:\nstdout: {stdout}\nstderr: {stderr}"
+        );
+        for cfg in &env_configs {
+            let text = std::fs::read_to_string(cfg)
+                .unwrap_or_else(|e| panic!("av init ({label}) wrote no {}: {e}", cfg.display()));
             assert!(
-                !text.contains(init_token),
+                text.contains("AV_TOKEN") && !text.contains(init_token),
                 "{} must reference AV_TOKEN, never hold the literal token:\n{text}",
-                env_cfg.display()
+                cfg.display()
             );
         }
     }

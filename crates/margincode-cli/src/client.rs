@@ -259,7 +259,7 @@ impl Client {
             Some(t) => {
                 if !is_valid_header_value(t) {
                     return Err(CliError::Local(
-                        "AV_TOKEN (or --token) is not a valid HTTP header value (printable ASCII only); its value is not shown".into(),
+                        "the token is not a valid HTTP header value (printable ASCII only); its value is not shown".into(),
                     ));
                 }
                 req.set("Authorization", &format!("Bearer {t}"))

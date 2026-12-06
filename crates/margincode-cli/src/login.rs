@@ -187,7 +187,16 @@ pub fn resolve(url: Option<&str>, token: Option<String>, cwd: Option<&Path>) -> 
         });
     }
     let creds = load(&path())?.unwrap_or_default();
-    Ok(pick(&creds, url, token, cwd))
+    let mut target = pick(&creds, url, token, cwd);
+    if target.stored.is_some()
+        && let Some(raw) = target.token.as_deref()
+    {
+        target.token = Some(crate::client::stored_token(
+            raw,
+            "the stored token in credentials.json",
+        )?);
+    }
+    Ok(target)
 }
 
 fn pick(
@@ -362,7 +371,8 @@ fn working_login(creds: &Credentials, issuer: &str) -> Option<(String, Login)> {
     if of_issuer.next().is_some() {
         return None;
     }
-    let client = Client::new(url, Some(login.token.clone()), None);
+    let token = crate::client::stored_token(&login.token, "the stored token").ok()?;
+    let client = Client::new(url, Some(token), None);
     client
         .get("/v1/repos", &[])
         .ok()
@@ -420,9 +430,11 @@ pub fn login(args: LoginArgs) -> Result<()> {
                      nothing was stored"
                 )));
             }
+            let token =
+                crate::client::stored_token(&granted.token, "the token returned by av login")?;
             let login = Login {
                 issuer: base.clone(),
-                token: granted.token,
+                token,
                 expires_at: granted.expires_at,
                 account: granted.account,
                 org: granted.org,
@@ -515,9 +527,17 @@ pub fn logout(address: Option<&str>, cwd: Option<&Path>) -> Result<()> {
     }
     for url in &urls {
         let login = creds.logins.remove(url).expect("listed above");
-        let issuer = Client::new(&login.issuer, Some(login.token), None);
-        match issuer.delete("/auth/cli/token") {
-            Ok(_) => println!("token revoked at {}", login.issuer),
+        match crate::client::stored_token(&login.token, "the stored token in credentials.json") {
+            Ok(token) => {
+                let issuer = Client::new(&login.issuer, Some(token), None);
+                match issuer.delete("/auth/cli/token") {
+                    Ok(_) => println!("token revoked at {}", login.issuer),
+                    Err(e) => eprintln!(
+                        "av: could not revoke the token at {} ({e}); it is forgotten here",
+                        login.issuer
+                    ),
+                }
+            }
             Err(e) => eprintln!(
                 "av: could not revoke the token at {} ({e}); it is forgotten here",
                 login.issuer

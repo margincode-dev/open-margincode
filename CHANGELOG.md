@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Bounded timeouts for `av`, `av-wrap.sh`, and remote hook locks.** `av` honours
+  `AV_TIMEOUT_SECS` (per-request timeout in whole seconds, default `300`, also bounding long
+  polls). `integrations/generic/av-wrap.sh` bounds its `av` calls with `AV_WRAP_TIMEOUT_SECS`
+  (default `15`, taking precedence over `AV_TIMEOUT_SECS`), reports what failed and where,
+  forwards stderr warnings on success, and skips `av checkpoint` when `av context` times out.
+  Remote checkout hooks (`post-edit`, `stop`) bound waiting on `.git/av-lock` to their hook
+  budget and count that wait against it.
 - **Verdict marks in `why`, `search`, `search_history`, and `expand task:`.** Accepted
   `disputed` and `overruled` verdict marks now show in `av search`, MCP `search_history`,
   `av why`, MCP `why`, and `av expand task:<slug>` through one shared formatter

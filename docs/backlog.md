@@ -1148,9 +1148,12 @@ the suspected cause, marked as a guess; the status.
 - **Guess.** `av.exe` is a Windows program and Git Bash converts paths only for arguments it
   recognises as paths; with `MSYS_NO_PATHCONV=1` (which `docs/reference.md` recommends for `/import/...`)
   it converts none.
-- **Status.** Documented in #60 (F2, F13): `docs/reference.md` says Git Bash converts only
-  arguments and that a Windows program needs `C:/...` (`cygpath -m`). `av` still reads such a path
-  as given.
+- **Status.** Fixed in #160: on Windows, `av` converts Git Bash drive paths (`/c/...`, `/d`)
+  to Windows drive paths (`C:/...`, `D:/`) for local file and directory arguments (`--json FILE`,
+  `--path FILE`, `--checkout DIR`, `remote clone DIR`, `--also-read DIR`, `--work-dir DIR`) when
+  the literal path does not exist, via the pure helper `from_git_bash_path` /
+  `resolve_local_path`. Tested cross-platform by
+  `git_bash_drive_paths_convert_for_windows_and_leave_other_paths_alone`.
 
 ## 2026-11-17: a checkpoint during another task's start took 2.2 s once
 

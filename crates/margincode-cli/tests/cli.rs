@@ -7718,6 +7718,37 @@ fn a_checkout_on_another_host_checkpoints_through_a_patch() {
     assert!(p.contains("up to date"), "{p}");
 }
 
+const CHECKOUT_LINE: &str =
+    "Workspace: your checkout, the directory holding .av-task (the daemon keeps its own copy)";
+
+/// The nearest `.av-task` says whether the caller works in a checkout: there the daemon's path
+/// is not on its host, so packs and bundles name the checkout; the workspace's are unchanged.
+#[test]
+fn packs_and_bundles_asked_for_in_a_checkout_name_the_checkout() {
+    let (d, ws, _host, dir) = cloned();
+    let path_line = format!("Workspace: {}", ws.display());
+    // a session is sent the Task once, so each pack after the first starts a fresh one
+    for args in [
+        &["hook", "session-start"][..],
+        &["context", "--fresh"],
+        &["bundle"],
+        &["bundle", "--pr"],
+    ] {
+        let o = ok(av(&d, &dir, args));
+        assert!(o.contains(CHECKOUT_LINE), "{args:?}: {o}");
+        assert!(!o.contains(&path_line), "{args:?}: {o}");
+    }
+    for args in [
+        &["context", "--fresh"][..],
+        &["bundle"],
+        &["bundle", "--pr"],
+    ] {
+        let o = ok(av(&d, &ws, args));
+        assert!(o.contains(&path_line), "{args:?}: {o}");
+        assert!(!o.contains("your checkout"), "{args:?}: {o}");
+    }
+}
+
 #[test]
 fn a_pull_that_meets_a_local_edit_of_the_same_lines_leaves_markers() {
     let (d, ws, _host, dir) = cloned();
@@ -7832,6 +7863,8 @@ fn task_start_with_checkout_makes_the_checkout_instead_of_using_the_workspace() 
         ],
     ));
     assert!(o.contains("## Task"), "{o}");
+    assert!(o.contains(CHECKOUT_LINE), "{o}");
+    assert!(!o.contains(d.ws.to_str().unwrap()), "{o}");
     assert!(dir.join("app/greeter.py").exists());
     std::fs::write(dir.join("app/far.py"), "F = 1\n").unwrap();
     ok(av(&d, &dir, &["checkpoint"]));
@@ -7875,6 +7908,8 @@ fn next_with_checkout_makes_the_checkout_instead_of_using_the_workspace() {
     let dir = scratch.path().join("mine");
     assert!(got.starts_with("checkout: mine"), "{got}");
     assert!(got.contains("## Task"), "{got}");
+    assert!(got.contains(CHECKOUT_LINE), "{got}");
+    assert!(!got.contains(d.ws.to_str().unwrap()), "{got}");
     assert!(dir.join("app/greeter.py").exists());
     let file: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join(".av-task")).unwrap()).unwrap();
@@ -7928,6 +7963,8 @@ fn a_claim_with_checkout_works_under_the_claims_generation() {
     ));
     assert!(got.contains("generation: 2"), "{got}");
     assert!(got.contains("Remaining: draw the logo"), "{got}");
+    assert!(got.contains(CHECKOUT_LINE), "{got}");
+    assert!(!got.contains(d.ws.to_str().unwrap()), "{got}");
     let dir = scratch.path().join("logo");
     let file: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join(".av-task")).unwrap()).unwrap();

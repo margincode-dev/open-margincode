@@ -2211,7 +2211,8 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             let r = client.post(
                 "/v1/tasks",
-                &json!({"repo": repo, "title": title, "goal": goal, "agent": cli.agent, "session": session, "budget": budget}),
+                &json!({"repo": repo, "title": title, "goal": goal, "agent": cli.agent, "session": session, "budget": budget,
+                        "remote_checkout": checkout.is_some()}),
             )?;
             let task = &r["task"];
             if let Some(dir) = checkout {
@@ -2469,6 +2470,9 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             ];
             if let Some(f) = focus {
                 query.push(("focus", f.as_str()));
+            }
+            if remote::checkout_of(&task, &cwd()?) {
+                query.push(("remote_checkout", "true"));
             }
             let r = client.get(&format!("/v1/tasks/{task}/context"), &query)?;
             print!("{}", s(&r["markdown"]));
@@ -3307,10 +3311,11 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             let (task, _) = resolve_task(&cli)?;
             let budget = budget.to_string();
             let kind = if *pr { "pr" } else { "handoff" };
-            let r = client.get(
-                &format!("/v1/tasks/{task}/bundle"),
-                &[("kind", kind), ("budget", budget.as_str())],
-            )?;
+            let mut query = vec![("kind", kind), ("budget", budget.as_str())];
+            if remote::checkout_of(&task, &cwd()?) {
+                query.push(("remote_checkout", "true"));
+            }
+            let r = client.get(&format!("/v1/tasks/{task}/bundle"), &query)?;
             println!("{}", s(&r["markdown"]));
         }
         Cmd::Claim { task_id, budget } => {
@@ -3821,7 +3826,8 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             let r = client.post_naming_owner(
                 "/v1/backlog/next",
                 &json!({"repo": repo, "agent": cli.agent, "session": session, "budget": budget,
-                        "wait_secs": wait, "take": take, "skip_tasks": skip}),
+                        "wait_secs": wait, "take": take, "skip_tasks": skip,
+                        "remote_checkout": checkout.is_some()}),
             )?;
             if r["task"].is_null() && r["at_capacity"].is_object() {
                 let open = &r["at_capacity"]["open"];

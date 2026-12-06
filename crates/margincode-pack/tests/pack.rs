@@ -719,6 +719,74 @@ async fn the_task_section_names_what_the_workspace_leaves_off_disk() {
     }
 }
 
+const CHECKOUT_LINE: &str =
+    "Workspace: your checkout, the directory holding .av-task (the daemon keeps its own copy)";
+
+fn from_checkout(r: PackRequest) -> PackRequest {
+    PackRequest {
+        remote_checkout: true,
+        ..r
+    }
+}
+
+/// The daemon's path does not exist where a checkout's agent runs (`av remote clone`); only that
+/// line differs, and a checkout's pack in one session does not reach another session's.
+#[tokio::test]
+async fn a_pack_for_a_remote_checkout_names_the_checkout_instead_of_the_daemon_path() {
+    let fx = fixture().await;
+    let remote = fx
+        .packer
+        .build(from_checkout(req(&fx.task, 2500, "checkout")))
+        .await
+        .unwrap();
+    let local = fx.packer.build(req(&fx.task, 2500, "local")).await.unwrap();
+    let path_line = "Workspace: /ws/demo/improve-greeting";
+    assert!(local.markdown.contains(path_line), "{}", local.markdown);
+    assert!(
+        !remote.markdown.contains("/ws/demo/improve-greeting"),
+        "{}",
+        remote.markdown
+    );
+    assert_eq!(
+        normalize(&remote.markdown),
+        normalize(&local.markdown.replace(path_line, CHECKOUT_LINE))
+    );
+    let receipt = fx
+        .store
+        .get_receipt(remote.receipt.as_deref().expect("a receipt"))
+        .await
+        .unwrap();
+    assert!(!receipt.to_string().contains("your checkout"), "{receipt}");
+}
+
+/// A checkout holds every file (`GET /v1/tasks/{id}/patch` from the empty tree), so what the
+/// daemon's workspace leaves off disk is not said to its agent.
+#[tokio::test]
+async fn a_pack_for_a_remote_checkout_names_nothing_off_disk() {
+    let fx = fixture().await;
+    fx.vcs.set_off_disk(&["app/"]);
+    let local = fx
+        .packer
+        .build(req(&fx.task, 2500, "sparse"))
+        .await
+        .unwrap();
+    assert!(
+        local.markdown.contains("Not on disk: app/") && local.markdown.contains("(not on disk"),
+        "{}",
+        local.markdown
+    );
+    let remote = fx
+        .packer
+        .build(from_checkout(req(&fx.task, 2500, "checkout")))
+        .await
+        .unwrap();
+    assert!(
+        !remote.markdown.to_lowercase().contains("not on disk"),
+        "{}",
+        remote.markdown
+    );
+}
+
 /// A goal longer than `MAX_GOAL_CHARS` sends the Task at its handle tier; the line must be there too.
 #[tokio::test]
 async fn a_task_at_its_handle_tier_still_names_what_the_workspace_leaves_off_disk() {

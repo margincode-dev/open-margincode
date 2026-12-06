@@ -404,6 +404,12 @@ pub fn checkpoint_task(
     )
 }
 
+/// Whether `cwd` is in a checkout of `task`: packs and bundles asked for there name the checkout,
+/// not the daemon's workspace (`remote_checkout`).
+pub fn checkout_of(task: &str, cwd: &Path) -> bool {
+    taskfile::find(cwd).is_some_and(|(_, tf)| tf.task == task && tf.remote.is_some())
+}
+
 /// Before a command the daemon answers from its workspace (submit, record, handoff, sync).
 pub fn push_if_remote(
     client: &Client,

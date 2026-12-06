@@ -220,6 +220,7 @@ pub fn req(task: &Task, budget: u32, session: &str) -> PackRequest {
         code: CodeDetail::Full,
         map: true,
         max_code: None,
+        remote_checkout: false,
     }
 }
 

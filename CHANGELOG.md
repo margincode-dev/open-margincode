@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A pack in a checkout names the checkout.** Packs and bundles asked for from a checkout on
+  another host (`av task start --checkout`, `av next --checkout`, `av remote clone`) said
+  `Workspace:` with the daemon's path, which does not exist there. `av context`, the session-start
+  hook, `av bundle` and the pack or bundle `--checkout` prints now say `Workspace: your checkout,
+  the directory holding .av-task (the daemon keeps its own copy)`, and such a pack has no `Not on
+  disk` line, since a checkout holds every file. The API takes `remote_checkout` on
+  `GET /v1/tasks/{id}/context` and `/bundle` and in the bodies of `POST /v1/tasks` and
+  `POST /v1/backlog/next`; without it, packs are as before, so older clients and MCP see no change.
 - **`av login URL` and `av logout`.** A daemon that offers a sign-in no longer needs a token
   copied by hand: `av login URL` prints a code, opens the browser, waits for the approval there,
   stores the token in `$AV_HOME/credentials.json` (mode `0600` on Unix) and, in a git repository,

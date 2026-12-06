@@ -119,7 +119,7 @@ say otherwise.
 
 ## 1. Merged
 
-All on `main`; per-feature detail is in `CHANGELOG.md` (the `Unreleased` section, `0.0.7`, `0.0.6`, `0.0.5`, `0.0.4`, `0.0.3` and `0.0.2`).
+All on `main`; per-feature detail is in `CHANGELOG.md` (the `Unreleased` section, `0.0.8`, `0.0.7`, `0.0.6`, `0.0.5`, `0.0.4`, `0.0.3` and `0.0.2`).
 
 - **Plan 7**, overlay index scopes: `bench/results/2026-10-30-e2-overlay/`.
 - **Plan 8**, routing (backlog, agent profiles, `av next`) and **Plan 9**, the review loop (`next`
@@ -152,6 +152,10 @@ All on `main`; per-feature detail is in `CHANGELOG.md` (the `Unreleased` section
   (#128-#133, #136), `av dream --if-due` and `av watch --dream` (#139), the short id and the checkout's validation
   (#140), the caller told to the guard (#125, #126), the guard asked before a dream's writes, a profile or a
   repository's settings change (#137, #141), and `av` never printing the token (#127). No migration.
+- **Release 0.0.8** (tag `release/0.0.8`, 2026-12-06): `av login` and `av logout` (#147, #161), paused profiles
+  (#145), Antigravity's hooks (#153), the pre-read hook's flags (#154), verdict marks outside packs (#151), MCP summaries
+  fitted (#156), a pack in a remote checkout naming it (#149), bounded waits (#152), Git Bash paths on Windows (#160),
+  `margincode-daemon --version` (#157) and a pack ledger written once (#155). Migration 0037.
 
 ## 2. Open
 

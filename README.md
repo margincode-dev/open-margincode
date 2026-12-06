@@ -24,7 +24,9 @@ margins of your code, so your AI agents stop forgetting.*
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/margincode-dev/open-margincode?include_prereleases)](https://github.com/margincode-dev/open-margincode/releases)
 
-**New in 0.0.7:** `av init` works against a daemon on another machine, and an MCP session opened
+**New in 0.0.8:** `av login URL` signs in at a shared daemon in the browser, a profile can be
+paused, Antigravity gets its own hooks, and the pre-read hook and `why`/`search` show the same
+flags and verdict marks as the pack. **In 0.0.7:** `av init` works against a daemon on another machine, and an MCP session opened
 in a checkout finds its task. A dream accounts for every item it is handed, hands judged records
 after the ones no one has judged, can run when it is due (`av dream --if-due`, `av watch
 --dream`), and starts its agent on Windows. **In 0.0.6:** agents ask a person instead of guessing (`ask`, `av ask`), and a person answers

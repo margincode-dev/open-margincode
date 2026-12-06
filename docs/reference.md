@@ -27,7 +27,12 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.7:** `av init` works against a daemon on another machine: it runs in any directory,
+**New in 0.0.8:** `av login URL` and `av logout` (a sign-in at a shared daemon's address; the
+protocol is below), `av agent set NAME --paused`, Antigravity's hooks (`av init --for
+antigravity`), changed and stale flags in the pre-read hook, verdict marks in `why`, `search`,
+`search_history` and `expand task:`, overlong summaries fitted by the MCP tools, `AV_TIMEOUT_SECS`,
+Git Bash `/c/...` paths on Windows, and `margincode-daemon --version` and `--help`.
+**In 0.0.7:** `av init` works against a daemon on another machine: it runs in any directory,
 sends no path of this machine and writes the caller's agent name (`--agent` or `AV_AGENT`). An
 MCP session opened in a checkout uses the one open task its agent owns. A dream accounts for
 every item it is handed (a verdict or a `left_out` reason), gets a smaller bundle with one file

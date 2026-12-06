@@ -58,7 +58,7 @@
   with the hooks sits that long after its work is done. `av init --for claude` now prints one line
   about it, and the hooks section of `docs/reference.md` says to set `AV_HOOK_WAIT_SECS=0` for such
   a run. No behaviour changed.
-- **A profile can be paused.** `av agent set NAME … --paused` (`PUT /v1/agents/{name}` with
+- **A profile can be paused.** `av agent set NAME â€¦ --paused` (`PUT /v1/agents/{name}` with
   `"paused": true`) says the agent takes no work for now: `next` gives it no backlog item,
   handoff, abandoned or conflicted task of another agent and no review, it holds no reserve
   window, an item that prefers it is routed as if it preferred nobody, and its tags no longer

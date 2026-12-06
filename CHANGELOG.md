@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.0.8 (2026-12-06)
+
+`av login URL` signs in at a shared daemon's address in the browser and binds the repository to
+that login, and `av logout` revokes it. A profile can be paused, so `next` gives it no new work.
+Antigravity gets its own hooks (`av init --for antigravity`). The pre-read hook shows a record's
+changed and stale flags as the pack does, and `why`, `search`, `search_history` and `expand
+task:` show disputed and overruled verdict marks. The MCP tools `record`, `submit` and
+`post_review` fit an overlong summary as the CLI does. A pack in a remote checkout names the
+checkout. `av` bounds each request (`AV_TIMEOUT_SECS`), `av-wrap.sh` and the remote hooks bound
+their waits, `av` on Windows reads Git Bash `/c/...` paths, and `margincode-daemon --version`
+and `--help` no longer start a daemon. Stored and granted login tokens are checked before they
+are sent. One migration, `0037_paused.sql`. For extensions: `Profile` has the new field `paused`.
+
 - **Antigravity hooks.** `av hook` detects Antigravity's camelCase hook payloads
   (`conversationId` / `hookEventName`) and writes Antigravity's JSON contract (`injectSteps` on
   `SessionStart`, `{}` on `PostToolUse`, `{"decision": "continue", "reason": …}` or `{}` on

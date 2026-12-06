@@ -52,6 +52,7 @@ const OVERALL: Duration = Duration::from_secs(300);
 pub struct Client {
     base: String,
     agent: ureq::Agent,
+    overall: Duration,
     token: Option<String>,
     caller: Option<String>,
     warned: Cell<bool>,
@@ -69,10 +70,19 @@ struct Budget {
     timed_out: Cell<bool>,
 }
 
-fn agent(connect: Duration) -> ureq::Agent {
+fn overall_timeout() -> Duration {
+    std::env::var("AV_TIMEOUT_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(OVERALL)
+}
+
+fn agent(connect: Duration, overall: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(connect)
-        .timeout(OVERALL)
+        .timeout(overall)
         .build()
 }
 
@@ -105,6 +115,25 @@ pub fn token(raw: Option<&str>) -> Result<Option<String>> {
     header_value("AV_TOKEN (or --token)", raw.map(std::ffi::OsStr::new))
 }
 
+/// Whether `v` is safe to put in an HTTP header without ureq rejecting it and echoing the line.
+pub(crate) fn is_valid_header_value(v: &str) -> bool {
+    v.bytes()
+        .all(|b| b == b' ' || b == b'\t' || b.is_ascii_graphic())
+}
+
+/// A non-empty token loaded from `credentials.json` or returned by `av login`. Refused without
+/// echoing the value if empty or not printable ASCII.
+pub fn stored_token(raw: &str, source: &str) -> Result<String> {
+    let v = raw.trim();
+    if !v.is_empty() && is_valid_header_value(v) {
+        Ok(v.to_owned())
+    } else {
+        Err(CliError::Local(format!(
+            "{source} is not a valid HTTP header value (printable ASCII only); its value is not shown"
+        )))
+    }
+}
+
 /// A credential for a header, trimmed; blank is none. ureq's own error for an invalid header
 /// prints the whole header line, so a value that is not printable ASCII is refused here, by
 /// `name` only.
@@ -114,12 +143,7 @@ fn header_value(name: &str, raw: Option<&std::ffi::OsStr>) -> Result<Option<Stri
     };
     match raw.to_str().map(str::trim) {
         Some("") => Ok(None),
-        Some(v)
-            if v.bytes()
-                .all(|b| b == b' ' || b == b'\t' || b.is_ascii_graphic()) =>
-        {
-            Ok(Some(v.to_owned()))
-        }
+        Some(v) if is_valid_header_value(v) => Ok(Some(v.to_owned())),
         _ => Err(CliError::Local(format!(
             "{name} is not a valid HTTP header value (printable ASCII only); its value is not shown"
         ))),
@@ -128,9 +152,11 @@ fn header_value(name: &str, raw: Option<&std::ffi::OsStr>) -> Result<Option<Stri
 
 impl Client {
     pub fn new(base: &str, token: Option<String>, caller: Option<String>) -> Self {
+        let overall = overall_timeout();
         Client {
             base: base.trim_end_matches('/').to_owned(),
-            agent: agent(CONNECT),
+            agent: agent(CONNECT.min(overall), overall),
+            overall,
             token,
             caller,
             warned: Cell::new(false),
@@ -142,7 +168,8 @@ impl Client {
     pub fn with_budget(&self, total: Duration) -> Client {
         Client {
             base: self.base.clone(),
-            agent: agent(CONNECT),
+            agent: agent(CONNECT, OVERALL),
+            overall: self.overall,
             token: self.token.clone(),
             caller: self.caller.clone(),
             warned: Cell::new(self.warned.get()),
@@ -152,6 +179,19 @@ impl Client {
                 failed: Cell::new(false),
                 timed_out: Cell::new(false),
             }),
+        }
+    }
+
+    /// Remaining time in this hook's budget, or `None` outside a budgeted hook.
+    pub fn budget_left(&self) -> Option<Duration> {
+        let b = self.budget.as_ref()?;
+        Some(b.total.saturating_sub(b.spent.get()))
+    }
+
+    /// Counts local waiting (such as a remote checkout lock) against the hook's budget.
+    pub fn charge_budget(&self, elapsed: Duration) {
+        if let Some(b) = &self.budget {
+            b.spent.set(b.spent.get() + elapsed);
         }
     }
 
@@ -223,7 +263,7 @@ impl Client {
             None => self
                 .agent
                 .request(method, &url)
-                .timeout(cap.unwrap_or(OVERALL)),
+                .timeout(cap.unwrap_or(self.overall)),
             Some(b) => {
                 if let Some(e) = self.given_up() {
                     return Err(e);
@@ -238,15 +278,31 @@ impl Client {
                 }
                 // in ureq 2.12 the agent's connect timeout replaces the request's deadline while
                 // connecting (`stream.rs`, `connect_deadline`)
-                agent(CONNECT.min(left)).request(method, &url).timeout(left)
+                agent(CONNECT.min(left), OVERALL)
+                    .request(method, &url)
+                    .timeout(left)
             }
         };
         let req = match &self.token {
-            Some(t) => req.set("Authorization", &format!("Bearer {t}")),
+            Some(t) => {
+                if !is_valid_header_value(t) {
+                    return Err(CliError::Local(
+                        "the token is not a valid HTTP header value (printable ASCII only); its value is not shown".into(),
+                    ));
+                }
+                req.set("Authorization", &format!("Bearer {t}"))
+            }
             None => req,
         };
         Ok(match &self.caller {
-            Some(c) => req.set("X-Av-Caller", c),
+            Some(c) => {
+                if !is_valid_header_value(c) {
+                    return Err(CliError::Local(
+                        "AV_CALLER is not a valid HTTP header value (printable ASCII only); its value is not shown".into(),
+                    ));
+                }
+                req.set("X-Av-Caller", c)
+            }
             None => req,
         })
     }
@@ -460,10 +516,25 @@ impl Client {
                 })
             }
             Err(ureq::Error::Transport(t)) => {
-                self.transport_failed(is_timeout(&t));
+                let timed_out = is_timeout(&t);
+                self.transport_failed(timed_out);
+                let mut detail = if timed_out {
+                    format!("timed out ({t})")
+                } else {
+                    t.to_string()
+                };
+                for secret in [self.token.as_deref(), self.caller.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| !s.is_empty())
+                {
+                    if detail.contains(secret) {
+                        detail = detail.replace(secret, "[redacted]");
+                    }
+                }
                 Err(CliError::Unreachable {
                     url: self.base.clone(),
-                    detail: t.to_string(),
+                    detail,
                 })
             }
         }

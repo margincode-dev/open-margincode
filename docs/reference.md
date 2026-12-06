@@ -693,6 +693,7 @@ Defaults (override with environment variables before `up`):
 | `AV_LEASE_SECS` | `1800` | how long an agent holds an open task without writing to it; after that another agent may `margincode claim` it. |
 | `AV_TOKEN` | (none) | shared bearer token for every route but `/healthz` and `/ui`; the CLI sends `$AV_TOKEN` (or `--token`), trimmed; blank sends none, and one that is not printable ASCII stops every `av` command with an error that does not show it. Unset = no auth, and `/v1` and `/mcp` refuse a request from another site (see [Security](#security)). |
 | `AV_CALLER` | (none) | CLI only: a caller credential `av` (hooks included) sends as the header `X-Av-Caller` on every request to the daemon; unset or blank sends none. The Community daemon ignores it: it is for a daemon built on Margincode whose extension's `CallerResolver` names the caller from it (a hosted runner gives each agent session its own). It is never printed; a value that is not printable ASCII stops every `av` command with an error that does not show it. |
+| `AV_TIMEOUT_SECS` | `300` | CLI only: per-request HTTP timeout in whole seconds (positive integer; unset, `0`, or non-integer uses `300`). Applies to each request `av` sends (a remote `av checkpoint` makes several), and also cuts the long polls of `av next --wait` and `av events --follow`; hooks use their own budgets instead. |
 | `AV_ASK_LEVEL` | `balanced` | what `ask` tells an agent whose profile sets no level: `ask_first`, `balanced` or `carry_on` ([Questions for a person](#questions-for-a-person)). Any other value stops the daemon at start. |
 | `AV_ALLOWED_HOSTS` | (none) | without `AV_TOKEN`: comma-separated host names (port ignored) the daemon also answers as `Host` and `Origin`, for a client that reaches it by a dotted DNS name (`daemon-host.lan`). |
 | `AV_LISTEN` | `127.0.0.1:7420` | the daemon's address. A non-loopback host needs `AV_TOKEN` or `AV_LISTEN_OPEN=1`, else the daemon refuses to start. |
@@ -2371,7 +2372,9 @@ opens with a warning naming the culprit merge.
   budget, connecting is still capped at 5 s, as for every command, but the 300 s per request of
   other commands and the 2 s of the health check do not apply. The budget is the time its
   requests take (connecting, sending, the answer and its body); local work between them, such as
-  the footprint scans (`AV_FOOTPRINT_SECS`) or a remote checkout's git steps, comes on top. The Stop
+  the footprint scans (`AV_FOOTPRINT_SECS`) or a remote checkout's git steps, comes on top, except
+  waiting for a remote checkout's lock (`.git/av-lock`), which also stops when the hook's budget
+  runs out. The Stop
   hook's budget covers what it asks before the wait for work, and starts over for each later look
   at the backlog, so the wait itself is not cut short. Past the budget, or on a refused connection,
   an HTTP error or a wrong token, the hook exits 0 with nothing from the daemon on stdout and a line
@@ -2442,7 +2445,12 @@ opens with a warning naming the culprit merge.
   reads each config `av init --for` wrote, the way that CLI does, and drives the MCP server through
   it with the token taken from the environment.
 - **Any other agent**: `integrations/generic/av-wrap.sh <command…>` writes the pack to `$AV_CONTEXT_FILE`, runs the
-  command and checkpoints.
+  command and checkpoints. Each `av` call is bounded by `AV_WRAP_TIMEOUT_SECS` (positive whole
+  seconds; takes precedence over `AV_TIMEOUT_SECS`; unset, `0`, or non-integer falls back to
+  `AV_TIMEOUT_SECS` if valid, else `15` s). On failure, stderr names what failed and where; when
+  `av context` times out, the wrapper runs the command without a pack and skips `av checkpoint` so
+  a silent daemon costs one wait, not two (non-timeout failures such as a refused connection still
+  attempt `av checkpoint`). Warnings on stderr when a call succeeds are forwarded.
 - **GitHub pull requests**: `av notes --pr` posts the task's records as one comment, updated in place
   (see [Records on the pull request](#records-on-the-pull-request) and `integrations/github/README.md`).
   `integrations/README.md` lists every integration.

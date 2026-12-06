@@ -14,7 +14,8 @@ mod tokens;
 pub use budget::{Allocation, Item, Section, allocate, allocate_with_shares};
 pub use bundle::{Bundle, BundleRequest};
 pub use packer::{
-    CodeDetail, Expanded, PACKER_VERSION, Pack, PackRequest, Packer, RECORDS_AT_TOKENS, RecordsAt,
+    CodeDetail, Expanded, PACKER_VERSION, Pack, PackRequest, Packer, PendingPack,
+    RECORDS_AT_TOKENS, RecordsAt,
 };
 pub use score::is_test_code;
 pub use tokens::estimate_tokens;

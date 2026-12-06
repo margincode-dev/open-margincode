@@ -537,13 +537,12 @@ pub(crate) async fn pack_for_task(
     let _guard = st.lock_task(id).await;
     let task = st.store.get_task(id).await?;
     reconcile_task_overlay(st, &task).await?;
-    let pack = st.packer.build(req.clone()).await?;
+    let mut pending = st.packer.build_uncommitted(req.clone()).await?;
     if overlay_needs_reconcile(st, &task.repo, &task.slug).await? {
         reconcile_task_overlay(st, &task).await?;
-        let pack = st.packer.build(req).await?;
-        let task = st.store.get_task(id).await?;
-        return Ok((task, pack));
+        pending = st.packer.build_uncommitted(req).await?;
     }
+    let pack = st.packer.commit(pending).await?;
     let task = st.store.get_task(id).await?;
     Ok((task, pack))
 }

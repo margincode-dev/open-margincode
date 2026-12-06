@@ -8,6 +8,10 @@
   (`margincode_core::standing::verdict_marks`), matching context packs. `av expand task:<slug>`
   also prints each record's origin label (`open`, `abandoned`, etc.), matching `rec:`
   expansion and packs.
+- **A rebuilt pack no longer back-references the discarded build.** When main moves during
+  `pack_for_task` and the pack is rebuilt, the session ledger and receipt are now written only
+  for the returned pack (`Packer::build_uncommitted` + `Packer::commit`), so the rebuilt pack
+  never cites items as `↩ … (sent earlier)` from the discarded attempt.
 - **Stored and granted login tokens are validated before reaching HTTP errors.** Tokens loaded
   from `$AV_HOME/credentials.json` (used by commands and `av logout`) and tokens returned by
   `av login` are now validated as printable ASCII before being stored or sent, and `Client`

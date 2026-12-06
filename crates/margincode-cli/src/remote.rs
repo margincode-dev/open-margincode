@@ -113,23 +113,26 @@ impl<'a> Git<'a> {
     }
 }
 
-/// Hooks may checkpoint while a command does. A budgeted hook gives up once `limit` runs out
-/// instead of waiting behind another command's lock.
-fn lock(dir: &Path, limit: Option<Duration>) -> Result<std::fs::File> {
+/// Hooks may checkpoint while a command does. A budgeted hook gives up once its budget runs out
+/// instead of waiting behind another command's lock, and counts the wait against that budget.
+fn lock(client: &Client, dir: &Path) -> Result<std::fs::File> {
     let at = dir.join(".git/av-lock");
-    let Some(budget) = limit else {
+    let Some(budget) = client.budget_left() else {
         return margincode_agentrun::slots::wait_for(&at, 1, Duration::from_millis(100), || {})
             .map_err(|e| local(format!("locking {}: {e}", at.display())));
     };
-    let deadline = Instant::now() + budget;
+    let started = Instant::now();
+    let deadline = started + budget;
     loop {
         if let Some(slot) = margincode_agentrun::slots::take(&at, 1)
             .map_err(|e| local(format!("locking {}: {e}", at.display())))?
         {
+            client.charge_budget(started.elapsed());
             return Ok(slot);
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
+            client.charge_budget(started.elapsed());
             return Err(local(format!(
                 "checkout lock {} is held; gave up after the hook's budget",
                 at.display()
@@ -266,7 +269,7 @@ pub struct Pulled {
 }
 
 pub fn pull(client: &Client, dir: &Path) -> Result<Pulled> {
-    let _lock = lock(dir, client.budget_left())?;
+    let _lock = lock(client, dir)?;
     pull_locked(client, dir)
 }
 
@@ -340,7 +343,7 @@ fn pull_locked(client: &Client, dir: &Path) -> Result<Pulled> {
 
 /// On a stale base it pulls and sends once more. Returns the daemon's answer.
 pub fn checkpoint(client: &Client, dir: &Path, generation: Option<i64>) -> Result<Value> {
-    let _lock = lock(dir, client.budget_left())?;
+    let _lock = lock(client, dir)?;
     let mut pulled = false;
     loop {
         let (mut tf, r) = read_tf(dir)?;

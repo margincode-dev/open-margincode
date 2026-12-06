@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Bounded timeouts for `av`, `av-wrap.sh`, and remote hook locks.** `av` honours
+  `AV_TIMEOUT_SECS` (per-request timeout in whole seconds, default `300`, also bounding long
+  polls). `integrations/generic/av-wrap.sh` bounds its `av` calls with `AV_WRAP_TIMEOUT_SECS`
+  (default `15`, taking precedence over `AV_TIMEOUT_SECS`), reports what failed and where,
+  forwards stderr warnings on success, and skips `av checkpoint` when `av context` times out.
+  Remote checkout hooks (`post-edit`, `stop`) bound waiting on `.git/av-lock` to their hook
+  budget and count that wait against it.
 - **A pack in a checkout names the checkout.** Packs and bundles asked for from a checkout on
   another host (`av task start --checkout`, `av next --checkout`, `av remote clone`) said
   `Workspace:` with the daemon's path, which does not exist there. `av context`, the session-start

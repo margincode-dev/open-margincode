@@ -18,17 +18,31 @@ if [ -f "$root/.av-task" ] && [ -f "$root/Cargo.toml" ]; then
     export CARGO_TARGET_DIR="$root/target"
     unset CARGO_BUILD_TARGET_DIR
 fi
-timeout="${AV_WRAP_TIMEOUT_SECS:-15}"
+timeout="${AV_WRAP_TIMEOUT_SECS:-${AV_TIMEOUT_SECS:-15}}"
+case "$timeout" in
+    ''|*[!0-9]*|0) timeout=15 ;;
+esac
 skip_checkpoint=0
-if ! ctx_err="$(AV_TIMEOUT_SECS="${AV_TIMEOUT_SECS:-$timeout}" av context --budget "${AV_CONTEXT_BUDGET:-800}" 2>&1 >"$AV_CONTEXT_FILE")"; then
+if ctx_err="$(AV_TIMEOUT_SECS="$timeout" av context --budget "${AV_CONTEXT_BUDGET:-800}" 2>&1 >"$AV_CONTEXT_FILE")"; then
+    [ -n "$ctx_err" ] && printf '%s\n' "$ctx_err" >&2
+else
     detail="$(printf '%s' "$ctx_err" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')"
-    echo "av-wrap: av context failed (${detail:-no answer from ${AV_URL:-http://127.0.0.1:7420} within ${timeout}s}); continuing without a context pack and skipping av checkpoint" >&2
-    skip_checkpoint=1
+    case "$ctx_err" in
+        *"timed out"*)
+            echo "av-wrap: av context failed (${detail:-no answer from ${AV_URL:-http://127.0.0.1:7420} within ${timeout}s}); continuing without a context pack and skipping av checkpoint" >&2
+            skip_checkpoint=1
+            ;;
+        *)
+            echo "av-wrap: av context failed (${detail:-no answer from ${AV_URL:-http://127.0.0.1:7420}}); continuing without a context pack" >&2
+            ;;
+    esac
 fi
 "$@"
 status=$?
 if [ "$skip_checkpoint" -eq 0 ]; then
-    if ! cp_err="$(AV_TIMEOUT_SECS="${AV_TIMEOUT_SECS:-$timeout}" av checkpoint 2>&1 >/dev/null)"; then
+    if cp_err="$(AV_TIMEOUT_SECS="$timeout" av checkpoint 2>&1 >/dev/null)"; then
+        [ -n "$cp_err" ] && printf '%s\n' "$cp_err" >&2
+    else
         detail="$(printf '%s' "$cp_err" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')"
         echo "av-wrap: av checkpoint failed (${detail:-no answer from ${AV_URL:-http://127.0.0.1:7420} within ${timeout}s})" >&2
     fi

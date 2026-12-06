@@ -174,6 +174,13 @@ impl Client {
         Some(b.total.saturating_sub(b.spent.get()))
     }
 
+    /// Counts local waiting (such as a remote checkout lock) against the hook's budget.
+    pub fn charge_budget(&self, elapsed: Duration) {
+        if let Some(b) = &self.budget {
+            b.spent.set(b.spent.get() + elapsed);
+        }
+    }
+
     pub fn base(&self) -> &str {
         &self.base
     }
@@ -481,10 +488,16 @@ impl Client {
                 })
             }
             Err(ureq::Error::Transport(t)) => {
-                self.transport_failed(is_timeout(&t));
+                let timed_out = is_timeout(&t);
+                self.transport_failed(timed_out);
+                let detail = if timed_out {
+                    format!("timed out ({t})")
+                } else {
+                    t.to_string()
+                };
                 Err(CliError::Unreachable {
                     url: self.base.clone(),
-                    detail: t.to_string(),
+                    detail,
                 })
             }
         }

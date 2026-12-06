@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`margincode-daemon --version` and `--help`.** `margincode-daemon --version` (`-V`) and
+  `--help` (`-h`) now print the version or usage and exit 0 without reading daemon configuration
+  or opening a database or port; unexpected arguments exit 2 instead of starting a daemon.
 - **A pack in a checkout names the checkout.** Packs and bundles asked for from a checkout on
   another host (`av task start --checkout`, `av next --checkout`, `av remote clone`) said
   `Workspace:` with the daemon's path, which does not exist there. `av context`, the session-start

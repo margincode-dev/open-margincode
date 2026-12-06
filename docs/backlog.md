@@ -715,7 +715,10 @@ the suspected cause, marked as a guess; the status.
 - **Seen.** `margincode-daemon --version` printed "lite mode: embedded postgres started" and
   "margincode-daemon ready", and was still running when `timeout 25` ended it: the daemon reads
   no arguments. `margincode --version` and `av --version` print the version.
-- **Status.** Open.
+- **Status.** Fixed in #157: `margincode-daemon` now handles `--version`/`-V` and
+  `--help`/`-h` before reading `Config::from_env()` or opening a database or port, and rejects
+  unexpected arguments with exit code 2. Tested by
+  `serve::daemon_version_and_help_exit_without_opening_db_or_port`.
 
 ## 2026-11-21: a file whose line endings changed lists every symbol of the file as changed
 

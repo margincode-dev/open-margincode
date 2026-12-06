@@ -11405,3 +11405,107 @@ fn login_replaces_the_agent_entries_that_hold_a_token() {
         assert!(!now.contains("fake-old-token"), "{}: {now}", file.display());
     }
 }
+
+#[test]
+fn av_wrap_bounds_its_wait_once_on_a_silent_daemon_and_names_it() {
+    let bin = Path::new(env!("CARGO_BIN_EXE_av"))
+        .parent()
+        .unwrap()
+        .to_owned();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run_wrap = |url: &str, args: &[&str]| -> (Output, std::time::Duration) {
+        let fixture = hook_fixture();
+        let mut child = Command::new("bash")
+            .arg(repo_root().join("integrations/generic/av-wrap.sh"))
+            .args(args)
+            .current_dir(fixture.path().join("ws"))
+            .env("PATH", &path)
+            .env("AV_URL", url)
+            .env("AV_HOME", fixture.path().join("av-home"))
+            .env("AV_WRAP_TIMEOUT_SECS", "2")
+            .env_remove("AV_TASK")
+            .env_remove("AV_AGENT")
+            .env_remove("AV_TIMEOUT_SECS")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let started = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if started.elapsed() > std::time::Duration::from_secs(8) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("av-wrap.sh still ran after 8s");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        (child.wait_with_output().unwrap(), started.elapsed())
+    };
+
+    let hang = fake_daemon(Fake::Hang);
+    let (o, elapsed) = run_wrap(&hang, &["sh", "-c", "exit 7"]);
+    assert_eq!(o.status.code(), Some(7), "{}", err(&o));
+    assert!(
+        elapsed < std::time::Duration::from_secs(4),
+        "waited twice or too long ({elapsed:?}): {}",
+        err(&o)
+    );
+    let stderr = err(&o);
+    assert!(
+        stderr.contains(&hang) && stderr.contains("av context"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("skipping") && stderr.contains("av checkpoint"),
+        "{stderr}"
+    );
+
+    let hang_after = fake_daemon(Fake::AnswersThenHangs(1, "{\"markdown\":\"## Task\\n\"}"));
+    let (o, elapsed) = run_wrap(&hang_after, &["true"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        elapsed < std::time::Duration::from_secs(4),
+        "checkpoint waited too long ({elapsed:?}): {}",
+        err(&o)
+    );
+    let stderr = err(&o);
+    assert!(
+        stderr.contains(&hang_after) && stderr.contains("av checkpoint"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn remote_hook_gives_up_on_a_held_checkout_lock_within_its_budget() {
+    let fixture = hook_fixture();
+    let ws = fixture.path().join("ws");
+    std::fs::write(
+        ws.join(".av-task"),
+        r#"{"task":"t-1","session":"s-1","remote":{"base":"h1","commit":"c1"}}"#,
+    )
+    .unwrap();
+    let lock_dir = ws.join(".git/av-lock");
+    let held = margincode_agentrun::slots::take(&lock_dir, 1)
+        .unwrap()
+        .expect("slot 0 should be free");
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        drop(held);
+    });
+    let started = std::time::Instant::now();
+    let o = run_hook(
+        &refused_url(),
+        fixture.path(),
+        "post-edit",
+        &[("AV_HOOK_POST_EDIT_SECS", "1")],
+    );
+    let elapsed = started.elapsed();
+    let _ = releaser.join();
+    assert_let_through("post-edit", &o);
+    assert!(
+        elapsed < std::time::Duration::from_secs(4),
+        "waited past hook budget ({elapsed:?}): {}",
+        err(&o)
+    );
+    assert!(err(&o).contains("checkout lock"), "{}", err(&o));
+}

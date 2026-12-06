@@ -74,7 +74,9 @@ the suspected cause, marked as a guess; the status.
   come on top; the change that added them kept to the hook path and did not touch `remote.rs`.
 - **Guess.** A deadline for `lock` in the hook path (try for the hook's budget, then skip the
   checkpoint with one line on stderr); the next edit's hook checkpoints the same changes.
-- **Status.** Open.
+- **Status.** Fixed on branch `wrap-timeout`: `remote::lock` takes `client.budget_left()` and
+  gives up with a `checkout lock` message once a budgeted hook's budget expires. Tested by
+  `remote_hook_gives_up_on_a_held_checkout_lock_within_its_budget`.
 
 ## 2026-11-28: `av-wrap.sh` waits up to 300 s twice on a daemon that does not answer
 
@@ -89,7 +91,10 @@ the suspected cause, marked as a guess; the status.
   their timeouts.
 - **Guess.** The wrapper could run `av context` under a limit of its own (a budget like the
   session-start hook's), or the CLI could take an opt-in overall timeout from the environment.
-- **Status.** Open.
+- **Status.** Fixed on branch `wrap-timeout`: `Client` reads an opt-in `AV_TIMEOUT_SECS`, and
+  `av-wrap.sh` bounds `av context` and `av checkpoint` with `AV_WRAP_TIMEOUT_SECS` (default 15 s),
+  prints what failed and where, and skips `av checkpoint` when `av context` fails. Tested by
+  `av_wrap_bounds_its_wait_once_on_a_silent_daemon_and_names_it`.
 
 ## 2026-11-25: the daemon's git ran a remote's hooks with the daemon's environment
 

@@ -52,6 +52,7 @@ const OVERALL: Duration = Duration::from_secs(300);
 pub struct Client {
     base: String,
     agent: ureq::Agent,
+    overall: Duration,
     token: Option<String>,
     caller: Option<String>,
     warned: Cell<bool>,
@@ -69,10 +70,19 @@ struct Budget {
     timed_out: Cell<bool>,
 }
 
-fn agent(connect: Duration) -> ureq::Agent {
+fn overall_timeout() -> Duration {
+    std::env::var("AV_TIMEOUT_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(OVERALL)
+}
+
+fn agent(connect: Duration, overall: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(connect)
-        .timeout(OVERALL)
+        .timeout(overall)
         .build()
 }
 
@@ -128,9 +138,11 @@ fn header_value(name: &str, raw: Option<&std::ffi::OsStr>) -> Result<Option<Stri
 
 impl Client {
     pub fn new(base: &str, token: Option<String>, caller: Option<String>) -> Self {
+        let overall = overall_timeout();
         Client {
             base: base.trim_end_matches('/').to_owned(),
-            agent: agent(CONNECT),
+            agent: agent(CONNECT.min(overall), overall),
+            overall,
             token,
             caller,
             warned: Cell::new(false),
@@ -142,7 +154,8 @@ impl Client {
     pub fn with_budget(&self, total: Duration) -> Client {
         Client {
             base: self.base.clone(),
-            agent: agent(CONNECT),
+            agent: agent(CONNECT, OVERALL),
+            overall: self.overall,
             token: self.token.clone(),
             caller: self.caller.clone(),
             warned: Cell::new(self.warned.get()),
@@ -153,6 +166,12 @@ impl Client {
                 timed_out: Cell::new(false),
             }),
         }
+    }
+
+    /// Remaining time in this hook's budget, or `None` outside a budgeted hook.
+    pub fn budget_left(&self) -> Option<Duration> {
+        let b = self.budget.as_ref()?;
+        Some(b.total.saturating_sub(b.spent.get()))
     }
 
     pub fn base(&self) -> &str {
@@ -223,7 +242,7 @@ impl Client {
             None => self
                 .agent
                 .request(method, &url)
-                .timeout(cap.unwrap_or(OVERALL)),
+                .timeout(cap.unwrap_or(self.overall)),
             Some(b) => {
                 if let Some(e) = self.given_up() {
                     return Err(e);
@@ -238,7 +257,9 @@ impl Client {
                 }
                 // in ureq 2.12 the agent's connect timeout replaces the request's deadline while
                 // connecting (`stream.rs`, `connect_deadline`)
-                agent(CONNECT.min(left)).request(method, &url).timeout(left)
+                agent(CONNECT.min(left), OVERALL)
+                    .request(method, &url)
+                    .timeout(left)
             }
         };
         let req = match &self.token {

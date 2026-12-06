@@ -2371,7 +2371,9 @@ opens with a warning naming the culprit merge.
   budget, connecting is still capped at 5 s, as for every command, but the 300 s per request of
   other commands and the 2 s of the health check do not apply. The budget is the time its
   requests take (connecting, sending, the answer and its body); local work between them, such as
-  the footprint scans (`AV_FOOTPRINT_SECS`) or a remote checkout's git steps, comes on top. The Stop
+  the footprint scans (`AV_FOOTPRINT_SECS`) or a remote checkout's git steps, comes on top, except
+  waiting for a remote checkout's lock (`.git/av-lock`), which also stops when the hook's budget
+  runs out. The Stop
   hook's budget covers what it asks before the wait for work, and starts over for each later look
   at the backlog, so the wait itself is not cut short. Past the budget, or on a refused connection,
   an HTTP error or a wrong token, the hook exits 0 with nothing from the daemon on stdout and a line
@@ -2442,7 +2444,9 @@ opens with a warning naming the culprit merge.
   reads each config `av init --for` wrote, the way that CLI does, and drives the MCP server through
   it with the token taken from the environment.
 - **Any other agent**: `integrations/generic/av-wrap.sh <command…>` writes the pack to `$AV_CONTEXT_FILE`, runs the
-  command and checkpoints.
+  command and checkpoints. Each `av` call is bounded by `AV_WRAP_TIMEOUT_SECS` (default 15 s, via
+  `AV_TIMEOUT_SECS` if unset); if `av context` fails, it prints what failed and where, runs the
+  command without a pack, and skips `av checkpoint` so a silent daemon costs one wait, not two.
 - **GitHub pull requests**: `av notes --pr` posts the task's records as one comment, updated in place
   (see [Records on the pull request](#records-on-the-pull-request) and `integrations/github/README.md`).
   `integrations/README.md` lists every integration.

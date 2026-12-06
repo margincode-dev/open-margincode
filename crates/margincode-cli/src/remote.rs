@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -113,11 +113,30 @@ impl<'a> Git<'a> {
     }
 }
 
-/// Hooks may checkpoint while a command does.
-fn lock(dir: &Path) -> Result<std::fs::File> {
+/// Hooks may checkpoint while a command does. A budgeted hook gives up once `limit` runs out
+/// instead of waiting behind another command's lock.
+fn lock(dir: &Path, limit: Option<Duration>) -> Result<std::fs::File> {
     let at = dir.join(".git/av-lock");
-    margincode_agentrun::slots::wait_for(&at, 1, Duration::from_millis(100), || {})
-        .map_err(|e| local(format!("locking {}: {e}", at.display())))
+    let Some(budget) = limit else {
+        return margincode_agentrun::slots::wait_for(&at, 1, Duration::from_millis(100), || {})
+            .map_err(|e| local(format!("locking {}: {e}", at.display())));
+    };
+    let deadline = Instant::now() + budget;
+    loop {
+        if let Some(slot) = margincode_agentrun::slots::take(&at, 1)
+            .map_err(|e| local(format!("locking {}: {e}", at.display())))?
+        {
+            return Ok(slot);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(local(format!(
+                "checkout lock {} is held; gave up after the hook's budget",
+                at.display()
+            )));
+        }
+        std::thread::sleep(left.min(Duration::from_millis(100)));
+    }
 }
 
 /// The task's head as a patch from `from` (the empty tree when `None`): (patch, head, tree).
@@ -247,7 +266,7 @@ pub struct Pulled {
 }
 
 pub fn pull(client: &Client, dir: &Path) -> Result<Pulled> {
-    let _lock = lock(dir)?;
+    let _lock = lock(dir, client.budget_left())?;
     pull_locked(client, dir)
 }
 
@@ -321,7 +340,7 @@ fn pull_locked(client: &Client, dir: &Path) -> Result<Pulled> {
 
 /// On a stale base it pulls and sends once more. Returns the daemon's answer.
 pub fn checkpoint(client: &Client, dir: &Path, generation: Option<i64>) -> Result<Value> {
-    let _lock = lock(dir)?;
+    let _lock = lock(dir, client.budget_left())?;
     let mut pulled = false;
     loop {
         let (mut tf, r) = read_tf(dir)?;

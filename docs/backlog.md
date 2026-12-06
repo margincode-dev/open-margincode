@@ -59,6 +59,13 @@ the suspected cause, marked as a guess; the status.
   `AV_CALLER`) before any request, and refused by name only. The same change found `av init`
   printing the token in the `claude mcp add` command it shows when the Claude Code CLI is
   missing or the command fails; it now shows `$AV_TOKEN` there.
+- **Status, follow-up (#161).** Closed the remaining token-leak paths added with `av login`:
+  stored tokens in `credentials.json` (on normal commands and `av logout`) and tokens returned by
+  `av login` now pass `client::stored_token` before reaching `ureq` or disk, `Client::request`
+  validates headers as defense-in-depth, and `Client::finish` scrubs any transport error detail.
+  Covered by `no_cli_error_command_or_login_path_prints_a_token` across `credentials.json`,
+  `av logout`, `av login` and `av --help`, and on Unix by
+  `init_for_every_agent_prints_no_token_and_env_configs_hold_none` for `av init` with every agent.
 
 ## 2026-11-28: a hook in a remote checkout waits for the checkout's lock without a limit
 
@@ -74,7 +81,10 @@ the suspected cause, marked as a guess; the status.
   come on top; the change that added them kept to the hook path and did not touch `remote.rs`.
 - **Guess.** A deadline for `lock` in the hook path (try for the hook's budget, then skip the
   checkpoint with one line on stderr); the next edit's hook checkpoints the same changes.
-- **Status.** Open.
+- **Status.** Fixed in #152: `remote::lock` takes `client`, bounds its wait on `.git/av-lock` to
+  the hook's remaining budget, counts the wait against that budget (`Client::charge_budget`), and
+  gives up with a `checkout lock` message once the budget expires. Tested by
+  `remote_hook_gives_up_on_a_held_checkout_lock_within_its_budget`.
 
 ## 2026-11-28: `av-wrap.sh` waits up to 300 s twice on a daemon that does not answer
 
@@ -89,7 +99,11 @@ the suspected cause, marked as a guess; the status.
   their timeouts.
 - **Guess.** The wrapper could run `av context` under a limit of its own (a budget like the
   session-start hook's), or the CLI could take an opt-in overall timeout from the environment.
-- **Status.** Open.
+- **Status.** Fixed in #152: `Client` reads an opt-in per-request `AV_TIMEOUT_SECS`, and
+  `av-wrap.sh` bounds `av context` and `av checkpoint` with `AV_WRAP_TIMEOUT_SECS` (default 15 s;
+  takes precedence over `AV_TIMEOUT_SECS`), prints what failed and where, forwards warnings on
+  success, and skips `av checkpoint` when `av context` times out. Tested by
+  `av_wrap_bounds_its_wait_once_on_a_silent_daemon_and_names_it`.
 
 ## 2026-11-25: the daemon's git ran a remote's hooks with the daemon's environment
 
@@ -317,7 +331,11 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** A conflict-only gap: the same holds for `disputed`, so these places were left as
   they are to keep the two consistent.
 - **Guess.** These views predate verdicts and were never passed `Origins`.
-- **Status.** Open.
+- **Status.** Fixed in #151: shared `margincode_core::standing::verdict_marks`
+  (and `verdict_mark_from_json`) now formats disputed and overruled marks for packs,
+  `av expand task:<slug>` (which also shows origin labels matching packs and `rec:` expansion),
+  `av search`, MCP `search_history`, `av why`, and MCP `why` (`derived::why` attaches `verdict`
+  and `overruled` via `api::attach_verdicts`). Tests cover every place.
 
 ## 2026-11-24: a first pack for a change to packs named no file of the packer
 
@@ -500,7 +518,10 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing; the retrieval benchmark has no records, so it does not reach this.
 - **Guess.** A tie-break on something both stores share (created time, then the summary) would
   make it repeatable; a ranking change, not made here.
-- **Status.** Open.
+- **Status.** Fixed in #150: equal `ts_rank` ties now order newest first
+  (`r.created_at DESC`), then by summary (`r.summary COLLATE "C"`), with `r.id` only as a final
+  fallback (`outbox::fts_equal_rank_ties_order_newest_first_then_by_summary`, failed on the old
+  order).
 
 ## 2026-11-23: a pack rebuilt because main moved refers back to the pack it threw away
 
@@ -513,7 +534,9 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing: no test builds a pack while main moves.
 - **Guess.** The first build's ledger write should not happen (or be undone) when its pack is
   discarded. A change to the packer or the daemon's pack path, not made here.
-- **Status.** Open.
+- **Status.** Fixed in #155: `Packer::build_uncommitted` defers session
+  ledger and receipt writes until `Packer::commit`, and `pack_for_task` commits only the pack it
+  returns. Tested by `swarm::a_pack_rebuilt_when_main_moves_does_not_reference_the_discarded_pack`.
 
 ## 2026-11-23: two test-path rules, the packer's and the benchmark's
 

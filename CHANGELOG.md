@@ -6,6 +6,31 @@
   (`av record --json FILE`, `--path`, `--checkout`, `remote clone`, `--also-read`, `--work-dir`)
   now accept Git Bash / MSYS drive paths such as `/c/Users/...` even when `MSYS_NO_PATHCONV=1` is
   set or Git Bash does not rewrite the flag value.
+- **Bounded timeouts for `av`, `av-wrap.sh`, and remote hook locks.** `av` honours
+  `AV_TIMEOUT_SECS` (per-request timeout in whole seconds, default `300`, also bounding long
+  polls). `integrations/generic/av-wrap.sh` bounds its `av` calls with `AV_WRAP_TIMEOUT_SECS`
+  (default `15`, taking precedence over `AV_TIMEOUT_SECS`), reports what failed and where,
+  forwards stderr warnings on success, and skips `av checkpoint` when `av context` times out.
+  Remote checkout hooks (`post-edit`, `stop`) bound waiting on `.git/av-lock` to their hook
+  budget and count that wait against it.
+- **Verdict marks in `why`, `search`, `search_history`, and `expand task:`.** Accepted
+  `disputed` and `overruled` verdict marks now show in `av search`, MCP `search_history`,
+  `av why`, MCP `why`, and `av expand task:<slug>` through one shared formatter
+  (`margincode_core::standing::verdict_marks`), matching context packs. `av expand task:<slug>`
+  also prints each record's origin label (`open`, `abandoned`, etc.), matching `rec:`
+  expansion and packs.
+- **A rebuilt pack no longer back-references the discarded build.** When main moves during
+  `pack_for_task` and the pack is rebuilt, the session ledger and receipt are now written only
+  for the returned pack (`Packer::build_uncommitted` + `Packer::commit`), so the rebuilt pack
+  never cites items as `↩ … (sent earlier)` from the discarded attempt.
+- **Stored and granted login tokens are validated before reaching HTTP errors.** Tokens loaded
+  from `$AV_HOME/credentials.json` (used by commands and `av logout`) and tokens returned by
+  `av login` are now validated as printable ASCII before being stored or sent, and `Client`
+  validates and redacts credentials defensively so an invalid token never appears in a transport
+  error.
+- **Equal-rank search ties order deterministically.** Full-text record search (`av search` and
+  MCP `search_history`) now breaks equal `ts_rank` ties newest first (`created_at DESC`) and then
+  by summary (`COLLATE "C"`), instead of falling back to random UUID order (`id`).
 - **A pack in a checkout names the checkout.** Packs and bundles asked for from a checkout on
   another host (`av task start --checkout`, `av next --checkout`, `av remote clone`) said
   `Workspace:` with the daemon's path, which does not exist there. `av context`, the session-start
@@ -37,7 +62,7 @@
   with the hooks sits that long after its work is done. `av init --for claude` now prints one line
   about it, and the hooks section of `docs/reference.md` says to set `AV_HOOK_WAIT_SECS=0` for such
   a run. No behaviour changed.
-- **A profile can be paused.** `av agent set NAME � --paused` (`PUT /v1/agents/{name}` with
+- **A profile can be paused.** `av agent set NAME … --paused` (`PUT /v1/agents/{name}` with
   `"paused": true`) says the agent takes no work for now: `next` gives it no backlog item,
   handoff, abandoned or conflicted task of another agent and no review, it holds no reserve
   window, an item that prefers it is routed as if it preferred nobody, and its tags no longer

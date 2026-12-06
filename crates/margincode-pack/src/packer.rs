@@ -31,6 +31,9 @@ pub struct PackRequest {
     pub map: bool,
     /// At most this many code items, the best scored: each is a file an agent may open, so weak ones cost reads.
     pub max_code: Option<usize>,
+    /// The caller works in its own checkout (`av remote clone`), not in the daemon's workspace:
+    /// the Task names that checkout and nothing as off disk.
+    pub remote_checkout: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,8 +150,14 @@ impl Packer {
             return Ok(empty(vec![]));
         }
         let task = self.store.get_task(req.task_id).await?;
-        let mut gathered =
-            gather(&self.deps(), &task, req.focus.as_deref(), req.budget_tokens).await?;
+        let mut gathered = gather(
+            &self.deps(),
+            &task,
+            req.focus.as_deref(),
+            req.budget_tokens,
+            req.remote_checkout,
+        )
+        .await?;
         if task.pack_mode == PackMode::TaskOnly {
             gathered
                 .items

@@ -307,3 +307,107 @@ async fn a_patch_checkpoint_carries_the_hooks_additions() {
     // the daemon's own field wins over the hook's
     assert_eq!(body["applied"], json!(["app/greeter.py"]));
 }
+
+const CHECKOUT_LINE: &str =
+    "Workspace: your checkout, the directory holding .av-task (the daemon keeps its own copy)";
+
+async fn markdown(e: &Env, uri: &str) -> String {
+    let (status, body) = call(&e.app, "GET", uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    body["markdown"].as_str().unwrap_or_default().to_owned()
+}
+
+/// `remote_checkout` is the CLI's word that the caller works in its own checkout (`.av-task` with
+/// `remote`): the daemon's path is not on its host. Without it, or `false`, packs and bundles are
+/// as before, whatever a checkout's caller asked for in another session.
+#[tokio::test(flavor = "multi_thread")]
+async fn packs_and_bundles_for_a_remote_checkout_name_the_checkout_not_the_daemon_path() {
+    let e = env().await;
+    let t = start_task(&e, "Remote greeting").await;
+    let tid = id(&t);
+    let path_line = format!("Workspace: {HOST_WS}/demo/remote-greeting");
+    for uri in [
+        format!("/v1/tasks/{tid}/context?budget=3000&session=c-1&remote_checkout=true"),
+        format!("/v1/tasks/{tid}/bundle?remote_checkout=true"),
+        format!("/v1/tasks/{tid}/bundle?kind=pr&remote_checkout=true"),
+    ] {
+        let md = markdown(&e, &uri).await;
+        assert!(md.contains(CHECKOUT_LINE), "{uri}:\n{md}");
+        assert!(!md.contains(HOST_WS), "{uri}:\n{md}");
+    }
+    for uri in [
+        format!("/v1/tasks/{tid}/context?budget=3000&session=l-1"),
+        format!("/v1/tasks/{tid}/context?budget=3000&session=l-2&remote_checkout=false"),
+        format!("/v1/tasks/{tid}/bundle"),
+        format!("/v1/tasks/{tid}/bundle?kind=pr"),
+    ] {
+        let md = markdown(&e, &uri).await;
+        assert!(md.contains(&path_line), "{uri}:\n{md}");
+        assert!(!md.contains("your checkout"), "{uri}:\n{md}");
+    }
+}
+
+/// `av task start --checkout` and `av next --checkout` print the first pack, or a claimed task's
+/// bundle, beside the checkout they made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_or_a_next_for_a_remote_checkout_answers_with_the_checkout() {
+    let e = env().await;
+    let (status, started) = call(
+        &e.app,
+        "POST",
+        "/v1/tasks",
+        Some(
+            json!({"repo": "demo", "title": "Far away", "goal": "Make hello louder",
+                    "agent": "claude", "session": "s-1", "remote_checkout": true}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let md = started["pack"]["markdown"].as_str().unwrap();
+    assert!(md.contains(CHECKOUT_LINE) && !md.contains(HOST_WS), "{md}");
+    assert_eq!(
+        started["task"]["workspace_path"],
+        format!("{HOST_WS}/demo/far-away")
+    );
+
+    for (agent, profile) in [
+        ("muse", json!({"can": ["code"], "cost_rank": 1})),
+        ("claude", json!({"best": ["code"], "cost_rank": 4})),
+    ] {
+        let (status, body) =
+            call(&e.app, "PUT", &format!("/v1/agents/{agent}"), Some(profile)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        "/v1/backlog",
+        Some(
+            json!({"repo": "demo", "title": "Louder hello", "goal": "Make hello louder",
+                    "reserve_secs": 0}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let next = json!({"agent": "muse", "session": "s-next", "remote_checkout": true});
+    let (status, body) = call(&e.app, "POST", "/v1/backlog/next", Some(next.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["from"], "backlog", "{body}");
+    let md = body["pack"]["markdown"].as_str().unwrap();
+    assert!(md.contains(CHECKOUT_LINE) && !md.contains(HOST_WS), "{md}");
+
+    edit_greeter(&e, &started);
+    record_decision(&e, &started).await;
+    let (status, body) = handoff(&e, &started, "claude").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let md = body["bundle"]["markdown"].as_str().unwrap();
+    assert!(
+        md.contains(HOST_WS),
+        "the handoff's own answer is unchanged:\n{md}"
+    );
+    let (status, body) = call(&e.app, "POST", "/v1/backlog/next", Some(next)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["from"], "handoff", "{body}");
+    let md = body["bundle"]["markdown"].as_str().unwrap();
+    assert!(md.contains(CHECKOUT_LINE) && !md.contains(HOST_WS), "{md}");
+}

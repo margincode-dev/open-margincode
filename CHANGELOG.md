@@ -5,6 +5,32 @@
 - **Equal-rank search ties order deterministically.** Full-text record search (`av search` and
   MCP `search_history`) now breaks equal `ts_rank` ties newest first (`created_at DESC`) and then
   by summary (`COLLATE "C"`), instead of falling back to random UUID order (`id`).
+- **A pack in a checkout names the checkout.** Packs and bundles asked for from a checkout on
+  another host (`av task start --checkout`, `av next --checkout`, `av remote clone`) said
+  `Workspace:` with the daemon's path, which does not exist there. `av context`, the session-start
+  hook, `av bundle` and the pack or bundle `--checkout` prints now say `Workspace: your checkout,
+  the directory holding .av-task (the daemon keeps its own copy)`, and such a pack has no `Not on
+  disk` line, since a checkout holds every file. The API takes `remote_checkout` on
+  `GET /v1/tasks/{id}/context` and `/bundle` and in the bodies of `POST /v1/tasks` and
+  `POST /v1/backlog/next`; without it, packs are as before, so older clients and MCP see no change.
+- **`av login URL` and `av logout`.** A daemon that offers a sign-in no longer needs a token
+  copied by hand: `av login URL` prints a code, opens the browser, waits for the approval there,
+  stores the token in `$AV_HOME/credentials.json` (mode `0600` on Unix) and, in a git repository,
+  binds the repository to that login and does what `av init` does. From then on every `av` run in
+  that repository or below it, hooks included, uses that address and token with no `AV_URL` or
+  `AV_TOKEN`. `--url`/`AV_URL` and `--token`/`AV_TOKEN` still come first, and a stored token is
+  sent only to the address it was stored for. A second `av login` at the same address reuses a
+  token that still works. `av logout [URL]` revokes the token and forgets the login and its
+  repositories. The sign-in protocol (three JSON routes, shaped like RFC 8628) is in
+  `docs/reference.md`; the Community daemon does not serve it, and `av login` against it says to
+  use `AV_TOKEN`. A token is sent only over https or to this machine: `av login` refuses any
+  other plain-http address, before asking and in the answer. It opens only an `http(s)://` page.
+  When it wires Codex, Grok, Gemini or Cursor it says that their MCP entry reads `AV_TOKEN`
+  from their environment, which a login does not set. It replaces an `av` entry Claude Code
+  already has, so the entry never keeps an earlier login's token. When the daemon has
+  repositories but none named like this directory, `av init` (and so `av login`) lists them and
+  says to pass `--name` instead of `--source`. An answer with an empty body (`204`) is
+  now read as success by every command.
 - **A one-shot run is told about the Stop hook's wait.** `av hook stop` waits up to
   `AV_HOOK_WAIT_SECS` (default 600 s) for more work, so a `claude -p` started by hand in a checkout
   with the hooks sits that long after its work is done. `av init --for claude` now prints one line

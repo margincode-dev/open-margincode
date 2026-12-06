@@ -75,6 +75,7 @@ fn breq(task: &Task, budget: u32) -> BundleRequest {
         task_id: task.id,
         budget_tokens: budget,
         family: FAM,
+        remote_checkout: false,
     }
 }
 
@@ -227,6 +228,27 @@ async fn bundles_say_a_workspace_shows_no_git_changes() {
     for md in [&h.markdown, &p.markdown] {
         let ws = pos(md, "Workspace: ");
         assert!(md[ws..].lines().nth(1) == Some(note), "{md}");
+    }
+}
+
+#[tokio::test]
+async fn bundles_for_a_remote_checkout_name_the_checkout_instead_of_the_daemon_path() {
+    let fx = handed_off().await;
+    let req = BundleRequest {
+        remote_checkout: true,
+        ..breq(&fx.task, 2000)
+    };
+    let h = fx.packer.handoff_bundle(req.clone()).await.unwrap();
+    let p = fx.packer.pr_bundle(req).await.unwrap();
+    for md in [&h.markdown, &p.markdown] {
+        assert!(
+            md.contains(
+                "Owner: claude\nWorkspace: your checkout, the directory holding .av-task (the \
+                 daemon keeps its own copy)\n"
+            ),
+            "{md}"
+        );
+        assert!(!md.contains("/ws/demo/improve-greeting"), "{md}");
     }
 }
 

@@ -437,6 +437,9 @@ struct StartTask {
     budget: Option<u32>,
     #[serde(default)]
     pack_mode: PackMode,
+    /// The caller works in its own checkout (`av task start --checkout`); see `ContextQuery`.
+    #[serde(default)]
+    remote_checkout: bool,
 }
 
 #[derive(Serialize)]
@@ -500,7 +503,7 @@ async fn start_task(
         crate::task_file::name_owner(&st, task.id).await;
     }
     pause_before_pack(&st).await;
-    let pack_req = first_pack_request(task.id, req.budget, req.session);
+    let pack_req = first_pack_request(task.id, req.budget, req.session, req.remote_checkout);
     let (task, pack) = pack_for_task(&st, task.id, pack_req).await?;
     Ok(Json(Started { task, pack }))
 }
@@ -509,6 +512,7 @@ pub(crate) fn first_pack_request(
     task_id: TaskId,
     budget: Option<u32>,
     session: String,
+    remote_checkout: bool,
 ) -> PackRequest {
     PackRequest {
         task_id,
@@ -519,6 +523,7 @@ pub(crate) fn first_pack_request(
         code: DEFAULT_CODE,
         map: true,
         max_code: None,
+        remote_checkout,
     }
 }
 
@@ -1235,6 +1240,10 @@ struct ContextQuery {
     map: Option<bool>,
     /// At most this many code items, the best scored.
     max_code: Option<usize>,
+    /// `true`: the caller works in its own checkout (its `.av-task` has `remote`), so the pack
+    /// names that checkout, not the daemon's workspace path, which may not exist on its host.
+    #[serde(default)]
+    remote_checkout: bool,
 }
 
 async fn context(
@@ -1254,6 +1263,7 @@ async fn context(
             code: q.code.unwrap_or(DEFAULT_CODE),
             map: q.map.unwrap_or(true),
             max_code: q.max_code,
+            remote_checkout: q.remote_checkout,
         },
     )
     .await?;
@@ -1576,6 +1586,9 @@ struct BundleQuery {
     kind: Option<String>,
     budget: Option<u32>,
     family: Option<AgentFamily>,
+    /// As `ContextQuery`'s.
+    #[serde(default)]
+    remote_checkout: bool,
 }
 
 /// `?kind=handoff` (default) or `?kind=pr`: the review bundle with tests, risks and checklist.
@@ -1595,6 +1608,7 @@ async fn bundle(
         task_id: task_id(id),
         budget_tokens: q.budget.unwrap_or(BUNDLE_BUDGET),
         family: q.family.unwrap_or_default(),
+        remote_checkout: q.remote_checkout,
     };
     let _guard = st.lock_task(task_id(id)).await;
     let task = st.store.get_task(task_id(id)).await?;

@@ -159,6 +159,12 @@ cd your-repo && av init                       # starts Margincode, adds this rep
 av init --for codex --for gemini --for cursor # the same for other agents (also grok, antigravity, opencode)
 ```
 
+**A daemon someone else runs** for your team: if its address offers a sign-in, run
+`av login https://ADDRESS` in your repository. It opens the browser, waits for you to approve
+there, keeps the token in `~/.margincode/credentials.json` and does what `av init` does; every
+`av` run in that repository then uses it. A daemon with only a shared token: set `AV_URL` and
+`AV_TOKEN`, then `av init`.
+
 Restart your agent, then ask it to *"start an av task to …"*. Open `http://localhost:7420/ui` to
 watch. A merge moves Margincode's own `main`, not your checkout's: `av repo backup NAME --remote URL`
 pushes it to a git remote after every merge (a bare repo or GitHub; add `--branch av-main` to get

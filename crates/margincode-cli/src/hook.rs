@@ -214,6 +214,9 @@ fn print_pack(
     if let Some(n) = &max_code {
         query.push(("max_code", n.as_str()));
     }
+    if tf.remote.is_some() {
+        query.push(("remote_checkout", "true"));
+    }
     match client.get(&format!("/v1/tasks/{}/context", tf.task), &query) {
         Ok(pack) => {
             println!("{}", pack["markdown"].as_str().unwrap_or_default());

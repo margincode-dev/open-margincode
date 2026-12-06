@@ -313,10 +313,11 @@ fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<
         .iter()
         .filter_map(|r| r["name"].as_str().map(str::to_owned))
         .collect();
-    let has = if has.is_empty() {
-        "none it lists".to_owned()
-    } else {
+    let some = !has.is_empty();
+    let has = if some {
         has.join(", ")
+    } else {
+        "none it lists".to_owned()
     };
     if let Some(repo) = name {
         return Err(local(format!(
@@ -324,6 +325,15 @@ fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<
              machine, so `av init` adds no repo from this one: pass --name with a repo it has, or \
              --source PATH with the path as the daemon sees it"
         )));
+    }
+    if let Some(repo) = &wanted
+        && some
+    {
+        println!(
+            "no repo added: the daemon at {url} has no repo named `{repo}` (it has: {has}): run \
+             this again with --name and the one this directory holds"
+        );
+        return Ok(None);
     }
     println!(
         "no repo added: the daemon at {url} reads paths on its own machine, not this one (it \
@@ -505,7 +515,7 @@ fn add_repo(
     Ok(name)
 }
 
-fn git_root() -> Result<PathBuf> {
+pub fn git_root() -> Result<PathBuf> {
     let out = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .output()
@@ -986,7 +996,7 @@ const UNINSTALL_DOCS: &str =
     "https://github.com/margincode-dev/open-margincode/blob/main/docs/install.md#uninstall";
 
 /// Removes Claude Code's user-scope `av` MCP server through its CLI; true when there was one.
-fn claude_mcp_remove(dry_run: bool) -> Result<bool> {
+pub fn claude_mcp_remove(dry_run: bool) -> Result<bool> {
     let remove = ["mcp", "remove", "--scope", "user", "av"];
     match claude_quiet(&["mcp", "get", "av"]) {
         Err(_) => {

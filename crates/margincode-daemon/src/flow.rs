@@ -1561,6 +1561,7 @@ pub(crate) async fn handoff(
             task_id: task.id,
             budget_tokens: b.budget.unwrap_or(BUNDLE_BUDGET),
             family: b.family.unwrap_or_default(),
+            remote_checkout: false,
         })
         .await?;
     Ok(Json(json!({
@@ -1590,7 +1591,7 @@ pub(crate) async fn claim(
 ) -> ApiResult<Value> {
     st.may_act_as(&b.agent).await?;
     let named = crate::task_file::names_owner(&ext, &headers);
-    let claimed = claim_as(&st, TaskId(id), &b.agent, b.budget, b.family, named).await?;
+    let claimed = claim_as(&st, TaskId(id), &b.agent, b.budget, b.family, named, false).await?;
     Ok(Json(claimed))
 }
 
@@ -1620,6 +1621,7 @@ pub(crate) async fn claim_as(
     budget: Option<u32>,
     family: Option<AgentFamily>,
     named: bool,
+    remote_checkout: bool,
 ) -> Result<Value> {
     if agent.trim().is_empty() {
         return Err(AvError::Invalid("agent must not be empty".into()));
@@ -1635,6 +1637,7 @@ pub(crate) async fn claim_as(
             task_id: task.id,
             budget_tokens: budget.unwrap_or(BUNDLE_BUDGET),
             family: family.unwrap_or_default(),
+            remote_checkout,
         })
         .await?;
     Ok(json!({
@@ -1655,6 +1658,7 @@ pub(crate) async fn resume_as(
     budget: Option<u32>,
     family: Option<AgentFamily>,
     named: bool,
+    remote_checkout: bool,
 ) -> Result<Value> {
     let _guard = st.lock_task(id).await;
     let task = st.store.get_task(id).await?;
@@ -1685,6 +1689,7 @@ pub(crate) async fn resume_as(
             task_id: task.id,
             budget_tokens: budget.unwrap_or(BUNDLE_BUDGET),
             family: family.unwrap_or_default(),
+            remote_checkout,
         })
         .await?;
     Ok(json!({

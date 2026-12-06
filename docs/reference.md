@@ -554,6 +554,98 @@ then fails. The listed backups beside the Antigravity and OpenCode configs can h
 itself. It keeps the daemon's data, the workspaces and the binaries; `docs/install.md`,
 "Uninstall", says how to remove those.
 
+### Signing in to a shared daemon (`av login`)
+
+A daemon someone else runs for a team can offer a sign-in, so a member needs no token copied by
+hand. In the repository:
+
+```bash
+av login https://daemon.example.com [--name NAME] [--for AGENT]... [--no-claude] [--no-browser]
+av logout [URL]
+```
+
+A token never travels in clear over a network: `av login` refuses, before any request, an
+address that is not `https://` unless its host is this machine (`localhost`, any `127.x.x.x`,
+`[::1]`), and it stores nothing when the server answers with such an address for `av` to use.
+
+`av login URL` asks the address for a short code, prints the code and the page to enter it on
+(and, when the server gives one, the link that carries the code, the one to paste on another
+machine), and opens that page in the browser (only an `http://` or `https://` page: any other answer is
+refused; not with `--no-browser` or when `AV_NO_BROWSER` is set; a
+browser that does not open is no error, the printed address is enough). The machine's name
+(`COMPUTERNAME`, else `HOSTNAME`, else `HOST`, else what the `hostname` command prints, else
+`this machine`) is sent with the request so the page can
+show it; approve only a login you started yourself. `av` waits for the approval, stores the token
+it is given, prints the account, the organisation and the address it will use, never the token,
+and then, in a git repository, binds that repository's root to the login and does what `av init`
+does (`--name`, `--for` and `--no-claude` as there). Unlike `av init`, it replaces an `av` entry
+Claude Code already has (`claude mcp remove`, then `add`), so the entry holds this login's
+address and token; the other agents' entries are rewritten by `av init` anyway. When the daemon
+has repositories but none named like this directory, it lists them and says to pass `--name`.
+Outside a repository it stores the login and
+says to run it again in one. When exactly one stored login of the same address still works (an
+authorised `GET /v1/repos` on its address), `av login` reuses it and opens no browser: a second
+repository or a worktree is bound in a second. A denied or expired code stops it with a message,
+and nothing is stored. An address without sign-in (a Community daemon answers `404`, or `401`
+when it was started with a token; a server can also have sign-in switched off) gets a message
+saying so, and that a daemon started with a token takes it in `AV_TOKEN`.
+
+`av logout URL` asks the address to revoke the token (best effort: a failure is printed, the
+login is forgotten anyway), then removes the login and every repository bound to it. `URL` is
+the address given to `av login` or the one `av` uses; with no `URL`, the login bound to the
+current repository. It does not undo `av init` (`av uninstall` does): it says that the agent
+CLIs' own configs still name the address and, where they hold it, the revoked token, and that
+the repositories that were bound now go to the default address unless `AV_URL` is set.
+
+The logins are kept in `$AV_HOME/credentials.json`, written whole to a temporary file and renamed
+over the old one, created readable by the owner alone (mode `0600`) on Unix; on Windows the file
+gets the profile folder's own access rules. It is removed when the last login goes.
+
+```json
+{
+  "logins": {
+    "<address av uses>": { "issuer": "<address given to av login>", "token": "...",
+                           "expires_at": "...", "account": "...", "org": "..." }
+  },
+  "repos": { "<git root>": "<address av uses>" }
+}
+```
+
+How every `av` run picks its address and token:
+
+1. The address is `--url` or `AV_URL` when given. Otherwise the address bound to the current
+   directory or its nearest parent in `repos` (a lookup per parent directory: no `git` runs),
+   else `http://127.0.0.1:7420`.
+2. The token is `--token` or `AV_TOKEN` when given. Otherwise the stored token for exactly that
+   address (a trailing `/` aside). A stored token is never sent to any other address.
+3. When both are given the file is not read; when it does not exist nothing is read.
+
+So a login changes nothing outside the repositories bound to it, and the hooks (`av hook …`, run
+by the agent in the repository) reach the daemon with no `AV_URL` or `AV_TOKEN` in the agent's
+environment. An agent CLI that reads its MCP server's token from `AV_TOKEN` (Codex, Grok,
+Gemini, Cursor, the `mcp-json` file) still needs that variable, and `av login` says so when it
+wires one; Claude Code, Antigravity and OpenCode get
+the token written into their own configuration, as with `av init`. When a stored token is refused
+(`401`), the message says to run `av login` with the address it was signed in at.
+
+The sign-in protocol, for a server that wants to offer it (the field names are those of the OAuth
+device authorization grant, RFC 8628). All bodies are JSON; `{base}` is the address given to
+`av login`.
+
+- `POST {base}/auth/cli/start` with `{"name": "<machine name>"}` and no credentials answers
+  `200` with `device_code`, `user_code` (shown to the person), `verification_uri` (the page),
+  optionally `verification_uri_complete` (the page with the code in it; the browser opens this
+  one when it is there), `expires_in` (seconds) and `interval` (seconds between polls; 5 when
+  missing).
+- `POST {base}/auth/cli/token` with `{"device_code": "..."}`, sent every `interval` seconds until
+  `expires_in` has passed, answers `200` once, after the approval, with `token`, `url` (the
+  address `av` uses from then on, which may differ from `{base}`), `expires_at`, `account` and
+  `org` (strings). Until then it answers `400` with `{"error": "authorization_pending"}`, or
+  `slow_down` (`av` waits 5 s longer between polls from then on), `access_denied` or
+  `expired_token` (both end the login).
+- `DELETE {base}/auth/cli/token` with `Authorization: Bearer <token>` revokes that token; `av
+  logout` expects `204` (any `2xx` counts).
+
 ### Full stack (Docker)
 
 Prerequisites: Docker with Compose, and a Rust toolchain (for the host-side `margincode` binary).
@@ -1686,6 +1778,15 @@ both sides changed get conflict markers in the checkout and the command exits no
 files; resolve them and `av checkpoint` again. The local edits are also kept as a git commit
 before the pull, named in the message if they could not be put back.
 
+Packs and bundles asked for from a checkout name it instead of the daemon's workspace path, which
+need not exist on that host: the pack's Task and the bundle's Goal say `Workspace: your checkout,
+the directory holding .av-task (the daemon keeps its own copy)`, and the pack has no `Not on disk`
+line or marks (a checkout holds every file). `av context`, the session-start hook and `av bundle`
+ask for this when the nearest `.av-task` is a checkout of the task; `av task start --checkout` and
+`av next --checkout` for the pack or bundle they print. The answer of `av handoff`, a pack over MCP
+(`get_context`) and every other client get the daemon's path as before: the daemon cannot tell
+where such a caller works.
+
 The API, for other clients:
 
 - `POST /v1/tasks/{id}/checkpoint?base=<change>`, body a patch as
@@ -1701,6 +1802,10 @@ The API, for other clients:
 - `GET /v1/tasks/{id}/patch?from=<change>` (`main`, `task:<slug>` or a commit id or prefix; without `from`
   the empty tree, so a whole checkout): the task's head as a patch `git apply` accepts, conflicted
   files with their markers; headers `X-Av-Head` and `X-Av-Tree`. Reads the store only.
+- `remote_checkout=true` on `GET /v1/tasks/{id}/context` and `GET /v1/tasks/{id}/bundle`, and
+  `"remote_checkout": true` in the bodies of `POST /v1/tasks` and `POST /v1/backlog/next`: the
+  caller works in its own checkout, so the pack or bundle names it as above. Absent or `false`:
+  the daemon's path, as before.
 
 Not supported: two writers on one task from different hosts (the second one's checkpoints keep
 pulling), symlink changes from a checkout, and sending tasks to other hosts (multi-host dispatch).
@@ -2078,7 +2183,8 @@ Nothing an agent writes is lost by it:
   commit.
 
 The first lines of a pack say what the workspace leaves out, read from the working copy itself
-(so nothing for a full workspace): `Not on disk: bench/results/ (...)`, a required item of the
+(so nothing for a full workspace, nor for a pack asked for from a checkout, which holds every
+file): `Not on disk: bench/results/ (...)`, a required item of the
 Task section (`off-disk`) after the task itself. A file under one of those paths can still be in the Map or the Code section; its line then
 ends with `` (not on disk: `av show`) `` (a file widened there is marked too while the path is
 still listed). To read a listed file,
@@ -2110,7 +2216,7 @@ scripts/smoke.sh         # end-to-end against the Docker stack (needs Docker)
 ## Security
 
 Set `AV_TOKEN` to require `Authorization: Bearer <token>` on every route but `/healthz` and `/ui` (compared in constant time; `/ui` is a static page with no data in it);
-the `av` CLI and its hooks send `$AV_TOKEN`. Without it the daemon is open, which is why the compose file publishes it
+the `av` CLI and its hooks send `$AV_TOKEN` (or the token `av login` stored for that address). Without it the daemon is open, which is why the compose file publishes it
 (and Postgres, Qdrant) on `127.0.0.1` only; do not expose these ports either way.
 Without a token, `/v1` and `/mcp` also refuse (403) what a web page on another site could send
 through the browser, for example after DNS rebinding a name to `127.0.0.1`: a `Host` that is a

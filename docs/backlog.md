@@ -507,7 +507,10 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing; the retrieval benchmark has no records, so it does not reach this.
 - **Guess.** A tie-break on something both stores share (created time, then the summary) would
   make it repeatable; a ranking change, not made here.
-- **Status.** Open.
+- **Status.** Fixed in #150: equal `ts_rank` ties now order newest first
+  (`r.created_at DESC`), then by summary (`r.summary COLLATE "C"`), with `r.id` only as a final
+  fallback (`outbox::fts_equal_rank_ties_order_newest_first_then_by_summary`, failed on the old
+  order).
 
 ## 2026-11-23: a pack rebuilt because main moved refers back to the pack it threw away
 

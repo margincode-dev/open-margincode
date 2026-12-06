@@ -7,6 +7,9 @@
   `av login` are now validated as printable ASCII before being stored or sent, and `Client`
   validates and redacts credentials defensively so an invalid token never appears in a transport
   error.
+- **Equal-rank search ties order deterministically.** Full-text record search (`av search` and
+  MCP `search_history`) now breaks equal `ts_rank` ties newest first (`created_at DESC`) and then
+  by summary (`COLLATE "C"`), instead of falling back to random UUID order (`id`).
 - **A pack in a checkout names the checkout.** Packs and bundles asked for from a checkout on
   another host (`av task start --checkout`, `av next --checkout`, `av remote clone`) said
   `Workspace:` with the daemon's path, which does not exist there. `av context`, the session-start

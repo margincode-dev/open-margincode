@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Pre-read hook shows changed and stale anchor flags.** `GET /v1/tasks/{id}/records/at` (the
+  pre-read hook's answer) now shows `(changed since recorded)` and `(anchor_stale)` matching the
+  context pack, via a shared anchor-flag helper (`assemble::record_flags`).
 - **MCP `record`, `submit`, and `post_review` fit overlong summaries.** Summaries over 200
   characters sent to the MCP `record` tool, `submit` inline `records`, or `post_review` `findings`
   are now cut to a headline with `fit_summary` and kept whole in `body`, matching the CLI; the

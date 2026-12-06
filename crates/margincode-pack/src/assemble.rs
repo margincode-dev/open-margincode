@@ -1825,16 +1825,58 @@ struct AnchorCtx<'a> {
     neighbor_paths: &'a BTreeSet<String>,
 }
 
-impl AnchorCtx<'_> {
-    /// Does `path` exist at the task's head? The index only knows code files, so for anything it does not
-    /// know, ask the VCS before calling an anchor stale.
-    async fn exists_at_head(&self, path: &str) -> bool {
-        match self.head {
-            Some(head) => self.vcs.read_file(self.repo, head, path).await.is_ok(),
-            None => false,
-        }
-    }
+/// Resolves one anchor at `head` in `(repo, scope)` and reports
+/// `(resolution, exists_at_head, stale, changed)`.
+async fn resolve_anchor(
+    index: &dyn CodeIndex,
+    vcs: &dyn Vcs,
+    repo: &str,
+    scope: &str,
+    head: Option<&ChangeId>,
+    a: &Anchor,
+    then: Option<&str>,
+) -> Result<(AnchorResolution, bool, bool, bool)> {
+    let changed = match (then, head) {
+        (Some(then), Some(head)) => anchor_hash(vcs, index, repo, scope, head, a)
+            .await
+            .is_some_and(|now| now != then),
+        _ => false,
+    };
+    let res = index.resolve(&ScopeView::new(repo, scope), a).await?;
+    let (exists, stale) = match &res {
+        AnchorResolution::Symbol(_) => (true, false),
+        AnchorResolution::PathOnly(_) => (true, a.symbol.is_some()),
+        AnchorResolution::Stale => match head {
+            Some(head) if vcs.read_file(repo, head, &a.path).await.is_ok() => {
+                (true, a.symbol.is_some())
+            }
+            _ => (false, true),
+        },
+    };
+    Ok((res, exists, stale, changed))
+}
 
+/// `(any anchor stale, any anchored code changed since recorded)` at `head` in `(repo, scope)`.
+/// Shared by `AnchorCtx::standing` (packs) and `Packer::records_at` (the pre-read hook).
+pub(crate) async fn record_flags(
+    index: &dyn CodeIndex,
+    vcs: &dyn Vcs,
+    repo: &str,
+    scope: &str,
+    head: Option<&ChangeId>,
+    rec: &Record,
+) -> Result<(bool, bool)> {
+    let (mut stale, mut changed) = (false, false);
+    for (i, a) in rec.anchors.iter().enumerate() {
+        let then = rec.anchor_hashes.get(i).and_then(Option::as_deref);
+        let (_, _, s, c) = resolve_anchor(index, vcs, repo, scope, head, a, then).await?;
+        stale |= s;
+        changed |= c;
+    }
+    Ok((stale, changed))
+}
+
+impl AnchorCtx<'_> {
     /// (hops from the seeds, any anchor stale, anchored directly on a seed symbol, any anchored code
     /// changed since the record was written)
     async fn standing(&self, rec: &Record) -> Result<(u8, bool, bool, bool)> {
@@ -1842,41 +1884,36 @@ impl AnchorCtx<'_> {
             return Ok((1, false, false, false));
         }
         let (mut best, mut stale, mut on_seed, mut changed) = (FAR_HOPS, false, false, false);
-        for (i, a) in rec.anchors.iter().enumerate() {
-            if let (Some(Some(then)), Some(head)) = (rec.anchor_hashes.get(i), self.head)
-                && let Some(now) =
-                    anchor_hash(self.vcs, self.index, self.repo, self.scope, head, a).await
-            {
-                changed |= now != *then;
+        let path_only = |path: &str| {
+            if self.seed_paths.contains(path) {
+                1
+            } else if self.neighbor_paths.contains(path) {
+                2
+            } else {
+                FAR_HOPS
             }
-            let path_only = |path: &str| {
-                if self.seed_paths.contains(path) {
-                    1
-                } else if self.neighbor_paths.contains(path) {
-                    2
-                } else {
-                    FAR_HOPS
-                }
-            };
-            match self
-                .index
-                .resolve(&ScopeView::new(self.repo, self.scope), a)
-                .await?
-            {
+        };
+        for (i, a) in rec.anchors.iter().enumerate() {
+            let then = rec.anchor_hashes.get(i).and_then(Option::as_deref);
+            let (res, exists, s, c) = resolve_anchor(
+                self.index, self.vcs, self.repo, self.scope, self.head, a, then,
+            )
+            .await?;
+            stale |= s;
+            changed |= c;
+            match res {
                 AnchorResolution::Symbol(id) => {
                     on_seed |= self.seed_set.contains(&id);
                     best = best.min(self.hops_by_sym.get(&id).copied().unwrap_or(FAR_HOPS));
                 }
                 AnchorResolution::PathOnly(path) => {
-                    stale |= a.symbol.is_some();
                     best = best.min(path_only(&path));
                 }
-                AnchorResolution::Stale if self.exists_at_head(&a.path).await => {
+                AnchorResolution::Stale if exists => {
                     // a real file the index does not cover (README, Dockerfile, docs...)
-                    stale |= a.symbol.is_some();
                     best = best.min(path_only(&a.path));
                 }
-                AnchorResolution::Stale => stale = true,
+                AnchorResolution::Stale => {}
             }
         }
         Ok((best, stale, on_seed, changed))

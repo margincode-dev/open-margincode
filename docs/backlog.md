@@ -801,7 +801,10 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing yet.
 - **Guess.** The flags were not wired into `records_at` when it was written; not checked in its
   history.
-- **Status.** Open.
+- **Status.** Fixed in #154: `assemble::record_flags` shares anchor resolution
+  and hash comparison with `AnchorCtx::standing`, and `Packer::records_at` passes the computed
+  `stale` and `changed` flags (using `origins.judged`) into `record_texts`. Tested by
+  `pack::records_at_shows_changed_and_stale_flags_matching_the_pack`.
 
 ## 2026-11-20: the MCP `record` tool still refuses a summary over 200 characters
 

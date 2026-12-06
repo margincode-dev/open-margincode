@@ -47,34 +47,24 @@ workspace without `.git`. The file in the workspace's own root is found either w
 
 ## Hooks
 
-Antigravity has hooks in `.agents/hooks.json` (`SessionStart`, `PreToolUse`, `PostToolUse`,
-`PreInvocation`, `PostInvocation`, `Stop`), with JSON on stdin and JSON on stdout. Its events are
-close to Claude Code's, but every output differs from what `av hook …` prints, so
-`av init --for antigravity` installs none. Do not copy Claude Code's hooks into `hooks.json`:
-they would run, and Antigravity would not read what they print.
+`av init --for antigravity` installs `SessionStart`, `PostToolUse` (matching Antigravity's edit and
+write tools), and `Stop` under top-level `"av"` in `~/.gemini/config/hooks.json` (Antigravity's
+global configuration directory, beside `mcp_config.json`), keeping any other named hooks and a
+`*.bak`. On Windows it writes a `cmd /c`-compatible `where av >nul 2>&1 && av hook … || echo {}`
+command; on Unix it writes `command -v av >/dev/null 2>&1 && av hook … || echo '{}'`.
 
-| Antigravity event | av command | What differs |
+`av hook` detects Antigravity's camelCase stdin payload (`conversationId` / `hookEventName`) and
+emits Antigravity's JSON contract:
+
+| Antigravity event | av command | What it does |
 |---|---|---|
-| `SessionStart` | `av hook session-start` | av prints the pack as plain text, then a line asking for the records before the final message and lines about `$AV_SCRATCH` and containers; Antigravity reads stdout as `{"injectSteps": [{"systemMessage": {"systemMessage": "…"}}]}`. Its input has `conversationId`, not `session_id`, and no `source` (av starts a fresh pack session only on `startup`, `compact` or `clear`). av exports `$AV_SCRATCH` through `$CLAUDE_ENV_FILE`, which Antigravity has no counterpart for. |
-| `PreToolUse` | `av hook pre-read` | The output needs a permission `decision` (`allow`, `deny`, `ask`, `force_ask`); its only text is the `reason` that goes with it. To hand over the records about a file, av would have to allow every read itself (over the user's permission settings) or ask on each one. The file is in `toolCall.args`, under a key the docs do not give for its file tools (they show only `run_command`'s `CommandLine`); av reads `tool_input.file_path`. |
-| `PostToolUse` | `av hook post-edit` | Antigravity expects `{}`; av prints nothing, or `hookSpecificOutput.additionalContext` (another task's notices, a claim taken over). The docs do not name its edit tools, so the matcher would have to be `*`. The checkpoint itself would work: av finds the task from `cwd`, which Antigravity sends. |
-| `Stop` | `av hook stop` | av blocks a stop with `{"decision": "block"}`; Antigravity carries on only on `"continue"` and stops on any other value. The record nudge would mark the session as asked and the wait for work would count a continue while the agent stops anyway. Its `continuationActive` is av's `stop_hook_active`, its `conversationId` av's `session_id`. |
-| `PreInvocation`, `PostInvocation` | none | av has no hook for these. |
+| `SessionStart` | `av hook session-start` | Starts a fresh pack session (Antigravity sends no `source`), injects the pack, record reminder, scratch path and container note via `{"injectSteps": [{"systemMessage": {"systemMessage": "…"}}]}`, or `{}` outside a task. |
+| `PostToolUse` | `av hook post-edit` | Resolves the task from `toolCall.args.Path`/`TargetFile`/`path`, `cwd`, or `workspacePaths[0]`, checkpoints (debounced), and prints `{}`. |
+| `Stop` | `av hook stop` | Uses `conversationId` and `continuationActive`, allows `USER_CANCELED` and `ERROR` stops with `{}`, and blocks/continues with `{"decision": "continue", "reason": "…"}` for footprint warnings, claim takeovers, unrecorded edits, or waiting work. Installed with `timeout` matching `AV_HOOK_WAIT_SECS` + 60 s (default 660 s). |
+| `PreToolUse` | not installed | Antigravity requires a permission `decision` (`allow`/`deny`/`ask`/`force_ask`) with no context-only channel, so `av init --for antigravity` leaves `PreToolUse` out rather than overriding the user's permission rules. |
 
-For every event:
-
-- Antigravity runs a hook with `cmd /c` on Windows, where the `command -v av …; exit 0` guard
-  av writes for the other agents is not valid.
-- A hook's default timeout is 30 s; the Stop hook waits for work for up to `AV_HOOK_WAIT_SECS`
-  (600 s). `timeout` can be set per hook.
-- The docs name `.agents/hooks.json` in the project. A file `av init` wrote into the repository
-  would reach task workspaces only once committed; whether `~/.gemini/config/hooks.json` is read
-  too, they do not say.
-
-What it would take is an Antigravity mode in `av hook` (`docs/backlog.md`, "Antigravity's hooks
-need their own output"). Until then the agent calls `start_task` and the other tools itself; to
-get the start pack as a file before the agent starts and a checkpoint after it exits, run it under
-`integrations/generic/av-wrap.sh`.
+`av uninstall --for antigravity` removes `"av"` from `~/.gemini/config/hooks.json` (deleting the
+file if no other hooks remain) and clears `mcpServers.av` from `~/.gemini/config/mcp_config.json`.
 
 ## Verified
 

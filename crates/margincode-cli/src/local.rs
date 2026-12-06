@@ -411,6 +411,8 @@ pub fn init(
                 agents::install_cursor(&path, &mcp_url, named.unwrap_or("cursor"), token_set)?
             }
             Agent::Antigravity => {
+                let hooks_path = install_antigravity_hooks(&home())?;
+                println!("Antigravity hooks: {}", hooks_path.display());
                 agents::install_antigravity(&path, &mcp_url, named.unwrap_or("antigravity"), token)?
             }
             Agent::Opencode => {
@@ -636,6 +638,59 @@ fn claude_settings_have_ours(path: &Path) -> bool {
         })
 }
 
+/// Command line for an Antigravity hook: `sh -c` on Unix, `cmd /c` on Windows. Prints `{}` when
+/// `av` is not installed so Antigravity still reads a JSON object on stdout.
+fn antigravity_hook_cmd(sub: &str, windows: bool) -> String {
+    if windows {
+        format!("where av >nul 2>&1 && av hook {sub} || echo {{}}")
+    } else {
+        format!("command -v av >/dev/null 2>&1 && av hook {sub} || echo '{{}}'")
+    }
+}
+
+/// Writes `SessionStart`, `PostToolUse` and `Stop` under top-level `"av"` in
+/// `~/.gemini/config/hooks.json`, keeping other named hooks and a `.bak`. `PreToolUse` is left
+/// out because Antigravity's contract requires a permission decision and has no context-only field.
+pub fn install_antigravity_hooks(home_dir: &Path) -> Result<PathBuf> {
+    let path = home_dir.join(".gemini/config/hooks.json");
+    let win = cfg!(windows);
+    let entry = json!({
+        "SessionStart": [{
+            "type": "command",
+            "command": antigravity_hook_cmd("session-start", win),
+        }],
+        "PostToolUse": [{
+            "matcher": "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file",
+            "hooks": [{
+                "type": "command",
+                "command": antigravity_hook_cmd("post-edit", win),
+            }],
+        }],
+        "Stop": [{
+            "type": "command",
+            "command": antigravity_hook_cmd("stop", win),
+            "timeout": crate::hook::stop_timeout_secs(),
+        }],
+    });
+    agents::edit_json(&path, |hooks| {
+        hooks[agents::SERVER] = entry;
+        Ok(())
+    })?;
+    Ok(path)
+}
+
+fn antigravity_hooks_without_ours(path: &Path) -> Result<agents::Undo> {
+    let mut v = agents::read_json_object(path)?;
+    let Some(obj) = v.as_object_mut() else {
+        return Ok(agents::Undo::Unchanged);
+    };
+    if !obj.contains_key(agents::SERVER) {
+        return Ok(agents::Undo::Unchanged);
+    }
+    obj.retain(|k, _| k != agents::SERVER);
+    Ok(agents::json_undo(&v))
+}
+
 /// Writes SessionStart (the pack) and Stop into `~/.grok/hooks/av.json`. Returns false, and
 /// removes a previous copy of that file, when Claude's settings already load the av hooks or
 /// this `av init` is about to install them (`claude_in_this_run`).
@@ -792,7 +847,22 @@ pub fn plan_uninstall(
                     });
                 }
             }
-            Agent::Gemini | Agent::Cursor | Agent::Antigravity | Agent::McpJson => {
+            Agent::Gemini | Agent::Cursor | Agent::McpJson => {
+                let undo = agents::json_without_server(&path, &["mcpServers"]);
+                steps.push(Step {
+                    path,
+                    what: server,
+                    undo,
+                });
+            }
+            Agent::Antigravity => {
+                let hooks_path = home.join(".gemini/config/hooks.json");
+                let undo = antigravity_hooks_without_ours(&hooks_path);
+                steps.push(Step {
+                    path: hooks_path,
+                    what: "av's hooks",
+                    undo,
+                });
                 let undo = agents::json_without_server(&path, &["mcpServers"]);
                 steps.push(Step {
                     path,
@@ -1324,7 +1394,8 @@ mod tests {
             Agent::Gemini => agents::install_gemini(&path, URL, "gemini", true).unwrap(),
             Agent::Cursor => agents::install_cursor(&path, URL, "cursor", true).unwrap(),
             Agent::Antigravity => {
-                agents::install_antigravity(&path, URL, "antigravity", Some("t0k3n")).unwrap()
+                install_antigravity_hooks(home).unwrap();
+                agents::install_antigravity(&path, URL, "antigravity", Some("t0k3n")).unwrap();
             }
             Agent::Opencode => {
                 agents::install_opencode_plugin(path.parent().unwrap(), Path::new("/opt/av"))
@@ -1650,9 +1721,13 @@ mod tests {
             [Agent::Antigravity, Agent::McpJson],
         ] {
             let steps = plan_uninstall(home.path(), None, None, &agents, Some(&spelled));
-            assert_eq!(steps.len(), 1, "{agents:?}");
+            let mcp: Vec<_> = steps
+                .iter()
+                .filter(|s| s.path.file_name() == Some(std::ffi::OsStr::new("mcp_config.json")))
+                .collect();
+            assert_eq!(mcp.len(), 1, "{agents:?}");
             assert_eq!(
-                steps[0].undo.as_ref().unwrap(),
+                mcp[0].undo.as_ref().unwrap(),
                 &agents::Undo::Rewrite(String::new()),
                 "{agents:?}"
             );
@@ -1819,5 +1894,32 @@ mod tests {
                 .unwrap()
                 .contains("av hook session-start")
         );
+    }
+
+    #[test]
+    fn install_antigravity_hooks_merges_keeps_other_hooks_and_uninstalls() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(".gemini/config/hooks.json");
+        write(
+            &path,
+            r#"{"other": {"Stop": [{"type": "command", "command": "echo ok"}]}}"#,
+        );
+        let written = install_antigravity_hooks(home.path()).unwrap();
+        assert_eq!(written, path);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(v["other"]["Stop"].is_array(), "{v}");
+        assert!(v["av"]["SessionStart"][0]["command"].is_string(), "{v}");
+        assert!(v["av"]["PostToolUse"][0]["matcher"].is_string(), "{v}");
+        assert!(v["av"]["Stop"][0]["timeout"].is_u64(), "{v}");
+        assert!(v["av"].get("PreToolUse").is_none(), "{v}");
+
+        assert!(antigravity_hook_cmd("stop", false).starts_with("command -v av"));
+        assert!(antigravity_hook_cmd("stop", true).starts_with("where av >nul"));
+
+        assert_eq!(uninstall_in(home.path(), &[Agent::Antigravity], false), 1);
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(after.get("av").is_none(), "{after}");
+        assert!(after["other"]["Stop"].is_array(), "{after}");
+        assert_eq!(uninstall_in(home.path(), &[Agent::Antigravity], false), 0);
     }
 }

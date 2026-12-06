@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Antigravity hooks.** `av hook` detects Antigravity's camelCase hook payloads
+  (`conversationId` / `hookEventName`) and writes Antigravity's JSON contract (`injectSteps` on
+  `SessionStart`, `{}` on `PostToolUse`, `{"decision": "continue", "reason": …}` or `{}` on
+  `Stop`, honoring `continuationActive` and `USER_CANCELED`/`ERROR`). `av init --for antigravity`
+  installs those three hooks under `"av"` in `~/.gemini/config/hooks.json` (with `cmd /c` syntax
+  on Windows), and `av uninstall --for antigravity` removes them; `PreToolUse` stays omitted
+  because Antigravity has no context-only field there.
 - **A pack in a checkout names the checkout.** Packs and bundles asked for from a checkout on
   another host (`av task start --checkout`, `av next --checkout`, `av remote clone`) said
   `Workspace:` with the daemon's path, which does not exist there. `av context`, the session-start

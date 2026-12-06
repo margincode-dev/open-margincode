@@ -98,17 +98,37 @@ fn hook_input() -> Value {
     serde_json::from_str(&text).unwrap_or(Value::Null)
 }
 
-fn start_dir(input: &Value) -> Option<PathBuf> {
-    if let Some(dir) = input["tool_input"]["file_path"]
+fn is_antigravity(input: &Value) -> bool {
+    input.get("conversationId").is_some() || input.get("hookEventName").is_some()
+}
+
+fn session_id_of(input: &Value) -> Option<String> {
+    input["session_id"]
         .as_str()
-        .and_then(|f| PathBuf::from(f).parent().map(PathBuf::from))
-    {
+        .or_else(|| input["conversationId"].as_str())
+        .map(str::to_owned)
+}
+
+fn start_dir(input: &Value) -> Option<PathBuf> {
+    let tool_file = input["tool_input"]["file_path"]
+        .as_str()
+        .or_else(|| input["toolCall"]["args"]["Path"].as_str())
+        .or_else(|| input["toolCall"]["args"]["TargetFile"].as_str())
+        .or_else(|| input["toolCall"]["args"]["path"].as_str());
+    if let Some(dir) = tool_file.and_then(|f| PathBuf::from(f).parent().map(PathBuf::from)) {
         return Some(dir);
     }
-    match input["cwd"].as_str() {
-        Some(cwd) => Some(PathBuf::from(cwd)),
-        None => std::env::current_dir().ok(),
+    if let Some(cwd) = input["cwd"].as_str() {
+        return Some(PathBuf::from(cwd));
     }
+    if let Some(ws) = input["workspacePaths"]
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(Value::as_str)
+    {
+        return Some(PathBuf::from(ws));
+    }
+    std::env::current_dir().ok()
 }
 
 fn now_ms() -> u64 {
@@ -151,24 +171,53 @@ fn session_start_in(
     max_code: Option<usize>,
 ) {
     let input = hook_input();
+    let antigravity = is_antigravity(&input);
     let found = start_dir(&input).and_then(|d| taskfile::find(&d));
-    let session = input["session_id"]
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| found.as_ref().map(|(_, tf)| tf.session.clone()));
+    let session =
+        session_id_of(&input).or_else(|| found.as_ref().map(|(_, tf)| tf.session.clone()));
     let task_ws_root = found
         .as_ref()
         .and_then(|(dir, _)| dir.parent()?.parent().map(Path::to_path_buf));
+    let mut lines = Vec::new();
     if let Some((dir, tf)) = found {
         let task = tf.task.clone();
-        print_pack(client, &input, &dir, tf, budget, code, map, max_code);
+        collect_pack(
+            client,
+            &input,
+            antigravity,
+            &dir,
+            tf,
+            budget,
+            code,
+            map,
+            max_code,
+            &mut lines,
+        );
         if let Some(scratch) = scratch_dir(client, &dir) {
-            announce_scratch(&scratch);
-            announce_labels(&task, agent);
+            if let Some(line) = announce_scratch(&scratch) {
+                lines.push(line);
+            }
+            if let Some(line) = announce_labels(&task, agent) {
+                lines.push(line);
+            }
             // in the task's own workspace (the check the scratch dir passed), cargo or not: the
             // snippet finds a cargo workspace per command, and the Stop hook may hand this
             // session a Rust task after a Python one
             export_target_dir();
+        }
+    }
+    if antigravity {
+        if lines.is_empty() {
+            println!("{{}}");
+        } else {
+            println!(
+                "{}",
+                json!({"injectSteps": [{"systemMessage": {"systemMessage": lines.join("\n")}}]})
+            );
+        }
+    } else {
+        for line in lines {
+            println!("{line}");
         }
     }
     if let Some(session) = session {
@@ -177,22 +226,27 @@ fn session_start_in(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn print_pack(
+fn collect_pack(
     client: &Client,
     input: &Value,
+    antigravity: bool,
     dir: &Path,
     mut tf: TaskFile,
     budget: u32,
     code: &str,
     map: bool,
     max_code: Option<usize>,
+    lines: &mut Vec<String>,
 ) {
     // a new process has seen nothing, whatever was printed under this session before it
-    // (`av next` or `av task start` print the first pack to whoever ran them)
-    if matches!(
-        input["source"].as_str(),
-        Some("startup" | "compact" | "clear")
-    ) {
+    // (`av next` or `av task start` print the first pack to whoever ran them). Antigravity's
+    // SessionStart fires once per new conversation and sends no `source` field.
+    if antigravity
+        || matches!(
+            input["source"].as_str(),
+            Some("startup" | "compact" | "clear")
+        )
+    {
         let fresh = uuid::Uuid::new_v4().to_string();
         if let Err(e) = taskfile::update(dir, &tf, |now| now.session = fresh.clone()) {
             eprintln!(
@@ -219,8 +273,8 @@ fn print_pack(
     }
     match client.get(&format!("/v1/tasks/{}/context", tf.task), &query) {
         Ok(pack) => {
-            println!("{}", pack["markdown"].as_str().unwrap_or_default());
-            println!("{}", record_first());
+            lines.push(pack["markdown"].as_str().unwrap_or_default().to_owned());
+            lines.push(record_first());
         }
         Err(e) => eprintln!("av: hook session-start: {e}"),
     }
@@ -301,9 +355,9 @@ fn export_target_dir() {
     }
 }
 
-/// Exports `AV_SCRATCH` to the session's later commands (`$CLAUDE_ENV_FILE`) and says so after
-/// the pack (in the hook, so the packs themselves do not change).
-fn announce_scratch(scratch: &Path) {
+/// Exports `AV_SCRATCH` to the session's later commands (`$CLAUDE_ENV_FILE`) and returns the line
+/// to print after the pack (in the hook, so the packs themselves do not change).
+fn announce_scratch(scratch: &Path) -> Option<String> {
     let exported = std::env::var_os("CLAUDE_ENV_FILE")
         .filter(|f| !f.is_empty())
         .is_some_and(|file| {
@@ -321,19 +375,19 @@ fn announce_scratch(scratch: &Path) {
             }
             written.is_ok()
         });
-    if exported {
-        println!("Temporary files: $AV_SCRATCH (removed with the task).");
+    Some(if exported {
+        "Temporary files: $AV_SCRATCH (removed with the task).".to_owned()
     } else {
-        println!(
+        format!(
             "Temporary files: {} (removed with the task).",
             scratch.display()
-        );
-    }
+        )
+    })
 }
 
 /// Always exported (a plain assignment, so PowerShell reads it too); said only when `docker` is
 /// on `PATH`, so a session without docker reads nothing about it.
-fn announce_labels(task: &str, agent: &str) {
+fn announce_labels(task: &str, agent: &str) -> Option<String> {
     let exported = std::env::var_os("CLAUDE_ENV_FILE")
         .filter(|f| !f.is_empty())
         .is_some_and(|file| {
@@ -351,18 +405,16 @@ fn announce_labels(task: &str, agent: &str) {
             }
             written.is_ok()
         });
-    if containers::docker().is_none() {
-        return;
-    }
+    containers::docker()?;
     let flags = if exported {
         "$AV_DOCKER_LABELS".to_owned()
     } else {
         containers::labels(task, agent)
     };
-    println!(
+    Some(format!(
         "Containers: add {flags} to every docker run/build (counted with the task; stop yours \
          before you finish, av gc --containers removes them once the task is done)."
-    );
+    ))
 }
 
 fn footprint_on() -> bool {
@@ -500,6 +552,7 @@ fn footprint_stop(
     agent: &str,
     session: &str,
     task: Option<&(PathBuf, TaskFile)>,
+    antigravity: bool,
 ) -> bool {
     if !footprint_on() {
         return false;
@@ -571,10 +624,7 @@ fn footprint_stop(
         // without the mark this would block every stop, so no mark, no block
         match std::fs::write(&file, snap.to_string()) {
             Ok(()) => {
-                println!(
-                    "{}",
-                    json!({"decision": "block", "reason": reasons.join(" ")})
-                );
+                print_stop_continue(antigravity, &reasons.join(" "));
                 blocked = true;
             }
             Err(e) => eprintln!("av: hook stop: cannot update {}: {e}", file.display()),
@@ -681,6 +731,10 @@ pub fn pre_read(client: &Client) {
 
 fn pre_read_in(client: &Client) {
     let input = hook_input();
+    if is_antigravity(&input) {
+        println!("{{}}");
+        return;
+    }
     let Some((dir, tf)) = start_dir(&input).and_then(|d| taskfile::find(&d)) else {
         return;
     };
@@ -723,7 +777,17 @@ pub fn post_edit(client: &Client, agent: &str) {
 
 fn post_edit_in(client: &Client, agent: &str) {
     let input = hook_input();
-    let Some((dir, mut tf)) = start_dir(&input).and_then(|d| taskfile::find(&d)) else {
+    let antigravity = is_antigravity(&input);
+    if antigravity {
+        post_edit_body(client, agent, &input, true);
+        println!("{{}}");
+    } else {
+        post_edit_body(client, agent, &input, false);
+    }
+}
+
+fn post_edit_body(client: &Client, agent: &str, input: &Value, antigravity: bool) {
+    let Some((dir, mut tf)) = start_dir(input).and_then(|d| taskfile::find(&d)) else {
         return;
     };
     let event = input["hook_event_name"].as_str().unwrap_or("PostToolUse");
@@ -731,10 +795,14 @@ fn post_edit_in(client: &Client, agent: &str) {
     // a refusal on stderr reaches nobody
     let generation = match claim(&tf, agent) {
         taskfile::Claim::TakenBy(owner) => {
-            println!(
-                "{}",
-                taken_over_output(event, &taskfile::taken_over(owner, agent))
-            );
+            if antigravity {
+                eprintln!("av: {}", taskfile::taken_over(owner, agent));
+            } else {
+                println!(
+                    "{}",
+                    taken_over_output(event, &taskfile::taken_over(owner, agent))
+                );
+            }
             return;
         }
         taskfile::Claim::Holds(generation) => generation,
@@ -759,13 +827,17 @@ fn post_edit_in(client: &Client, agent: &str) {
     tf.last_checkpoint_ms = Some(now);
     match crate::remote::checkpoint_task(client, &tf.task, generation, &dir) {
         Ok(answer) => {
-            if let Some(out) = notices_output(&answer, event) {
+            if !antigravity && let Some(out) = notices_output(&answer, event) {
                 println!("{out}");
             }
         }
         // the daemon's own fence (an unnamed hook under an older file, a claim since the read)
         Err(e) if e.to_string().contains("claim lost") => {
-            println!("{}", taken_over_output(event, &e.to_string()));
+            if antigravity {
+                eprintln!("av: {e}");
+            } else {
+                println!("{}", taken_over_output(event, &e.to_string()));
+            }
         }
         Err(e) => eprintln!("av: hook post-edit: checkpoint failed: {e}"),
     }
@@ -836,20 +908,38 @@ pub fn stop(client: &Client, agent: &str) {
     });
 }
 
+fn print_stop_continue(antigravity: bool, reason: &str) {
+    let decision = if antigravity { "continue" } else { "block" };
+    println!("{}", json!({"decision": decision, "reason": reason}));
+}
+
 fn stop_in(client: &Client, agent: &str) {
     let input = hook_input();
-    let found = start_dir(&input).and_then(|d| taskfile::find(&d));
-    let session = input["session_id"]
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| found.as_ref().map(|(_, tf)| tf.session.clone()));
-    if let Some(session) = &session
-        && footprint_stop(client, agent, session, found.as_ref())
+    let antigravity = is_antigravity(&input);
+    if !stop_body(client, agent, &input, antigravity) && antigravity {
+        println!("{{}}");
+    }
+}
+
+/// Returns whether a stop decision was printed.
+fn stop_body(client: &Client, agent: &str, input: &Value, antigravity: bool) -> bool {
+    if antigravity
+        && matches!(
+            input["terminationReason"].as_str(),
+            Some("USER_CANCELED" | "ERROR")
+        )
     {
-        return;
+        return false;
+    }
+    let found = start_dir(input).and_then(|d| taskfile::find(&d));
+    let session = session_id_of(input).or_else(|| found.as_ref().map(|(_, tf)| tf.session.clone()));
+    if let Some(session) = &session
+        && footprint_stop(client, agent, session, found.as_ref(), antigravity)
+    {
+        return true;
     }
     let Some((dir, mut tf)) = found else {
-        return;
+        return false;
     };
     let session = session.unwrap_or_else(|| tf.session.clone());
     // a named agent whose claim was taken over is told once per session, in place of the record
@@ -864,13 +954,15 @@ fn stop_in(client: &Client, agent: &str) {
             }) {
                 eprintln!("av: hook stop: cannot update {}: {e}", taskfile::NAME);
             }
-            println!("{}", json!({"decision": "block", "reason": reason}));
+            print_stop_continue(antigravity, &reason);
+            return true;
         }
-        return;
+        return false;
     } else if input["stop_hook_active"] != true
-        && nudge_to_record(client, agent, &dir, &mut tf, &session)
+        && input["continuationActive"] != true
+        && nudge_to_record(client, agent, &dir, &mut tf, &session, antigravity)
     {
-        return;
+        return true;
     }
     keep_busy(
         client,
@@ -879,7 +971,8 @@ fn stop_in(client: &Client, agent: &str) {
         &dir,
         &mut tf,
         &session,
-    );
+        antigravity,
+    )
 }
 
 fn nudge_to_record(
@@ -888,6 +981,7 @@ fn nudge_to_record(
     dir: &std::path::Path,
     tf: &mut TaskFile,
     session: &str,
+    antigravity: bool,
 ) -> bool {
     if tf.nudged_session.as_deref() == Some(session) {
         return false;
@@ -930,7 +1024,7 @@ fn nudge_to_record(
          `av submit --record \"decision: ... @ path:Symbol\"` if done. Then end your turn in a \
          line; do not recap. If nothing is worth recording, say so and stop."
     );
-    println!("{}", json!({"decision": "block", "reason": reason}));
+    print_stop_continue(antigravity, &reason);
     true
 }
 
@@ -961,10 +1055,11 @@ fn keep_busy(
     dir: &std::path::Path,
     tf: &mut TaskFile,
     session: &str,
-) {
+    antigravity: bool,
+) -> bool {
     let wait = env_number("AV_HOOK_WAIT_SECS", DEFAULT_WAIT_SECS);
     if wait == 0 {
-        return;
+        return false;
     }
     let max = env_number("AV_HOOK_MAX_CONTINUES", DEFAULT_MAX_CONTINUES);
     let used = if tf.continue_session.as_deref() == Some(session) {
@@ -973,7 +1068,7 @@ fn keep_busy(
         0
     };
     if used >= max {
-        return;
+        return false;
     }
     let asker = if named {
         agent.to_owned()
@@ -982,7 +1077,7 @@ fn keep_busy(
             Ok(r) => asks_as(agent, r["task"]["owner_agent"].as_str()),
             Err(e) => {
                 eprintln!("av: hook stop: {e}");
-                return;
+                return false;
             }
         }
     };
@@ -997,12 +1092,12 @@ fn keep_busy(
             Ok(_) => {}
             Err(e) => {
                 eprintln!("av: hook stop: {e}");
-                return;
+                return false;
             }
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return;
+            return false;
         }
         std::thread::sleep(left.min(POLL));
         client.restart_budget();
@@ -1025,14 +1120,15 @@ fn keep_busy(
     });
     match counted {
         Ok(true) if under_cap => {}
-        Ok(_) => return,
+        Ok(_) => return false,
         Err(e) => {
             eprintln!("av: hook stop: cannot update {}: {e}", taskfile::NAME);
-            return;
+            return false;
         }
     }
     let reason = format!("av: {} - call start_task with no title", waiting(&would));
-    println!("{}", json!({"decision": "block", "reason": reason}));
+    print_stop_continue(antigravity, &reason);
+    true
 }
 
 /// The name an unnamed Stop hook asks `next` under: its task's owner, else `agent`.
@@ -1149,5 +1245,26 @@ mod tests {
     fn an_explicit_agent_wins_over_the_grok_hook_environment() {
         assert_eq!(pick_hook_agent("muse", true, true), "muse");
         assert_eq!(pick_hook_agent("cursor", true, false), "cursor");
+    }
+
+    #[test]
+    fn antigravity_input_is_detected_and_resolves_session_and_start_dir() {
+        let agy = json!({
+            "conversationId": "c-1",
+            "hookEventName": "PostToolUse",
+            "toolCall": {"name": "edit_file", "args": {"Path": "/ws/app/main.rs"}},
+            "workspacePaths": ["/ws"],
+        });
+        assert!(is_antigravity(&agy));
+        assert_eq!(session_id_of(&agy).as_deref(), Some("c-1"));
+        assert_eq!(start_dir(&agy), Some(PathBuf::from("/ws/app")));
+
+        let ws_only = json!({"conversationId": "c-2", "workspacePaths": ["/ws"]});
+        assert!(is_antigravity(&ws_only));
+        assert_eq!(start_dir(&ws_only), Some(PathBuf::from("/ws")));
+
+        let claude = json!({"session_id": "s-1", "cwd": "/ws"});
+        assert!(!is_antigravity(&claude));
+        assert_eq!(session_id_of(&claude).as_deref(), Some("s-1"));
     }
 }

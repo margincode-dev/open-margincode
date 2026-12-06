@@ -1778,6 +1778,15 @@ both sides changed get conflict markers in the checkout and the command exits no
 files; resolve them and `av checkpoint` again. The local edits are also kept as a git commit
 before the pull, named in the message if they could not be put back.
 
+Packs and bundles asked for from a checkout name it instead of the daemon's workspace path, which
+need not exist on that host: the pack's Task and the bundle's Goal say `Workspace: your checkout,
+the directory holding .av-task (the daemon keeps its own copy)`, and the pack has no `Not on disk`
+line or marks (a checkout holds every file). `av context`, the session-start hook and `av bundle`
+ask for this when the nearest `.av-task` is a checkout of the task; `av task start --checkout` and
+`av next --checkout` for the pack or bundle they print. The answer of `av handoff`, a pack over MCP
+(`get_context`) and every other client get the daemon's path as before: the daemon cannot tell
+where such a caller works.
+
 The API, for other clients:
 
 - `POST /v1/tasks/{id}/checkpoint?base=<change>`, body a patch as
@@ -1793,6 +1802,10 @@ The API, for other clients:
 - `GET /v1/tasks/{id}/patch?from=<change>` (`main`, `task:<slug>` or a commit id or prefix; without `from`
   the empty tree, so a whole checkout): the task's head as a patch `git apply` accepts, conflicted
   files with their markers; headers `X-Av-Head` and `X-Av-Tree`. Reads the store only.
+- `remote_checkout=true` on `GET /v1/tasks/{id}/context` and `GET /v1/tasks/{id}/bundle`, and
+  `"remote_checkout": true` in the bodies of `POST /v1/tasks` and `POST /v1/backlog/next`: the
+  caller works in its own checkout, so the pack or bundle names it as above. Absent or `false`:
+  the daemon's path, as before.
 
 Not supported: two writers on one task from different hosts (the second one's checkpoints keep
 pulling), symlink changes from a checkout, and sending tasks to other hosts (multi-host dispatch).
@@ -2170,7 +2183,8 @@ Nothing an agent writes is lost by it:
   commit.
 
 The first lines of a pack say what the workspace leaves out, read from the working copy itself
-(so nothing for a full workspace): `Not on disk: bench/results/ (...)`, a required item of the
+(so nothing for a full workspace, nor for a pack asked for from a checkout, which holds every
+file): `Not on disk: bench/results/ (...)`, a required item of the
 Task section (`off-disk`) after the task itself. A file under one of those paths can still be in the Map or the Code section; its line then
 ends with `` (not on disk: `av show`) `` (a file widened there is marked too while the path is
 still listed). To read a listed file,

@@ -7,6 +7,27 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-05: an MCP agent in a checkout is told the daemon's workspace path
+
+- **Where.** `crates/margincode-daemon/src/mcp.rs`, the `get_context`, `start_task` and
+  `claim_task` tools; also the answer of `POST /v1/tasks/{id}/handoff` (`av handoff`). Seen while
+  adding `remote_checkout` to packs and bundles (the pack named the daemon's path to an agent
+  whose checkout is on another machine, open since #146).
+- **Seen.** By reading the code, not in a run: the CLI now says when it works in a checkout (its
+  `.av-task` has `remote`) and the pack names the checkout. An MCP call sends nothing like it, so
+  an agent that cloned its task (`av remote clone`, as `docs/reference.md` tells an MCP agent to)
+  and asks `get_context` is still told `Workspace: <the daemon's path>` and, for a sparse
+  workspace, `Not on disk: …`, which is not true of its checkout. `av handoff` from a checkout
+  prints a bundle with the daemon's path too.
+- **Ruled out.** A signal the daemon already has: an MCP session that holds no task uses its
+  agent's one open task (`agents_open_task`), which is as true of a task started by the CLI in
+  the daemon's workspace as of one in a checkout; a remote checkpoint (`?base=`) stores nothing
+  that says where the next caller works, and one task may have both kinds of caller. Nothing was
+  added for MCP.
+- **Guess.** A `remote_checkout` argument on `get_context` that the agent sets, or a session
+  header `av remote clone` prints for the agent's MCP config; and the flag in the handoff body.
+- **Status.** Open.
+
 ## 2026-12-05: a remote checkout outside the repository does not use the stored login
 
 - **Where.** `crates/margincode-cli/src/login.rs` (`resolve`, `bound`), with `av task start

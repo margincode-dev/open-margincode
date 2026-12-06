@@ -530,6 +530,10 @@ struct NextBody {
     /// tasks are left as they are for every other call. At most `MAX_SKIP_TASKS`.
     #[serde(default)]
     skip_tasks: Vec<Uuid>,
+    /// The caller works in its own checkout (`av next --checkout`): the pack or bundle names it
+    /// instead of the daemon's workspace path.
+    #[serde(default)]
+    remote_checkout: bool,
 }
 
 /// The most task ids one `next` call may skip.
@@ -1141,30 +1145,42 @@ async fn act(
     for choice in choices {
         let made = match choice {
             Choice::Review { task, approved } => offer_review(st, task, approved, agent),
-            Choice::Returned(item) => {
-                resume_as(st, TaskId(item.id), agent, b.budget, b.family, named)
-                    .await
-                    .map(|mut v| {
-                        v["from"] = json!("changes_requested");
-                        v["next"] = json!(RETURNED_TODO);
-                        v
-                    })
-            }
-            Choice::Handoff(item) => {
-                claim_as(st, TaskId(item.id), agent, b.budget, b.family, named)
-                    .await
-                    .map(|mut v| {
-                        v["from"] = json!("handoff");
-                        v
-                    })
-            }
+            Choice::Returned(item) => resume_as(
+                st,
+                TaskId(item.id),
+                agent,
+                b.budget,
+                b.family,
+                named,
+                b.remote_checkout,
+            )
+            .await
+            .map(|mut v| {
+                v["from"] = json!("changes_requested");
+                v["next"] = json!(RETURNED_TODO);
+                v
+            }),
+            Choice::Handoff(item) => claim_as(
+                st,
+                TaskId(item.id),
+                agent,
+                b.budget,
+                b.family,
+                named,
+                b.remote_checkout,
+            )
+            .await
+            .map(|mut v| {
+                v["from"] = json!("handoff");
+                v
+            }),
             Choice::Abandoned(item) => {
                 let id = TaskId(item.id);
                 let own = st.store.get_task(id).await?.owner_agent == agent;
                 let taken = if own {
-                    resume_as(st, id, agent, b.budget, b.family, named).await
+                    resume_as(st, id, agent, b.budget, b.family, named, b.remote_checkout).await
                 } else {
-                    claim_as(st, id, agent, b.budget, b.family, named).await
+                    claim_as(st, id, agent, b.budget, b.family, named, b.remote_checkout).await
                 };
                 taken.map(|mut v| {
                     v["from"] = json!("abandoned");
@@ -1175,9 +1191,9 @@ async fn act(
                 let id = TaskId(item.id);
                 let own = st.store.get_task(id).await?.owner_agent == agent;
                 let taken = if own {
-                    resume_as(st, id, agent, b.budget, b.family, named).await
+                    resume_as(st, id, agent, b.budget, b.family, named, b.remote_checkout).await
                 } else {
-                    claim_as(st, id, agent, b.budget, b.family, named).await
+                    claim_as(st, id, agent, b.budget, b.family, named, b.remote_checkout).await
                 };
                 taken.map(|mut v| {
                     v["from"] = json!("conflicted");
@@ -1252,7 +1268,7 @@ async fn start_from_backlog(
         .map_err(|e| AvError::Store(format!("task start stopped: {e}")))??
     };
     crate::api::pause_before_pack(st).await;
-    let req = first_pack_request(task.id, b.budget, b.session.clone());
+    let req = first_pack_request(task.id, b.budget, b.session.clone(), b.remote_checkout);
     let (task, pack) = pack_for_task(st, task.id, req).await?;
     Ok(json!({ "task": task, "pack": pack, "from": "backlog", "backlog_id": item.id }))
 }

@@ -9,7 +9,7 @@ use margincode_core::{
 use margincode_index::IndexedSymbol;
 use serde::{Deserialize, Serialize};
 
-use crate::assemble::{record_texts, symbol_handle};
+use crate::assemble::{record_texts, symbol_handle, workspace_line};
 use crate::budget::{Item, Section, allocate_with_shares};
 use crate::render::{fit, push_footer, push_section};
 use crate::tokens::estimate_tokens;
@@ -41,6 +41,9 @@ pub struct BundleRequest {
     pub task_id: TaskId,
     pub budget_tokens: u32,
     pub family: AgentFamily,
+    /// The caller works in its own checkout (`av remote clone`): the Goal names it instead of
+    /// the daemon's workspace.
+    pub remote_checkout: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,7 +116,7 @@ pub(crate) fn latest_handoff(records: &[Record]) -> Option<HandoffState> {
     )
 }
 
-fn goal_item(task: &Task) -> Item {
+fn goal_item(task: &Task, remote_checkout: bool) -> Item {
     let head = format!(
         "# {} · {} · {}",
         task.title,
@@ -122,12 +125,17 @@ fn goal_item(task: &Task) -> Item {
     );
     let first = task.goal.lines().next().unwrap_or("").trim();
     // `git status` in the workspace shows nothing (av snapshots edits into commits); say so, or a reviewer concludes the task changed nothing.
-    let meta = format!(
-        "Owner: {}\nWorkspace: {}\n(edits there are snapshotted into commits, so git status \
-         shows nothing; the changes are listed below)",
+    let mut meta = format!(
+        "Owner: {}\n{}",
         task.owner_agent,
-        task.workspace_path.display()
+        workspace_line(task, remote_checkout)
     );
+    if !remote_checkout {
+        meta.push_str(
+            "\n(edits there are snapshotted into commits, so git status shows nothing; the \
+             changes are listed below)",
+        );
+    }
     let mut it = item(
         "goal".into(),
         "goal",
@@ -463,7 +471,7 @@ pub(crate) async fn build(
         });
     }
     let state = latest_handoff(inp.records).unwrap_or_default();
-    let mut items = vec![goal_item(inp.task)];
+    let mut items = vec![goal_item(inp.task, req.remote_checkout)];
     items.extend(state_items(&state));
     items.extend(record_items(inp.records));
     items.extend(change_items(vcs, inp.task, inp.changed, inp.symbols).await);

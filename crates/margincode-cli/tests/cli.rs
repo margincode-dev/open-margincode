@@ -162,6 +162,7 @@ fn av_with(url: &str, cwd: &Path, args: &[&str]) -> Output {
         .env("AV_HOOK_WAIT_SECS", "0")
         .envs(ROOMY_BUDGETS)
         .env("AV_HOME", test_av_home())
+        .env("AV_NO_BROWSER", "1")
         // so is the footprint (it scans $HOME), and no hook writes the real session's env file
         .env("AV_FOOTPRINT", "off")
         .env_remove("CLAUDE_ENV_FILE")
@@ -2175,6 +2176,14 @@ fn init_against_a_daemon_on_another_host_needs_no_repo_here() {
     git(&notes, &["init", "-q", "-b", "main"]);
     let other = ok(init_as(&d.url, &notes, &env, &init));
     assert!(other.contains("no repo added"), "{other}");
+    assert!(
+        other.contains("has no repo named `notes` (it has: demo)"),
+        "{other}"
+    );
+    assert!(
+        other.contains("--name") && !other.contains("--source"),
+        "{other}"
+    );
     let repos = ok(av(&d, scratch.path(), &["repo", "list"]));
     assert!(!repos.contains("notes"), "{repos}");
 
@@ -4029,7 +4038,8 @@ fn av_env(url: &str, cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Output 
         .env_remove("AV_STORE_ROOT")
         .env_remove("AV_WS_ROOT")
         .env_remove("GROK_HOOK_EVENT")
-        .env_remove("GROK_SESSION_ID");
+        .env_remove("GROK_SESSION_ID")
+        .env("AV_NO_BROWSER", "1");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -10811,4 +10821,534 @@ fn watch_dream_runs_a_due_review_with_the_watched_command_before_it_looks_for_wo
         "{}",
         err(&o)
     );
+}
+
+/// What the stand-in sign-in server hands out; the daemons of these tests accept it.
+const FAKE_LOGIN_TOKEN: &str = "fake-login-token-not-a-secret";
+
+struct LoginServer {
+    url: String,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl LoginServer {
+    fn seen(&self, method_path: &str) -> Vec<String> {
+        let prefix = format!("{method_path} ");
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with(&prefix))
+            .cloned()
+            .collect()
+    }
+}
+
+/// A stand-in sign-in server: `POST /auth/cli/start` hands out a code, each `POST
+/// /auth/cli/token` takes the next of `polls` (the last one repeats), `DELETE /auth/cli/token`
+/// answers 204, any other request 404. It keeps each request as `METHOD PATH BEARER BODY`.
+fn login_server(polls: Vec<(u16, String)>) -> LoginServer {
+    use std::io::Write as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let base = url.clone();
+    std::thread::spawn(move || {
+        let mut polls = std::collections::VecDeque::from(polls);
+        for conn in listener.incoming() {
+            let Ok(mut conn) = conn else { continue };
+            let got = read_request(&mut conn);
+            let text = String::from_utf8_lossy(&got).into_owned();
+            let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+            let line: Vec<&str> = head.split_whitespace().take(2).collect();
+            let bearer = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("authorization")
+                        .then(|| v.trim().to_owned())
+                })
+                .unwrap_or_else(|| "-".into());
+            log.lock()
+                .unwrap()
+                .push(format!("{} {bearer} {body}", line.join(" ")));
+            let (status, reply) = match (line[0], line[1]) {
+                ("POST", "/auth/cli/start") => (
+                    200,
+                    format!(
+                        r#"{{"device_code":"dev-code-1","user_code":"BCDF-GHJK","verification_uri":"{base}/cli","verification_uri_complete":"{base}/cli?code=BCDF-GHJK","expires_in":600,"interval":0}}"#
+                    ),
+                ),
+                ("POST", "/auth/cli/token") => {
+                    if polls.len() > 1 {
+                        polls.pop_front().unwrap()
+                    } else {
+                        polls.front().cloned().unwrap()
+                    }
+                }
+                ("DELETE", "/auth/cli/token") => (204, String::new()),
+                _ => (404, String::new()),
+            };
+            let _ = write!(
+                conn,
+                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+        }
+    });
+    LoginServer { url, seen }
+}
+
+fn granted(url: &str) -> (u16, String) {
+    (
+        200,
+        format!(
+            r#"{{"token":"{FAKE_LOGIN_TOKEN}","url":"{url}","expires_at":"2027-03-05T00:00:00Z","account":"ana@example.com","org":"acme"}}"#
+        ),
+    )
+}
+
+fn pending() -> (u16, String) {
+    (400, r#"{"error":"authorization_pending"}"#.into())
+}
+
+/// `av` with its own home (`$AV_HOME` is `home/av`) and no `AV_URL`, `AV_TOKEN` or browser.
+fn av_signed(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
+    let at = |sub: &str| home.join(sub);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_av"));
+    cmd.current_dir(cwd)
+        .env_remove("AV_URL")
+        .env_remove("AV_TOKEN")
+        .env_remove("AV_TASK")
+        .env_remove("AV_SESSION")
+        .env_remove("AV_AGENT")
+        .env_remove("AV_CALLER")
+        .env_remove("CLAUDE_ENV_FILE")
+        .env_remove("GROK_HOOK_EVENT")
+        .env_remove("GROK_SESSION_ID")
+        .env("AV_HOME", at("av"))
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("XDG_CONFIG_HOME", at(".config"))
+        .env("CODEX_HOME", at(".codex"))
+        .env("AV_NO_BROWSER", "1")
+        .env("AV_HOOK_WAIT_SECS", "0")
+        .env("AV_FOOTPRINT", "off")
+        .env("COMPUTERNAME", "test-box")
+        .env("HOSTNAME", "test-box");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.args(args).output().unwrap()
+}
+
+fn credentials(home: &Path) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(home.join("av/credentials.json")).ok()?;
+    Some(serde_json::from_str(&text).unwrap())
+}
+
+/// A git repository with one commit.
+fn git_repo() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    git(dir.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.path().join("README.md"), "# login\n").unwrap();
+    git(dir.path(), &["add", "-A"]);
+    git(dir.path(), &["commit", "-q", "-m", "init"]);
+    dir
+}
+
+#[test]
+fn login_waits_for_the_approval_stores_the_token_unprinted_and_sets_up_the_repo() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let s = login_server(vec![pending(), granted(&d.url)]);
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+
+    let o = av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &["login", &s.url, "--no-claude"],
+    );
+    let (stdout, stderr) = (out(&o), err(&o));
+    assert!(o.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        !stdout.contains(FAKE_LOGIN_TOKEN) && !stderr.contains(FAKE_LOGIN_TOKEN),
+        "the token is never printed: {stdout}\n{stderr}"
+    );
+    assert!(stdout.contains("BCDF-GHJK"), "{stdout}");
+    assert!(stdout.contains(&format!("{}/cli", s.url)), "{stdout}");
+    assert!(
+        stdout.contains(&format!("{}/cli?code=BCDF-GHJK", s.url)),
+        "the link with the code: {stdout}"
+    );
+    assert!(
+        stdout.contains("ana@example.com") && stdout.contains("acme"),
+        "{stdout}"
+    );
+    assert!(stdout.contains(&d.url), "{stdout}");
+    assert!(stdout.contains("added from"), "av init ran: {stdout}");
+
+    let starts = s.seen("POST /auth/cli/start");
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    assert!(starts[0].contains(r#""name":"test-box""#), "{starts:?}");
+    assert!(
+        starts[0].contains(" - "),
+        "start sends no credential: {starts:?}"
+    );
+    assert_eq!(
+        s.seen("POST /auth/cli/token").len(),
+        2,
+        "pending, then the token"
+    );
+
+    let file = credentials(home.path()).expect("credentials.json written");
+    let login = &file["logins"][d.url.as_str()];
+    assert_eq!(login["token"], FAKE_LOGIN_TOKEN, "{file}");
+    assert_eq!(login["issuer"], s.url.as_str(), "{file}");
+    assert_eq!(login["account"], "ana@example.com", "{file}");
+    assert_eq!(login["org"], "acme", "{file}");
+    assert_eq!(login["expires_at"], "2027-03-05T00:00:00Z", "{file}");
+    let bound: Vec<&serde_json::Value> = file["repos"].as_object().unwrap().values().collect();
+    assert_eq!(bound, [&serde_json::json!(d.url)], "{file}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(home.path().join("av/credentials.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    // the repository and its subdirectories reach the daemon with no AV_URL or AV_TOKEN
+    let name = repo
+        .path()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let sub = repo.path().join("deep/er");
+    std::fs::create_dir_all(&sub).unwrap();
+    for dir in [repo.path(), sub.as_path()] {
+        let listed = ok(av_signed(home.path(), dir, &[], &["repo", "list"]));
+        assert!(listed.contains(&name), "{listed}");
+    }
+
+    // a second repository binds to the same login without a new sign-in
+    let second = git_repo();
+    let again = ok(av_signed(
+        home.path(),
+        second.path(),
+        &[],
+        &["login", &s.url, "--no-claude"],
+    ));
+    assert!(!again.contains("BCDF-GHJK"), "no new code: {again}");
+    assert_eq!(s.seen("POST /auth/cli/start").len(), 1, "no second start");
+    let file = credentials(home.path()).unwrap();
+    assert_eq!(file["repos"].as_object().unwrap().len(), 2, "{file}");
+
+    // logout revokes the token and forgets the login and both bindings
+    let gone = ok(av_signed(home.path(), &sub, &[], &["logout"]));
+    assert!(!gone.contains(FAKE_LOGIN_TOKEN), "{gone}");
+    assert!(
+        gone.contains("default address, http://127.0.0.1:7420"),
+        "{gone}"
+    );
+    assert!(
+        gone.contains("own configs still name") && gone.contains("av uninstall"),
+        "{gone}"
+    );
+    let revoked = s.seen("DELETE /auth/cli/token");
+    assert_eq!(revoked.len(), 1, "{revoked:?}");
+    assert!(
+        revoked[0].contains(&format!("Bearer {FAKE_LOGIN_TOKEN}")),
+        "{revoked:?}"
+    );
+    let left = credentials(home.path()).unwrap_or_default();
+    assert!(
+        !left.to_string().contains(FAKE_LOGIN_TOKEN) && !left.to_string().contains(&d.url),
+        "{left}"
+    );
+}
+
+#[test]
+fn login_stops_when_the_code_is_denied_or_expires() {
+    for (error, says) in [("access_denied", "denied"), ("expired_token", "expired")] {
+        let s = login_server(vec![pending(), (400, format!(r#"{{"error":"{error}"}}"#))]);
+        let home = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
+        let o = av_signed(home.path(), dir.path(), &[], &["login", &s.url]);
+        assert!(!o.status.success(), "{error}: {}", out(&o));
+        assert!(err(&o).contains(says), "{error}: {}", err(&o));
+        assert!(
+            credentials(home.path()).is_none(),
+            "{error}: nothing stored"
+        );
+    }
+}
+
+#[test]
+fn login_at_a_daemon_without_sign_in_points_to_av_token() {
+    for d in [start_daemon(), start_daemon_with(Some("sekrit"))] {
+        let home = TempDir::new().unwrap();
+        let dir = TempDir::new().unwrap();
+        let o = av_signed(home.path(), dir.path(), &[], &["login", &d.url]);
+        assert!(!o.status.success(), "{}", out(&o));
+        let e = err(&o);
+        assert!(
+            e.contains("offers no sign-in") && e.contains("AV_TOKEN"),
+            "{e}"
+        );
+        assert!(e.contains("switched off"), "{e}");
+        assert!(!e.contains("AV_URL="), "{e}");
+        assert!(credentials(home.path()).is_none());
+    }
+}
+
+#[test]
+fn a_stored_token_goes_only_to_its_own_address_and_a_flag_or_variable_wins() {
+    let (bound_url, bound_heads) = header_log("[]");
+    let (other_url, other_heads) = header_log("[]");
+    let s = login_server(vec![granted(&bound_url)]);
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+    ok(av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &["login", &s.url, "--no-claude"],
+    ));
+    let last = |heads: &std::sync::Arc<std::sync::Mutex<Vec<String>>>| {
+        heads.lock().unwrap().last().cloned().unwrap_or_default()
+    };
+    let bearer = format!("authorization: bearer {FAKE_LOGIN_TOKEN}");
+
+    ok(av_signed(home.path(), repo.path(), &[], &["repo", "list"]));
+    assert!(
+        last(&bound_heads).contains(&bearer),
+        "{}",
+        last(&bound_heads)
+    );
+
+    let unbound = TempDir::new().unwrap();
+    for (dir, env, args) in [
+        (
+            repo.path(),
+            vec![("AV_URL", other_url.as_str())],
+            vec!["repo", "list"],
+        ),
+        (
+            repo.path(),
+            vec![],
+            vec!["--url", other_url.as_str(), "repo", "list"],
+        ),
+        (
+            unbound.path(),
+            vec![("AV_URL", other_url.as_str())],
+            vec!["repo", "list"],
+        ),
+    ] {
+        let before = other_heads.lock().unwrap().len();
+        ok(av_signed(home.path(), dir, &env, &args));
+        let heads = other_heads.lock().unwrap().clone();
+        assert!(heads.len() > before, "{args:?} went to the other address");
+        assert!(
+            !heads[before..].iter().any(|h| h.contains("authorization")),
+            "{args:?}: {heads:?}"
+        );
+    }
+
+    ok(av_signed(
+        home.path(),
+        repo.path(),
+        &[("AV_TOKEN", "fake-other-token")],
+        &["repo", "list"],
+    ));
+    assert!(
+        last(&bound_heads).contains("authorization: bearer fake-other-token"),
+        "{}",
+        last(&bound_heads)
+    );
+}
+
+#[test]
+fn a_refused_stored_login_says_to_sign_in_again() {
+    let refusing = canned_daemon(
+        "401 Unauthorized",
+        r#"{"error":"missing or wrong token"}"#,
+        env!("CARGO_PKG_VERSION"),
+    );
+    let s = login_server(vec![granted(&refusing)]);
+    let home = TempDir::new().unwrap();
+    let dir = TempDir::new().unwrap();
+    let signed = ok(av_signed(home.path(), dir.path(), &[], &["login", &s.url]));
+    assert!(signed.contains("in a git repository"), "{signed}");
+
+    let o = av_signed(
+        home.path(),
+        dir.path(),
+        &[("AV_URL", refusing.as_str())],
+        &["repo", "list"],
+    );
+    assert!(!o.status.success());
+    assert!(
+        err(&o).contains(&format!("av login {}", s.url)),
+        "{}",
+        err(&o)
+    );
+}
+
+#[test]
+fn login_refuses_a_plain_http_address_that_is_not_this_machine() {
+    let home = TempDir::new().unwrap();
+    let dir = TempDir::new().unwrap();
+    let o = av_signed(
+        home.path(),
+        dir.path(),
+        &[],
+        &["login", "http://login.example.invalid"],
+    );
+    assert!(!o.status.success(), "{}", out(&o));
+    let e = err(&o);
+    assert!(e.contains("is not an https address"), "{e}");
+    assert!(
+        !e.contains("cannot reach"),
+        "refused before any request: {e}"
+    );
+    assert!(credentials(home.path()).is_none());
+}
+
+#[test]
+fn login_stores_no_token_for_a_plain_http_address_elsewhere() {
+    let s = login_server(vec![granted("http://daemon.example.invalid/o/acme")]);
+    let home = TempDir::new().unwrap();
+    let dir = TempDir::new().unwrap();
+    let o = av_signed(home.path(), dir.path(), &[], &["login", &s.url]);
+    assert!(!o.status.success(), "{}", out(&o));
+    let (stdout, stderr) = (out(&o), err(&o));
+    assert!(
+        stderr.contains("answered with an address that is not https"),
+        "{stderr}"
+    );
+    assert!(
+        !stdout.contains(FAKE_LOGIN_TOKEN) && !stderr.contains(FAKE_LOGIN_TOKEN),
+        "{stdout}\n{stderr}"
+    );
+    assert!(credentials(home.path()).is_none());
+}
+
+const READS_AV_TOKEN: &str = "reads the token from AV_TOKEN in their own environment";
+
+#[test]
+fn login_names_the_agents_that_read_the_token_from_av_token() {
+    let (daemon, _) = header_log("[]");
+    let s = login_server(vec![granted(&daemon)]);
+
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+    let codex = ok(av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &["login", &s.url, "--no-claude", "--for", "codex"],
+    ));
+    assert!(codex.contains(READS_AV_TOKEN), "{codex}");
+    assert!(codex.contains("Codex"), "{codex}");
+    assert!(!codex.contains(FAKE_LOGIN_TOKEN), "{codex}");
+
+    let home = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let added = home.path().join("added");
+    write_script(
+        &bin.path().join("claude"),
+        &format!(
+            "#!/bin/sh\ncase \"$2\" in\n  get) [ -f {added} ] ;;\n  add) touch {added} ;;\nesac\n",
+            added = added.display()
+        ),
+    );
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let repo = git_repo();
+    let claude = ok(av_signed(
+        home.path(),
+        repo.path(),
+        &[("PATH", path.as_str())],
+        &["login", &s.url],
+    ));
+    assert!(claude.contains("MCP server `av`: added"), "{claude}");
+    assert!(!claude.contains(READS_AV_TOKEN), "{claude}");
+}
+
+#[test]
+fn login_replaces_the_agent_entries_that_hold_a_token() {
+    let (daemon, _) = header_log("[]");
+    let s = login_server(vec![granted(&daemon)]);
+    let home = TempDir::new().unwrap();
+    let old = r#""url":"http://old.example.invalid/mcp","headers":{"Authorization":"Bearer fake-old-token"}"#;
+    let antigravity = home.path().join(".gemini/config/mcp_config.json");
+    let opencode = home.path().join(".config/opencode/opencode.json");
+    for (file, text) in [
+        (
+            &antigravity,
+            format!(r#"{{"mcpServers":{{"av":{{{old}}}}}}}"#),
+        ),
+        (
+            &opencode,
+            format!(r#"{{"mcp":{{"servers":{{"av":{{"type":"remote",{old}}}}}}}}}"#),
+        ),
+    ] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let bin = TempDir::new().unwrap();
+    let entry = home.path().join("claude-av-entry");
+    std::fs::write(
+        &entry,
+        "mcp add --transport http --scope user av http://old.example.invalid/mcp --header Authorization: Bearer fake-old-token\n",
+    )
+    .unwrap();
+    write_script(
+        &bin.path().join("claude"),
+        &format!(
+            "#!/bin/sh\ncase \"$2\" in\n  get) [ -f {e} ] ;;\n  remove) rm {e} ;;\n  add) echo \"$@\" > {e} ;;\nesac\n",
+            e = entry.display()
+        ),
+    );
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let repo = git_repo();
+    let o = ok(av_signed(
+        home.path(),
+        repo.path(),
+        &[("PATH", path.as_str())],
+        &[
+            "login",
+            &s.url,
+            "--for",
+            "claude",
+            "--for",
+            "antigravity",
+            "--for",
+            "opencode",
+        ],
+    ));
+    assert!(!o.contains(FAKE_LOGIN_TOKEN), "{o}");
+    for file in [&entry, &antigravity, &opencode] {
+        let now = std::fs::read_to_string(file).unwrap();
+        assert!(
+            now.contains(&format!("{daemon}/mcp")) && now.contains(FAKE_LOGIN_TOKEN),
+            "{}: {now}",
+            file.display()
+        );
+        assert!(!now.contains("fake-old-token"), "{}: {now}", file.display());
+    }
 }

@@ -11594,7 +11594,10 @@ fn init_for_every_agent_prints_no_token_and_env_configs_hold_none() {
         }
         let o = init_as(&url, repo.path(), &env, &args);
         let (stdout, stderr) = (out(&o), err(&o));
-        assert!(o.status.success(), "av init ({label}):\nstdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            o.status.success(),
+            "av init ({label}):\nstdout: {stdout}\nstderr: {stderr}"
+        );
         assert!(stdout.contains(wired), "av init ({label}): {stdout}");
         assert!(
             stdout.contains("\"Authorization: Bearer $AV_TOKEN\""),

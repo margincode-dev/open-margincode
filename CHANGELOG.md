@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`av` on Windows reads Git Bash `/c/...` paths.** Local file and directory arguments on Windows
+  (`av record --json FILE`, `--path`, `--checkout`, `remote clone`, `--also-read`, `--work-dir`)
+  now accept Git Bash / MSYS drive paths such as `/c/Users/...` even when `MSYS_NO_PATHCONV=1` is
+  set or Git Bash does not rewrite the flag value.
 - **A pack in a checkout names the checkout.** Packs and bundles asked for from a checkout on
   another host (`av task start --checkout`, `av next --checkout`, `av remote clone`) said
   `Workspace:` with the daemon's path, which does not exist there. `av context`, the session-start

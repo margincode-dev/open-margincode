@@ -86,7 +86,7 @@ enum Cmd {
         #[arg(long)]
         no_claude: bool,
         /// JSON file for `--for mcp-json`. Merges `mcpServers.av` into it.
-        #[arg(long, value_name = "FILE")]
+        #[arg(long, value_name = "FILE", value_parser = parse_local_path)]
         path: Option<PathBuf>,
         /// Cold start: mine at most N records from the repo's git history (newest commits
         /// first; commits mined before are skipped, so running it again only adds new ones).
@@ -105,7 +105,7 @@ enum Cmd {
         #[arg(long = "for", value_enum)]
         agents: Vec<agents::Agent>,
         /// JSON file for `--for mcp-json`.
-        #[arg(long, value_name = "FILE")]
+        #[arg(long, value_name = "FILE", value_parser = parse_local_path)]
         path: Option<PathBuf>,
         /// Print what would change, and change nothing.
         #[arg(long)]
@@ -387,7 +387,7 @@ enum Cmd {
         /// How many commits of main to search.
         #[arg(long, default_value_t = 100)]
         limit: usize,
-        #[arg(long)]
+        #[arg(long, value_parser = parse_local_path)]
         work_dir: Option<PathBuf>,
     },
     /// Hand the task to another agent: records the state and prints the handoff bundle.
@@ -447,7 +447,7 @@ enum Cmd {
         #[arg(long)]
         once: bool,
         /// Where trees are materialized (default: a temp directory).
-        #[arg(long)]
+        #[arg(long, value_parser = parse_local_path)]
         work_dir: Option<PathBuf>,
     },
     /// Main's health from the post-merge checks: green, red since which merge (and its task), or
@@ -597,7 +597,7 @@ enum Cmd {
         skip: Vec<uuid::Uuid>,
         /// Work in a checkout in DIR on this host instead of the daemon's workspace, as `task
         /// start --checkout` does. A review is printed as without it.
-        #[arg(long, value_name = "DIR")]
+        #[arg(long, value_name = "DIR", value_parser = parse_local_path)]
         checkout: Option<PathBuf>,
     },
     /// Run an agent command whenever work fits --agent: looks every --every seconds without taking
@@ -691,7 +691,7 @@ enum Cmd {
         /// A directory on this machine the agent may read for context, e.g. an agent CLI's own
         /// transcripts (repeatable). Named to the agent in also-read.txt; never evidence, and
         /// av reads and sends nothing of it.
-        #[arg(long, value_name = "DIR")]
+        #[arg(long, value_name = "DIR", value_parser = parse_local_path)]
         also_read: Vec<PathBuf>,
         /// Run again every D (30s, 90m, 24h, 1d) from each run's start, until Ctrl-C; a failed
         /// run is printed and the next one comes all the same.
@@ -1211,7 +1211,7 @@ enum TaskCmd {
         budget: u32,
         /// Work in a checkout in DIR on this host instead of the daemon's workspace (for a
         /// daemon on another host; same as `av remote clone` after the start).
-        #[arg(long, value_name = "DIR")]
+        #[arg(long, value_name = "DIR", value_parser = parse_local_path)]
         checkout: Option<PathBuf>,
     },
 }
@@ -1223,6 +1223,7 @@ enum RemoteCmd {
     Clone {
         /// Task id.
         task: String,
+        #[arg(value_parser = parse_local_path)]
         dir: Option<PathBuf>,
     },
     /// Bring this checkout up to the daemon's head (after a checkpoint on the daemon's host, a
@@ -1309,7 +1310,8 @@ fn read_record_items(src: &str) -> Result<Vec<Value>> {
             .map_err(|e| CliError::Local(format!("cannot read stdin: {e}")))?;
         t
     } else {
-        std::fs::read_to_string(src)
+        let path = local_path(src);
+        std::fs::read_to_string(&path)
             .map_err(|e| CliError::Local(format!("cannot read {src}: {e}")))?
     };
     let items: Vec<Value> = serde_json::from_str(&text).map_err(|e| {
@@ -1470,6 +1472,47 @@ fn warn_unguarded_pipeline(what: &str) {
          so a failing test piped into a filter passes. Attest the test command itself, or add \
          `set -o pipefail`."
     );
+}
+
+/// Converts a Git Bash / MSYS drive path (`/c/Users/...`, `/d`, `/d/`) into a Windows drive path
+/// (`C:/Users/...`, `D:/`). Returns `None` for any other path (such as `/import/NAME`,
+/// `//server/share`, `/1/foo`, `C:/...`, or relative paths).
+fn from_git_bash_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix('/')?;
+    let mut chars = rest.chars();
+    let drive = chars.next()?;
+    if !drive.is_ascii_alphabetic() {
+        return None;
+    }
+    let tail = chars.as_str();
+    if tail.is_empty() {
+        Some(format!("{}:/", drive.to_ascii_uppercase()))
+    } else if tail.starts_with('/') {
+        Some(format!("{}:{tail}", drive.to_ascii_uppercase()))
+    } else {
+        None
+    }
+}
+
+/// Resolves a local path argument: on Windows, converts a Git Bash drive path (`/c/...`) to
+/// `C:/...` when the literal path does not already exist on disk (e.g. under `MSYS_NO_PATHCONV=1`
+/// or in a flag value Git Bash did not rewrite).
+fn resolve_local_path(raw: &str, windows: bool, exists: impl Fn(&str) -> bool) -> PathBuf {
+    if windows
+        && !exists(raw)
+        && let Some(win) = from_git_bash_path(raw)
+    {
+        return PathBuf::from(win);
+    }
+    PathBuf::from(raw)
+}
+
+fn local_path(raw: &str) -> PathBuf {
+    resolve_local_path(raw, cfg!(windows), |p| std::path::Path::new(p).exists())
+}
+
+fn parse_local_path(raw: &str) -> std::result::Result<PathBuf, std::convert::Infallible> {
+    Ok(local_path(raw))
 }
 
 /// The daemon-side path Git Bash turned into `path`: MSYS rewrites an argument like
@@ -3994,6 +4037,55 @@ mod tests {
         }
         assert_eq!(super::msys_rewritten("C:/Program Files/Git/x", None), None);
         assert_eq!(super::msys_rewritten("/import/x", Some("")), None);
+    }
+
+    #[test]
+    fn git_bash_drive_paths_convert_for_windows_and_leave_other_paths_alone() {
+        for (input, want) in [
+            ("/c/Users/me/records.json", Some("C:/Users/me/records.json")),
+            ("/C/Users/me/records.json", Some("C:/Users/me/records.json")),
+            ("/d", Some("D:/")),
+            ("/d/", Some("D:/")),
+            (
+                "/e/dir with spaces/Ü.json",
+                Some("E:/dir with spaces/Ü.json"),
+            ),
+            ("/import/repo", None),
+            ("/tmp/records.json", None),
+            ("//server/share/records.json", None),
+            ("/1/foo", None),
+            ("C:/Users/me/records.json", None),
+            ("records.json", None),
+            ("-", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                super::from_git_bash_path(input).as_deref(),
+                want,
+                "{input:?}"
+            );
+        }
+
+        // On Windows when the literal path does not exist, /c/... becomes C:/...
+        assert_eq!(
+            super::resolve_local_path("/c/Users/me/records.json", true, |_| false),
+            PathBuf::from("C:/Users/me/records.json")
+        );
+        // If the literal path exists, leave it as given.
+        assert_eq!(
+            super::resolve_local_path("/c/Users/me/records.json", true, |_| true),
+            PathBuf::from("/c/Users/me/records.json")
+        );
+        // On non-Windows platforms, never rewrite /c/...
+        assert_eq!(
+            super::resolve_local_path("/c/Users/me/records.json", false, |_| false),
+            PathBuf::from("/c/Users/me/records.json")
+        );
+        // Non-drive POSIX paths are untouched even on Windows.
+        assert_eq!(
+            super::resolve_local_path("/import/repo", true, |_| false),
+            PathBuf::from("/import/repo")
+        );
     }
 
     #[test]

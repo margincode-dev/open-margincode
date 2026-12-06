@@ -9741,6 +9741,7 @@ fn post_edit_script(d: &Daemon, ws: &Path, agent: &str, stdin: &str) -> Output {
 fn av_claims_new_generation_is_never_on_disk_unnamed() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
     let (d, ws, _scratch) = started_as("claude");
     ok(av_as(
         &d,
@@ -9750,31 +9751,46 @@ fn av_claims_new_generation_is_never_on_disk_unnamed() {
     ));
     let task = task_id_of(&ws);
     let path = ws.join(".av-task");
-    let done = Arc::new(AtomicBool::new(false));
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let claimed = Arc::new(AtomicBool::new(false));
     let watcher = {
-        let done = done.clone();
+        let claimed = claimed.clone();
         std::thread::spawn(move || {
             let (mut seen, mut unnamed) = (0u32, Vec::new());
-            while !done.load(Ordering::SeqCst) {
-                let Ok(text) = std::fs::read_to_string(&path) else {
-                    continue;
-                };
-                let Ok(tf) = serde_json::from_str::<serde_json::Value>(&text) else {
-                    continue;
-                };
-                if tf["generation"] == 2 {
-                    seen += 1;
-                    if tf["agent"] != "codex" {
-                        unnamed.push(text);
+            let mut ready = Some(ready_tx);
+            let mut claimed_at = None;
+            loop {
+                if let Ok(text) = std::fs::read_to_string(&path)
+                    && let Ok(tf) = serde_json::from_str::<serde_json::Value>(&text)
+                {
+                    if let Some(tx) = ready.take() {
+                        let _ = tx.send(());
                     }
+                    if tf["generation"] == 2 {
+                        seen += 1;
+                        if tf["agent"] != "codex" {
+                            unnamed.push(text);
+                        }
+                    }
+                }
+                if claimed.load(Ordering::SeqCst) {
+                    if seen > 0
+                        || claimed_at.get_or_insert_with(Instant::now).elapsed()
+                            >= Duration::from_secs(10)
+                    {
+                        break;
+                    }
+                    std::thread::yield_now();
                 }
             }
             (seen, unnamed)
         })
     };
+    ready_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("watcher never read the task file before claim");
     ok(av_as(&d, &ws, "codex", &["claim", &task]));
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    done.store(true, Ordering::SeqCst);
+    claimed.store(true, Ordering::SeqCst);
     let (seen, unnamed) = watcher.join().unwrap();
     assert!(seen > 0, "the watcher never read generation 2");
     assert!(unnamed.is_empty(), "generation 2 named nobody: {unnamed:?}");

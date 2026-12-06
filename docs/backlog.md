@@ -814,7 +814,10 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing: whether MCP agents send overlong summaries and retry on the refusal
   has not been measured.
 - **Guess.** If they do, the same `margincode_core::fit_summary` could serve the tool.
-- **Status.** Open.
+- **Status.** Fixed in #156: MCP `record`, `submit` inline `records`, and `post_review`
+  `findings` now fit overlong summaries with `margincode_core::fit_summary` before `check_sizes`
+  runs (preserving the 64 KiB body cap), and `record` notes the fit in its reply. Tested by
+  `mcp::mcp_record_submit_and_post_review_fit_overlong_summaries`.
 
 ## 2026-11-20: the dreamed-arm bench test passes in 0 s without `av` or `jq`
 

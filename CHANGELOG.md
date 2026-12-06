@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **MCP `record`, `submit`, and `post_review` fit overlong summaries.** Summaries over 200
+  characters sent to the MCP `record` tool, `submit` inline `records`, or `post_review` `findings`
+  are now cut to a headline with `fit_summary` and kept whole in `body`, matching the CLI; the
+  64 KiB field-size cap still applies to the resulting body.
 - **`av` on Windows reads Git Bash `/c/...` paths.** Local file and directory arguments on Windows
   (`av record --json FILE`, `--path`, `--checkout`, `remote clone`, `--also-read`, `--work-dir`)
   now accept Git Bash / MSYS drive paths such as `/c/Users/...` even when `MSYS_NO_PATHCONV=1` is

@@ -741,7 +741,10 @@ the suspected cause, marked as a guess; the status.
 - **Seen.** `margincode-daemon --version` printed "lite mode: embedded postgres started" and
   "margincode-daemon ready", and was still running when `timeout 25` ended it: the daemon reads
   no arguments. `margincode --version` and `av --version` print the version.
-- **Status.** Open.
+- **Status.** Fixed in #157: `margincode-daemon` now handles `--version`/`-V` and
+  `--help`/`-h` before reading `Config::from_env()` or opening a database or port, and rejects
+  unexpected arguments with exit code 2. Tested by
+  `serve::daemon_version_and_help_exit_without_opening_db_or_port`.
 
 ## 2026-11-21: a file whose line endings changed lists every symbol of the file as changed
 
@@ -814,7 +817,10 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing: whether MCP agents send overlong summaries and retry on the refusal
   has not been measured.
 - **Guess.** If they do, the same `margincode_core::fit_summary` could serve the tool.
-- **Status.** Open.
+- **Status.** Fixed in #156: MCP `record`, `submit` inline `records`, and `post_review`
+  `findings` now fit overlong summaries with `margincode_core::fit_summary` before `check_sizes`
+  runs (preserving the 64 KiB body cap), and `record` notes the fit in its reply. Tested by
+  `mcp::mcp_record_submit_and_post_review_fit_overlong_summaries`.
 
 ## 2026-11-20: the dreamed-arm bench test passes in 0 s without `av` or `jq`
 
@@ -1148,9 +1154,12 @@ the suspected cause, marked as a guess; the status.
 - **Guess.** `av.exe` is a Windows program and Git Bash converts paths only for arguments it
   recognises as paths; with `MSYS_NO_PATHCONV=1` (which `docs/reference.md` recommends for `/import/...`)
   it converts none.
-- **Status.** Documented in #60 (F2, F13): `docs/reference.md` says Git Bash converts only
-  arguments and that a Windows program needs `C:/...` (`cygpath -m`). `av` still reads such a path
-  as given.
+- **Status.** Fixed in #160: on Windows, `av` converts Git Bash drive paths (`/c/...`, `/d`)
+  to Windows drive paths (`C:/...`, `D:/`) for local file and directory arguments (`--json FILE`,
+  `--path FILE`, `--checkout DIR`, `remote clone DIR`, `--also-read DIR`, `--work-dir DIR`) when
+  the literal path does not exist, via the pure helper `from_git_bash_path` /
+  `resolve_local_path`. Tested cross-platform by
+  `git_bash_drive_paths_convert_for_windows_and_leave_other_paths_alone`.
 
 ## 2026-11-17: a checkpoint during another task's start took 2.2 s once
 

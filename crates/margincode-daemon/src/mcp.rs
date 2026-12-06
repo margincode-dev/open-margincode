@@ -30,7 +30,6 @@ const SESSION_HEADER: &str = "mcp-session-id";
 pub(crate) const MAX_REQUEST_BYTES: usize = 8 << 20;
 const MAX_ARGUMENTS_BYTES: usize = 1 << 20;
 const MAX_TEXT_BYTES: usize = 64 << 10;
-const MAX_SUMMARY_CHARS: usize = 200;
 const SESSION_IDLE: Duration = Duration::from_secs(24 * 3600);
 
 const INVALID_REQUEST: i64 = -32600;
@@ -129,7 +128,7 @@ fn tools() -> Value {
             "wait": {"type": "integer"}}}},
         {"name": "checkpoint", "description": "Snapshot the workspace and refresh the code index. Only needed to refresh `get_context` mid-task; `submit` checkpoints for you.",
          "inputSchema": {"type": "object", "properties": {"task_id": task_id}}},
-        {"name": "record", "description": "Record a decision, attempt (dead end), note or intent, anchored to code. Call `record` with kind=attempt immediately when an approach fails, including why. Summary at most 200 characters.",
+        {"name": "record", "description": "Record a decision, attempt (dead end), note or intent, anchored to code. Call `record` with kind=attempt immediately when an approach fails, including why. Summaries over 200 chars move to body.",
          "inputSchema": {"type": "object", "required": ["kind", "summary"], "properties": {
             "kind": {"type": "string", "enum": ["intent", "decision", "attempt", "note"]},
             "summary": {"type": "string"}, "body": {"type": "string"}, "anchors": anchors,
@@ -314,10 +313,11 @@ fn check_sizes(v: &Value) -> Result<(), RpcError> {
         Value::Object(map) => {
             for (key, val) in map {
                 if let Some(s) = val.as_str() {
-                    if key == "summary" && s.chars().count() > MAX_SUMMARY_CHARS {
+                    if key == "summary" && s.chars().count() > margincode_core::MAX_SUMMARY_CHARS {
                         return Err(invalid(format!(
-                            "`summary` has {} characters; at most {MAX_SUMMARY_CHARS}",
-                            s.chars().count()
+                            "`summary` has {} characters; at most {}",
+                            s.chars().count(),
+                            margincode_core::MAX_SUMMARY_CHARS
                         )));
                     }
                     if s.len() > MAX_TEXT_BYTES {
@@ -333,6 +333,50 @@ fn check_sizes(v: &Value) -> Result<(), RpcError> {
         }
         Value::Array(items) => items.iter().try_for_each(check_sizes),
         _ => Ok(()),
+    }
+}
+
+fn fit_summary_in(item: &mut Value) -> Option<(usize, usize)> {
+    let summary = item.get("summary")?.as_str()?.to_owned();
+    let body = item.get("body").and_then(Value::as_str).unwrap_or_default();
+    let (headline, new_body) = margincode_core::fit_summary(&summary, body)?;
+    let orig = summary.chars().count();
+    let kept = headline.chars().count();
+    item["summary"] = json!(headline);
+    item["body"] = json!(new_body);
+    Some((orig, kept))
+}
+
+/// Fits overlong summaries on `record`, `submit`'s inline `records`, and `post_review`'s
+/// `findings` the same way the CLI does, before size checks run on the resulting body.
+fn fit_tool_summaries(name: &str, args: &mut Value) -> Option<String> {
+    match name {
+        "record" => fit_summary_in(args).map(|(orig, kept)| {
+            format!("note: summary was {orig} chars, kept {kept}; the whole text is in body")
+        }),
+        "submit" => {
+            for item in args
+                .get_mut("records")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                fit_summary_in(item);
+            }
+            None
+        }
+        "post_review" => {
+            for item in args
+                .get_mut("findings")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                fit_summary_in(item);
+            }
+            None
+        }
+        _ => None,
     }
 }
 
@@ -1428,8 +1472,9 @@ async fn call_tool(
         return Err(invalid(format!("unknown tool: {name}")));
     };
     check_args(&tool["inputSchema"], &args)?;
-    check_sizes(&args)?;
     let mut args = args;
+    let fit_note = fit_tool_summaries(name, &mut args);
+    check_sizes(&args)?;
     if let Some(given) = args["task_id"].as_str() {
         args["task_id"] = json!(task_ref(st, given).await?);
     }
@@ -1439,7 +1484,13 @@ async fn call_tool(
         run_tool(st, sid, s, name, &args, None).await?.text
     };
     let (text, is_error) = match ran {
-        Ok(text) => (text, false),
+        Ok(mut text) => {
+            if let Some(note) = fit_note {
+                text.push('\n');
+                text.push_str(&note);
+            }
+            (text, false)
+        }
         Err(text) => (text, true),
     };
     Ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))

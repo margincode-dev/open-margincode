@@ -59,6 +59,13 @@ the suspected cause, marked as a guess; the status.
   `AV_CALLER`) before any request, and refused by name only. The same change found `av init`
   printing the token in the `claude mcp add` command it shows when the Claude Code CLI is
   missing or the command fails; it now shows `$AV_TOKEN` there.
+- **Status, follow-up (#161).** Closed the remaining token-leak paths added with `av login`:
+  stored tokens in `credentials.json` (on normal commands and `av logout`) and tokens returned by
+  `av login` now pass `client::stored_token` before reaching `ureq` or disk, `Client::request`
+  validates headers as defense-in-depth, and `Client::finish` scrubs any transport error detail.
+  Covered by `no_cli_error_command_or_login_path_prints_a_token` across `credentials.json`,
+  `av logout`, `av login` and `av --help`, and on Unix by
+  `init_for_every_agent_prints_no_token_and_env_configs_hold_none` for `av init` with every agent.
 
 ## 2026-11-28: a hook in a remote checkout waits for the checkout's lock without a limit
 
@@ -500,7 +507,10 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing; the retrieval benchmark has no records, so it does not reach this.
 - **Guess.** A tie-break on something both stores share (created time, then the summary) would
   make it repeatable; a ranking change, not made here.
-- **Status.** Open.
+- **Status.** Fixed in #150: equal `ts_rank` ties now order newest first
+  (`r.created_at DESC`), then by summary (`r.summary COLLATE "C"`), with `r.id` only as a final
+  fallback (`outbox::fts_equal_rank_ties_order_newest_first_then_by_summary`, failed on the old
+  order).
 
 ## 2026-11-23: a pack rebuilt because main moved refers back to the pack it threw away
 
@@ -684,7 +694,10 @@ the suspected cause, marked as a guess; the status.
   container (the host's load was not recorded). The other 176 tests of the binary
   passed. The same build's run before it passed, and five runs of the test alone passed (each
   about 5.8 s).
-- **Status.** Open.
+- **Status.** Fixed in #159: `validate_waits_for_a_free_build_slot_on_the_host` now reads
+  `child.stderr` until `"all 1 build slots on this host are in use; waiting"` arrives before
+  checking that nothing built and releasing the held slot, removing the 1.5 s sleep. Passed 100
+  consecutive runs under load and verified to fail when build-slot waiting is bypassed.
 
 ## 2026-11-21: the installer and the formula install on a glibc that is too old
 

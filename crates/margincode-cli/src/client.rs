@@ -105,6 +105,25 @@ pub fn token(raw: Option<&str>) -> Result<Option<String>> {
     header_value("AV_TOKEN (or --token)", raw.map(std::ffi::OsStr::new))
 }
 
+/// Whether `v` is safe to put in an HTTP header without ureq rejecting it and echoing the line.
+pub(crate) fn is_valid_header_value(v: &str) -> bool {
+    v.bytes()
+        .all(|b| b == b' ' || b == b'\t' || b.is_ascii_graphic())
+}
+
+/// A non-empty token loaded from `credentials.json` or returned by `av login`. Refused without
+/// echoing the value if empty or not printable ASCII.
+pub fn stored_token(raw: &str, source: &str) -> Result<String> {
+    let v = raw.trim();
+    if !v.is_empty() && is_valid_header_value(v) {
+        Ok(v.to_owned())
+    } else {
+        Err(CliError::Local(format!(
+            "{source} is not a valid HTTP header value (printable ASCII only); its value is not shown"
+        )))
+    }
+}
+
 /// A credential for a header, trimmed; blank is none. ureq's own error for an invalid header
 /// prints the whole header line, so a value that is not printable ASCII is refused here, by
 /// `name` only.
@@ -114,12 +133,7 @@ fn header_value(name: &str, raw: Option<&std::ffi::OsStr>) -> Result<Option<Stri
     };
     match raw.to_str().map(str::trim) {
         Some("") => Ok(None),
-        Some(v)
-            if v.bytes()
-                .all(|b| b == b' ' || b == b'\t' || b.is_ascii_graphic()) =>
-        {
-            Ok(Some(v.to_owned()))
-        }
+        Some(v) if is_valid_header_value(v) => Ok(Some(v.to_owned())),
         _ => Err(CliError::Local(format!(
             "{name} is not a valid HTTP header value (printable ASCII only); its value is not shown"
         ))),
@@ -242,11 +256,25 @@ impl Client {
             }
         };
         let req = match &self.token {
-            Some(t) => req.set("Authorization", &format!("Bearer {t}")),
+            Some(t) => {
+                if !is_valid_header_value(t) {
+                    return Err(CliError::Local(
+                        "the token is not a valid HTTP header value (printable ASCII only); its value is not shown".into(),
+                    ));
+                }
+                req.set("Authorization", &format!("Bearer {t}"))
+            }
             None => req,
         };
         Ok(match &self.caller {
-            Some(c) => req.set("X-Av-Caller", c),
+            Some(c) => {
+                if !is_valid_header_value(c) {
+                    return Err(CliError::Local(
+                        "AV_CALLER is not a valid HTTP header value (printable ASCII only); its value is not shown".into(),
+                    ));
+                }
+                req.set("X-Av-Caller", c)
+            }
             None => req,
         })
     }
@@ -461,9 +489,19 @@ impl Client {
             }
             Err(ureq::Error::Transport(t)) => {
                 self.transport_failed(is_timeout(&t));
+                let mut detail = t.to_string();
+                for secret in [self.token.as_deref(), self.caller.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| !s.is_empty())
+                {
+                    if detail.contains(secret) {
+                        detail = detail.replace(secret, "[redacted]");
+                    }
+                }
                 Err(CliError::Unreachable {
                     url: self.base.clone(),
-                    detail: t.to_string(),
+                    detail,
                 })
             }
         }

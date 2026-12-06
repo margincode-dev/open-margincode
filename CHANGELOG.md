@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Stored and granted login tokens are validated before reaching HTTP errors.** Tokens loaded
+  from `$AV_HOME/credentials.json` (used by commands and `av logout`) and tokens returned by
+  `av login` are now validated as printable ASCII before being stored or sent, and `Client`
+  validates and redacts credentials defensively so an invalid token never appears in a transport
+  error.
 - **A pack in a checkout names the checkout.** Packs and bundles asked for from a checkout on
   another host (`av task start --checkout`, `av next --checkout`, `av remote clone`) said
   `Workspace:` with the daemon's path, which does not exist there. `av context`, the session-start

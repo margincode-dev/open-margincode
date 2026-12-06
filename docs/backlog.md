@@ -59,6 +59,12 @@ the suspected cause, marked as a guess; the status.
   `AV_CALLER`) before any request, and refused by name only. The same change found `av init`
   printing the token in the `claude mcp add` command it shows when the Claude Code CLI is
   missing or the command fails; it now shows `$AV_TOKEN` there.
+- **Status, follow-up (#161).** Closed the remaining token-leak paths added with `av login`:
+  stored tokens in `credentials.json` (on normal commands and `av logout`) and tokens returned by
+  `av login` now pass `client::stored_token` before reaching `ureq` or disk, `Client::request`
+  validates headers as defense-in-depth, and `Client::finish` scrubs any transport error detail.
+  Covered by `no_cli_error_command_or_login_path_prints_a_token` across `credentials.json`,
+  `av logout`, `av login`, `av --help`, and `av init` for every agent.
 
 ## 2026-11-28: a hook in a remote checkout waits for the checkout's lock without a limit
 

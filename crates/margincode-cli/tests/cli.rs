@@ -6971,7 +6971,41 @@ fn validate_waits_for_a_free_build_slot_on_the_host() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let stderr_pipe = child.stderr.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let reader = std::thread::spawn(move || {
+            use std::io::BufRead;
+            let mut all = String::new();
+            let mut lines = std::io::BufReader::new(stderr_pipe);
+            let mut line = String::new();
+            while lines.read_line(&mut line).unwrap_or(0) > 0 {
+                let _ = tx.send(line.clone());
+                all.push_str(&line);
+                line.clear();
+            }
+            all
+        });
+        let want = "all 1 build slots on this host are in use; waiting";
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut saw_waiting = false;
+        let mut seen = String::new();
+        while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(line) => {
+                    seen.push_str(&line);
+                    if line.contains(want) {
+                        saw_waiting = true;
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+            }
+        }
+        assert!(
+            saw_waiting,
+            "validate never reported waiting for the held build slot: {seen}"
+        );
         assert!(
             !ws.join("built").exists(),
             "the only build slot is held: the command must wait"
@@ -6982,13 +7016,10 @@ fn validate_waits_for_a_free_build_slot_on_the_host() {
         );
         drop(held);
         let o = child.wait_with_output().unwrap();
-        assert!(o.status.success(), "{}", err(&o));
+        let stderr = reader.join().unwrap();
+        assert!(o.status.success(), "{stderr}");
         assert!(ws.join("built").exists(), "{}", out(&o));
-        assert!(
-            err(&o).contains("all 1 build slots on this host are in use; waiting"),
-            "{}",
-            err(&o)
-        );
+        assert!(stderr.contains(want), "{stderr}");
     }
 }
 
@@ -11403,5 +11434,431 @@ fn login_replaces_the_agent_entries_that_hold_a_token() {
             file.display()
         );
         assert!(!now.contains("fake-old-token"), "{}: {now}", file.display());
+    }
+}
+
+#[test]
+fn av_wrap_bounds_its_wait_once_on_a_silent_daemon_and_names_it() {
+    let bin = Path::new(env!("CARGO_BIN_EXE_av"))
+        .parent()
+        .unwrap()
+        .to_owned();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run_wrap =
+        |url: &str, extra_env: &[(&str, &str)], args: &[&str]| -> (Output, std::time::Duration) {
+            let fixture = hook_fixture();
+            let mut cmd = Command::new("bash");
+            cmd.arg(repo_root().join("integrations/generic/av-wrap.sh"))
+                .args(args)
+                .current_dir(fixture.path().join("ws"))
+                .env("PATH", &path)
+                .env("AV_URL", url)
+                .env("AV_HOME", fixture.path().join("av-home"))
+                .env("AV_WRAP_TIMEOUT_SECS", "1")
+                .env_remove("AV_TASK")
+                .env_remove("AV_AGENT")
+                .env_remove("AV_TIMEOUT_SECS")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            for (k, v) in extra_env {
+                cmd.env(k, v);
+            }
+            let mut child = cmd.spawn().unwrap();
+            let started = std::time::Instant::now();
+            while child.try_wait().unwrap().is_none() {
+                if started.elapsed() > std::time::Duration::from_secs(8) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("av-wrap.sh still ran after 8s");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            (child.wait_with_output().unwrap(), started.elapsed())
+        };
+
+    // Even when AV_TIMEOUT_SECS is larger, AV_WRAP_TIMEOUT_SECS=1 wins and skips checkpoint on timeout.
+    let hang = fake_daemon(Fake::Hang);
+    let (o, elapsed) = run_wrap(
+        &hang,
+        &[("AV_TIMEOUT_SECS", "300")],
+        &["sh", "-c", "exit 7"],
+    );
+    assert_eq!(o.status.code(), Some(7), "{}", err(&o));
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "waited twice or too long ({elapsed:?}): {}",
+        err(&o)
+    );
+    let stderr = err(&o);
+    assert!(
+        stderr.contains(&hang) && stderr.contains("av context"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("skipping") && stderr.contains("av checkpoint"),
+        "{stderr}"
+    );
+
+    // Non-timeout failure (connection refused) still attempts av checkpoint after the command runs.
+    let refused = refused_url();
+    let (o, _) = run_wrap(&refused, &[], &["true"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let stderr = err(&o);
+    assert!(
+        stderr.contains("av context failed") && !stderr.contains("skipping av checkpoint"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("av checkpoint failed"),
+        "non-timeout context failure should still run checkpoint: {stderr}"
+    );
+
+    let hang_after = fake_daemon(Fake::AnswersThenHangs(1, "{\"markdown\":\"## Task\\n\"}"));
+    let (o, elapsed) = run_wrap(&hang_after, &[], &["true"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "checkpoint waited too long ({elapsed:?}): {}",
+        err(&o)
+    );
+    let stderr = err(&o);
+    assert!(
+        stderr.contains(&hang_after) && stderr.contains("av checkpoint"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn search_and_why_mark_disputed_and_overruled_records() {
+    let (d, ws, scratch) = started();
+    let home = TempDir::new().unwrap();
+    let path = ws.join("app/greeter.py");
+    let orig = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("# marked line\n{orig}")).unwrap();
+    ok(av(
+        &d,
+        &ws,
+        &[
+            "record",
+            "--kind",
+            "decision",
+            "--summary",
+            "hello never shouts",
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+    ok(av(&d, &ws, &["submit"]));
+    ok(av(&d, &ws, &["validate", "--", "true"]));
+    ok(av_as(&d, &ws, "rev", &["review", "--verdict", "approve"]));
+    ok(av_as(&d, &ws, "rev", &["merge"]));
+
+    ok(av(
+        &d,
+        scratch.path(),
+        &[
+            "constitution",
+            "add",
+            "--repo",
+            "demo",
+            "--title",
+            "Greet loudly",
+            "--reason",
+            "agreed",
+            "Every greeting ends with an exclamation mark.",
+        ],
+    ));
+    let accept_proposed = || {
+        let listed = ok(av_home(
+            &d,
+            home.path(),
+            "owner",
+            &["verdict", "list", "--repo", "demo", "--state", "proposed"],
+        ));
+        let vd = word_after(&listed, "vd:")
+            .trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != ':')
+            .to_owned();
+        ok(av_home(
+            &d,
+            home.path(),
+            "owner",
+            &["verdict", "accept", &vd],
+        ));
+    };
+    let dispute_agent = r#"
+rec=$(grep -o 'rec:[0-9a-f]*' bundle.json | head -1)
+printf '{"verdicts": [{"record": "%s", "verdict": "disputed", "reason": "hello returns the name as given", "evidence": [{"code": "app/greeter.py", "quote": "def hello(self, name):"}]}]}' "$rec" > verdicts.json
+"#;
+    ok(av_home(
+        &d,
+        home.path(),
+        "dreamer",
+        &["dream", "--repo", "demo", "--", "sh", "-c", dispute_agent],
+    ));
+    accept_proposed();
+    let conflict_agent = r#"
+rec=$(grep -o 'rec:[0-9a-f]*' bundle.json | head -1)
+printf '{"verdicts": [{"record": "%s", "verdict": "conflict", "against": "art:1", "reason": "says hello never shouts", "evidence": [{"record": "%s", "quote": "hello never shouts"}, {"rule": "art:1", "quote": "Every greeting ends with an exclamation mark."}]}]}' "$rec" "$rec" > verdicts.json
+"#;
+    ok(av_home(
+        &d,
+        home.path(),
+        "dreamer",
+        &[
+            "dream",
+            "--repo",
+            "demo",
+            "--conflicts",
+            "--",
+            "sh",
+            "-c",
+            conflict_agent,
+        ],
+    ));
+    accept_proposed();
+
+    let search = ok(av(
+        &d,
+        scratch.path(),
+        &["search", "--repo", "demo", "hello shouts"],
+    ));
+    assert!(
+        search.contains("(disputed: hello returns the name as given, vd:"),
+        "{search}"
+    );
+    assert!(
+        search.contains("(overruled by art:1: says hello never shouts, vd:"),
+        "{search}"
+    );
+
+    let why = ok(av(
+        &d,
+        scratch.path(),
+        &["why", "--repo", "demo", "app/greeter.py:1"],
+    ));
+    assert!(
+        why.contains("(disputed: hello returns the name as given, vd:"),
+        "{why}"
+    );
+    assert!(
+        why.contains("(overruled by art:1: says hello never shouts, vd:"),
+        "{why}"
+    );
+}
+
+#[test]
+fn remote_hook_gives_up_on_a_held_checkout_lock_within_its_budget() {
+    let fixture = hook_fixture();
+    let ws = fixture.path().join("ws");
+    std::fs::write(
+        ws.join(".av-task"),
+        r#"{"task":"t-1","session":"s-1","remote":{"base":"h1","commit":"c1"}}"#,
+    )
+    .unwrap();
+    let lock_dir = ws.join(".git/av-lock");
+    let held = margincode_agentrun::slots::take(&lock_dir, 1)
+        .unwrap()
+        .expect("slot 0 should be free");
+    let started = std::time::Instant::now();
+    let o = run_hook(
+        &refused_url(),
+        fixture.path(),
+        "post-edit",
+        &[("AV_HOOK_POST_EDIT_SECS", "1")],
+    );
+    let elapsed = started.elapsed();
+    drop(held);
+    assert_let_through("post-edit", &o);
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "waited past hook budget ({elapsed:?}): {}",
+        err(&o)
+    );
+    assert!(err(&o).contains("checkout lock"), "{}", err(&o));
+}
+
+#[test]
+fn no_cli_error_command_or_login_path_prints_a_token() {
+    let assert_no_leak = |label: &str, o: &Output, markers: &[&str]| {
+        let stdout = out(o);
+        let stderr = err(o);
+        for m in markers {
+            assert!(
+                !stdout.contains(m) && !stderr.contains(m),
+                "{label} leaked token marker {m:?}:\nstdout: {stdout}\nstderr: {stderr}"
+            );
+        }
+    };
+
+    // 1. Stored login with a control character in credentials.json must never leak through
+    //    either a normal command (`av disk`) or `av logout`.
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+    let repo_real = std::fs::canonicalize(repo.path()).unwrap();
+    let bad_stored = "fake-stored-bad\ntoken-never-print";
+    let (daemon, _) = header_log("[]");
+    let creds = serde_json::json!({
+        "logins": {
+            daemon.clone(): {
+                "issuer": daemon.clone(),
+                "token": bad_stored,
+                "expires_at": "2027-03-05T00:00:00Z",
+                "account": "ana@example.com",
+                "org": "acme"
+            }
+        },
+        "repos": {
+            repo_real.to_string_lossy().to_string(): daemon.clone()
+        }
+    });
+    let av_home = home.path().join("av-home");
+    std::fs::create_dir_all(&av_home).unwrap();
+    std::fs::write(
+        av_home.join("credentials.json"),
+        serde_json::to_string(&creds).unwrap(),
+    )
+    .unwrap();
+    let run_with_home = |env: &[(&str, &str)], args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_av"));
+        c.current_dir(repo.path())
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("AV_HOME", &av_home)
+            .env("AV_NO_BROWSER", "1")
+            .env_remove("AV_URL")
+            .env_remove("AV_TOKEN")
+            .env_remove("AV_CALLER");
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c.args(args).output().unwrap()
+    };
+
+    let disk = run_with_home(&[], &["disk"]);
+    assert!(!disk.status.success(), "bad stored token must fail");
+    assert_no_leak(
+        "av disk with bad stored token",
+        &disk,
+        &["fake-stored-bad", "token-never-print"],
+    );
+
+    let logout = run_with_home(&[], &["logout"]);
+    assert!(logout.status.success(), "{}", err(&logout));
+    assert_no_leak(
+        "av logout with bad stored token",
+        &logout,
+        &["fake-stored-bad", "token-never-print"],
+    );
+
+    // 2. `av login` receiving a token with a control character must refuse it without storing
+    //    or printing it.
+    let bad_granted = "fake-granted-bad\rtoken-never-print";
+    let bad_grant = (
+        200,
+        serde_json::to_string(&serde_json::json!({
+            "token": bad_granted,
+            "url": daemon,
+            "expires_at": "2027-03-05T00:00:00Z",
+            "account": "ana@example.com",
+            "org": "acme"
+        }))
+        .unwrap(),
+    );
+    let s = login_server(vec![bad_grant]);
+    let login = run_with_home(&[], &["login", &s.url]);
+    assert!(
+        !login.status.success(),
+        "malformed granted token must fail: {}",
+        out(&login)
+    );
+    assert_no_leak(
+        "av login with bad granted token",
+        &login,
+        &["fake-granted-bad", "token-never-print"],
+    );
+    assert!(
+        !av_home.join("credentials.json").exists(),
+        "bad granted token must not be stored"
+    );
+
+    // 3. `av --help` must never print AV_TOKEN.
+    let help = run_with_home(&[("AV_TOKEN", "fake-help-token-never-print")], &["--help"]);
+    assert!(help.status.success(), "{}", err(&help));
+    assert_no_leak("av --help", &help, &["fake-help-token-never-print"]);
+}
+
+/// `av init --token` for every agent, with the Claude Code CLI missing and then failing, prints
+/// no token, and the configs that read it from the environment never hold it.
+#[cfg(unix)]
+#[test]
+fn init_for_every_agent_prints_no_token_and_env_configs_hold_none() {
+    let (url, _heads) = header_log("{}");
+    let repo = TempDir::new().unwrap();
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    let bin = TempDir::new().unwrap();
+    std::os::unix::fs::symlink(which("git"), bin.path().join("git")).unwrap();
+    let (home, mut env) = init_home();
+    env.push(("PATH", bin.path().to_str().unwrap().to_owned()));
+    let init_token = "fake-init-token-never-print";
+    let mcp_json = home.path().join("custom-mcp.json");
+    let mut args = vec!["--token", init_token, "init", "--name", "demo"];
+    for cli in [
+        "claude",
+        "codex",
+        "grok",
+        "gemini",
+        "cursor",
+        "antigravity",
+        "opencode",
+        "mcp-json",
+    ] {
+        args.extend(["--for", cli]);
+    }
+    args.extend(["--path", mcp_json.to_str().unwrap()]);
+    // Antigravity and OpenCode cannot expand an environment variable in their files, so those
+    // hold the literal token by design (owner-only); they are left out here.
+    let env_configs = [
+        home.path().join(".codex/config.toml"),
+        home.path().join(".grok/config.toml"),
+        home.path().join(".gemini/settings.json"),
+        home.path().join(".cursor/mcp.json"),
+        mcp_json.clone(),
+    ];
+
+    for (label, wired) in [
+        ("missing claude", "Claude Code CLI not found"),
+        ("failing claude", "`claude mcp add` failed"),
+    ] {
+        if label == "failing claude" {
+            write_script(&bin.path().join("claude"), "#!/bin/sh\nexit 1\n");
+        }
+        let o = init_as(&url, repo.path(), &env, &args);
+        let (stdout, stderr) = (out(&o), err(&o));
+        assert!(
+            o.status.success(),
+            "av init ({label}):\nstdout: {stdout}\nstderr: {stderr}"
+        );
+        assert!(stdout.contains(wired), "av init ({label}): {stdout}");
+        assert!(
+            stdout.contains("\"Authorization: Bearer $AV_TOKEN\""),
+            "av init ({label}): {stdout}"
+        );
+        assert!(
+            stdout.contains("reads the token from AV_TOKEN when it starts"),
+            "av init ({label}): {stdout}"
+        );
+        assert!(
+            !stdout.contains(init_token) && !stderr.contains(init_token),
+            "av init ({label}) leaked the token:\nstdout: {stdout}\nstderr: {stderr}"
+        );
+        for cfg in &env_configs {
+            let text = std::fs::read_to_string(cfg)
+                .unwrap_or_else(|e| panic!("av init ({label}) wrote no {}: {e}", cfg.display()));
+            assert!(
+                text.contains("AV_TOKEN") && !text.contains(init_token),
+                "{} must reference AV_TOKEN, never hold the literal token:\n{text}",
+                cfg.display()
+            );
+        }
     }
 }

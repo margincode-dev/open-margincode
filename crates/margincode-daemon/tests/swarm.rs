@@ -508,6 +508,7 @@ struct SlowOverlay {
     running: std::sync::atomic::AtomicUsize,
     most: std::sync::atomic::AtomicUsize,
     delay: Duration,
+    fake_main_at_once: std::sync::Mutex<Option<(String, ChangeId)>>,
 }
 
 #[async_trait]
@@ -557,6 +558,14 @@ impl CodeIndex for SlowOverlay {
         repo: &str,
         scope: &str,
     ) -> margincode_core::Result<Option<ChangeId>> {
+        if let Some((_, fake)) = self
+            .fake_main_at_once
+            .lock()
+            .unwrap()
+            .take_if(|(s, _)| s == scope)
+        {
+            return Ok(Some(fake));
+        }
         self.inner.overlay_main_at(repo, scope).await
     }
     async fn set_overlay_main_at(
@@ -689,6 +698,7 @@ async fn a_burst_of_starts_queues_for_overlay_opens_and_all_succeed() {
                 running: Default::default(),
                 most: Default::default(),
                 delay: Duration::from_millis(50),
+                fake_main_at_once: Default::default(),
             });
             *slow.lock().unwrap() = Some(s.clone());
             s
@@ -719,6 +729,7 @@ async fn a_start_whose_client_leaves_while_queued_leaves_no_task_behind() {
                 running: Default::default(),
                 most: Default::default(),
                 delay: Duration::from_secs(2),
+                fake_main_at_once: Default::default(),
             })
         },
         |s| s.with_start_limit(1),
@@ -1512,4 +1523,131 @@ async fn a_requeued_item_starts_one_task() {
         item_row(&e, item).await,
         ("taken".to_owned(), Some(took[0]))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pack_rebuilt_when_main_moves_does_not_reference_the_discarded_pack() {
+    let index_holder: std::sync::Mutex<Option<Arc<SlowOverlay>>> = Default::default();
+    let e = env_with_index(
+        |inner| {
+            let s = Arc::new(SlowOverlay {
+                inner,
+                running: Default::default(),
+                most: Default::default(),
+                delay: Duration::ZERO,
+                fake_main_at_once: Default::default(),
+            });
+            *index_holder.lock().unwrap() = Some(s.clone());
+            s
+        },
+        |s| s,
+    )
+    .await;
+    let index = index_holder.lock().unwrap().clone().unwrap();
+
+    // Task A starts at initial main and records a decision so the pack has items to send.
+    let a = start_as(&e, "Improve Greeter.hello", "alice").await;
+    let a_id = id(&a);
+    let a_slug = a["task"]["slug"].as_str().unwrap().to_owned();
+    let (s, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{a_id}/records"),
+        Some(json!({
+            "kind": "decision",
+            "summary": "Greeter.hello stays pure",
+            "body": "no side effects",
+            "agent": "alice",
+            "anchors": [{"path": "app/greeter.py", "symbol": "Greeter.hello"}]
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+
+    // Task B edits a different file and merges, advancing main while Task A's overlay is behind.
+    let b = start_as(&e, "Edit util", "bob").await;
+    let b_id = id(&b);
+    let util = ws_dir(&e, &b).join("app/util.py");
+    let orig = std::fs::read_to_string(&util).unwrap();
+    std::fs::write(&util, format!("{orig}\ndef helper():\n    return 1\n")).unwrap();
+    let (s, _) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{b_id}/records"),
+        Some(json!({
+            "kind": "note",
+            "summary": "added helper",
+            "body": "",
+            "agent": "bob",
+            "anchors": [{"path": "app/util.py"}]
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    for (op, body) in [
+        ("submit", json!({"agent": "bob"})),
+        (
+            "validate",
+            json!({"agent": "bob", "command": "true", "exit_code": 0}),
+        ),
+        ("review", json!({"reviewer": "carol", "verdict": "approve"})),
+        ("merge", json!({"agent": "carol"})),
+    ] {
+        let (s, r) = call(
+            &e.app,
+            "POST",
+            &format!("/v1/tasks/{b_id}/{op}"),
+            Some(body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{op}: {r}");
+    }
+
+    // Make the pre-build reconcile think Task A is already at new main once, so the first build
+    // runs and then overlay_needs_reconcile sees the real behind main_at and triggers a rebuild.
+    let new_main = index
+        .scope_change("demo", "main")
+        .await
+        .unwrap()
+        .expect("main indexed");
+    *index.fake_main_at_once.lock().unwrap() = Some((a_slug, new_main));
+
+    let (s, pack1) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/tasks/{a_id}/context?budget=2500&session=rebuild-sess"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{pack1}");
+    assert!(
+        index.fake_main_at_once.lock().unwrap().is_none(),
+        "fake_main_at_once must have been consumed to trigger the rebuild"
+    );
+    let md1 = pack1["markdown"].as_str().unwrap();
+    assert!(
+        !md1.contains("sent earlier") && !md1.contains('↩'),
+        "rebuilt pack referenced discarded pack:\n{md1}"
+    );
+    let (receipts,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM context_receipts WHERE task_id = $1::uuid AND session = $2",
+    )
+    .bind(&a_id)
+    .bind("rebuild-sess")
+    .fetch_one(e.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1, "only the returned pack should store a receipt");
+
+    // A second request in the same session now sees the committed pack's items as sent earlier.
+    let (s, pack2) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/tasks/{a_id}/context?budget=2500&session=rebuild-sess"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{pack2}");
+    let md2 = pack2["markdown"].as_str().unwrap();
+    assert!(md2.contains("sent earlier"), "{md2}");
 }

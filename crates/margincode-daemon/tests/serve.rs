@@ -179,3 +179,59 @@ async fn customize_can_watch_for_the_daemons_shutdown() {
         .expect("daemon stops on the shutdown future");
     served.unwrap();
 }
+
+#[test]
+fn daemon_version_and_help_exit_without_opening_db_or_port() {
+    let run = |args: &[&str]| {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_margincode-daemon"))
+            .args(args)
+            .env("AV_DATABASE_URL", "postgres://127.0.0.1:1/nope")
+            .env("AV_LISTEN", "not-a-valid-listen-addr")
+            .env("AV_ASK_LEVEL", "invalid-level")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let started = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if started.elapsed() > std::time::Duration::from_secs(5) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("margincode-daemon {args:?} hung instead of exiting");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        child.wait_with_output().unwrap()
+    };
+
+    for flag in ["--version", "-V"] {
+        let out = run(&[flag]);
+        assert!(
+            out.status.success(),
+            "{flag} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            stdout.trim(),
+            format!("margincode-daemon {}", env!("CARGO_PKG_VERSION")),
+            "{flag}: {stdout}"
+        );
+    }
+
+    for flag in ["--help", "-h"] {
+        let out = run(&[flag]);
+        assert!(
+            out.status.success(),
+            "{flag} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("--version"), "{flag}: {stdout}");
+    }
+
+    let bad = run(&["--unknown-flag"]);
+    assert!(!bad.status.success(), "unexpected flag should fail");
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(stderr.contains("--version"), "{stderr}");
+}

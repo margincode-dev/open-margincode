@@ -11184,6 +11184,46 @@ fn login_waits_for_the_approval_stores_the_token_unprinted_and_sets_up_the_repo(
 }
 
 #[test]
+fn the_first_command_after_logout_says_it_falls_back_to_the_local_daemon() {
+    let (bound_url, _) = header_log("[]");
+    let (other_url, _) = header_log("[]");
+    let s = login_server(vec![granted(&bound_url)]);
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+    let sub = repo.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    ok(av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &["login", &s.url, "--no-claude"],
+    ));
+    ok(av_signed(home.path(), repo.path(), &[], &["logout"]));
+    let note = format!("signed out of {}", s.url);
+
+    let given = av_signed(
+        home.path(),
+        &sub,
+        &[("AV_URL", other_url.as_str())],
+        &["repo", "list"],
+    );
+    assert!(!err(&given).contains(&note), "{}", err(&given));
+
+    // the default address may or may not answer here: only the note matters
+    let first = av_signed(home.path(), &sub, &[], &["repo", "list"]);
+    let e = err(&first);
+    assert!(
+        e.contains(&note) && e.contains("using the local daemon at http://127.0.0.1:7420"),
+        "{e}"
+    );
+    assert_eq!(e.matches("signed out of").count(), 1, "{e}");
+
+    let second = av_signed(home.path(), &sub, &[], &["repo", "list"]);
+    assert!(!err(&second).contains("signed out of"), "{}", err(&second));
+    assert!(credentials(home.path()).is_none(), "nothing left to store");
+}
+
+#[test]
 fn login_stops_when_the_code_is_denied_or_expires() {
     for (error, says) in [("access_denied", "denied"), ("expired_token", "expired")] {
         let s = login_server(vec![pending(), (400, format!(r#"{{"error":"{error}"}}"#))]);
@@ -11801,9 +11841,14 @@ fn no_cli_error_command_or_login_path_prints_a_token() {
         &login,
         &["fake-granted-bad", "token-never-print"],
     );
+    // the logout above left only the note that the repository was signed out
+    let stored = std::fs::read_to_string(av_home.join("credentials.json")).unwrap_or_default();
+    let logins = serde_json::from_str::<serde_json::Value>(&stored)
+        .map(|v| v["logins"].clone())
+        .unwrap_or_default();
     assert!(
-        !av_home.join("credentials.json").exists(),
-        "bad granted token must not be stored"
+        !stored.contains("fake-granted-bad") && logins.as_object().is_none_or(|m| m.is_empty()),
+        "bad granted token must not be stored: {stored}"
     );
 
     // 3. `av --help` must never print AV_TOKEN.

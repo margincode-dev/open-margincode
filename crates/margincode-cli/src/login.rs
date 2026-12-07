@@ -20,6 +20,10 @@ pub struct Credentials {
     pub logins: BTreeMap<String, Login>,
     #[serde(default)]
     pub repos: BTreeMap<String, String>,
+    /// Git roots unbound by `av logout`, with the address given to `av login`, until the next
+    /// command there says it goes to the default address instead.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub signed_out: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -128,7 +132,7 @@ fn load(path: &Path) -> Result<Option<Credentials>> {
 /// With nothing left in it the file is removed.
 fn save(path: &Path, creds: &Credentials) -> Result<()> {
     let failed = |e: std::io::Error| local(format!("cannot write {}: {e}", path.display()));
-    if creds.logins.is_empty() && creds.repos.is_empty() {
+    if creds.logins.is_empty() && creds.repos.is_empty() && creds.signed_out.is_empty() {
         return match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(e)),
             _ => Ok(()),
@@ -164,19 +168,28 @@ fn real(p: &Path) -> Option<PathBuf> {
     }
 }
 
-/// The address bound to `dir` or its nearest ancestor that has one.
-fn bound<'a>(creds: &'a Credentials, dir: &Path) -> Option<&'a String> {
-    if creds.repos.is_empty() {
+/// The entry of `roots` for `dir` or its nearest ancestor that has one.
+fn nearest<'a>(
+    roots: &'a BTreeMap<String, String>,
+    dir: &Path,
+) -> Option<(&'a String, &'a String)> {
+    if roots.is_empty() {
         return None;
     }
     let dir = real(dir)?;
     dir.ancestors()
-        .find_map(|p| creds.repos.get(p.to_string_lossy().as_ref()))
+        .find_map(|p| roots.get_key_value(p.to_string_lossy().as_ref()))
+}
+
+/// The address bound to `dir` or its nearest ancestor that has one.
+fn bound<'a>(creds: &'a Credentials, dir: &Path) -> Option<&'a String> {
+    nearest(&creds.repos, dir).map(|(_, url)| url)
 }
 
 /// Where this run goes: `url` (flag or `AV_URL`) or the address bound to `cwd`, else
 /// [`DEFAULT_URL`]; `token` (flag or `AV_TOKEN`) or the one stored for exactly that address.
-/// The file is read only when one of the two is missing.
+/// The file is read only when one of the two is missing. The first run in a repository unbound
+/// by `av logout` says on stderr that it goes to the default address.
 pub fn resolve(url: Option<&str>, token: Option<String>, cwd: Option<&Path>) -> Result<Target> {
     let url = url.map(str::trim).filter(|u| !u.is_empty());
     if let (Some(url), Some(_)) = (url, &token) {
@@ -186,7 +199,20 @@ pub fn resolve(url: Option<&str>, token: Option<String>, cwd: Option<&Path>) -> 
             stored: None,
         });
     }
-    let creds = load(&path())?.unwrap_or_default();
+    let file = path();
+    let mut creds = load(&file)?.unwrap_or_default();
+    if url.is_none()
+        && let Some(dir) = cwd
+        && bound(&creds, dir).is_none()
+        && let Some((root, issuer)) = nearest(&creds.signed_out, dir)
+    {
+        eprintln!("av: signed out of {issuer}; using the local daemon at {DEFAULT_URL}");
+        let root = root.clone();
+        creds.signed_out.remove(&root);
+        if let Err(e) = save(&file, &creds) {
+            eprintln!("av: {e}");
+        }
+    }
     let mut target = pick(&creds, url, token, cwd);
     if target.stored.is_some()
         && let Some(raw) = target.token.as_deref()
@@ -453,9 +479,9 @@ pub fn login(args: LoginArgs) -> Result<()> {
         println!("Run `av login {base}` in a git repository to use this login there.");
         return Ok(());
     };
-    creds
-        .repos
-        .insert(root.to_string_lossy().into_owned(), url.clone());
+    let root_key = root.to_string_lossy().into_owned();
+    creds.signed_out.remove(&root_key);
+    creds.repos.insert(root_key, url.clone());
     save(&file, &creds)?;
     println!("{} now uses {url}", root.display());
     let client = Client::new(
@@ -525,8 +551,10 @@ pub fn logout(address: Option<&str>, cwd: Option<&Path>) -> Result<()> {
             None => "no login is bound to this directory: name one, `av logout URL`".to_owned(),
         }));
     }
+    let mut issuers = BTreeMap::new();
     for url in &urls {
         let login = creds.logins.remove(url).expect("listed above");
+        issuers.insert(url.clone(), login.issuer.clone());
         match crate::client::stored_token(&login.token, "the stored token in credentials.json") {
             Ok(token) => {
                 let issuer = Client::new(&login.issuer, Some(token), None);
@@ -549,9 +577,18 @@ pub fn logout(address: Option<&str>, cwd: Option<&Path>) -> Result<()> {
              revoked token, until `av uninstall` or a new `av login`."
         );
     }
-    let bound_before = creds.repos.len();
-    creds.repos.retain(|_, url| !urls.contains(url));
-    let unbound = bound_before - creds.repos.len();
+    let mut unbound = 0;
+    for (root, url) in std::mem::take(&mut creds.repos) {
+        match issuers.get(&url) {
+            Some(issuer) => {
+                creds.signed_out.insert(root, issuer.clone());
+                unbound += 1;
+            }
+            None => {
+                creds.repos.insert(root, url);
+            }
+        }
+    }
     if unbound > 0 {
         println!(
             "Every repository that was bound to it ({unbound}) now goes to the default address, \

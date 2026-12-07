@@ -600,11 +600,15 @@ login is forgotten anyway), then removes the login and every repository bound to
 the address given to `av login` or the one `av` uses; with no `URL`, the login bound to the
 current repository. It does not undo `av init` (`av uninstall` does): it says that the agent
 CLIs' own configs still name the address and, where they hold it, the revoked token, and that
-the repositories that were bound now go to the default address unless `AV_URL` is set.
+the repositories that were bound now go to the default address unless `AV_URL` is set. The first
+`av` command run afterwards in such a repository, with no `--url` or `AV_URL`, says so once on
+stderr (`av: signed out of URL; using the local daemon at http://127.0.0.1:7420`), so a daemon
+someone else runs there is not used unnoticed. A new `av login` there drops that note.
 
 The logins are kept in `$AV_HOME/credentials.json`, written whole to a temporary file and renamed
 over the old one, created readable by the owner alone (mode `0600`) on Unix; on Windows the file
-gets the profile folder's own access rules. It is removed when the last login goes.
+gets the profile folder's own access rules. It is removed when the last login goes and no note
+from `av logout` is left to show.
 
 ```json
 {

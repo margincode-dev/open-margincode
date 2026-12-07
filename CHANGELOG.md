@@ -10,6 +10,10 @@
   handoff` in a checkout prints such a bundle too. The API takes `remote_checkout` in the bodies
   of `POST /v1/tasks/{id}/handoff` and `/claim`. Without it, nothing changes. The MCP tool list
   grows by 154 bytes.
+- **The first command after `av logout` says where it goes.** In a repository `av logout`
+  unbound, the next `av` command with no `--url` or `AV_URL` prints once on stderr `av: signed
+  out of URL; using the local daemon at http://127.0.0.1:7420`, instead of using whatever daemon
+  answers there without a word. Nothing changes for a user who never signed in.
 
 ## 0.0.8 (2026-12-06)
 

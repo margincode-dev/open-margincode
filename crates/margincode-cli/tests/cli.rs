@@ -7781,6 +7781,31 @@ fn packs_and_bundles_asked_for_in_a_checkout_name_the_checkout() {
 }
 
 #[test]
+fn a_handoff_in_a_checkout_prints_a_bundle_that_names_the_checkout() {
+    let (d, ws, _host, dir) = cloned();
+    ok(av(
+        &d,
+        &dir,
+        &[
+            "record",
+            "--kind",
+            "decision",
+            "--summary",
+            "shout in hello",
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+    let o = ok(av(
+        &d,
+        &dir,
+        &["handoff", "--done", "half", "--remaining", "rest"],
+    ));
+    assert!(o.contains(CHECKOUT_LINE), "{o}");
+    assert!(!o.contains(&format!("Workspace: {}", ws.display())), "{o}");
+}
+
+#[test]
 fn a_pull_that_meets_a_local_edit_of_the_same_lines_leaves_markers() {
     let (d, ws, _host, dir) = cloned();
     std::fs::write(

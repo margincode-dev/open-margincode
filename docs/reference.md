@@ -1789,11 +1789,12 @@ before the pull, named in the message if they could not be put back.
 Packs and bundles asked for from a checkout name it instead of the daemon's workspace path, which
 need not exist on that host: the pack's Task and the bundle's Goal say `Workspace: your checkout,
 the directory holding .av-task (the daemon keeps its own copy)`, and the pack has no `Not on disk`
-line or marks (a checkout holds every file). `av context`, the session-start hook and `av bundle`
-ask for this when the nearest `.av-task` is a checkout of the task; `av task start --checkout` and
-`av next --checkout` for the pack or bundle they print. The answer of `av handoff`, a pack over MCP
-(`get_context`) and every other client get the daemon's path as before: the daemon cannot tell
-where such a caller works.
+line or marks (a checkout holds every file). `av context`, the session-start hook, `av bundle`
+and `av handoff` ask for this when the nearest `.av-task` is a checkout of the task; `av task start
+--checkout` and `av next --checkout` for the pack or bundle they print. An MCP agent says so itself:
+`checkout: true` on `get_context`, `start_task` (with or without a title) and `claim_task` (their
+answers' first `workspace:` line still names the daemon's copy). Every other caller gets the
+daemon's path as before: the daemon cannot tell where it works.
 
 The API, for other clients:
 
@@ -1811,7 +1812,8 @@ The API, for other clients:
   the empty tree, so a whole checkout): the task's head as a patch `git apply` accepts, conflicted
   files with their markers; headers `X-Av-Head` and `X-Av-Tree`. Reads the store only.
 - `remote_checkout=true` on `GET /v1/tasks/{id}/context` and `GET /v1/tasks/{id}/bundle`, and
-  `"remote_checkout": true` in the bodies of `POST /v1/tasks` and `POST /v1/backlog/next`: the
+  `"remote_checkout": true` in the bodies of `POST /v1/tasks`, `POST /v1/backlog/next`,
+  `POST /v1/tasks/{id}/handoff` and `POST /v1/tasks/{id}/claim`: the
   caller works in its own checkout, so the pack or bundle names it as above. Absent or `false`:
   the daemon's path, as before.
 

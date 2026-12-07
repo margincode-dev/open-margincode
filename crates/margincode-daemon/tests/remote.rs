@@ -308,9 +308,6 @@ async fn a_patch_checkpoint_carries_the_hooks_additions() {
     assert_eq!(body["applied"], json!(["app/greeter.py"]));
 }
 
-const CHECKOUT_LINE: &str =
-    "Workspace: your checkout, the directory holding .av-task (the daemon keeps its own copy)";
-
 async fn markdown(e: &Env, uri: &str) -> String {
     let (status, body) = call(&e.app, "GET", uri, None).await;
     assert_eq!(status, StatusCode::OK, "{uri}: {body}");
@@ -408,6 +405,39 @@ async fn a_start_or_a_next_for_a_remote_checkout_answers_with_the_checkout() {
     let (status, body) = call(&e.app, "POST", "/v1/backlog/next", Some(next)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["from"], "handoff", "{body}");
+    let md = body["bundle"]["markdown"].as_str().unwrap();
+    assert!(md.contains(CHECKOUT_LINE) && !md.contains(HOST_WS), "{md}");
+}
+
+/// `av handoff` in a checkout, and a claim for one, answer with a bundle that names the checkout.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_or_a_claim_for_a_remote_checkout_answers_with_the_checkout() {
+    let e = env().await;
+    let t = start_task(&e, "Remote greeting").await;
+    edit_greeter(&e, &t);
+    record_decision(&e, &t).await;
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/handoff", id(&t)),
+        Some(
+            json!({"agent": "claude", "done": "hello shouts", "remaining": "make goodbye louder",
+                    "broken": "", "questions": "", "remote_checkout": true}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let md = body["bundle"]["markdown"].as_str().unwrap();
+    assert!(md.contains(CHECKOUT_LINE) && !md.contains(HOST_WS), "{md}");
+
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/claim", id(&t)),
+        Some(json!({"agent": "codex", "remote_checkout": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let md = body["bundle"]["markdown"].as_str().unwrap();
     assert!(md.contains(CHECKOUT_LINE) && !md.contains(HOST_WS), "{md}");
 }

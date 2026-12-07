@@ -112,6 +112,7 @@ fn tools() -> Value {
     let repo = json!({"type": "string", "description": "Default: the task's repo."});
     let at =
         json!({"type": "string", "description": "main (default), task:<slug> or a commit id."});
+    let checkout = json!({"type": "boolean"});
     let anchors = json!({"type": "array", "description": "Code the record is about.", "items": {
         "type": "object", "required": ["path"],
         "properties": {"path": {"type": "string"}, "symbol": {"type": "string"}}}});
@@ -125,7 +126,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {
             "repo": {"type": "string"}, "title": {"type": "string"}, "goal": {"type": "string"},
             "budget": {"type": "integer", "description": "Token budget of the pack (default 800)."},
-            "wait": {"type": "integer"}}}},
+            "wait": {"type": "integer"}, "checkout": checkout.clone()}}},
         {"name": "checkpoint", "description": "Snapshot the workspace and refresh the code index. Only needed to refresh `get_context` mid-task; `submit` checkpoints for you.",
          "inputSchema": {"type": "object", "properties": {"task_id": task_id}}},
         {"name": "record", "description": "Record a decision, attempt (dead end), note or intent, anchored to code. Call `record` with kind=attempt immediately when an approach fails, including why. Summaries over 200 chars move to body.",
@@ -139,7 +140,8 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {
             "budget": {"type": "integer", "description": "Token budget (default 800)."},
             "code": {"type": "string", "enum": ["signatures", "full"], "description": "`signatures` (default): path, lines and signature of each code item; `full`: with its source."},
-            "focus": {"type": "string"}, "task_id": task_id}}},
+            "focus": {"type": "string"}, "task_id": task_id,
+            "checkout": {"type": "boolean", "description": "true: you work in a checkout (av remote clone)."}}}},
         {"name": "expand", "description": "Full text of an item id shown in a pack (rec:… or sym:…).",
          "inputSchema": {"type": "object", "required": ["item_id"], "properties": {
             "item_id": {"type": "string"}, "task_id": task_id}}},
@@ -171,7 +173,7 @@ fn tools() -> Value {
             "after": {"type": "array", "items": {"type": "string"}}}}},
         {"name": "claim_task", "description": "Take over a handed-off task (or an open one whose lease expired); returns the workspace and the handoff bundle.",
          "inputSchema": {"type": "object", "required": ["task_id"], "properties": {
-            "task_id": {"type": "string"}, "budget": {"type": "integer"}}}},
+            "task_id": {"type": "string"}, "budget": {"type": "integer"}, "checkout": checkout}}},
         {"name": "submit", "description": "Send the task to review; checkpoints for you. Needs changes and a recorded decision, attempt or note. Pass the last ones as `records` (same fields as `record`) to record and submit in one call; if any is invalid nothing is written and the task stays open.",
          "inputSchema": {"type": "object", "properties": {
             "records": {"type": "array", "items": record_item},
@@ -635,7 +637,8 @@ async fn run_tool(
             "POST",
             "/v1/backlog/next".into(),
             Some(json!({"repo": args["repo"], "agent": agent, "session": sid,
-                        "budget": args["budget"], "wait_secs": args["wait"]})),
+                        "budget": args["budget"], "wait_secs": args["wait"],
+                        "remote_checkout": args["checkout"] == true})),
             None,
             |r| {
                 if r["task"].is_null() && r["at_capacity"].is_object() {
@@ -703,7 +706,8 @@ async fn run_tool(
                 "/v1/tasks".into(),
                 Some(
                     json!({"repo": args["repo"], "title": args["title"], "goal": args["goal"],
-                                "agent": agent, "session": sid, "budget": args["budget"]}),
+                                "agent": agent, "session": sid, "budget": args["budget"],
+                                "remote_checkout": args["checkout"] == true}),
                 ),
                 None,
                 |r| {
@@ -724,7 +728,8 @@ async fn run_tool(
                 "/v1/tasks/{}/claim",
                 enc(str_arg(args, "task_id").unwrap_or_default())
             ),
-            Some(json!({"agent": agent, "budget": args["budget"]})),
+            Some(json!({"agent": agent, "budget": args["budget"],
+                        "remote_checkout": args["checkout"] == true})),
             None,
             |r| {
                 format!(
@@ -1054,6 +1059,9 @@ async fn run_tool(
                     }
                     if let Some(c) = str_arg(args, "code") {
                         uri.push_str(&format!("&code={}", enc(c)));
+                    }
+                    if args["checkout"] == true {
+                        uri.push_str("&remote_checkout=true");
                     }
                     ("GET", uri, None, None, |r| {
                         let mut text = r["markdown"].as_str().unwrap_or_default().to_owned();

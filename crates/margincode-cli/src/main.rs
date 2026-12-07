@@ -3088,12 +3088,13 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             prefer,
         } => {
             let (task, _) = resolve_task(&cli)?;
-            remote::push_if_remote(&client, &task, generation_for(&cli, &task)?, &cwd()?)?;
+            let checkout =
+                remote::push_if_remote(&client, &task, generation_for(&cli, &task)?, &cwd()?)?;
             let r = client.post_as(
                 &format!("/v1/tasks/{task}/handoff"),
                 &json!({"agent": cli.agent, "done": done, "remaining": remaining,
                         "broken": broken, "questions": questions, "budget": budget,
-                        "needs": needs, "prefer": prefer}),
+                        "needs": needs, "prefer": prefer, "remote_checkout": checkout}),
                 generation_for(&cli, &task)?,
             )?;
             println!(

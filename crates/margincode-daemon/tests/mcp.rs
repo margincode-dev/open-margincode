@@ -742,6 +742,71 @@ async fn claim_over_mcp_writes_under_the_new_generation_and_fences_the_old_owner
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 }
 
+/// `checkout`: the agent works in its own checkout (`av remote clone`), where the daemon's path
+/// is not on its host, so the pack names the checkout. Without it, the daemon's path as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn get_context_in_a_checkout_names_the_checkout() {
+    let e = env().await;
+    let t = start_task(&e, "Improve greeting").await;
+    let path_line = format!("Workspace: {HOST_WS}/demo/improve-greeting");
+    // a session is sent the Task once, so each pack is asked for in a fresh one
+    let s = connect(&e, "claude").await;
+    let args = json!({"task_id": id(&t), "budget": 2000, "checkout": true});
+    let pack = text(&tool(&e, &s, "get_context", args).await);
+    assert!(pack.contains(CHECKOUT_LINE), "{pack}");
+    assert!(!pack.contains(HOST_WS), "{pack}");
+    for args in [
+        json!({"task_id": id(&t), "budget": 2000}),
+        json!({"task_id": id(&t), "budget": 2000, "checkout": false}),
+    ] {
+        let s = connect(&e, "claude").await;
+        let pack = text(&tool(&e, &s, "get_context", args).await);
+        assert!(pack.contains(&path_line), "{pack}");
+        assert!(!pack.contains("your checkout"), "{pack}");
+    }
+}
+
+/// `start_task` (with a title or without one) and `claim_task` take `checkout` too: the first
+/// pack or the handoff bundle names the checkout the agent clones.
+#[tokio::test(flavor = "multi_thread")]
+async fn start_task_and_claim_task_in_a_checkout_name_the_checkout() {
+    let e = env().await;
+    let pack_path = format!("Workspace: {HOST_WS}");
+    let s = connect(&e, "claude").await;
+    let started = text(
+        &tool(
+            &e,
+            &s,
+            "start_task",
+            json!({"repo": "demo", "title": "Far away", "goal": "Make hello louder",
+                    "checkout": true}),
+        )
+        .await,
+    );
+    assert!(started.contains(CHECKOUT_LINE), "{started}");
+    assert!(!started.contains(&pack_path), "{started}");
+
+    put_profile(&e, "muse", json!({"can": ["code"], "cost_rank": 1})).await;
+    put_profile(&e, "claude", json!({"best": ["code"], "cost_rank": 4})).await;
+    post_backlog(&e, "Louder hello", &[], 0).await;
+    let s = connect(&e, "muse").await;
+    let next = text(&tool(&e, &s, "start_task", json!({"checkout": true})).await);
+    assert!(next.contains("## Task"), "{next}");
+    assert!(next.contains(CHECKOUT_LINE), "{next}");
+    assert!(!next.contains(&pack_path), "{next}");
+
+    let t = start_task(&e, "Improve greeting").await;
+    edit_greeter(&e, &t);
+    record_decision(&e, &t).await;
+    assert_eq!(handoff(&e, &t, "claude").await.0, StatusCode::OK);
+    let s = connect(&e, "codex").await;
+    let args = json!({"task_id": id(&t), "checkout": true});
+    let claimed = text(&tool(&e, &s, "claim_task", args).await);
+    assert!(claimed.contains("Remaining: make goodbye louder"), "{claimed}");
+    assert!(claimed.contains(CHECKOUT_LINE), "{claimed}");
+    assert!(!claimed.contains(&pack_path), "{claimed}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn mcp_needs_the_token_when_one_is_set() {
     let e = env_with(|s| s.with_token(Some("sekrit".into()))).await;
@@ -1433,10 +1498,13 @@ async fn the_tool_list_stays_small() {
     // was paid for by `records` losing a description that repeated the tool's (52 bytes).
     // `ask` (questions for a person, the owner's go-ahead of 2026-11-26) added 1,106 bytes to the
     // 10,779 before it, which raised the limit from 10,800 to 11,900: without it an agent that is
-    // unsure can only guess or stop, and no answer reaches it.
+    // unsure can only guess or stop, and no answer reaches it. `checkout` on `start_task`,
+    // `get_context` and `claim_task` added 154 bytes to the 11,892 before it, which raised the
+    // limit to 12,050: without it an agent in a checkout on another host is told a workspace
+    // path that is not on its host.
     assert!(
-        bytes <= 11_900,
-        "tools/list is {bytes} bytes; it was 11,900 after `ask`"
+        bytes <= 12_050,
+        "tools/list is {bytes} bytes; it was 12,046 after `checkout`"
     );
     let record = community.iter().find(|t| t["name"] == "record").unwrap();
     assert_eq!(

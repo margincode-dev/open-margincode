@@ -29,8 +29,9 @@ the suspected cause, marked as a guess; the status.
 - **Status.** Fixed on `mcp-remote-workspace`, not yet merged: `get_context`, `start_task` and
   `claim_task` take `checkout: true` from the agent (passed on as `remote_checkout`), and the
   bodies of `POST /v1/tasks/{id}/handoff` and `/claim` take `remote_checkout`, which `av handoff`
-  sets in a checkout. The MCP answers' first `workspace:` line still names the daemon's copy, and
-  the MCP `handoff` tool takes no `checkout` (its bundle is read by the agent that leaves).
+  sets in a checkout. With it, the `start_task` and `claim_task` answers' first line is
+  `workspace: your checkout`. The MCP `handoff` tool takes no `checkout` (its bundle is read by
+  the agent that leaves).
 
 ## 2026-12-05: a remote checkout outside the repository does not use the stored login
 

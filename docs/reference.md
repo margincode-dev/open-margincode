@@ -1793,7 +1793,7 @@ line or marks (a checkout holds every file). `av context`, the session-start hoo
 and `av handoff` ask for this when the nearest `.av-task` is a checkout of the task; `av task start
 --checkout` and `av next --checkout` for the pack or bundle they print. An MCP agent says so itself:
 `checkout: true` on `get_context`, `start_task` (with or without a title) and `claim_task` (their
-answers' first `workspace:` line still names the daemon's copy). Every other caller gets the
+answers' first line is then `workspace: your checkout`). Every other caller gets the
 daemon's path as before: the daemon cannot tell where it works.
 
 The API, for other clients:

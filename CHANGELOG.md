@@ -5,7 +5,8 @@
 - **An MCP agent in a checkout is told its checkout.** The MCP tools `get_context`, `start_task`
   and `claim_task` take `checkout: true` from an agent that works in a checkout (`av remote
   clone`); the pack or bundle then says `Workspace: your checkout, the directory holding .av-task
-  (the daemon keeps its own copy)` and lists nothing as off disk, as the CLI's do there. `av
+  (the daemon keeps its own copy)` and lists nothing as off disk, as the CLI's do there, and the
+  answers of `start_task` and `claim_task` start with `workspace: your checkout`. `av
   handoff` in a checkout prints such a bundle too. The API takes `remote_checkout` in the bodies
   of `POST /v1/tasks/{id}/handoff` and `/claim`. Without it, nothing changes. The MCP tool list
   grows by 154 bytes.

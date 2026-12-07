@@ -1205,7 +1205,15 @@ async fn run_tool(
             }
         }
     };
-    let (status, out) = inner_with(st, method, &uri, body, generation, phase, s.named).await;
+    let (status, mut out) = inner_with(st, method, &uri, body, generation, phase, s.named).await;
+    // a render is a plain `fn`, so the daemon's path it would print is replaced here
+    if args["checkout"] == true
+        && ["start_task", "claim_task"].contains(&name)
+        && out["from"] != "review"
+        && out["task"]["workspace_path"].is_string()
+    {
+        out["task"]["workspace_path"] = json!("your checkout");
+    }
     if status.is_success() {
         let mut started = None;
         match name {

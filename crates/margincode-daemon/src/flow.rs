@@ -1474,6 +1474,9 @@ pub(crate) struct HandoffBody {
     needs: Vec<String>,
     /// An agent pinned to the task for its reserve window.
     prefer: Option<String>,
+    /// The caller works in its own checkout (`av handoff` there): the bundle names it.
+    #[serde(default)]
+    remote_checkout: bool,
 }
 
 /// Snapshots, checks the record gate on the records that already exist, then stores the state as a
@@ -1561,7 +1564,7 @@ pub(crate) async fn handoff(
             task_id: task.id,
             budget_tokens: b.budget.unwrap_or(BUNDLE_BUDGET),
             family: b.family.unwrap_or_default(),
-            remote_checkout: false,
+            remote_checkout: b.remote_checkout,
         })
         .await?;
     Ok(Json(json!({
@@ -1577,6 +1580,9 @@ pub(crate) struct ClaimBody {
     agent: String,
     budget: Option<u32>,
     family: Option<AgentFamily>,
+    /// As `HandoffBody`'s (the MCP `claim_task`'s `checkout`).
+    #[serde(default)]
+    remote_checkout: bool,
 }
 
 /// Takes over a handed-off task, or an open one whose lease expired: the claimant becomes the owner
@@ -1591,7 +1597,16 @@ pub(crate) async fn claim(
 ) -> ApiResult<Value> {
     st.may_act_as(&b.agent).await?;
     let named = crate::task_file::names_owner(&ext, &headers);
-    let claimed = claim_as(&st, TaskId(id), &b.agent, b.budget, b.family, named, false).await?;
+    let claimed = claim_as(
+        &st,
+        TaskId(id),
+        &b.agent,
+        b.budget,
+        b.family,
+        named,
+        b.remote_checkout,
+    )
+    .await?;
     Ok(Json(claimed))
 }
 

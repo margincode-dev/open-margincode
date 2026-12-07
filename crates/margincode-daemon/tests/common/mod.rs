@@ -24,6 +24,10 @@ use tower::ServiceExt;
 
 pub const HOST_WS: &str = "/host/ws";
 
+/// The Workspace line of a pack or bundle asked for from a checkout (`remote_checkout`).
+pub const CHECKOUT_LINE: &str =
+    "Workspace: your checkout, the directory holding .av-task (the daemon keeps its own copy)";
+
 /// The one bound on any wait in a test: past it, the test hung.
 pub const HANG: std::time::Duration = std::time::Duration::from_secs(120);
 

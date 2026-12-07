@@ -1597,8 +1597,16 @@ pub(crate) async fn claim(
 ) -> ApiResult<Value> {
     st.may_act_as(&b.agent).await?;
     let named = crate::task_file::names_owner(&ext, &headers);
-    let claimed =
-        claim_as(&st, TaskId(id), &b.agent, b.budget, b.family, named, b.remote_checkout).await?;
+    let claimed = claim_as(
+        &st,
+        TaskId(id),
+        &b.agent,
+        b.budget,
+        b.family,
+        named,
+        b.remote_checkout,
+    )
+    .await?;
     Ok(Json(claimed))
 }
 

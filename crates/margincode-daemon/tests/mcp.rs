@@ -783,7 +783,10 @@ async fn start_task_and_claim_task_in_a_checkout_name_the_checkout() {
         .await,
     );
     assert!(started.contains(CHECKOUT_LINE), "{started}");
-    assert!(started.starts_with("workspace: your checkout\n"), "{started}");
+    assert!(
+        started.starts_with("workspace: your checkout\n"),
+        "{started}"
+    );
     assert!(!started.contains(HOST_WS), "{started}");
     let s = connect(&e, "claude").await;
     let plain = text(
@@ -817,9 +820,15 @@ async fn start_task_and_claim_task_in_a_checkout_name_the_checkout() {
     let s = connect(&e, "codex").await;
     let args = json!({"task_id": id(&t), "checkout": true});
     let claimed = text(&tool(&e, &s, "claim_task", args).await);
-    assert!(claimed.contains("Remaining: make goodbye louder"), "{claimed}");
+    assert!(
+        claimed.contains("Remaining: make goodbye louder"),
+        "{claimed}"
+    );
     assert!(claimed.contains(CHECKOUT_LINE), "{claimed}");
-    assert!(claimed.starts_with("workspace: your checkout\n"), "{claimed}");
+    assert!(
+        claimed.starts_with("workspace: your checkout\n"),
+        "{claimed}"
+    );
     assert!(!claimed.contains(HOST_WS), "{claimed}");
 }
 

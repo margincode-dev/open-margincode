@@ -1648,7 +1648,7 @@ async fn every_tool_has_a_title_and_says_whether_it_only_reads() {
         let writes = t["annotations"]["readOnlyHint"] == false;
         for hint in ["destructiveHint", "idempotentHint"] {
             assert_eq!(t["annotations"][hint].is_boolean(), writes, "{hint}: {t}");
-            assert_eq!(t["annotations"][hint].is_null(), !writes, "{hint}: {t}");
+            assert_eq!(t["annotations"].get(hint).is_none(), !writes, "{hint}: {t}");
         }
     }
     assert_eq!(
@@ -1685,14 +1685,14 @@ async fn every_tool_has_a_title_and_says_whether_it_only_reads() {
     assert_eq!(plain["title"], "ee_echo", "{plain}");
     assert_eq!(plain["annotations"]["readOnlyHint"], false, "{plain}");
     for hint in ["destructiveHint", "idempotentHint", "openWorldHint"] {
-        assert!(plain["annotations"][hint].is_null(), "{hint}: {plain}");
+        assert!(plain["annotations"].get(hint).is_none(), "{hint}: {plain}");
     }
     let read = tools.iter().find(|t| t["name"] == "ee_read").unwrap();
     assert_eq!(read["title"], "Read an echo", "{read}");
     assert_eq!(read["annotations"]["readOnlyHint"], true, "{read}");
     assert_eq!(read["annotations"]["openWorldHint"], false, "{read}");
-    assert!(read["annotations"]["destructiveHint"].is_null(), "{read}");
-    assert!(read["annotations"]["idempotentHint"].is_null(), "{read}");
+    assert!(read["annotations"].get("destructiveHint").is_none(), "{read}");
+    assert!(read["annotations"].get("idempotentHint").is_none(), "{read}");
     let out = text(&tool(&e, &s, "ee_read", json!({"text": "hi"})).await);
     assert!(out.ends_with("says hi"), "{out}");
 }

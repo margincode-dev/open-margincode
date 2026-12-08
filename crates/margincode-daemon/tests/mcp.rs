@@ -1640,7 +1640,10 @@ async fn every_tool_has_a_title_and_says_whether_it_only_reads() {
         .cloned()
         .collect();
     for t in &community {
-        assert_ne!(t["title"], t["name"], "a Community tool has a title of its own: {t}");
+        assert_ne!(
+            t["title"], t["name"],
+            "a Community tool has a title of its own: {t}"
+        );
         assert!(t["annotations"]["openWorldHint"].is_boolean(), "{t}");
         let writes = t["annotations"]["readOnlyHint"] == false;
         for hint in ["destructiveHint", "idempotentHint"] {
@@ -1671,7 +1674,10 @@ async fn every_tool_has_a_title_and_says_whether_it_only_reads() {
         .cloned()
         .collect();
     assert_eq!(writes.len(), 14);
-    assert_eq!(names_where(&community, "destructiveHint"), ["abandon", "undo"]);
+    assert_eq!(
+        names_where(&community, "destructiveHint"),
+        ["abandon", "undo"]
+    );
     assert!(names_where(&writes, "idempotentHint").is_empty());
     assert_eq!(names_where(&community, "openWorldHint"), ["merge", "undo"]);
 
@@ -1699,14 +1705,23 @@ fn server_json_and_the_image_name_this_release() {
     let name = "io.github.margincode-dev/open-margincode";
     assert_eq!(server["name"], name);
     assert_eq!(server["version"], env!("CARGO_PKG_VERSION"));
-    let image = format!("ghcr.io/margincode-dev/open-margincode:{}", env!("CARGO_PKG_VERSION"));
+    let image = format!(
+        "ghcr.io/margincode-dev/open-margincode:{}",
+        env!("CARGO_PKG_VERSION")
+    );
     assert_eq!(server["packages"][0]["identifier"], image);
     let description = server["description"].as_str().unwrap();
-    assert!(description.chars().count() <= 100, "the registry allows 100: {description}");
+    assert!(
+        description.chars().count() <= 100,
+        "the registry allows 100: {description}"
+    );
     let label = format!("LABEL io.modelcontextprotocol.server.name=\"{name}\"");
     let dockerfile = read("deploy/Dockerfile");
     let (_, final_stage) = dockerfile.rsplit_once("\nFROM ").unwrap();
-    assert!(final_stage.lines().any(|l| l.trim() == label), "the final stage has {label}");
+    assert!(
+        final_stage.lines().any(|l| l.trim() == label),
+        "the final stage has {label}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1726,7 +1741,11 @@ async fn tools_list_gives_only_what_the_agreed_revision_defines() {
                 "clientInfo": {"name": "claude-code", "version": "1"}}}),
         )
         .await;
-        assert_eq!(init.body["result"]["protocolVersion"], agreed, "{}", init.body);
+        assert_eq!(
+            init.body["result"]["protocolVersion"], agreed,
+            "{}",
+            init.body
+        );
         let s = init.session.expect("initialize returns Mcp-Session-Id");
         let r = send(
             &e,

@@ -1505,11 +1505,16 @@ async fn the_tool_list_stays_small() {
         json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
     )
     .await;
-    let community: Vec<&Value> = r.body["result"]["tools"]
+    // what a model is given of each tool; `title` and `annotations` are for clients and directories
+    let community: Vec<Value> = r.body["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|t| t["name"] != "ee_echo")
+        .map(|t| {
+            json!({"name": t["name"], "description": t["description"],
+                   "inputSchema": t["inputSchema"]})
+        })
         .collect();
     let bytes = serde_json::to_string(&community).unwrap().len();
     // Every tool definition is sent to the model on every turn. Plan 8 added 160 bytes (about 40
@@ -1588,6 +1593,102 @@ async fn extension_tools_are_listed_and_called_like_community_ones() {
             .unwrap()
             .contains("unknown tool")
     );
+}
+
+fn names_where(tools: &[Value], hint: &str) -> Vec<String> {
+    let mut names: Vec<String> = tools
+        .iter()
+        .filter(|t| t["annotations"][hint] == true)
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_tool_has_a_title_and_says_whether_it_only_reads() {
+    let titled = margincode_daemon::ExtTool::new(
+        "ee_read",
+        "Echo text back, changing nothing (extension).",
+        json!({"type": "object", "required": ["text"],
+               "properties": {"text": {"type": "string"}}}),
+        std::sync::Arc::new(Echo),
+    )
+    .with_title("Read an echo")
+    .with_annotations(margincode_daemon::ToolAnnotations::READ_ONLY);
+    let e = env_with(|s| s.with_mcp_tools(vec![echo_tool(), titled])).await;
+    let s = connect(&e, "claude-code").await;
+    let r = send(
+        &e,
+        Some(&s),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+    )
+    .await;
+    let tools = r.body["result"]["tools"].as_array().unwrap().clone();
+    for t in &tools {
+        let title = t["title"].as_str().unwrap_or_default();
+        assert!(!title.is_empty(), "no title: {t}");
+        assert_eq!(t["annotations"]["title"], title, "{t}");
+        assert!(t["annotations"]["readOnlyHint"].is_boolean(), "{t}");
+    }
+    let community: Vec<Value> = tools
+        .iter()
+        .filter(|t| !t["name"].as_str().unwrap().starts_with("ee_"))
+        .cloned()
+        .collect();
+    for t in &community {
+        assert_ne!(t["title"], t["name"], "a Community tool has a title of its own: {t}");
+        for hint in ["destructiveHint", "idempotentHint", "openWorldHint"] {
+            assert!(t["annotations"][hint].is_boolean(), "{hint}: {t}");
+        }
+    }
+    assert_eq!(
+        names_where(&community, "readOnlyHint"),
+        [
+            "diff",
+            "expand",
+            "get_context",
+            "list_conventions",
+            "list_files",
+            "log",
+            "read_file",
+            "read_symbol",
+            "review_task",
+            "search_history",
+            "status",
+            "why"
+        ]
+    );
+    let writes: Vec<Value> = community
+        .iter()
+        .filter(|t| t["annotations"]["readOnlyHint"] == false)
+        .cloned()
+        .collect();
+    assert_eq!(names_where(&writes, "destructiveHint"), ["abandon", "undo"]);
+    assert_eq!(names_where(&community, "openWorldHint"), ["merge", "undo"]);
+
+    let plain = tools.iter().find(|t| t["name"] == "ee_echo").unwrap();
+    assert_eq!(plain["title"], "ee_echo", "{plain}");
+    assert_eq!(plain["annotations"]["readOnlyHint"], false, "{plain}");
+    let read = tools.iter().find(|t| t["name"] == "ee_read").unwrap();
+    assert_eq!(read["title"], "Read an echo", "{read}");
+    assert_eq!(read["annotations"]["readOnlyHint"], true, "{read}");
+    let out = text(&tool(&e, &s, "ee_read", json!({"text": "hi"})).await);
+    assert!(out.ends_with("says hi"), "{out}");
+}
+
+#[test]
+fn server_json_and_the_image_name_this_release() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+    let server: Value = serde_json::from_str(&read("server.json")).unwrap();
+    let name = "io.github.margincode-dev/open-margincode";
+    assert_eq!(server["name"], name);
+    assert_eq!(server["version"], env!("CARGO_PKG_VERSION"));
+    let image = format!("ghcr.io/margincode-dev/open-margincode:{}", env!("CARGO_PKG_VERSION"));
+    assert_eq!(server["packages"][0]["identifier"], image);
+    let label = format!("LABEL io.modelcontextprotocol.server.name=\"{name}\"");
+    assert!(read("deploy/Dockerfile").contains(label.as_str()), "{label}");
 }
 
 /// A clash with a Community tool is a bug in the extension, refused when the tool is registered.

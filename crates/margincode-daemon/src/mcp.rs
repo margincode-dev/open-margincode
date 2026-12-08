@@ -23,6 +23,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::ext::ToolAnnotations;
 
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const SESSION_HEADER: &str = "mcp-session-id";
@@ -121,7 +122,7 @@ fn tools() -> Value {
         "kind": {"type": "string", "enum": ["intent", "decision", "attempt", "note"]},
         "summary": {"type": "string"}, "body": {"type": "string"}, "anchors": anchors,
         "receipt": {"type": "string"}, "supersedes": {"type": "string"}}});
-    json!([
+    let mut list = json!([
         {"name": "start_task", "description": "Start a task: creates its isolated workspace and returns the workspace path and a first context pack. Omit title and goal for your next job: a review or merge of others' work, a handoff, else a backlog task that fits you. wait: seconds to wait for one.",
          "inputSchema": {"type": "object", "properties": {
             "repo": {"type": "string"}, "title": {"type": "string"}, "goal": {"type": "string"},
@@ -223,7 +224,76 @@ fn tools() -> Value {
         {"name": "log", "description": "Main's history, newest first; with `path`, only the commits that changed it.",
          "inputSchema": {"type": "object", "properties": {
             "path": {"type": "string"}, "limit": {"type": "integer"}, "repo": repo}}}
-    ])
+    ]);
+    for tool in list.as_array_mut().into_iter().flatten() {
+        if let Some((title, hints)) = tool["name"].as_str().and_then(classified) {
+            tool["title"] = json!(title);
+            tool["annotations"] = hints.json(title);
+        }
+    }
+    list
+}
+
+const READS: ToolAnnotations = ToolAnnotations::READ_ONLY;
+const WRITES: ToolAnnotations = ToolAnnotations {
+    read_only: false,
+    destructive: false,
+    idempotent: false,
+    open_world: false,
+};
+
+/// Each Community tool's title and annotations, from what its route does. `merge` and `undo`
+/// start a push to the repo's backup remote when one is set, so they reach outside the daemon.
+fn classified(name: &str) -> Option<(&'static str, ToolAnnotations)> {
+    Some(match name {
+        "start_task" => ("Start a task", WRITES),
+        "checkpoint" => ("Checkpoint the workspace", WRITES),
+        "record" => ("Record a decision or dead end", WRITES),
+        "get_context" => ("Get the context pack", READS),
+        "expand" => ("Expand a pack item", READS),
+        "read_symbol" => ("Read a symbol", READS),
+        "search_history" => ("Search the records", READS),
+        "handoff" => ("Hand off the task", WRITES),
+        "ask" => ("Ask a person", WRITES),
+        "post_backlog" => ("Add to the backlog", WRITES),
+        "claim_task" => ("Claim a task", WRITES),
+        "submit" => ("Submit for review", WRITES),
+        "review_task" => ("Get a task's review bundle", READS),
+        "post_review" => ("Post a review verdict", WRITES),
+        "merge" => (
+            "Merge into main",
+            ToolAnnotations {
+                open_world: true,
+                ..WRITES
+            },
+        ),
+        "undo" => (
+            "Undo a merge",
+            ToolAnnotations {
+                destructive: true,
+                open_world: true,
+                ..WRITES
+            },
+        ),
+        "status" => ("Task status", READS),
+        "validate" => ("Report a check's result", WRITES),
+        "sync" => ("Sync with main", WRITES),
+        "abandon" => (
+            "Abandon the task",
+            ToolAnnotations {
+                destructive: true,
+                idempotent: true,
+                ..WRITES
+            },
+        ),
+        "list_conventions" => ("List conventions", READS),
+        "why" => ("Explain a line of main", READS),
+        "read_file" => ("Read a file", READS),
+        "list_files" => ("List files", READS),
+        "diff" => ("Diff two commits", READS),
+        "log" => ("History of main", READS),
+        _ => return None,
+    })
 }
 
 struct RpcError {

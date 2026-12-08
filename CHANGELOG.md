@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **MCP tools carry titles and annotations.** Every tool in `tools/list` has a `title` and
+  `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), as MCP
+  directories ask; what each tool does is unchanged. An extension adds them with
+  `ExtTool::with_title` and `with_annotations` (`ToolAnnotations`); `ExtTool::new` is unchanged.
+  The tool-list size guard now counts only what a model is given (`name`, `description`,
+  `inputSchema`). `server.json` describes the server for the official MCP Registry (not
+  published), and the image carries the label `io.modelcontextprotocol.server.name`.
 - **An MCP agent in a checkout is told its checkout.** The MCP tools `get_context`, `start_task`
   and `claim_task` take `checkout: true` from an agent that works in a checkout (`av remote
   clone`); the pack or bundle then says `Workspace: your checkout, the directory holding .av-task

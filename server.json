@@ -1,0 +1,47 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.margincode-dev/open-margincode",
+  "title": "Margincode",
+  "description": "One memory for all the coding agents you pay for, and it stays right as it grows.",
+  "repository": {
+    "url": "https://github.com/margincode-dev/open-margincode",
+    "source": "github"
+  },
+  "version": "0.0.8",
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/margincode-dev/open-margincode:0.0.8",
+      "runtimeHint": "docker",
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "-p",
+          "value": "127.0.0.1:7420:7420"
+        },
+        {
+          "type": "named",
+          "name": "-v",
+          "value": "margincode:/data"
+        }
+      ],
+      "transport": {
+        "type": "streamable-http",
+        "url": "http://localhost:7420/mcp"
+      },
+      "environmentVariables": [
+        {
+          "name": "AV_LISTEN_OPEN",
+          "description": "The port is published on this host's 127.0.0.1 only, so the daemon may listen without a token.",
+          "value": "1"
+        },
+        {
+          "name": "AV_TOKEN",
+          "description": "Optional shared token; when set, clients send it as Authorization: Bearer <token>.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

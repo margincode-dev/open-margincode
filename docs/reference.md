@@ -2318,6 +2318,20 @@ opens with a warning naming the culprit merge.
   it; when the agent owns several, the refusal names them, and it never uses a task another name owns. The agent name is the
   client's name, or an `X-Av-Agent` header. Checked with Claude Code 2.1.308: `claude mcp list` shows `av`
   connected against a locally started daemon.
+  Each tool in `tools/list` has a `title` and MCP `annotations` (`readOnlyHint`, `destructiveHint`,
+  `idempotentHint`, `openWorldHint`), for clients and directories. Read-only: `get_context`,
+  `expand`, `read_symbol`, `search_history`, `review_task`, `status`, `list_conventions`, `why`,
+  `read_file`, `list_files`, `diff`, `log`; they change no task, record or code, though some keep
+  the session's own bookkeeping (what a pack sent, the expansion budget, which files were read).
+  Destructive: `undo` (moves main back) and `abandon` (ends the task for
+  good; its workspace is removed after `AV_WS_RETAIN_SECS`). `merge` and `undo` are marked open-world: they start a push to the
+  repository's backup remote when one is set. An extension's tool has them only when it gives
+  them (`ExtTool::with_title`, `with_annotations`); otherwise its title is its name and it is
+  listed as not read-only. The size guard on the tool list counts only what a model is given of
+  each tool (`name`, `description`, `inputSchema`), so titles and annotations do not count.
+  `server.json` at the repository root describes the server for the official MCP Registry (the
+  image `ghcr.io/margincode-dev/open-margincode`, Streamable HTTP on port 7420); nothing publishes
+  it yet.
   A `start_task` the client gave up on is not lost. A first pack can take longer than the client's
   tool timeout (`MCP_TOOL_TIMEOUT`, 60 s by default). Claude Code (2.1.325) then gives up on the
   call: it resets the call's socket 60 s after it sent it, sends `notifications/cancelled` only

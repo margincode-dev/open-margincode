@@ -394,6 +394,36 @@ pub trait ToolHandler: Send + Sync {
     async fn call(&self, agent: &str, args: Value) -> Result<String, String>;
 }
 
+/// The MCP tool annotations `tools/list` gives a tool, for clients and directories (a model is
+/// not sent them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolAnnotations {
+    /// It changes nothing in the daemon's state.
+    pub read_only: bool,
+    /// It may delete or overwrite something that cannot be got back (only meaningful when not
+    /// read-only).
+    pub destructive: bool,
+    /// A second call with the same arguments has no further effect.
+    pub idempotent: bool,
+    /// It may reach something outside the daemon.
+    pub open_world: bool,
+}
+
+impl ToolAnnotations {
+    pub const READ_ONLY: Self = Self {
+        read_only: true,
+        destructive: false,
+        idempotent: true,
+        open_world: false,
+    };
+
+    pub(crate) fn json(&self, title: &str) -> Value {
+        serde_json::json!({"title": title, "readOnlyHint": self.read_only,
+                           "destructiveHint": self.destructive,
+                           "idempotentHint": self.idempotent, "openWorldHint": self.open_world})
+    }
+}
+
 /// An MCP tool an extension adds (`AppState::with_mcp_tools`). It is listed by `tools/list` after
 /// the Community tools. A name a Community tool, or an earlier extension tool, already has is
 /// refused when the tool is registered, so `tools/call` can search either list first.
@@ -403,6 +433,8 @@ pub struct ExtTool {
     pub(crate) description: String,
     pub(crate) input_schema: Value,
     pub(crate) handler: Arc<dyn ToolHandler>,
+    title: Option<String>,
+    annotations: Option<ToolAnnotations>,
 }
 
 impl ExtTool {
@@ -417,12 +449,31 @@ impl ExtTool {
             description: description.into(),
             input_schema,
             handler,
+            title: None,
+            annotations: None,
         }
     }
 
+    /// The name a client shows; without one it shows the tool's name.
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Without them the tool is listed as not read-only, the other hints left to the MCP defaults.
+    pub fn with_annotations(mut self, annotations: ToolAnnotations) -> Self {
+        self.annotations = Some(annotations);
+        self
+    }
+
     pub(crate) fn definition(&self) -> Value {
-        serde_json::json!({"name": self.name, "description": self.description,
-                           "inputSchema": self.input_schema})
+        let title = self.title.as_deref().unwrap_or(&self.name);
+        let annotations = match &self.annotations {
+            Some(a) => a.json(title),
+            None => serde_json::json!({"title": title, "readOnlyHint": false}),
+        };
+        serde_json::json!({"name": self.name, "title": title, "description": self.description,
+                           "inputSchema": self.input_schema, "annotations": annotations})
     }
 }
 

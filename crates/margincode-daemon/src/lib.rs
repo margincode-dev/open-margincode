@@ -51,7 +51,7 @@ pub use embedded_pg::EmbeddedPg;
 pub use ext::{
     AllowAll, BackupAction, Caller, CallerResolver, CheckpointHook, ExtTool, Guarded, MemoryAction,
     MergeGuard, NoCaller, NoCheckpointHook, NoUsage, ProfileAction, RuleChange, RuleKind,
-    ToolHandler, UsageReport, UsageSink, current_caller,
+    ToolAnnotations, ToolHandler, UsageReport, UsageSink, current_caller,
 };
 pub use reindex::{SEMANTIC_LOCK_KEY, worker_tick};
 pub use remote::MAX_PATCH_BYTES;

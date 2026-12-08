@@ -1505,11 +1505,19 @@ async fn the_tool_list_stays_small() {
         json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
     )
     .await;
-    let community: Vec<&Value> = r.body["result"]["tools"]
+    // a model is not given `title` and `annotations`: they are for clients and directories
+    let community: Vec<Value> = r.body["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|t| t["name"] != "ee_echo")
+        .cloned()
+        .map(|mut t| {
+            let fields = t.as_object_mut().unwrap();
+            fields.remove("title");
+            fields.remove("annotations");
+            t
+        })
         .collect();
     let bytes = serde_json::to_string(&community).unwrap().len();
     // Every tool definition is sent to the model on every turn. Plan 8 added 160 bytes (about 40
@@ -1588,6 +1596,180 @@ async fn extension_tools_are_listed_and_called_like_community_ones() {
             .unwrap()
             .contains("unknown tool")
     );
+}
+
+fn names_where(tools: &[Value], hint: &str) -> Vec<String> {
+    let mut names: Vec<String> = tools
+        .iter()
+        .filter(|t| t["annotations"][hint] == true)
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_tool_has_a_title_and_says_whether_it_only_reads() {
+    let titled = margincode_daemon::ExtTool::new(
+        "ee_read",
+        "Echo text back, changing nothing (extension).",
+        json!({"type": "object", "required": ["text"],
+               "properties": {"text": {"type": "string"}}}),
+        std::sync::Arc::new(Echo),
+    )
+    .with_title("Read an echo")
+    .with_annotations(margincode_daemon::ToolAnnotations::READ_ONLY);
+    let e = env_with(|s| s.with_mcp_tools(vec![echo_tool(), titled])).await;
+    let s = connect(&e, "claude-code").await;
+    let r = send(
+        &e,
+        Some(&s),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+    )
+    .await;
+    let tools = r.body["result"]["tools"].as_array().unwrap().clone();
+    for t in &tools {
+        let title = t["title"].as_str().unwrap_or_default();
+        assert!(!title.is_empty(), "no title: {t}");
+        assert_eq!(t["annotations"]["title"], title, "{t}");
+        assert!(t["annotations"]["readOnlyHint"].is_boolean(), "{t}");
+    }
+    let community: Vec<Value> = tools
+        .iter()
+        .filter(|t| !t["name"].as_str().unwrap().starts_with("ee_"))
+        .cloned()
+        .collect();
+    for t in &community {
+        assert_ne!(
+            t["title"], t["name"],
+            "a Community tool has a title of its own: {t}"
+        );
+        assert!(t["annotations"]["openWorldHint"].is_boolean(), "{t}");
+        let writes = t["annotations"]["readOnlyHint"] == false;
+        for hint in ["destructiveHint", "idempotentHint"] {
+            assert_eq!(t["annotations"][hint].is_boolean(), writes, "{hint}: {t}");
+            assert_eq!(t["annotations"].get(hint).is_none(), !writes, "{hint}: {t}");
+        }
+    }
+    assert_eq!(
+        names_where(&community, "readOnlyHint"),
+        [
+            "diff",
+            "expand",
+            "get_context",
+            "list_conventions",
+            "list_files",
+            "log",
+            "read_file",
+            "read_symbol",
+            "review_task",
+            "search_history",
+            "status",
+            "why"
+        ]
+    );
+    let writes: Vec<Value> = community
+        .iter()
+        .filter(|t| t["annotations"]["readOnlyHint"] == false)
+        .cloned()
+        .collect();
+    assert_eq!(writes.len(), 14);
+    assert_eq!(
+        names_where(&community, "destructiveHint"),
+        ["abandon", "undo"]
+    );
+    assert!(names_where(&writes, "idempotentHint").is_empty());
+    assert_eq!(names_where(&community, "openWorldHint"), ["merge", "undo"]);
+
+    let plain = tools.iter().find(|t| t["name"] == "ee_echo").unwrap();
+    assert_eq!(plain["title"], "ee_echo", "{plain}");
+    assert_eq!(plain["annotations"]["readOnlyHint"], false, "{plain}");
+    for hint in ["destructiveHint", "idempotentHint", "openWorldHint"] {
+        assert!(plain["annotations"].get(hint).is_none(), "{hint}: {plain}");
+    }
+    let read = tools.iter().find(|t| t["name"] == "ee_read").unwrap();
+    assert_eq!(read["title"], "Read an echo", "{read}");
+    assert_eq!(read["annotations"]["readOnlyHint"], true, "{read}");
+    assert_eq!(read["annotations"]["openWorldHint"], false, "{read}");
+    assert!(
+        read["annotations"].get("destructiveHint").is_none(),
+        "{read}"
+    );
+    assert!(
+        read["annotations"].get("idempotentHint").is_none(),
+        "{read}"
+    );
+    let out = text(&tool(&e, &s, "ee_read", json!({"text": "hi"})).await);
+    assert!(out.ends_with("says hi"), "{out}");
+}
+
+#[test]
+fn server_json_and_the_image_name_this_release() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+    let server: Value = serde_json::from_str(&read("server.json")).unwrap();
+    let name = "io.github.margincode-dev/open-margincode";
+    assert_eq!(server["name"], name);
+    assert_eq!(server["version"], env!("CARGO_PKG_VERSION"));
+    let image = format!(
+        "ghcr.io/margincode-dev/open-margincode:{}",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(server["packages"][0]["identifier"], image);
+    let description = server["description"].as_str().unwrap();
+    assert!(
+        description.chars().count() <= 100,
+        "the registry allows 100: {description}"
+    );
+    let label = format!("LABEL io.modelcontextprotocol.server.name=\"{name}\"");
+    let dockerfile = read("deploy/Dockerfile");
+    let (_, final_stage) = dockerfile.rsplit_once("\nFROM ").unwrap();
+    assert!(
+        final_stage.lines().any(|l| l.trim() == label),
+        "the final stage has {label}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tools_list_gives_only_what_the_agreed_revision_defines() {
+    let e = env_with(|s| s.with_mcp_tools(vec![echo_tool()])).await;
+    for (asked, agreed, title, annotations) in [
+        ("2024-11-05", "2024-11-05", false, false),
+        ("2025-03-26", "2025-03-26", false, true),
+        ("2025-06-18", "2025-06-18", true, true),
+        ("2099-01-01", "2025-06-18", true, true),
+    ] {
+        let init = send(
+            &e,
+            None,
+            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                "protocolVersion": asked, "capabilities": {},
+                "clientInfo": {"name": "claude-code", "version": "1"}}}),
+        )
+        .await;
+        assert_eq!(
+            init.body["result"]["protocolVersion"], agreed,
+            "{}",
+            init.body
+        );
+        let s = init.session.expect("initialize returns Mcp-Session-Id");
+        let r = send(
+            &e,
+            Some(&s),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+        )
+        .await;
+        let tools = r.body["result"]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|t| t["name"] == "ee_echo"), "{asked}");
+        for t in tools {
+            assert_eq!(t.get("title").is_some(), title, "{asked}: {t}");
+            assert_eq!(t.get("annotations").is_some(), annotations, "{asked}: {t}");
+            if annotations {
+                assert!(t["annotations"]["title"].is_string(), "{asked}: {t}");
+            }
+            assert!(t["inputSchema"].is_object(), "{asked}: {t}");
+        }
+    }
 }
 
 /// A clash with a Community tool is a bug in the extension, refused when the tool is registered.

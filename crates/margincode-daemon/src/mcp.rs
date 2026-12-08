@@ -23,6 +23,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::ext::ToolAnnotations;
 
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const SESSION_HEADER: &str = "mcp-session-id";
@@ -43,6 +44,8 @@ pub(crate) struct McpSession {
     agent: String,
     /// The agent named itself (`X-Av-Agent`), not only its client: workspaces it is handed name it as owner.
     named: bool,
+    /// The protocol revision `initialize` agreed on: `tools/list` gives only the fields it defines.
+    protocol: &'static str,
     /// The tasks this session started, claimed or resumed, oldest first, each with the claim
     /// generation it writes under. Usually one at a time; an agent CLI's subagents share their
     /// parent's session (checked with Claude Code), so a team can hold several.
@@ -89,10 +92,22 @@ pub(crate) fn community_tool_names() -> Vec<String> {
         .collect()
 }
 
-fn listed_tools(st: &AppState) -> Value {
+fn listed_tools(st: &AppState, protocol: &str) -> Value {
     let mut all = tools();
     if let Some(list) = all.as_array_mut() {
         list.extend(st.mcp_tools.iter().map(|t| t.definition()));
+        for tool in list.iter_mut().filter_map(Value::as_object_mut) {
+            match protocol {
+                "2024-11-05" => {
+                    tool.remove("title");
+                    tool.remove("annotations");
+                }
+                "2025-03-26" => {
+                    tool.remove("title");
+                }
+                _ => {}
+            }
+        }
     }
     all
 }
@@ -121,7 +136,7 @@ fn tools() -> Value {
         "kind": {"type": "string", "enum": ["intent", "decision", "attempt", "note"]},
         "summary": {"type": "string"}, "body": {"type": "string"}, "anchors": anchors,
         "receipt": {"type": "string"}, "supersedes": {"type": "string"}}});
-    json!([
+    let mut list = json!([
         {"name": "start_task", "description": "Start a task: creates its isolated workspace and returns the workspace path and a first context pack. Omit title and goal for your next job: a review or merge of others' work, a handoff, else a backlog task that fits you. wait: seconds to wait for one.",
          "inputSchema": {"type": "object", "properties": {
             "repo": {"type": "string"}, "title": {"type": "string"}, "goal": {"type": "string"},
@@ -223,7 +238,75 @@ fn tools() -> Value {
         {"name": "log", "description": "Main's history, newest first; with `path`, only the commits that changed it.",
          "inputSchema": {"type": "object", "properties": {
             "path": {"type": "string"}, "limit": {"type": "integer"}, "repo": repo}}}
-    ])
+    ]);
+    for tool in list.as_array_mut().into_iter().flatten() {
+        if let Some((title, hints)) = tool["name"].as_str().and_then(classified) {
+            tool["title"] = json!(title);
+            tool["annotations"] = hints.json(title);
+        }
+    }
+    list
+}
+
+const READS: ToolAnnotations = ToolAnnotations::READ_ONLY;
+const WRITES: ToolAnnotations = ToolAnnotations {
+    read_only: false,
+    destructive: false,
+    idempotent: false,
+    open_world: false,
+};
+
+/// Each Community tool's title and annotations, from what its route does. `merge` and `undo`
+/// start a push to the repo's backup remote when one is set, so they reach outside the daemon.
+fn classified(name: &str) -> Option<(&'static str, ToolAnnotations)> {
+    Some(match name {
+        "start_task" => ("Start a task", WRITES),
+        "checkpoint" => ("Checkpoint the workspace", WRITES),
+        "record" => ("Record a decision or dead end", WRITES),
+        "get_context" => ("Get the context pack", READS),
+        "expand" => ("Expand a pack item", READS),
+        "read_symbol" => ("Read a symbol", READS),
+        "search_history" => ("Search the records", READS),
+        "handoff" => ("Hand off the task", WRITES),
+        "ask" => ("Ask a person", WRITES),
+        "post_backlog" => ("Add to the backlog", WRITES),
+        "claim_task" => ("Claim a task", WRITES),
+        "submit" => ("Submit for review", WRITES),
+        "review_task" => ("Get a task's review bundle", READS),
+        "post_review" => ("Post a review verdict", WRITES),
+        "merge" => (
+            "Merge into main",
+            ToolAnnotations {
+                open_world: true,
+                ..WRITES
+            },
+        ),
+        "undo" => (
+            "Undo a merge",
+            ToolAnnotations {
+                destructive: true,
+                open_world: true,
+                ..WRITES
+            },
+        ),
+        "status" => ("Task status", READS),
+        "validate" => ("Report a check's result", WRITES),
+        "sync" => ("Sync with main", WRITES),
+        "abandon" => (
+            "Abandon the task",
+            ToolAnnotations {
+                destructive: true,
+                ..WRITES
+            },
+        ),
+        "list_conventions" => ("List conventions", READS),
+        "why" => ("Explain a line of main", READS),
+        "read_file" => ("Read a file", READS),
+        "list_files" => ("List files", READS),
+        "diff" => ("Diff two commits", READS),
+        "log" => ("History of main", READS),
+        _ => return None,
+    })
 }
 
 struct RpcError {
@@ -1563,6 +1646,11 @@ async fn initialize(
     st.may_act_as(&agent)
         .await
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, invalid(e.to_string())))?;
+    let asked = params["protocolVersion"].as_str().unwrap_or_default();
+    let version = PROTOCOL_VERSIONS
+        .into_iter()
+        .find(|v| *v == asked)
+        .unwrap_or(PROTOCOL_VERSIONS[0]);
     let sid = Uuid::new_v4().to_string();
     {
         let mut map = st.mcp.lock().unwrap_or_else(|e| e.into_inner());
@@ -1572,17 +1660,13 @@ async fn initialize(
             McpSession {
                 agent,
                 named,
+                protocol: version,
                 tasks: pinned.map(|(t, g)| (t, Some(g))).into_iter().collect(),
                 starts: Vec::new(),
                 last_used: Instant::now(),
             },
         );
     }
-    let asked = params["protocolVersion"].as_str().unwrap_or_default();
-    let version = PROTOCOL_VERSIONS
-        .iter()
-        .find(|v| **v == asked)
-        .unwrap_or(&PROTOCOL_VERSIONS[0]);
     Ok((
         sid,
         json!({
@@ -1678,7 +1762,7 @@ pub(crate) async fn post(State(st): State<AppState>, headers: HeaderMap, body: B
     };
     let outcome = match method.as_str() {
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": listed_tools(&st)})),
+        "tools/list" => Ok(json!({"tools": listed_tools(&st, session.protocol)})),
         "tools/call" => call_tool(&st, sid, &session, &params, &id).await,
         other => Err(RpcError {
             code: METHOD_NOT_FOUND,

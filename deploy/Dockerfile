@@ -26,6 +26,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && cp target/release/margincode target/release/av target/release/margincode-daemon /usr/local/bin/
 
 FROM debian:bookworm-slim
+# The official MCP Registry checks that this matches `name` in server.json.
+LABEL io.modelcontextprotocol.server.name="io.github.margincode-dev/open-margincode"
 # git: the daemon shells out to `git clone --bare` when importing a repository.
 # openssh-client: git's transport for an SSH backup remote (`ssh` is only a Recommends of git).
 # libnss-wrapper: a passwd entry for a UID the image does not know (entrypoint.sh).

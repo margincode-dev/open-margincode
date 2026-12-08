@@ -400,10 +400,11 @@ pub trait ToolHandler: Send + Sync {
 pub struct ToolAnnotations {
     /// It changes nothing in the daemon's state.
     pub read_only: bool,
-    /// It may delete or overwrite something that cannot be got back (only meaningful when not
-    /// read-only).
+    /// It may delete or overwrite something that cannot be got back. Not listed for a read-only
+    /// tool, where MCP gives it no meaning.
     pub destructive: bool,
-    /// A second call with the same arguments has no further effect.
+    /// A second call with the same arguments has no further effect. Not listed for a read-only
+    /// tool either.
     pub idempotent: bool,
     /// It may reach something outside the daemon.
     pub open_world: bool,
@@ -413,14 +414,18 @@ impl ToolAnnotations {
     pub const READ_ONLY: Self = Self {
         read_only: true,
         destructive: false,
-        idempotent: true,
+        idempotent: false,
         open_world: false,
     };
 
     pub(crate) fn json(&self, title: &str) -> Value {
-        serde_json::json!({"title": title, "readOnlyHint": self.read_only,
-                           "destructiveHint": self.destructive,
-                           "idempotentHint": self.idempotent, "openWorldHint": self.open_world})
+        let mut hints = serde_json::json!({"title": title, "readOnlyHint": self.read_only,
+                                           "openWorldHint": self.open_world});
+        if !self.read_only {
+            hints["destructiveHint"] = Value::Bool(self.destructive);
+            hints["idempotentHint"] = Value::Bool(self.idempotent);
+        }
+        hints
     }
 }
 

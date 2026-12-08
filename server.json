@@ -27,19 +27,13 @@
       ],
       "transport": {
         "type": "streamable-http",
-        "url": "http://localhost:7420/mcp"
+        "url": "http://127.0.0.1:7420/mcp"
       },
       "environmentVariables": [
         {
           "name": "AV_LISTEN_OPEN",
           "description": "The port is published on this host's 127.0.0.1 only, so the daemon may listen without a token.",
           "value": "1"
-        },
-        {
-          "name": "AV_TOKEN",
-          "description": "Optional shared token; when set, clients send it as Authorization: Bearer <token>.",
-          "isRequired": false,
-          "isSecret": true
         }
       ]
     }

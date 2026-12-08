@@ -44,6 +44,8 @@ pub(crate) struct McpSession {
     agent: String,
     /// The agent named itself (`X-Av-Agent`), not only its client: workspaces it is handed name it as owner.
     named: bool,
+    /// The protocol revision `initialize` agreed on: `tools/list` gives only the fields it defines.
+    protocol: &'static str,
     /// The tasks this session started, claimed or resumed, oldest first, each with the claim
     /// generation it writes under. Usually one at a time; an agent CLI's subagents share their
     /// parent's session (checked with Claude Code), so a team can hold several.
@@ -90,10 +92,22 @@ pub(crate) fn community_tool_names() -> Vec<String> {
         .collect()
 }
 
-fn listed_tools(st: &AppState) -> Value {
+fn listed_tools(st: &AppState, protocol: &str) -> Value {
     let mut all = tools();
     if let Some(list) = all.as_array_mut() {
         list.extend(st.mcp_tools.iter().map(|t| t.definition()));
+        for tool in list.iter_mut().filter_map(Value::as_object_mut) {
+            match protocol {
+                "2024-11-05" => {
+                    tool.remove("title");
+                    tool.remove("annotations");
+                }
+                "2025-03-26" => {
+                    tool.remove("title");
+                }
+                _ => {}
+            }
+        }
     }
     all
 }
@@ -282,7 +296,6 @@ fn classified(name: &str) -> Option<(&'static str, ToolAnnotations)> {
             "Abandon the task",
             ToolAnnotations {
                 destructive: true,
-                idempotent: true,
                 ..WRITES
             },
         ),
@@ -1633,6 +1646,11 @@ async fn initialize(
     st.may_act_as(&agent)
         .await
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, invalid(e.to_string())))?;
+    let asked = params["protocolVersion"].as_str().unwrap_or_default();
+    let version = PROTOCOL_VERSIONS
+        .into_iter()
+        .find(|v| *v == asked)
+        .unwrap_or(PROTOCOL_VERSIONS[0]);
     let sid = Uuid::new_v4().to_string();
     {
         let mut map = st.mcp.lock().unwrap_or_else(|e| e.into_inner());
@@ -1642,17 +1660,13 @@ async fn initialize(
             McpSession {
                 agent,
                 named,
+                protocol: version,
                 tasks: pinned.map(|(t, g)| (t, Some(g))).into_iter().collect(),
                 starts: Vec::new(),
                 last_used: Instant::now(),
             },
         );
     }
-    let asked = params["protocolVersion"].as_str().unwrap_or_default();
-    let version = PROTOCOL_VERSIONS
-        .iter()
-        .find(|v| **v == asked)
-        .unwrap_or(&PROTOCOL_VERSIONS[0]);
     Ok((
         sid,
         json!({
@@ -1748,7 +1762,7 @@ pub(crate) async fn post(State(st): State<AppState>, headers: HeaderMap, body: B
     };
     let outcome = match method.as_str() {
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": listed_tools(&st)})),
+        "tools/list" => Ok(json!({"tools": listed_tools(&st, session.protocol)})),
         "tools/call" => call_tool(&st, sid, &session, &params, &id).await,
         other => Err(RpcError {
             code: METHOD_NOT_FOUND,

@@ -6618,3 +6618,71 @@ async fn a_restated_intent_is_the_merge_commit_message() {
     assert!(!msg.contains("Make hello louder"), "{msg}");
     assert!(msg.contains(&format!("av task {}", id(&t))), "{msg}");
 }
+
+#[tokio::test]
+async fn diff_honours_optional_file_and_byte_limits() {
+    let e = env().await;
+    let t = start_task(&e, "Three files").await;
+    let base = t["task"]["base_change"].as_str().unwrap().to_owned();
+    let slug = t["task"]["slug"].as_str().unwrap().to_owned();
+    write_file(&e, &t, "app/a.txt", "alpha-1\nalpha-2\nalpha-3\nalpha-4\n");
+    write_file(&e, &t, "app/b.txt", "beta-1\nbeta-2\nbeta-3\nbeta-4\n");
+    write_file(&e, &t, "app/c.txt", "gamma-1\ngamma-2\ngamma-3\ngamma-4\n");
+    let (_, cp) = post(&e, &t, "checkpoint", json!({})).await;
+    assert!(cp["head_change"].is_string(), "{cp}");
+
+    let (status, full) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/repos/demo/diff?from={base}&to=task:{slug}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{full}");
+    assert_eq!(full["files"].as_array().unwrap().len(), 3, "{full}");
+    assert!(full.get("truncated").is_none(), "unbounded shape unchanged");
+
+    // max_files stops after 2 files and reports total_files = 3
+    let (status, by_files) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/repos/demo/diff?from={base}&to=task:{slug}&max_files=2"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{by_files}");
+    assert_eq!(by_files["files"].as_array().unwrap().len(), 2, "{by_files}");
+    assert_eq!(by_files["total_files"], 3, "{by_files}");
+    assert_eq!(by_files["truncated"], true, "{by_files}");
+
+    // max_file_bytes cuts each file's diff cleanly on a line boundary
+    let (status, by_file_bytes) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/repos/demo/diff?from={base}&to=task:{slug}&max_file_bytes=45"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{by_file_bytes}");
+    assert_eq!(by_file_bytes["truncated"], true, "{by_file_bytes}");
+    for f in by_file_bytes["files"].as_array().unwrap() {
+        assert!(f["diff"].as_str().unwrap().len() <= 45, "{f}");
+        assert_eq!(f["truncated"], true, "{f}");
+    }
+
+    // max_total_bytes stops before reading remaining files
+    let (status, by_total) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/repos/demo/diff?from={base}&to=task:{slug}&max_total_bytes=80"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{by_total}");
+    assert_eq!(by_total["truncated"], true, "{by_total}");
+    assert_eq!(by_total["total_files"], 3, "{by_total}");
+    assert!(
+        by_total["files"].as_array().unwrap().len() < 3,
+        "{by_total}"
+    );
+}

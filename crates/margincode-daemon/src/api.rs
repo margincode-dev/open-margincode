@@ -1543,10 +1543,30 @@ async fn tree(
 struct DiffQuery {
     from: String,
     to: Option<String>,
+    max_files: Option<usize>,
+    max_file_bytes: Option<usize>,
+    max_total_bytes: Option<usize>,
+}
+
+/// Cuts `s` at a line end (or UTF-8 char boundary if the first line exceeds `limit`) within `limit` bytes.
+fn cut_diff(s: &str, limit: usize) -> &str {
+    if s.len() <= limit {
+        return s;
+    }
+    let mut end = limit;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    match s[..end].rfind('\n') {
+        Some(nl) => &s[..=nl],
+        None => &s[..end],
+    }
 }
 
 /// Per changed path between two commits (each `main`, `task:<slug>` or a commit id; `to`
 /// defaults to main): `added`, `deleted` or `modified`, with a unified diff for text files.
+/// Optional `max_files`, `max_file_bytes`, and `max_total_bytes` bounds stop reading and diffing
+/// early and report `total_files` and `truncated`.
 async fn diff(
     State(st): State<AppState>,
     Path(repo): Path<String>,
@@ -1554,38 +1574,98 @@ async fn diff(
 ) -> ApiResult<Value> {
     let from = resolve_at(&st, &repo, Some(&q.from)).await?;
     let to = resolve_at(&st, &repo, q.to.as_deref()).await?;
-    let paths = st.vcs.changed_paths(&repo, &from, &to).await?;
-    let read = |change: ChangeId, paths: Vec<String>| {
-        let st = st.clone();
-        let repo = repo.clone();
-        async move { st.vcs.read_files(&repo, &change, &paths).await }
+    let mut paths = st.vcs.changed_paths(&repo, &from, &to).await?;
+    let total_files = paths.len();
+    let bounded =
+        q.max_files.is_some() || q.max_file_bytes.is_some() || q.max_total_bytes.is_some();
+    let mut truncated = false;
+    if let Some(max_files) = q.max_files
+        && paths.len() > max_files
+    {
+        paths.truncate(max_files);
+        truncated = true;
+    }
+    let present = |r: Result<Vec<u8>>| match r {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(AvError::NotFound(_)) => Ok(None),
+        Err(e) => Err(e),
     };
-    let (old, new) =
-        futures::try_join!(read(from.clone(), paths.clone()), read(to.clone(), paths))?;
-    let mut files = Vec::with_capacity(old.len());
-    for ((path, a), (_, b)) in old.into_iter().zip(new) {
-        let present = |r: Result<Vec<u8>>| match r {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(AvError::NotFound(_)) => Ok(None),
-            Err(e) => Err(e),
+    let text = |x: &Option<Vec<u8>>| match x {
+        None => Some(String::new()),
+        Some(bytes) => String::from_utf8(bytes.clone()).ok(),
+    };
+    let mut files = Vec::with_capacity(paths.len());
+    if !bounded {
+        let read = |change: ChangeId, paths: Vec<String>| {
+            let st = st.clone();
+            let repo = repo.clone();
+            async move { st.vcs.read_files(&repo, &change, &paths).await }
         };
-        let (a, b) = (present(a)?, present(b)?);
+        let (old, new) =
+            futures::try_join!(read(from.clone(), paths.clone()), read(to.clone(), paths))?;
+        for ((path, a), (_, b)) in old.into_iter().zip(new) {
+            let (a, b) = (present(a)?, present(b)?);
+            let status = match (&a, &b) {
+                (None, _) => "added",
+                (_, None) => "deleted",
+                _ => "modified",
+            };
+            let diff = match (text(&a), text(&b)) {
+                (Some(a), Some(b)) => json!(margincode_pack::diff::unified_diff(&path, &a, &b)),
+                _ => Value::Null,
+            };
+            files.push(
+                json!({"path": path, "status": status, "diff": diff, "binary": diff.is_null()}),
+            );
+        }
+        return Ok(Json(json!({"from": from, "to": to, "files": files})));
+    }
+    let mut used_bytes = 0usize;
+    for path in paths {
+        if let Some(max_total) = q.max_total_bytes
+            && used_bytes >= max_total
+        {
+            truncated = true;
+            break;
+        }
+        let one = vec![path.clone()];
+        let (old, new) = futures::try_join!(
+            st.vcs.read_files(&repo, &from, &one),
+            st.vcs.read_files(&repo, &to, &one),
+        )?;
+        let a = present(old.into_iter().next().expect("one path").1)?;
+        let b = present(new.into_iter().next().expect("one path").1)?;
         let status = match (&a, &b) {
             (None, _) => "added",
             (_, None) => "deleted",
             _ => "modified",
         };
-        let text = |x: &Option<Vec<u8>>| match x {
-            None => Some(String::new()),
-            Some(bytes) => String::from_utf8(bytes.clone()).ok(),
+        let (diff, file_truncated) = match (text(&a), text(&b)) {
+            (Some(a), Some(b)) => {
+                let raw = margincode_pack::diff::unified_diff(&path, &a, &b);
+                let rem_total = q
+                    .max_total_bytes
+                    .map_or(usize::MAX, |m| m.saturating_sub(used_bytes));
+                let limit = q.max_file_bytes.unwrap_or(usize::MAX).min(rem_total);
+                let kept = cut_diff(&raw, limit);
+                let cut = kept.len() < raw.len();
+                if cut {
+                    truncated = true;
+                }
+                used_bytes += kept.len();
+                (json!(kept), cut)
+            }
+            _ => (Value::Null, false),
         };
-        let diff = match (text(&a), text(&b)) {
-            (Some(a), Some(b)) => json!(margincode_pack::diff::unified_diff(&path, &a, &b)),
-            _ => Value::Null,
-        };
-        files.push(json!({"path": path, "status": status, "diff": diff, "binary": diff.is_null()}));
+        files.push(json!({
+            "path": path, "status": status, "diff": diff,
+            "binary": diff.is_null(), "truncated": file_truncated,
+        }));
     }
-    Ok(Json(json!({"from": from, "to": to, "files": files})))
+    Ok(Json(json!({
+        "from": from, "to": to, "files": files,
+        "total_files": total_files, "truncated": truncated,
+    })))
 }
 
 #[derive(Deserialize)]

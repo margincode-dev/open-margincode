@@ -428,10 +428,29 @@ impl AppState {
     }
 
     /// Lifecycle events (`GET /v1/events`, of every repo) committed from now on, in process.
+    /// A follower that lags or restarts reads what it missed with `events_after`.
     pub async fn subscribe_events(
         &self,
     ) -> margincode_core::Result<tokio::sync::broadcast::Receiver<margincode_core::AvEvent>> {
         self.events.subscribe(self.store.clone()).await
+    }
+
+    /// Events of every repo with an id above `after`, oldest first, at most `limit` (1 to 500).
+    /// A follower that keeps its last handled id catches up with this at start and after
+    /// `RecvError::Lagged`; an event can come both from here and from the feed, so skip ids at or
+    /// below the cursor.
+    pub async fn events_after(
+        &self,
+        after: i64,
+        limit: usize,
+    ) -> margincode_core::Result<Vec<margincode_core::AvEvent>> {
+        let limit = limit.clamp(1, api::MAX_EVENTS);
+        self.store.events_since(None, after, limit).await
+    }
+
+    /// The newest event id of every repo (0 when there is none), where a new follower starts.
+    pub async fn last_event_id(&self) -> margincode_core::Result<i64> {
+        self.store.last_event_id(None).await
     }
 
     /// Serializes the workspace operations of one task (snapshot → re-index → store head), so a

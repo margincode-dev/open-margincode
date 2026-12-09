@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **An extension catches up on events it missed.** `AppState::events_after(after, limit)` reads
+  the events of every repo after an id, oldest first (`limit` 1 to 500), and
+  `AppState::last_event_id()` the newest id (0 when none), so a follower of `subscribe_events`
+  that lags (`RecvError::Lagged`) or restarts reads what it missed from its last handled id.
+  Nothing existing changes.
 - **MCP tools carry titles and annotations.** Every tool in `tools/list` has a `title` and
   `annotations` (`readOnlyHint`, `openWorldHint`, and `destructiveHint` and `idempotentHint` for
   a tool that writes), as MCP directories ask, within what the agreed protocol revision defines

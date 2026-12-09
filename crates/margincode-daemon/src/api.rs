@@ -1378,7 +1378,7 @@ struct EventsQuery {
     limit: Option<usize>,
 }
 
-const MAX_EVENTS: usize = 500;
+pub(crate) const MAX_EVENTS: usize = 500;
 const MAX_EVENT_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
 /// How often a long-poll looks for new events. Polling the indexed table keeps no wake-up state
 /// that a commit could race past.

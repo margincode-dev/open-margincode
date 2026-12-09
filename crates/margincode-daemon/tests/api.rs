@@ -5876,6 +5876,90 @@ async fn subscribers_receive_lifecycle_events_in_process() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn events_after_reads_every_repo_oldest_first_after_the_cursor() {
+    let e = env().await;
+    let st = &e.state;
+    assert_eq!(st.last_event_id().await.unwrap(), 0);
+    assert!(st.events_after(0, 10).await.unwrap().is_empty());
+
+    start_task(&e, "First").await;
+    let cursor = st.last_event_id().await.unwrap();
+    assert!(cursor > 0);
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        "/v1/repos",
+        Some(json!({"name": "second", "git_source": e.src_path})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        "/v1/tasks",
+        Some(json!({"repo": "second", "title": "Second", "goal": "g", "agent": "claude", "session": "s-2"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    start_task(&e, "Third").await;
+
+    let after = st.events_after(cursor, 500).await.unwrap();
+    let ids: Vec<i64> = after.iter().map(|ev| ev.id).collect();
+    assert!(ids.iter().all(|&id| id > cursor), "{ids:?}");
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+    let repos: Vec<&str> = after.iter().map(|ev| ev.repo.as_str()).collect();
+    assert!(
+        repos.contains(&"second") && repos.contains(&"demo"),
+        "{repos:?}"
+    );
+    assert_eq!(st.last_event_id().await.unwrap(), *ids.last().unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn events_after_honours_its_limit_clamped_to_at_least_one() {
+    let e = env().await;
+    start_task(&e, "First").await;
+    start_task(&e, "Second").await;
+    let all = e.state.events_after(0, 500).await.unwrap();
+    assert!(all.len() > 2, "{}", all.len());
+    let ids = |evs: Vec<margincode_core::AvEvent>| evs.iter().map(|ev| ev.id).collect::<Vec<_>>();
+    let two = e.state.events_after(0, 2).await.unwrap();
+    assert_eq!(ids(two), ids(all[..2].to_vec()));
+    assert_eq!(e.state.events_after(0, 0).await.unwrap().len(), 1);
+    assert_eq!(
+        ids(e.state.events_after(0, usize::MAX).await.unwrap()),
+        ids(all)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_catches_up_after_its_cursor_with_events_after() {
+    let e = env().await;
+    let st = &e.state;
+    let mut rx = st.subscribe_events().await.unwrap();
+    start_task(&e, "Upper names").await;
+    let mut seen = Vec::new();
+    while seen.len() < 2 {
+        let ev = tokio::time::timeout(HANG, rx.recv())
+            .await
+            .expect("hung waiting for an event")
+            .unwrap();
+        seen.push(ev);
+    }
+    // handled only the first: the rest comes back from the store, and nothing before it
+    let rest = st.events_after(seen[0].id, 500).await.unwrap();
+    assert_eq!(rest.first().map(|ev| ev.id), Some(seen[1].id));
+    assert_eq!(
+        rest.first().map(|ev| ev.kind.as_str()),
+        Some("workspace:ready")
+    );
+    assert_eq!(
+        rest.last().map(|ev| ev.id),
+        Some(st.last_event_id().await.unwrap())
+    );
+}
+
 async fn import_state(e: &Env, name: &str) -> Value {
     let mut body = Value::Null;
     eventually("the import to finish", async || {

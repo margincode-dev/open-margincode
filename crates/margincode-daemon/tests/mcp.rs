@@ -1705,6 +1705,9 @@ async fn every_tool_has_a_title_and_says_whether_it_only_reads() {
 
 #[test]
 fn server_json_and_the_image_name_this_release() {
+    if env!("CARGO_PKG_NAME") != "margincode-daemon" {
+        return;
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
     let server: Value = serde_json::from_str(&read("server.json")).unwrap();

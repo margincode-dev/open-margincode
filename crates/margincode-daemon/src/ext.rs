@@ -2,7 +2,8 @@
 //! step gets the built `AppState`, adds the points below and returns it with its extra routes. The daemon alone uses
 //! none of them (`AllowAll`, `NoCaller`, `NoCheckpointHook`, `NoUsage`, no extensions).
 //!
-//! Points: `router_with` (routes), `with_extension` (typed services), `subscribe_events`, `MergeGuard`,
+//! Points: `router_with` (routes), `with_extension` (typed services), `subscribe_events` (with
+//! `events_after` and `last_event_id` to catch up after a lag or a restart), `MergeGuard`,
 //! `CallerResolver` (who sent a request, told to the guard's `check_as`),
 //! `with_mcp_tools`, `UsageSink`, `CheckpointHook`, `put_profile`, the constitution's reads (`constitution`,
 //! `constitution_history`) and the unguarded rule writes (`amend_constitution`, `amend_shared_constitution`,

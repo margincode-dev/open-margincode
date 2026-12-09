@@ -56,5 +56,6 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.ver.outputs.version }}
+            io.modelcontextprotocol.server.name=io.github.margincode-dev/open-margincode
           cache-from: type=gha
           cache-to: type=gha,mode=max

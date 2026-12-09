@@ -201,6 +201,8 @@ Bugs and ideas are welcome in [issues](https://github.com/margincode-dev/open-ma
 - [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Benchmarks](bench/README.md)
 - The CLI is `margincode`, with the short alias `av`.
 
+**Privacy.** Your repositories, tasks, records, and context packs stay on your own machine in the local daemon (`127.0.0.1:7420` by default) and its PostgreSQL database; Margincode collects no telemetry. The installer (`scripts/install.sh`) only queries GitHub Releases for `margincode-dev/open-margincode` to download the release archive and its `.sha256` checksum. If you run `av login` against a remote daemon, `av` saves an access token for that daemon in `~/.margincode/credentials.json`.
+
 **How it was built.** Margincode is vibe-coded: AI coding agents (mostly Claude Code) wrote almost all
 of the code, tests and docs, with one human steering and reviewing. Treat it as an experiment, not
 as audited infrastructure. Some of the design borrows ideas from Anthropic's public article

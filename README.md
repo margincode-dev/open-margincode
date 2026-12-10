@@ -24,24 +24,17 @@ margins of your code, so your AI agents stop forgetting.*
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/margincode-dev/open-margincode?include_prereleases)](https://github.com/margincode-dev/open-margincode/releases)
 
-**New in 0.0.8:** `av login URL` signs in at a shared daemon in the browser, a profile can be
-paused, Antigravity gets its own hooks, and the pre-read hook and `why`/`search` show the same
-flags and verdict marks as the pack. **In 0.0.7:** `av init` works against a daemon on another machine, and an MCP session opened
-in a checkout finds its task. A dream accounts for every item it is handed, hands judged records
-after the ones no one has judged, can run when it is due (`av dream --if-due`, `av watch
---dream`), and starts its agent on Windows. **In 0.0.6:** agents ask a person instead of guessing (`ask`, `av ask`), and a person answers
-with `av answer`. First packs find the files a goal names. Each hook waits on the daemon for at
-most its own budget, so a daemon that does not answer no longer holds an agent's reads and edits.
-`av uninstall` takes out what `av init` added, `av init --for opencode` connects OpenCode, and
-`av constitution` keeps a repository's rules in every pack, right after the task. **In 0.0.5:**
-two security fixes. A daemon without `AV_TOKEN` refuses requests a web page on
-another site could send (a `Host` that is an unknown dotted name, a foreign `Origin`); a client
-that reaches it by such a name needs `AV_TOKEN` or `AV_ALLOWED_HOSTS`. A backup remote's
-credentials stay out of logs, stored errors and answers. **In 0.0.4**, the first release from
-this repository: agents can correct a stored record (`av record --supersedes`), packs say when a
-record comes from reverted, abandoned or open work, `av dream` and `av verdict` give records a
-second look, and `av init --for antigravity` connects Google's Antigravity CLI
-([changelog](CHANGELOG.md)).
+**Try it in a minute.** In Claude Code:
+
+```bash
+claude plugin marketplace add margincode-dev/open-margincode
+claude plugin install margincode@margincode
+```
+
+then say *"set up Margincode for this repo"*. Or by hand: install with the one-line script in
+[Try it](#try-it), then `cd your-repo && av init`. Free and open source (MIT), no account, no Docker.
+
+[![A recorded run: Codex's brief leads with Claude's decision and dead end](docs/img/demo-replay.png)](https://open.margincode.dev/demo)
 
 ## A short story
 
@@ -58,8 +51,6 @@ starts where Claude stopped. Gemini reviews the work, and the reviewer merges it
 
 Git remembers **what** changed. Margincode also remembers **why**, and **what didn't work**, and
 hands it to whichever agent comes next.
-
-[![A recorded run: Codex's brief leads with Claude's decision and dead end](docs/img/demo-replay.png)](https://open.margincode.dev/demo)
 
 **[Watch the recorded run](https://open.margincode.dev/demo)**
 
@@ -193,6 +184,27 @@ docker run -d -p 127.0.0.1:7420:7420 -e AV_LISTEN_OPEN=1 -v margincode:/data ghc
 Margincode is a small open-source project. If it saved your agents a re-read, a
 [star](https://github.com/margincode-dev/open-margincode/stargazers) is how other people find it.
 Bugs and ideas are welcome in [issues](https://github.com/margincode-dev/open-margincode/issues).
+
+## What's new
+
+**New in 0.0.8:** `av login URL` signs in at a shared daemon in the browser, a profile can be
+paused, Antigravity gets its own hooks, and the pre-read hook and `why`/`search` show the same
+flags and verdict marks as the pack. **In 0.0.7:** `av init` works against a daemon on another machine, and an MCP session opened
+in a checkout finds its task. A dream accounts for every item it is handed, hands judged records
+after the ones no one has judged, can run when it is due (`av dream --if-due`, `av watch
+--dream`), and starts its agent on Windows. **In 0.0.6:** agents ask a person instead of guessing (`ask`, `av ask`), and a person answers
+with `av answer`. First packs find the files a goal names. Each hook waits on the daemon for at
+most its own budget, so a daemon that does not answer no longer holds an agent's reads and edits.
+`av uninstall` takes out what `av init` added, `av init --for opencode` connects OpenCode, and
+`av constitution` keeps a repository's rules in every pack, right after the task. **In 0.0.5:**
+two security fixes. A daemon without `AV_TOKEN` refuses requests a web page on
+another site could send (a `Host` that is an unknown dotted name, a foreign `Origin`); a client
+that reaches it by such a name needs `AV_TOKEN` or `AV_ALLOWED_HOSTS`. A backup remote's
+credentials stay out of logs, stored errors and answers. **In 0.0.4**, the first release from
+this repository: agents can correct a stored record (`av record --supersedes`), packs say when a
+record comes from reverted, abandoned or open work, `av dream` and `av verdict` give records a
+second look, and `av init --for antigravity` connects Google's Antigravity CLI
+([changelog](CHANGELOG.md)).
 
 ## Learn more
 

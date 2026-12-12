@@ -166,6 +166,99 @@ async fn superseded_record_absent_from_pack() {
 }
 
 #[tokio::test]
+async fn expanding_a_superseded_record_names_the_newest_live_one_first() {
+    let fx = fixture().await;
+    let t = fx.task.id;
+    let decision = |summary: &str, supersedes: Option<RecordId>| {
+        let mut r = record(
+            t,
+            RecordKind::Decision,
+            summary,
+            "why it was so",
+            vec![anchor("app/greeter.py", None)],
+        );
+        r.supersedes = supersedes;
+        r
+    };
+    let a = fx
+        .store
+        .add_record(decision("retry.backoff is capped at 5s", None))
+        .await
+        .unwrap();
+    let a_before = fx.packer.expand(t, &short(&a)).await.unwrap();
+    let b = fx
+        .store
+        .add_record(decision("retry.backoff is capped at 30s", Some(a.id)))
+        .await
+        .unwrap();
+    let b_before = fx.packer.expand(t, &short(&b)).await.unwrap();
+    let c = fx
+        .store
+        .add_record(decision("retry.backoff is capped at 60s", Some(b.id)))
+        .await
+        .unwrap();
+
+    let lead = format!(
+        "superseded by {}: retry.backoff is capped at 60s\n",
+        short(&c)
+    );
+    // A chain names its newest record, and the old text follows as it read before.
+    assert_eq!(
+        fx.packer.expand(t, &short(&a)).await.unwrap(),
+        format!("{lead}{a_before}")
+    );
+    assert_eq!(
+        fx.packer.expand(t, &short(&b)).await.unwrap(),
+        format!("{lead}{b_before}")
+    );
+    let live = fx.packer.expand(t, &short(&c)).await.unwrap();
+    assert!(
+        live.starts_with(&format!("- {} decision: ", short(&c))),
+        "{live}"
+    );
+
+    let e = fx
+        .packer
+        .expand_charged(t, &short(&a), "s-superseded", None)
+        .await
+        .unwrap();
+    assert!(e.full.starts_with(&lead), "{}", e.full);
+    assert_eq!(
+        e.tokens,
+        estimate_tokens(&e.full, FAM),
+        "the line is charged"
+    );
+    assert!(e.tokens > estimate_tokens(&a_before, FAM));
+}
+
+#[tokio::test]
+async fn expanding_a_record_in_a_supersede_cycle_still_answers() {
+    let fx = fixture().await;
+    let t = fx.task.id;
+    let a = fx
+        .store
+        .add_record(record(t, RecordKind::Note, "first say", "", vec![]))
+        .await
+        .unwrap();
+    let mut nb = record(t, RecordKind::Note, "second say", "", vec![]);
+    nb.supersedes = Some(a.id);
+    let b = fx.store.add_record(nb).await.unwrap();
+    // The store never makes a cycle (a record names an older one); written by hand here.
+    sqlx::query("UPDATE records SET supersedes = $1 WHERE id = $2")
+        .bind(b.id.0)
+        .bind(a.id.0)
+        .execute(fx.store.pool())
+        .await
+        .unwrap();
+    let text = fx.packer.expand(t, &short(&a)).await.unwrap();
+    assert!(
+        text.starts_with(&format!("superseded by {}: second say\n", short(&b))),
+        "{text}"
+    );
+    assert!(text.contains("first say"), "{text}");
+}
+
+#[tokio::test]
 async fn second_pack_in_same_session_references_instead_of_resending() {
     let fx = fixture().await;
     let first = fx

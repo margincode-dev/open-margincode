@@ -669,7 +669,11 @@ impl Packer {
             let origins =
                 crate::assemble::Origins::load(&*self.store, [&rec], self.plain_records).await?;
             let whence = origins.whence(&rec, task.id);
-            return Ok(record_texts(&rec, false, false, whence).1[Tier::Full as usize].clone());
+            let full = record_texts(&rec, false, false, whence).1[Tier::Full as usize].clone();
+            return Ok(match self.superseded_line(&rec).await {
+                Some(line) => format!("{line}\n{full}"),
+                None => full,
+            });
         }
         if let Some(n) = item_id.strip_prefix("sym:") {
             let id: i64 = n
@@ -779,6 +783,26 @@ impl Packer {
         Err(AvError::Invalid(format!(
             "cannot expand {item_id:?}; expected rec:<id>, sym:<n>, conv:<n>, art:<n>, org:<n>, const or task:<slug>"
         )))
+    }
+
+    /// `superseded by rec:<id>: <summary>` naming the newest record of `rec`'s supersede chain,
+    /// or `None` when nothing supersedes `rec`. A repeated or unreadable id ends the walk, so
+    /// the line names the last record read (only the id when not even the first one could be).
+    async fn superseded_line(&self, rec: &margincode_core::Record) -> Option<String> {
+        let first = rec.superseded_by?;
+        let mut seen = std::collections::HashSet::from([rec.id]);
+        let (mut next, mut live) = (Some(first), None);
+        while let Some(id) = next.filter(|id| seen.insert(*id)) {
+            let Ok(r) = self.store.get_record(id).await else {
+                break;
+            };
+            next = r.superseded_by;
+            live = Some(r);
+        }
+        Some(match live {
+            Some(l) => format!("superseded by {}: {}", short_id("rec", &l.id.0), l.summary),
+            None => format!("superseded by {}", short_id("rec", &first.0)),
+        })
     }
 }
 

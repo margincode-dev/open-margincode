@@ -71,5 +71,12 @@ $ av --agent gemini expand rec:6988a996
   anchors: net/fetch.py:fetch, net/retry.py:backoff
 ```
 
+In 0.0.8 that expansion gives no sign that the note was corrected. A release after 0.0.8 leads it
+with a line naming the correction, before the old note as above:
+
+```
+superseded by rec:2ef1ce4f: retry.backoff is capped at 30 s (min(30, 2 ** attempt)); callers need no cap of their own
+```
+
 The rules for what may correct what (kinds, other tasks' records, chains) are in
 [Correcting a record](../../docs/reference.md#correcting-a-record).

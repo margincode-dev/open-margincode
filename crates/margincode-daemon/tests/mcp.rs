@@ -361,6 +361,19 @@ async fn the_record_tool_corrects_a_record_by_the_handle_a_pack_prints() {
         .unwrap();
     assert!(old["superseded_by"].is_string(), "{old}");
 
+    let expanded = text(&tool(&e, &s, "expand", json!({"item_id": handle})).await);
+    let live = said
+        .strip_prefix("recorded ")
+        .and_then(|r| r.split_whitespace().next())
+        .unwrap();
+    assert!(
+        expanded.starts_with(&format!(
+            "superseded by {live}: names are title case\n- {handle} decision"
+        )),
+        "{expanded}"
+    );
+    assert!(expanded.contains("names stay lower case"), "{expanded}");
+
     let r = tool(
         &e,
         &s,

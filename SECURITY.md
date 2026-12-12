@@ -2,8 +2,12 @@
 
 ## Reporting a vulnerability
 
-Email hello@margincode.dev with "security" in the subject. Please do not open a public issue for a
-vulnerability.
+Please do not open a public issue for a vulnerability. Report it privately, by either route:
+
+1. GitHub: "Report a vulnerability" under the repository's
+   [Security tab](https://github.com/margincode-dev/open-margincode/security), when that button is
+   shown.
+2. Email hello@margincode.dev with "security" in the subject.
 
 Include:
 

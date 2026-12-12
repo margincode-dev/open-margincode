@@ -53,9 +53,11 @@ agent.
 
 ## 4. Agents without hooks need instructions
 
-Claude Code (through this plugin) and Grok Build get hooks, so they know to keep taking jobs. Codex, Gemini CLI and
-Cursor Agent do not have hooks. For those, offer to add the block under "Instructions for agents
-without hooks" from
+Claude Code (through this plugin), Grok Build, Codex (once the user trusts the hooks in `/hooks`)
+and Cursor Agent get hooks, so they know to keep taking jobs. Cursor ends a turn after 5
+follow-ups, and Cursor's hooks have not been run in a real Cursor session yet. Gemini CLI does not
+have hooks. For Gemini, and for Codex or Cursor when the user wants the loop written down too,
+offer to add the block under "Instructions for agents without hooks" from
 https://raw.githubusercontent.com/margincode-dev/open-margincode/main/integrations/agents-instructions.md
 to the repository's `AGENTS.md` (Codex, Cursor) or `GEMINI.md` (Gemini). Ask before you
 edit those files.

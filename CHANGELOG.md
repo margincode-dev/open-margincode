@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **`av init --for cursor` installs av's hooks for Cursor.** Besides the MCP server, it merges
+  three hooks into `~/.cursor/hooks.json` (`version: 1`, other keys and hooks kept): the start
+  pack on `sessionStart` (as `additional_context`), a checkpoint on `postToolUse` for `Write` and
+  `Delete` (notices as `additional_context`), and the stop check on `stop` (as
+  `followup_message`; aborted and failed stops are let go). `av hook` knows Cursor's payload by
+  `cursor_version`, finds the task from `cwd` or `workspace_roots`, and answers in Cursor's
+  format. There is no pre-read hook for Cursor: no Cursor event both names the file being read
+  and passes text to the agent. `av uninstall --for cursor` takes the hooks out. Checked against
+  Cursor's hooks documentation on 2026-12-12; not run in a Cursor session.
+- **A hook installed twice does its work once.** When the Claude Code plugin and
+  `~/.claude/settings.json` both hold av's hooks, or Cursor runs Claude Code's hooks beside its
+  own, both copies fire for one event. The first copy to claim the event (a file under
+  `$AV_HOME/hook-once/`, by session and `tool_use_id`, session start `source`, or a stop's prompt
+  and final message) does the work; the other exits with no output. A claim lasts 10 s. A payload
+  that does not name one event, or a claim that cannot be written, runs the hook as before.
+- **Every hook `av init` writes, and every hook of the Claude Code plugin (0.2.1), has a
+  timeout**: session start 45 s, pre-read 10 s, post-edit 30 s, stop 660 s (the budgets on the
+  daemon plus the footprint snapshot, a remote checkout's git steps or the wait for work). Claude
+  Code's hooks, the plugin's and `av init`'s, also set `"shell": "bash"`, so Windows without Git
+  Bash does not hand them to PowerShell.
+- **`av init` keeps each `*.bak` once.** The first change to a file that was already there keeps
+  it as `*.bak`; a later `av init` no longer writes over it, so the `.bak` stays the file as it
+  was before av (all writers: Claude Code's settings, Codex, Grok Build, Cursor and the rest).
+
 - **A benchmark cell for notes about code that changed since, pre-registered.** `bench/tasks-stale` holds three tasks whose note was true on tallyho `main` and is wrong on a new `stale` branch (`bench/tallyho/make-repo.sh` adds it; `main` is unchanged), with a check script that proves it without a model. A task spec's new `relay_rev` makes the av arm's records hashed at that revision, so the pack marks them "changed since recorded"; `first-packs` also keeps the pre-read answers (`<task>-pre-read.md`). `bench/results/2026-12-stale-notes/` has the pre-registration, the free replay and the commands for the paid run; no paid session has run. The benchmark page and `bench/README.md` now link every public task set, name the seeds' place and the Claude Code versions, and count tallyho's files.
 - **One page for the memory benchmarks.** `docs/trusted-memory-benchmark.md` puts every finished run about wrong notes, notes from reverted work, irrelevant notes and dreams in one table, losses included, with what the results support and what they do not, how to repeat a run, and what is not measured yet. Linked from the README and `bench/README.md`. Docs only.
 - **The Claude Code plugin carries av's hooks (plugin 0.2.0).** Installing

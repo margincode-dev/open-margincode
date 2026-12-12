@@ -6,7 +6,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if command -v av >/dev/null 2>&1; then AV_HOOK_SETUP_HINT=1 av hook session-start; else echo \"Margincode's Claude Code plugin is installed, but av is not: /margincode:setup installs and sets it up.\"; fi; exit 0"
+            "command": "if command -v av >/dev/null 2>&1; then AV_HOOK_SETUP_HINT=1 av hook session-start; else echo \"Margincode's Claude Code plugin is installed, but av is not: /margincode:setup installs and sets it up.\"; fi; exit 0",
+            "timeout": 45,
+            "shell": "bash"
           }
         ]
       }
@@ -17,7 +19,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "command -v av >/dev/null 2>&1 && av hook pre-read; exit 0"
+            "command": "command -v av >/dev/null 2>&1 && av hook pre-read; exit 0",
+            "timeout": 10,
+            "shell": "bash"
           }
         ]
       }
@@ -28,7 +32,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "command -v av >/dev/null 2>&1 && av hook post-edit; exit 0"
+            "command": "command -v av >/dev/null 2>&1 && av hook post-edit; exit 0",
+            "timeout": 30,
+            "shell": "bash"
           }
         ]
       }
@@ -39,7 +45,8 @@
           {
             "type": "command",
             "command": "command -v av >/dev/null 2>&1 && av hook stop; exit 0",
-            "timeout": 660
+            "timeout": 660,
+            "shell": "bash"
           }
         ]
       }

@@ -57,10 +57,10 @@ Before you run `av init`, tell the user what it changes:
 - It registers the `av` MCP server with `claude mcp add` (user scope). The hooks
   (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`) are this plugin's, so `av init
   --claude-plugin` writes none into `~/.claude/settings.json`. If an earlier `av init` put av's
-  hooks there, it takes them out, so no hook runs twice, and keeps the previous file as
-  `settings.json.bak`.
-- If other agents were named, it adds the `av` server to each one's config file and keeps the
-  previous file as `*.bak`.
+  hooks there, it takes them out, so no hook runs twice, and keeps the file as it was before av
+  first changed it as `settings.json.bak` (an existing `.bak` is never written over).
+- If other agents were named, it adds the `av` server to each one's config file, and hooks for
+  Codex, Grok Build and Cursor, keeping each file as it was before av as `*.bak`.
 
 ## 4. Run it
 

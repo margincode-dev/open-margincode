@@ -3,13 +3,13 @@
 //! same SessionStart and Stop hooks in `~/.grok/hooks/av.json` unless that settings file already
 //! loads them (Grok runs both). OpenCode gets all four hooks from a plugin in its config dir
 //! (`plugins/av.js`, [`install_opencode_plugin`]). Codex gets them in `$CODEX_HOME/hooks.json`
-//! (`local::install_codex_hooks`). Gemini CLI and Cursor Agent get the MCP server only, and their
-//! agent calls `start_task` and `context` itself (or runs under
-//! `integrations/generic/av-wrap.sh`). Antigravity's and OpenCode's files
-//! hold the token itself when there is one. `mcp-json` merges the same server into any JSON file
-//! that has an `mcpServers` object (`--path`). Each writer merges into the CLI's own config file,
-//! keeps everything else in it, replaces an earlier `av` entry, and keeps the previous file as
-//! `*.bak`. Each entry's `X-Av-Agent` header is the caller's agent name (`--agent`, `AV_AGENT`),
+//! (`local::install_codex_hooks`), Cursor three of them in `~/.cursor/hooks.json`
+//! (`local::install_cursor_hooks`). Gemini CLI gets the MCP server only, and its agent calls
+//! `start_task` and `context` itself (or runs under `integrations/generic/av-wrap.sh`).
+//! Antigravity's and OpenCode's files hold the token itself when there is one. `mcp-json` merges
+//! the same server into any JSON file that has an `mcpServers` object (`--path`). Each writer
+//! merges into the CLI's own config file, keeps everything else in it, replaces an earlier `av`
+//! entry, and keeps the file as it was before av as `*.bak` ([`write_with_backup`]). Each entry's `X-Av-Agent` header is the caller's agent name (`--agent`, `AV_AGENT`),
 //! else that CLI's own (`codex`, `grok` and so on).
 
 use std::path::{Path, PathBuf};
@@ -31,7 +31,8 @@ pub enum Agent {
     Grok,
     /// Google Gemini CLI: MCP in ~/.gemini/settings.json.
     Gemini,
-    /// Cursor Agent CLI (`cursor-agent`): MCP in ~/.cursor/mcp.json, shared with the Cursor editor.
+    /// Cursor Agent CLI (`cursor-agent`): MCP in ~/.cursor/mcp.json and hooks in hooks.json, shared
+    /// with the Cursor editor.
     Cursor,
     /// Google Antigravity CLI (`agy`): MCP in ~/.gemini/config/mcp_config.json.
     Antigravity,
@@ -480,16 +481,19 @@ pub fn opencode_plugin_undo(config_dir: &Path) -> (PathBuf, Result<Undo>) {
     (path, undo)
 }
 
-/// Writes `text` to `path`, keeping the previous file as `<path>.bak`.
+/// Writes `text` to `path`, keeping the file as it was before av first wrote it as `<path>.bak`.
+/// An existing `.bak` is never written over: after a second `av init` it would hold av's own
+/// output and the person's original would be gone.
 pub fn write_with_backup(path: &Path, text: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|e| local(format!("cannot create {}: {e}", dir.display())))?;
     }
-    if path.exists() {
-        let mut bak = path.as_os_str().to_owned();
-        bak.push(".bak");
-        std::fs::copy(path, PathBuf::from(bak))
+    let mut bak = path.as_os_str().to_owned();
+    bak.push(".bak");
+    let bak = PathBuf::from(bak);
+    if path.exists() && !bak.exists() {
+        std::fs::copy(path, &bak)
             .map_err(|e| local(format!("cannot back up {}: {e}", path.display())))?;
     }
     std::fs::write(path, text).map_err(|e| local(format!("cannot write {}: {e}", path.display())))
@@ -873,9 +877,9 @@ mod tests {
     /// Antigravity ships `~/.gemini/config/mcp_config.json` as a 0-byte file.
     #[test]
     fn an_empty_or_blank_config_file_is_read_as_an_empty_object() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("mcp_config.json");
         for blank in ["", " \n\t\r\n"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("mcp_config.json");
             std::fs::write(&path, blank).unwrap();
             install_mcp_json(&path, URL, "agent", false).unwrap();
             let v: Value = serde_json::from_str(&read(&path)).unwrap();

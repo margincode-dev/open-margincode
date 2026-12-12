@@ -22,7 +22,8 @@ server's own instructions, so for Codex the file is not optional.
 ## Hooks
 
 `av init --for codex` also merges four hooks into `hooks.json` beside that `config.toml`
-(`$CODEX_HOME/hooks.json`), keeping other tools' hooks and the previous file as `hooks.json.bak`:
+(`$CODEX_HOME/hooks.json`), keeping other tools' hooks and the file as it was before av as
+`hooks.json.bak` (written once, never over an existing one):
 
 | Event | Matcher | `av hook` | What the agent gets |
 |---|---|---|---|
@@ -33,8 +34,10 @@ server's own instructions, so for Codex the file is not optional.
 
 Each command is `command -v av >/dev/null 2>&1 && av hook NAME; exit 0` (Codex runs it with
 `$SHELL -lc`), and `commandWindows` is `where av >nul 2>&1 && av hook NAME || exit /b 0` (run with
-`cmd /C`), so a machine without `av` gets nothing and no error. `Stop` has a timeout of
-`AV_HOOK_WAIT_SECS` + 60 s (660 s by default), because it may wait for work.
+`cmd /C`), so a machine without `av` gets nothing and no error. Each has a timeout:
+`SessionStart` 45 s, `PreToolUse` 10 s, `PostToolUse` 30 s, and `Stop` `AV_HOOK_WAIT_SECS` + 60 s
+(660 s by default), because it may wait for work (the reasons are in
+[`../README.md`](../README.md), "Hook timeouts").
 
 **Trust.** Codex runs a hook in `hooks.json` only after you review and trust it: type `/hooks` in
 the Codex TUI. `av init` says so. Codex identifies a hook by its place in the file and a hash of

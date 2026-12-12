@@ -2811,6 +2811,155 @@ fn hook_pre_read_is_silent_outside_a_task_and_when_the_daemon_is_down() {
     assert_eq!(out(&o), "");
 }
 
+/// A Cursor hook payload: the common fields of cursor.com/docs/hooks ("Common schema") with the
+/// event's own. Cursor runs a user hook in `~/.cursor`, not in the workspace.
+fn cursor_input(ws: &Path, event: &str, own: serde_json::Value) -> String {
+    let mut v = serde_json::json!({
+        "conversation_id": "c0ffee00-1111-2222-3333-444455556666",
+        "generation_id": "gen-1",
+        "model": "claude-opus-4-7-thinking-max",
+        "hook_event_name": event,
+        "cursor_version": "2.4.0",
+        "workspace_roots": [ws],
+        "user_email": null,
+        "transcript_path": null,
+    });
+    for (k, x) in own.as_object().unwrap() {
+        v[k] = x.clone();
+    }
+    v.to_string()
+}
+
+#[test]
+fn cursor_gets_the_pack_and_the_stop_check_in_its_own_answer_format() {
+    let (d, ws, scratch) = started();
+    let elsewhere = scratch.path();
+    let start = cursor_input(
+        &ws,
+        "sessionStart",
+        serde_json::json!({"session_id": "c0ffee00-1111-2222-3333-444455556666",
+                           "is_background_agent": false, "composer_mode": "agent"}),
+    );
+    let o = ok(av_stdin(&d, elsewhere, &["hook", "session-start"], &start));
+    let v: serde_json::Value = serde_json::from_str(&o).unwrap_or_else(|e| panic!("{e}: {o}"));
+    let ctx = v["additional_context"].as_str().unwrap();
+    assert!(ctx.contains("## Task") && ctx.contains("/800"), "{ctx}");
+    assert_eq!(v.as_object().unwrap().len(), 1, "{v}");
+
+    // a checkpoint after an edit; nothing to tell, so an empty answer
+    std::fs::write(
+        ws.join("app/greeter.py"),
+        "class Greeter:\n    def hello(self, name):\n        return name.upper()\n",
+    )
+    .unwrap();
+    let post = cursor_input(
+        &ws,
+        "postToolUse",
+        serde_json::json!({"tool_name": "Write", "tool_input": {}, "tool_output": "{}",
+                           "tool_use_id": "w-1", "cwd": ws, "duration": 12}),
+    );
+    assert_eq!(
+        ok(av_stdin(&d, elsewhere, &["hook", "post-edit"], &post)).trim(),
+        "{}"
+    );
+
+    // a stop the person aborted is left alone; a completed one asks for the record
+    let stop = |status: &str, generation: &str, loops: u64| {
+        cursor_input(
+            &ws,
+            "stop",
+            serde_json::json!({"status": status, "loop_count": loops,
+                               "generation_id": generation}),
+        )
+    };
+    assert_eq!(
+        ok(av_stdin(
+            &d,
+            elsewhere,
+            &["hook", "stop"],
+            &stop("aborted", "gen-1", 0)
+        ))
+        .trim(),
+        "{}"
+    );
+    let o = ok(av_stdin(
+        &d,
+        elsewhere,
+        &["hook", "stop"],
+        &stop("completed", "gen-2", 0),
+    ));
+    let v: serde_json::Value = serde_json::from_str(&o).unwrap_or_else(|e| panic!("{e}: {o}"));
+    let follow = v["followup_message"].as_str().unwrap();
+    assert!(follow.contains("Greeter.hello"), "{follow}");
+    assert_eq!(v.as_object().unwrap().len(), 1, "{v}");
+    // the follow-up's own stop does not ask again
+    assert_eq!(
+        ok(av_stdin(
+            &d,
+            elsewhere,
+            &["hook", "stop"],
+            &stop("completed", "gen-2", 1)
+        ))
+        .trim(),
+        "{}"
+    );
+}
+
+#[test]
+fn a_hook_installed_twice_does_its_work_once_per_event() {
+    let (d, ws, _scratch) = started();
+    let start = serde_json::json!({
+        "session_id": "twice-1", "transcript_path": "/tmp/t.jsonl", "cwd": ws,
+        "hook_event_name": "SessionStart", "source": "startup",
+    })
+    .to_string();
+    let home = TempDir::new().unwrap();
+    let env = [("AV_HOME", home.path().to_str().unwrap())];
+    let first = ok(av_stdin_env(
+        &d.url,
+        &ws,
+        &env,
+        &["hook", "session-start"],
+        &start,
+    ));
+    assert!(first.contains("## Task"), "{first}");
+    let second = ok(av_stdin_env(
+        &d.url,
+        &ws,
+        &env,
+        &["hook", "session-start"],
+        &start,
+    ));
+    assert_eq!(
+        second, "",
+        "the plugin's copy and the settings' copy: one pack"
+    );
+    let other = start.replace("twice-1", "twice-2");
+    let third = ok(av_stdin_env(
+        &d.url,
+        &ws,
+        &env,
+        &["hook", "session-start"],
+        &other,
+    ));
+    assert!(third.contains("## Task"), "another session: {third}");
+
+    // a claims dir that cannot be made runs every copy
+    let home = TempDir::new().unwrap();
+    std::fs::write(home.path().join("hook-once"), "").unwrap();
+    let env = [("AV_HOME", home.path().to_str().unwrap())];
+    for _ in 0..2 {
+        let o = ok(av_stdin_env(
+            &d.url,
+            &ws,
+            &env,
+            &["hook", "session-start"],
+            &start,
+        ));
+        assert!(o.contains("## Task"), "{o}");
+    }
+}
+
 fn stop_input(ws: &Path, session: &str, active: bool) -> String {
     serde_json::json!({
         "hook_event_name": "Stop", "session_id": session, "stop_hook_active": active, "cwd": ws,
@@ -4764,6 +4913,23 @@ fn init_wires_codex_grok_and_gemini_through_mcp() {
         said.contains("/hooks"),
         "tells the person to trust them: {said}"
     );
+    assert!(out.contains("Cursor hooks: "), "{out}");
+    let cursor_hooks: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(home.path().join(".cursor/hooks.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cursor_hooks["version"], 1);
+    for (event, sub) in [
+        ("sessionStart", "session-start"),
+        ("postToolUse", "post-edit"),
+        ("stop", "stop"),
+    ] {
+        let command = cursor_hooks["hooks"][event][0]["command"].as_str().unwrap();
+        assert!(
+            command.contains(&format!("AV_AGENT='cursor' av hook {sub}")),
+            "{command}"
+        );
+    }
 }
 
 #[test]

@@ -549,6 +549,9 @@ is an error that lists them; `--source PATH` still adds PATH as the daemon sees 
 no hook runs twice; the MCP server is still added. It is the default when
 `~/.claude/settings.json` turns on a `margincode@…` plugin (`enabledPlugins`). See
 [Agent integrations](#agent-integrations) and [Many agents at once](#many-agents-at-once).
+Each `*.bak` that `av init` keeps is written once, the first time it changes a file that was
+already there, and never written over: it stays the file as it was before av, however often
+`av init` runs again.
 
 `av uninstall [--for AGENT]... [--path FILE] [--dry-run]` undoes the agent wiring of `av init`
 (and of `integrations/claude-code/install.sh`), entry by entry, with no daemon: the hook entries
@@ -2379,9 +2382,20 @@ opens with a warning naming the culprit merge.
   find it: the task waits for its lease to run out, as before.
 - **Claude Code, through the plugin**: `margincode@margincode` (this repository's
   `.claude-plugin/marketplace.json`) runs the same four hooks as below from its
-  `hooks/hooks.json`, with `av init`'s matchers and timeouts (a test keeps the two in step),
-  each a no-op when `av` is not on `PATH`. Its `Stop` timeout is fixed at 660 s, the default
-  wait plus 60 s; with a longer `AV_HOOK_WAIT_SECS`, Claude Code cancels the hook first. Its
+  `hooks/hooks.json`, with `av init`'s matchers, timeouts and `"shell": "bash"` (a test keeps
+  the two in step), each a no-op when `av` is not on `PATH`. Its timeouts are fixed at the
+  defaults (session start 45 s, pre-read 10 s, post-edit 30 s, stop 660 s, the default wait plus
+  60 s); with a longer `AV_HOOK_WAIT_SECS` or budget, Claude Code cancels the hook first.
+  `"shell": "bash"` runs the command in sh on macOS and Linux and in Git Bash on Windows, where
+  Claude Code would otherwise use PowerShell without Git Bash. When the plugin and
+  `settings.json` both hold av's hooks, Claude Code runs both copies of a hook at once; the first
+  to create a claim file for the event under `$AV_HOME/hook-once/` (a hash of the hook, the
+  session and the event: the `tool_use_id` after a tool call, `source` at session start, the
+  prompt, `stop_hook_active` and the final message at a stop) does the work, and the other exits
+  with no output. A claim counts for 10 s and is removed after a minute; one that cannot be made
+  (the directory cannot be created) lets the hook run. A payload without those fields (a
+  `PreToolUse` with no `tool_use_id`, a `Stop` with no `last_assistant_message`, OpenCode's and
+  Antigravity's) is not guarded. Its
   `SessionStart` sets `AV_HOOK_SETUP_HINT=1`: outside a task, in a git repository, the hook then
   prints one line saying `/margincode:setup` sets Margincode up when the daemon does not answer,
   or when a daemon on this machine has no repository of this directory's name or path (one
@@ -2475,11 +2489,19 @@ opens with a warning naming the culprit merge.
 - **Codex, Grok Build, Gemini CLI, Cursor Agent**: `av init --for codex|grok|gemini|cursor` merges the
   MCP server into `$CODEX_HOME/config.toml` (default `~/.codex`), `~/.grok/config.toml`,
   `~/.gemini/settings.json` or `~/.cursor/mcp.json`, keeps everything else in the file and the
-  previous one as `*.bak`. With `AV_TOKEN` set, the file only names the variable (Codex
+  file as it was before av as `*.bak`. With `AV_TOKEN` set, the file only names the variable (Codex
   `bearer_token_env_var`, Grok and Gemini `${AV_TOKEN}`, Cursor `${env:AV_TOKEN}` in a header),
   never the token. All four also get an `X-Av-Agent` header: the `--agent` (or `AV_AGENT`) name, else `codex`, `grok`, `gemini` or `cursor`.
-  An empty or blank config file is read as `{}`. Gemini and Cursor get no hooks: they call `start_task`/`claim_task` and
-  `get_context` themselves. Codex gets `SessionStart`, `PreToolUse` and `PostToolUse` (matcher
+  An empty or blank config file is read as `{}`. Gemini gets no hooks: it calls `start_task`/`claim_task` and
+  `get_context` itself. Cursor gets `sessionStart` (the pack as `additional_context`),
+  `postToolUse` on `Write|Delete` (a checkpoint; notices as `additional_context`) and `stop` (the
+  stop check as `followup_message`; `aborted` and `error` stops are let go) in `~/.cursor/hooks.json`
+  (`version: 1`, flat entries, other keys and hooks kept), each command `AV_AGENT=<name> av hook
+  …` so the hook acts under the MCP entry's name. No `pre-read`: no Cursor event both names the
+  file read and passes text to the agent. `av hook` knows Cursor's payload by `cursor_version`,
+  finds the task from `cwd` or `workspace_roots[0]` (Cursor runs a user hook in `~/.cursor`) and
+  prints `{}` when it has nothing to say. Checked against Cursor's hooks documentation on
+  2026-12-12, not run in a Cursor session (`integrations/cursor/README.md`). Codex gets `SessionStart`, `PreToolUse` and `PostToolUse` (matcher
   `apply_patch`) and `Stop` in `hooks.json` beside its `config.toml`, merged with other tools'
   hooks, previous file as `hooks.json.bak`; Codex runs them only after the person trusts them in
   `/hooks`, and `av init` says so. Codex reads files through its shell tool, so `pre-read` adds

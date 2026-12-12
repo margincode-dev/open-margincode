@@ -431,7 +431,11 @@ pub fn init(
                 agents::install_gemini(&path, &mcp_url, named.unwrap_or("gemini"), token_set)?
             }
             Agent::Cursor => {
-                agents::install_cursor(&path, &mcp_url, named.unwrap_or("cursor"), token_set)?
+                let name = named.unwrap_or("cursor");
+                let dir = path.parent().expect("the config file is in a directory");
+                let hooks_path = install_cursor_hooks(dir, name)?;
+                println!("Cursor hooks: {}", hooks_path.display());
+                agents::install_cursor(&path, &mcp_url, name, token_set)?
             }
             Agent::Antigravity => {
                 let hooks_path = install_antigravity_hooks(&home())?;
@@ -566,16 +570,22 @@ fn ours(entry: &Value) -> bool {
         .is_some_and(|hooks| hooks.iter().any(our_command))
 }
 
-/// Hook commands never fail the agent and do nothing where `av` is not installed.
+/// Hook commands never fail the agent and do nothing where `av` is not installed. Each has a
+/// timeout (`hook::timeout_secs`): the Stop hook's exceeds its wait for work, since Claude Code
+/// discards the output of a hook it cancels.
 fn hook(sub: &str) -> Value {
-    json!({ "type": "command", "command": format!("command -v av >/dev/null 2>&1 && av hook {sub}; exit 0") })
+    json!({
+        "type": "command",
+        "command": format!("command -v av >/dev/null 2>&1 && av hook {sub}; exit 0"),
+        "timeout": crate::hook::timeout_secs(sub),
+    })
 }
 
-/// The Stop hook waits for work (`AV_HOOK_WAIT_SECS`), so its timeout must exceed the wait: Claude
-/// Code discards the output of a hook it cancels, and its default timeout is 600 s.
-fn stop_hook() -> Value {
-    let mut h = hook("stop");
-    h["timeout"] = json!(crate::hook::stop_timeout_secs());
+/// Claude Code runs a `"shell": "bash"` command in sh on macOS and Linux and in Git Bash on
+/// Windows; left out, Windows without Git Bash would hand this sh command to PowerShell.
+fn claude_hook(sub: &str) -> Value {
+    let mut h = hook(sub);
+    h["shell"] = json!("bash");
     h
 }
 
@@ -583,16 +593,19 @@ fn stop_hook() -> Value {
 pub fn install_claude_hooks(path: &Path) -> Result<()> {
     let mut settings = agents::read_json_object(path)?;
     let add = [
-        ("SessionStart", json!({ "hooks": [hook("session-start")] })),
+        (
+            "SessionStart",
+            json!({ "hooks": [claude_hook("session-start")] }),
+        ),
         (
             "PostToolUse",
-            json!({ "matcher": "Edit|Write|MultiEdit", "hooks": [hook("post-edit")] }),
+            json!({ "matcher": "Edit|Write|MultiEdit", "hooks": [claude_hook("post-edit")] }),
         ),
         (
             "PreToolUse",
-            json!({ "matcher": "Read|Edit|MultiEdit", "hooks": [hook("pre-read")] }),
+            json!({ "matcher": "Read|Edit|MultiEdit", "hooks": [claude_hook("pre-read")] }),
         ),
-        ("Stop", json!({ "hooks": [stop_hook()] })),
+        ("Stop", json!({ "hooks": [claude_hook("stop")] })),
     ];
     let hooks = settings
         .as_object_mut()
@@ -615,17 +628,8 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
         kept.push(entry);
         *list = Value::Array(kept);
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| local(format!("cannot create {}: {e}", dir.display())))?;
-    }
-    if path.exists() {
-        std::fs::copy(path, path.with_extension("json.bak"))
-            .map_err(|e| local(format!("cannot back up {}: {e}", path.display())))?;
-    }
     let text = serde_json::to_string_pretty(&settings).expect("serializable") + "\n";
-    std::fs::write(path, text)
-        .map_err(|e| local(format!("cannot write {}: {e}", path.display())))?;
+    agents::write_with_backup(path, &text)?;
     // Grok reads this file and ~/.grok/hooks/*.json. Drop the copy `av init --for grok` wrote
     // so the same hook does not fire twice.
     if let Some(home_dir) = claude_config_home(path) {
@@ -758,8 +762,6 @@ pub fn install_codex_hooks(codex_dir: &Path) -> Result<PathBuf> {
         h["commandWindows"] = json!(format!("where av >nul 2>&1 && av hook {sub} || exit /b 0"));
         h
     };
-    let mut stop = codex_hook("stop");
-    stop["timeout"] = json!(crate::hook::stop_timeout_secs());
     let add = [
         (
             "SessionStart",
@@ -773,10 +775,92 @@ pub fn install_codex_hooks(codex_dir: &Path) -> Result<PathBuf> {
             "PostToolUse",
             json!({ "matcher": "apply_patch", "hooks": [codex_hook("post-edit")] }),
         ),
-        ("Stop", json!({ "hooks": [stop] })),
+        ("Stop", json!({ "hooks": [codex_hook("stop")] })),
     ];
     merge_hook_entries(&path, &add)?;
     Ok(path)
+}
+
+/// av's hooks in Cursor's user hooks file, `hooks.json` in `cursor_dir` (`~/.cursor`), beside
+/// other hooks and keys, with a `.bak` (cursor.com/docs/hooks, read 2026-12-12): `sessionStart`
+/// (the pack, as `additional_context`), `postToolUse` on `Write|Delete` (a checkpoint, notices as
+/// `additional_context`) and `stop` (`followup_message`). Cursor's entries are flat, its file
+/// has `version: 1`, and it runs a user hook in `~/.cursor`, so the hook finds its task from the
+/// payload's `cwd` or `workspace_roots`. `AV_AGENT` gives the hook the name the MCP entry gives
+/// the session. There is no pre-read: no Cursor event both names the file read and passes text
+/// to the agent.
+pub fn install_cursor_hooks(cursor_dir: &Path, agent: &str) -> Result<PathBuf> {
+    let path = cursor_dir.join("hooks.json");
+    let entry = |sub: &str| {
+        json!({
+            "command": format!(
+                "command -v av >/dev/null 2>&1 && AV_AGENT={} av hook {sub}; exit 0",
+                crate::hook::sh_quote(agent)
+            ),
+            "timeout": crate::hook::timeout_secs(sub),
+        })
+    };
+    let mut post = entry("post-edit");
+    post["matcher"] = json!("Write|Delete");
+    let add = [
+        ("sessionStart", entry("session-start")),
+        ("postToolUse", post),
+        ("stop", entry("stop")),
+    ];
+    let mut doc = agents::read_json_object(&path)?;
+    let obj = doc.as_object_mut().expect("checked above");
+    if !obj.get("version").is_some_and(Value::is_u64) {
+        obj.insert("version".into(), json!(1));
+    }
+    let hooks = obj.entry("hooks").or_insert_with(|| json!({}));
+    if !hooks.is_object() {
+        *hooks = json!({});
+    }
+    for (event, h) in add {
+        let list = hooks
+            .as_object_mut()
+            .expect("an object")
+            .entry(event)
+            .or_insert_with(|| json!([]));
+        let mut kept: Vec<Value> = list
+            .as_array()
+            .map(|a| a.iter().filter(|e| !our_command(e)).cloned().collect())
+            .unwrap_or_default();
+        kept.push(h);
+        *list = Value::Array(kept);
+    }
+    let text = serde_json::to_string_pretty(&doc).expect("serializable") + "\n";
+    agents::write_with_backup(&path, &text)?;
+    Ok(path)
+}
+
+/// Cursor's hooks file without av's entries; with nothing but `version` left, the file goes.
+fn cursor_hooks_without_ours(path: &Path) -> Result<agents::Undo> {
+    let mut doc = agents::read_json_object(path)?;
+    let Some(hooks) = doc.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return Ok(agents::Undo::Unchanged);
+    };
+    let mut changed = false;
+    hooks.retain(|_, list| {
+        let Some(entries) = list.as_array_mut() else {
+            return true;
+        };
+        let before = entries.len();
+        entries.retain(|e| !our_command(e));
+        changed |= entries.len() != before;
+        before == entries.len() || !entries.is_empty()
+    });
+    if !changed {
+        return Ok(agents::Undo::Unchanged);
+    }
+    let obj = doc.as_object_mut().expect("an object");
+    if obj["hooks"].as_object().is_some_and(|h| h.is_empty()) {
+        obj.retain(|k, _| k != "hooks");
+    }
+    if obj.keys().all(|k| k == "version") {
+        return Ok(agents::Undo::Delete);
+    }
+    Ok(agents::json_undo(&doc))
 }
 
 /// Writes SessionStart (the pack) and Stop into `~/.grok/hooks/av.json`. Returns false, and
@@ -791,7 +875,7 @@ pub fn install_grok_hooks(home_dir: &Path, claude_hooks: Option<bool>) -> Result
     }
     let add = [
         ("SessionStart", json!({ "hooks": [hook("session-start")] })),
-        ("Stop", json!({ "hooks": [stop_hook()] })),
+        ("Stop", json!({ "hooks": [hook("stop")] })),
     ];
     merge_hook_entries(&path, &add)?;
     Ok(true)
@@ -948,6 +1032,18 @@ pub fn plan_uninstall(
                 }
             }
             Agent::Gemini | Agent::Cursor | Agent::McpJson => {
+                if agent == Agent::Cursor {
+                    let hooks_path = path
+                        .parent()
+                        .expect("the config file is in a directory")
+                        .join("hooks.json");
+                    let undo = cursor_hooks_without_ours(&hooks_path);
+                    steps.push(Step {
+                        path: hooks_path,
+                        what: "av's hooks",
+                        undo,
+                    });
+                }
                 let undo = agents::json_without_server(&path, &["mcpServers"]);
                 steps.push(Step {
                     path,
@@ -1366,8 +1462,8 @@ mod tests {
         assert!(path.with_extension("json.bak").exists());
     }
 
-    /// Each hook as (event, matcher, `av hook` subcommand, timeout), sorted.
-    fn hook_shape(hooks: &Value) -> Vec<(String, String, String, Value)> {
+    /// Each hook as (event, matcher, `av hook` subcommand, timeout, shell), sorted.
+    fn hook_shape(hooks: &Value) -> Vec<(String, String, String, Value, Value)> {
         let mut shape = Vec::new();
         for (event, entries) in hooks.as_object().unwrap() {
             for entry in entries.as_array().unwrap() {
@@ -1384,6 +1480,7 @@ mod tests {
                         matcher.to_owned(),
                         sub.to_owned(),
                         h["timeout"].clone(),
+                        h["shell"].clone(),
                     ));
                 }
             }
@@ -1392,7 +1489,7 @@ mod tests {
         shape
     }
 
-    /// The plugin's file is static, so its Stop timeout is the one for the default wait.
+    /// The plugin's file is static, so its timeouts are the ones for the default budgets and wait.
     #[test]
     fn the_claude_code_plugin_runs_the_hooks_av_init_writes() {
         let file = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1407,9 +1504,13 @@ mod tests {
         let mut expected = hook_shape(&written["hooks"]);
         let default_wait = crate::hook::stop_timeout_for(crate::hook::DEFAULT_WAIT_SECS);
         for hook in &mut expected {
-            if hook.0 == "Stop" {
-                hook.3 = json!(default_wait);
-            }
+            hook.3 = match hook.2.as_str() {
+                "session-start" => json!(45),
+                "pre-read" => json!(10),
+                "post-edit" => json!(30),
+                _ => json!(default_wait),
+            };
+            assert_eq!(hook.4, "bash", "{hook:?}");
         }
         assert_eq!(
             hook_shape(&plugin["hooks"]),
@@ -1582,7 +1683,10 @@ mod tests {
                 install_grok_hooks(home, None).unwrap();
             }
             Agent::Gemini => agents::install_gemini(&path, URL, "gemini", true).unwrap(),
-            Agent::Cursor => agents::install_cursor(&path, URL, "cursor", true).unwrap(),
+            Agent::Cursor => {
+                agents::install_cursor(&path, URL, "cursor", true).unwrap();
+                install_cursor_hooks(path.parent().unwrap(), "cursor").unwrap();
+            }
             Agent::Antigravity => {
                 install_antigravity_hooks(home).unwrap();
                 agents::install_antigravity(&path, URL, "antigravity", Some("t0k3n")).unwrap();
@@ -2138,7 +2242,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
         assert_eq!(
             std::fs::read_to_string(codex_home.path().join("hooks.json.bak")).unwrap(),
-            first
+            OTHER_CODEX_HOOKS,
+            "the file as it was before av"
         );
         let v = read_json(&path);
         assert_eq!(
@@ -2182,6 +2287,159 @@ mod tests {
         assert_eq!(
             v["hooks"]["Stop"][0]["hooks"][0]["timeout"],
             json!(crate::hook::stop_timeout_secs())
+        );
+        for (event, sub) in [
+            ("SessionStart", "session-start"),
+            ("PreToolUse", "pre-read"),
+            ("PostToolUse", "post-edit"),
+        ] {
+            let last = v["hooks"][event].as_array().unwrap().last().unwrap();
+            assert_eq!(
+                last["hooks"][0]["timeout"],
+                json!(crate::hook::timeout_secs(sub)),
+                "{event}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_backup_is_written_once_and_keeps_the_file_as_it_was_before_av() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join(".claude/settings.json");
+        write(&settings, r#"{"model":"mine"}"#);
+        install_claude_hooks(&settings).unwrap();
+        install_claude_hooks(&settings).unwrap();
+        let bak = dir.path().join(".claude/settings.json.bak");
+        assert_eq!(
+            std::fs::read_to_string(&bak).unwrap(),
+            r#"{"model":"mine"}"#
+        );
+        let codex = dir.path().join(".codex");
+        write(&codex.join("hooks.json"), OTHER_CODEX_HOOKS);
+        install_codex_hooks(&codex).unwrap();
+        install_codex_hooks(&codex).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(codex.join("hooks.json.bak")).unwrap(),
+            OTHER_CODEX_HOOKS
+        );
+        let grok = dir.path().join(".grok/hooks/av.json");
+        write(&grok, r#"{"hooks":{}}"#);
+        install_grok_hooks(dir.path(), Some(false)).unwrap();
+        install_grok_hooks(dir.path(), Some(false)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".grok/hooks/av.json.bak")).unwrap(),
+            r#"{"hooks":{}}"#
+        );
+        // no file before av: nothing to keep, and the first rewrite keeps av's first version
+        let cursor = dir.path().join(".cursor");
+        install_cursor_hooks(&cursor, "cursor").unwrap();
+        let first = std::fs::read_to_string(cursor.join("hooks.json")).unwrap();
+        assert!(!cursor.join("hooks.json.bak").exists());
+        install_cursor_hooks(&cursor, "cursor").unwrap();
+        install_cursor_hooks(&cursor, "cursor").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(cursor.join("hooks.json.bak")).unwrap(),
+            first
+        );
+    }
+
+    /// Another tool's hooks in Cursor's user hooks file, with a key av does not know.
+    const OTHER_CURSOR_HOOKS: &str = r#"{"version":1,"team":"x","hooks":{"afterFileEdit":[{"command":"./hooks/format.sh"}],"stop":[{"command":"./audit.sh","loop_limit":10}]}}"#;
+
+    #[test]
+    fn cursor_hooks_are_three_events_beside_others_and_a_second_write_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.json");
+        write(&path, OTHER_CURSOR_HOOKS);
+        assert_eq!(install_cursor_hooks(dir.path(), "cursor").unwrap(), path);
+        let first = std::fs::read_to_string(&path).unwrap();
+        install_cursor_hooks(dir.path(), "cursor").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("hooks.json.bak")).unwrap(),
+            OTHER_CURSOR_HOOKS
+        );
+        let v = read_json(&path);
+        assert_eq!(v["version"], 1);
+        assert_eq!(v["team"], "x");
+        assert_eq!(
+            v["hooks"]["afterFileEdit"][0]["command"],
+            "./hooks/format.sh"
+        );
+        assert_eq!(v["hooks"]["stop"][0]["loop_limit"], 10);
+        let mut events: Vec<(&str, &str)> = Vec::new();
+        for (event, list) in v["hooks"].as_object().unwrap() {
+            for h in list.as_array().unwrap().iter().filter(|h| our_command(h)) {
+                let command = h["command"].as_str().unwrap();
+                let sub = command
+                    .split("av hook ")
+                    .nth(1)
+                    .unwrap()
+                    .split(';')
+                    .next()
+                    .unwrap();
+                assert_eq!(
+                    command,
+                    format!(
+                        "command -v av >/dev/null 2>&1 && AV_AGENT='cursor' av hook {sub}; exit 0"
+                    )
+                );
+                assert_eq!(
+                    h["timeout"],
+                    json!(crate::hook::timeout_secs(sub)),
+                    "{event}"
+                );
+                assert!(
+                    h.get("type").is_none() && h.get("hooks").is_none(),
+                    "flat: {h}"
+                );
+                events.push((event.as_str(), sub));
+            }
+        }
+        events.sort();
+        assert_eq!(
+            events,
+            [
+                ("postToolUse", "post-edit"),
+                ("sessionStart", "session-start"),
+                ("stop", "stop")
+            ]
+        );
+        assert_eq!(v["hooks"]["postToolUse"][0]["matcher"], "Write|Delete");
+        // the other tool's stop hook stays first
+        assert_eq!(v["hooks"]["stop"][0]["command"], "./audit.sh");
+
+        // a name given at init names the hooks too; an old entry of av's is replaced
+        install_cursor_hooks(dir.path(), "cur sor").unwrap();
+        let v = read_json(&path);
+        let stops = v["hooks"]["stop"].as_array().unwrap();
+        assert_eq!(stops.len(), 2, "{v}");
+        assert!(
+            stops[1]["command"]
+                .as_str()
+                .unwrap()
+                .contains("AV_AGENT='cur sor' av hook stop"),
+            "{v}"
+        );
+
+        // uninstall leaves the other tool's hooks and keys as they were
+        let undo = cursor_hooks_without_ours(&path).unwrap();
+        agents::apply_undo(&path, &undo).unwrap();
+        assert_eq!(
+            read_json(&path),
+            serde_json::from_str::<Value>(OTHER_CURSOR_HOOKS).unwrap()
+        );
+        assert_eq!(
+            cursor_hooks_without_ours(&path).unwrap(),
+            agents::Undo::Unchanged
+        );
+
+        // a file av made from nothing is removed whole
+        let alone = tempfile::tempdir().unwrap();
+        let made = install_cursor_hooks(alone.path(), "cursor").unwrap();
+        assert_eq!(
+            cursor_hooks_without_ours(&made).unwrap(),
+            agents::Undo::Delete
         );
     }
 

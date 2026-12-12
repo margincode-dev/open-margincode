@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use margincode_core::MAX_SUMMARY_CHARS;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::client::Client;
 use crate::containers;
@@ -102,11 +103,138 @@ fn is_antigravity(input: &Value) -> bool {
     input.get("conversationId").is_some() || input.get("hookEventName").is_some()
 }
 
+/// Every Cursor hook payload carries `cursor_version` (cursor.com/docs/hooks, "Common schema").
+fn is_cursor(input: &Value) -> bool {
+    input.get("cursor_version").is_some()
+}
+
+/// Whose answer format a hook prints: Claude Code's (which Codex and Grok read too),
+/// Antigravity's or Cursor's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Host {
+    Claude,
+    Antigravity,
+    Cursor,
+}
+
+fn host_of(input: &Value) -> Host {
+    if is_antigravity(input) {
+        Host::Antigravity
+    } else if is_cursor(input) {
+        Host::Cursor
+    } else {
+        Host::Claude
+    }
+}
+
 fn session_id_of(input: &Value) -> Option<String> {
     input["session_id"]
         .as_str()
+        .or_else(|| input["conversation_id"].as_str())
         .or_else(|| input["conversationId"].as_str())
         .map(str::to_owned)
+}
+
+/// How long a claim on one event (`first_copy`) holds. The copies of one event start together;
+/// a later event with the same key (a second compaction of one session) comes long after.
+const ONCE_SECS: u64 = 10;
+
+/// What identifies one event to the copies of one hook, or `None` when its payload does not
+/// carry enough to tell two events apart: then the hook is not guarded. A tool call has its
+/// `tool_use_id`. Cursor's `sessionStart` fires once per conversation and its `stop` has the
+/// generation and loop count. Claude Code's `SessionStart` has its `source`, and its `Stop` the
+/// prompt and the final message.
+fn once_key(sub: &str, input: &Value) -> Option<String> {
+    let event = input["hook_event_name"].as_str()?.to_ascii_lowercase();
+    let session = input["session_id"]
+        .as_str()
+        .or_else(|| input["conversation_id"].as_str())?;
+    let field = |k: &str| input.get(k).map(Value::to_string);
+    let what = if let Some(id) = input["tool_use_id"].as_str() {
+        id.to_owned()
+    } else if is_cursor(input) {
+        match event.as_str() {
+            "sessionstart" => String::new(),
+            "stop" => format!("{}/{}", field("generation_id")?, field("loop_count")?),
+            _ => return None,
+        }
+    } else {
+        match event.as_str() {
+            "sessionstart" => field("source")?,
+            "stop" => format!(
+                "{}/{}/{}",
+                field("prompt_id").unwrap_or_default(),
+                field("stop_hook_active").unwrap_or_default(),
+                field("last_assistant_message")?
+            ),
+            _ => return None,
+        }
+    };
+    Some(format!("{sub}\n{session}\n{what}"))
+}
+
+/// False when another copy of this hook already took this event: the Claude Code plugin and
+/// `~/.claude/settings.json` can both hold av's hooks, and Cursor runs Claude Code's hooks beside
+/// its own, each copy at once. One empty file per event under `dir`, created only if absent;
+/// any failure to create it runs the hook.
+fn first_copy_in(dir: &Path, sub: &str, input: &Value) -> bool {
+    let Some(key) = once_key(sub, input) else {
+        return true;
+    };
+    let name: String = Sha256::digest(key.as_bytes())
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let path = dir.join(name);
+    let claim = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+    };
+    if std::fs::create_dir_all(dir).is_err() {
+        return true;
+    }
+    match claim() {
+        Ok(_) => {
+            prune_claims(dir);
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if age(&path).is_some_and(|a| a < Duration::from_secs(ONCE_SECS)) {
+                return false;
+            }
+            let _ = std::fs::remove_file(&path);
+            !matches!(claim(), Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists)
+        }
+        Err(_) => true,
+    }
+}
+
+fn first_copy(sub: &str, input: &Value) -> bool {
+    first_copy_in(&crate::local::av_home().join("hook-once"), sub, input)
+}
+
+fn age(path: &Path) -> Option<Duration> {
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .elapsed()
+        .ok()
+}
+
+/// Claims older than a minute are no one's any more.
+fn prune_claims(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if age(&entry.path()).is_some_and(|a| a > Duration::from_secs(60)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// The files a Codex `apply_patch` call adds, updates or deletes, in patch order. Codex sends
@@ -144,8 +272,10 @@ fn start_dir(input: &Value) -> Option<PathBuf> {
     if let Some(cwd) = input["cwd"].as_str() {
         return Some(PathBuf::from(cwd));
     }
+    // Cursor runs a user hook in ~/.cursor and sends no `cwd` at session start or stop
     if let Some(ws) = input["workspacePaths"]
         .as_array()
+        .or_else(|| input["workspace_roots"].as_array())
         .and_then(|a| a.first())
         .and_then(Value::as_str)
     {
@@ -194,7 +324,10 @@ fn session_start_in(
     max_code: Option<usize>,
 ) {
     let input = hook_input();
-    let antigravity = is_antigravity(&input);
+    if !first_copy("session-start", &input) {
+        return;
+    }
+    let host = host_of(&input);
     let dir = start_dir(&input);
     let found = dir.as_deref().and_then(taskfile::find);
     let session =
@@ -208,7 +341,7 @@ fn session_start_in(
         collect_pack(
             client,
             &input,
-            antigravity,
+            host != Host::Claude,
             &dir,
             tf,
             budget,
@@ -234,19 +367,18 @@ fn session_start_in(
     {
         lines.push(line);
     }
-    if antigravity {
-        if lines.is_empty() {
-            println!("{{}}");
-        } else {
-            println!(
-                "{}",
-                json!({"injectSteps": [{"systemMessage": {"systemMessage": lines.join("\n")}}]})
-            );
+    match host {
+        Host::Claude => {
+            for line in lines {
+                println!("{line}");
+            }
         }
-    } else {
-        for line in lines {
-            println!("{line}");
-        }
+        _ if lines.is_empty() => println!("{{}}"),
+        Host::Antigravity => println!(
+            "{}",
+            json!({"injectSteps": [{"systemMessage": {"systemMessage": lines.join("\n")}}]})
+        ),
+        Host::Cursor => println!("{}", json!({"additional_context": lines.join("\n")})),
     }
     if let Some(session) = session {
         snapshot_footprint(client, &session, task_ws_root);
@@ -282,7 +414,7 @@ fn setup_hint(client: &Client, dir: &Path) -> Option<String> {
 fn collect_pack(
     client: &Client,
     input: &Value,
-    antigravity: bool,
+    new_conversation: bool,
     dir: &Path,
     mut tf: TaskFile,
     budget: u32,
@@ -292,9 +424,9 @@ fn collect_pack(
     lines: &mut Vec<String>,
 ) {
     // a new process has seen nothing, whatever was printed under this session before it
-    // (`av next` or `av task start` print the first pack to whoever ran them). Antigravity's
-    // SessionStart fires once per new conversation and sends no `source` field.
-    if antigravity
+    // (`av next` or `av task start` print the first pack to whoever ran them). Antigravity's and
+    // Cursor's session start fire once per new conversation and send no `source` field.
+    if new_conversation
         || matches!(
             input["source"].as_str(),
             Some("startup" | "compact" | "clear")
@@ -372,7 +504,7 @@ fn scratch_dir(client: &Client, dir: &Path) -> Option<PathBuf> {
     Some(scratch)
 }
 
-fn sh_quote(s: &str) -> String {
+pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
@@ -605,7 +737,7 @@ fn footprint_stop(
     agent: &str,
     session: &str,
     task: Option<&(PathBuf, TaskFile)>,
-    antigravity: bool,
+    host: Host,
 ) -> bool {
     if !footprint_on() {
         return false;
@@ -677,7 +809,7 @@ fn footprint_stop(
         // without the mark this would block every stop, so no mark, no block
         match std::fs::write(&file, snap.to_string()) {
             Ok(()) => {
-                print_stop_continue(antigravity, &reasons.join(" "));
+                print_stop_continue(host, &reasons.join(" "));
                 blocked = true;
             }
             Err(e) => eprintln!("av: hook stop: cannot update {}: {e}", file.display()),
@@ -788,6 +920,9 @@ fn pre_read_in(client: &Client) {
         println!("{{}}");
         return;
     }
+    if !first_copy("pre-read", &input) {
+        return;
+    }
     let Some((dir, tf)) = start_dir(&input).and_then(|d| taskfile::find(&d)) else {
         return;
     };
@@ -841,33 +976,31 @@ pub fn post_edit(client: &Client, agent: &str) {
 
 fn post_edit_in(client: &Client, agent: &str) {
     let input = hook_input();
-    let antigravity = is_antigravity(&input);
-    if antigravity {
-        post_edit_body(client, agent, &input, true);
-        println!("{{}}");
-    } else {
-        post_edit_body(client, agent, &input, false);
+    if !first_copy("post-edit", &input) {
+        return;
+    }
+    let host = host_of(&input);
+    match (host, post_edit_body(client, agent, &input)) {
+        (Host::Antigravity, said) => {
+            if let Some(text) = said {
+                eprintln!("{text}");
+            }
+            println!("{{}}");
+        }
+        (Host::Claude, None) => {}
+        (Host::Cursor, None) => println!("{{}}"),
+        (_, Some(text)) => println!("{}", context_output(&input, "PostToolUse", &text)),
     }
 }
 
-fn post_edit_body(client: &Client, agent: &str, input: &Value, antigravity: bool) {
-    let Some((dir, mut tf)) = start_dir(input).and_then(|d| taskfile::find(&d)) else {
-        return;
-    };
-    let event = input["hook_event_name"].as_str().unwrap_or("PostToolUse");
+/// What the agent is told after the edit, if anything.
+fn post_edit_body(client: &Client, agent: &str, input: &Value) -> Option<String> {
+    let (dir, mut tf) = start_dir(input).and_then(|d| taskfile::find(&d))?;
     // a named agent whose claim was taken over checkpoints nothing, and is told on every edit:
     // a refusal on stderr reaches nobody
     let generation = match claim(&tf, agent) {
         taskfile::Claim::TakenBy(owner) => {
-            if antigravity {
-                eprintln!("av: {}", taskfile::taken_over(owner, agent));
-            } else {
-                println!(
-                    "{}",
-                    taken_over_output(event, &taskfile::taken_over(owner, agent))
-                );
-            }
-            return;
+            return Some(format!("av: {}", taskfile::taken_over(owner, agent)));
         }
         taskfile::Claim::Holds(generation) => generation,
     };
@@ -875,14 +1008,14 @@ fn post_edit_body(client: &Client, agent: &str, input: &Value, antigravity: bool
     // debounce the first real one
     if let Some(e) = client.given_up() {
         eprintln!("av: hook post-edit: checkpoint failed: {e}");
-        return;
+        return None;
     }
     let now = now_ms();
     if tf
         .last_checkpoint_ms
         .is_some_and(|t| now.saturating_sub(t) < DEBOUNCE_MS)
     {
-        return;
+        return None;
     }
     // stamp first, so a burst of edits right behind this one is debounced too
     if let Err(e) = taskfile::update(&dir, &tf, |f| f.last_checkpoint_ms = Some(now)) {
@@ -890,24 +1023,17 @@ fn post_edit_body(client: &Client, agent: &str, input: &Value, antigravity: bool
     }
     tf.last_checkpoint_ms = Some(now);
     match crate::remote::checkpoint_task(client, &tf.task, generation, &dir) {
-        Ok(answer) => {
-            if !antigravity && let Some(out) = notices_output(&answer, event) {
-                println!("{out}");
-            }
-        }
+        Ok(answer) => notices_text(&answer),
         // the daemon's own fence (an unnamed hook under an older file, a claim since the read)
-        Err(e) if e.to_string().contains("claim lost") => {
-            if antigravity {
-                eprintln!("av: {e}");
-            } else {
-                println!("{}", taken_over_output(event, &e.to_string()));
-            }
+        Err(e) if e.to_string().contains("claim lost") => Some(format!("av: {e}")),
+        Err(e) => {
+            eprintln!("av: hook post-edit: checkpoint failed: {e}");
+            None
         }
-        Err(e) => eprintln!("av: hook post-edit: checkpoint failed: {e}"),
     }
 }
 
-fn notices_output(answer: &Value, event: &str) -> Option<String> {
+fn notices_text(answer: &Value) -> Option<String> {
     let lines: Vec<&str> = answer["notices"]
         .as_array()?
         .iter()
@@ -918,11 +1044,17 @@ fn notices_output(answer: &Value, event: &str) -> Option<String> {
     if lines.is_empty() {
         return None;
     }
-    let md = format!("av: {}", lines.join("\nav: "));
-    Some(
-        json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": md}})
-            .to_string(),
-    )
+    Some(format!("av: {}", lines.join("\nav: ")))
+}
+
+/// `md` for the agent after a tool call: Cursor's `additional_context`, else Claude Code's (and
+/// Codex's) `hookSpecificOutput` under the payload's event, `default_event` without one.
+fn context_output(input: &Value, default_event: &str, md: &str) -> String {
+    if is_cursor(input) {
+        return json!({"additional_context": md}).to_string();
+    }
+    let event = input["hook_event_name"].as_str().unwrap_or(default_event);
+    json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": md}}).to_string()
 }
 
 const NUDGE_SYMBOLS: usize = 8;
@@ -953,6 +1085,22 @@ pub fn stop_timeout_secs() -> u64 {
     stop_timeout_for(env_number("AV_HOOK_WAIT_SECS", DEFAULT_WAIT_SECS))
 }
 
+/// The timeout `av init` gives the hook `sub`, in seconds: its budget on the daemon plus what it
+/// does on this machine besides, so the host never cancels a hook that is still within its
+/// budget (a cancelled hook's output is lost) and a hung one stops the agent for less than the
+/// hosts' default 600 s. Session start adds the footprint snapshot (`AV_FOOTPRINT_SECS`);
+/// post-edit a remote checkout's git steps; pre-read starting up.
+pub fn timeout_secs(sub: &str) -> u64 {
+    match sub {
+        "session-start" => env_number("AV_HOOK_SESSION_START_SECS", SESSION_START_SECS)
+            .saturating_add(env_number("AV_FOOTPRINT_SECS", 20))
+            .saturating_add(10),
+        "pre-read" => env_number("AV_HOOK_PRE_READ_SECS", PRE_READ_SECS).saturating_add(7),
+        "post-edit" => env_number("AV_HOOK_POST_EDIT_SECS", POST_EDIT_SECS).saturating_add(25),
+        _ => stop_timeout_secs(),
+    }
+}
+
 /// Before the agent ends its turn (Claude Code `Stop`), two checks, at most one block per call:
 /// 1. if the task has changes that no record explains, block once per agent session and ask for
 ///    the decisions and dead ends behind them (records that are never written are the likelier
@@ -972,22 +1120,30 @@ pub fn stop(client: &Client, agent: &str) {
     });
 }
 
-fn print_stop_continue(antigravity: bool, reason: &str) {
-    let decision = if antigravity { "continue" } else { "block" };
-    println!("{}", json!({"decision": decision, "reason": reason}));
+/// Cursor submits `followup_message` as the next user message.
+fn print_stop_continue(host: Host, reason: &str) {
+    let answer = match host {
+        Host::Claude => json!({"decision": "block", "reason": reason}),
+        Host::Antigravity => json!({"decision": "continue", "reason": reason}),
+        Host::Cursor => json!({"followup_message": reason}),
+    };
+    println!("{answer}");
 }
 
 fn stop_in(client: &Client, agent: &str) {
     let input = hook_input();
-    let antigravity = is_antigravity(&input);
-    if !stop_body(client, agent, &input, antigravity) && antigravity {
+    if !first_copy("stop", &input) {
+        return;
+    }
+    let host = host_of(&input);
+    if !stop_body(client, agent, &input, host) && host != Host::Claude {
         println!("{{}}");
     }
 }
 
 /// Returns whether a stop decision was printed.
-fn stop_body(client: &Client, agent: &str, input: &Value, antigravity: bool) -> bool {
-    if antigravity
+fn stop_body(client: &Client, agent: &str, input: &Value, host: Host) -> bool {
+    if host == Host::Antigravity
         && matches!(
             input["terminationReason"].as_str(),
             Some("USER_CANCELED" | "ERROR")
@@ -995,10 +1151,13 @@ fn stop_body(client: &Client, agent: &str, input: &Value, antigravity: bool) -> 
     {
         return false;
     }
+    if host == Host::Cursor && input["status"].as_str().is_some_and(|s| s != "completed") {
+        return false;
+    }
     let found = start_dir(input).and_then(|d| taskfile::find(&d));
     let session = session_id_of(input).or_else(|| found.as_ref().map(|(_, tf)| tf.session.clone()));
     if let Some(session) = &session
-        && footprint_stop(client, agent, session, found.as_ref(), antigravity)
+        && footprint_stop(client, agent, session, found.as_ref(), host)
     {
         return true;
     }
@@ -1018,13 +1177,14 @@ fn stop_body(client: &Client, agent: &str, input: &Value, antigravity: bool) -> 
             }) {
                 eprintln!("av: hook stop: cannot update {}: {e}", taskfile::NAME);
             }
-            print_stop_continue(antigravity, &reason);
+            print_stop_continue(host, &reason);
             return true;
         }
         return false;
     } else if input["stop_hook_active"] != true
         && input["continuationActive"] != true
-        && nudge_to_record(client, agent, &dir, &mut tf, &session, antigravity)
+        && input["loop_count"].as_u64().unwrap_or(0) == 0
+        && nudge_to_record(client, agent, &dir, &mut tf, &session, host)
     {
         return true;
     }
@@ -1035,7 +1195,7 @@ fn stop_body(client: &Client, agent: &str, input: &Value, antigravity: bool) -> 
         &dir,
         &mut tf,
         &session,
-        antigravity,
+        host,
     )
 }
 
@@ -1045,7 +1205,7 @@ fn nudge_to_record(
     dir: &std::path::Path,
     tf: &mut TaskFile,
     session: &str,
-    antigravity: bool,
+    host: Host,
 ) -> bool {
     if tf.nudged_session.as_deref() == Some(session) {
         return false;
@@ -1088,7 +1248,7 @@ fn nudge_to_record(
          `av submit --record \"decision: ... @ path:Symbol\"` if done. Then end your turn in a \
          line; do not recap. If nothing is worth recording, say so and stop."
     );
-    print_stop_continue(antigravity, &reason);
+    print_stop_continue(host, &reason);
     true
 }
 
@@ -1119,7 +1279,7 @@ fn keep_busy(
     dir: &std::path::Path,
     tf: &mut TaskFile,
     session: &str,
-    antigravity: bool,
+    host: Host,
 ) -> bool {
     let wait = env_number("AV_HOOK_WAIT_SECS", DEFAULT_WAIT_SECS);
     if wait == 0 {
@@ -1191,7 +1351,7 @@ fn keep_busy(
         }
     }
     let reason = format!("av: {} - call start_task with no title", waiting(&would));
-    print_stop_continue(antigravity, &reason);
+    print_stop_continue(host, &reason);
     true
 }
 
@@ -1215,11 +1375,6 @@ fn asks_as(agent: &str, owner: Option<&str>) -> String {
 fn claim<'a>(tf: &'a TaskFile, agent: &str) -> taskfile::Claim<'a> {
     let named = agent_named() || grok_hook();
     taskfile::claim_of(tf, named.then_some(agent))
-}
-
-fn taken_over_output(event: &str, text: &str) -> String {
-    json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": format!("av: {text}")}})
-        .to_string()
 }
 
 /// `named` is true when `--agent` or a non-empty `AV_AGENT` was set (`cli_agent` is that value).
@@ -1267,22 +1422,19 @@ mod tests {
     #[test]
     fn notices_reach_the_agent_as_additional_context_and_nothing_else_does() {
         assert_eq!(
-            notices_output(&json!({"head_change": "abc", "changed": []}), "PostToolUse"),
+            notices_text(&json!({"head_change": "abc", "changed": []})),
             None
         );
         assert_eq!(
-            notices_output(&json!({"notices": [], "warnings": ["w"]}), "PostToolUse"),
+            notices_text(&json!({"notices": [], "warnings": ["w"]})),
             None
         );
-        assert_eq!(
-            notices_output(&json!({"notices": ["  ", 3]}), "PostToolUse"),
-            None
-        );
-        let out = notices_output(
+        assert_eq!(notices_text(&json!({"notices": ["  ", 3]})), None);
+        let md = notices_text(
             &json!({"notices": ["edit-cli (grok, open) also changes cli.rs", " two "]}),
-            "PostToolUse",
         )
         .unwrap();
+        let out = context_output(&json!({"tool_name": "Edit"}), "PostToolUse", &md);
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PostToolUse");
         assert_eq!(
@@ -1388,5 +1540,173 @@ mod tests {
             "only apply_patch carries a patch"
         );
         assert_eq!(start_dir(&shell), Some(PathBuf::from("/ws")));
+    }
+
+    /// A Cursor payload: the common fields of cursor.com/docs/hooks ("Common schema") and the
+    /// event's own.
+    fn cursor(event: &str, own: Value) -> Value {
+        let mut v = json!({
+            "conversation_id": "c0ffee00-1111-2222-3333-444455556666",
+            "generation_id": "gen-1",
+            "model": "claude-opus-4-7-thinking-max",
+            "hook_event_name": event,
+            "cursor_version": "2.4.0",
+            "workspace_roots": ["/ws/demo/task"],
+            "user_email": null,
+            "transcript_path": null,
+        });
+        for (k, x) in own.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    }
+
+    #[test]
+    fn cursor_payloads_find_the_workspace_root_and_get_cursors_answers() {
+        // sessionStart and stop carry no cwd; a user hook runs in ~/.cursor
+        let start = cursor(
+            "sessionStart",
+            json!({"session_id": "c0ffee00-1111-2222-3333-444455556666",
+                   "is_background_agent": false, "composer_mode": "agent"}),
+        );
+        assert!(host_of(&start) == Host::Cursor);
+        assert_eq!(start_dir(&start), Some(PathBuf::from("/ws/demo/task")));
+        let stop = cursor("stop", json!({"status": "completed", "loop_count": 0}));
+        assert_eq!(
+            session_id_of(&stop).as_deref(),
+            Some("c0ffee00-1111-2222-3333-444455556666")
+        );
+        assert_eq!(start_dir(&stop), Some(PathBuf::from("/ws/demo/task")));
+        // postToolUse has the agent's cwd
+        let post = cursor(
+            "postToolUse",
+            json!({"tool_name": "Write", "tool_input": {}, "tool_output": "{}",
+                   "tool_use_id": "abc123", "cwd": "/ws/demo/task/app", "duration": 12}),
+        );
+        assert_eq!(start_dir(&post), Some(PathBuf::from("/ws/demo/task/app")));
+        let v: Value =
+            serde_json::from_str(&context_output(&post, "PostToolUse", "av: x")).unwrap();
+        assert_eq!(v, json!({"additional_context": "av: x"}));
+        let claude = json!({"session_id": "s", "hook_event_name": "PostToolUse", "cwd": "/ws"});
+        assert!(host_of(&claude) == Host::Claude);
+        let v: Value =
+            serde_json::from_str(&context_output(&claude, "PostToolUse", "av: x")).unwrap();
+        assert_eq!(v["hookSpecificOutput"]["additionalContext"], "av: x");
+    }
+
+    fn claim_dir() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn the_second_copy_of_one_event_does_nothing() {
+        let dir = claim_dir();
+        let read = json!({"session_id": "s-1", "hook_event_name": "PreToolUse",
+                          "tool_name": "Read", "tool_use_id": "toolu_01", "cwd": "/ws"});
+        assert!(first_copy_in(dir.path(), "pre-read", &read));
+        assert!(
+            !first_copy_in(dir.path(), "pre-read", &read),
+            "same tool call"
+        );
+        let start = json!({"session_id": "s-1", "hook_event_name": "SessionStart",
+                           "source": "startup", "cwd": "/ws"});
+        assert!(first_copy_in(dir.path(), "session-start", &start));
+        assert!(!first_copy_in(dir.path(), "session-start", &start));
+        let stop = json!({"session_id": "s-1", "hook_event_name": "Stop", "prompt_id": "p-1",
+                          "stop_hook_active": false, "last_assistant_message": "Done."});
+        assert!(first_copy_in(dir.path(), "stop", &stop));
+        assert!(!first_copy_in(dir.path(), "stop", &stop));
+        let cursor_stop = cursor("stop", json!({"status": "completed", "loop_count": 0}));
+        assert!(first_copy_in(dir.path(), "stop", &cursor_stop));
+        assert!(!first_copy_in(dir.path(), "stop", &cursor_stop));
+    }
+
+    #[test]
+    fn different_events_each_run() {
+        let dir = claim_dir();
+        let call = |id: &str, session: &str| {
+            json!({"session_id": session, "hook_event_name": "PostToolUse",
+                   "tool_name": "Edit", "tool_use_id": id})
+        };
+        assert!(first_copy_in(dir.path(), "post-edit", &call("t-1", "s-1")));
+        assert!(
+            first_copy_in(dir.path(), "post-edit", &call("t-2", "s-1")),
+            "another call"
+        );
+        assert!(
+            first_copy_in(dir.path(), "post-edit", &call("t-1", "s-2")),
+            "another session"
+        );
+        assert!(
+            first_copy_in(dir.path(), "pre-read", &call("t-1", "s-1")),
+            "another hook"
+        );
+        let start = |source: &str| json!({"session_id": "s-1", "hook_event_name": "SessionStart", "source": source});
+        assert!(first_copy_in(
+            dir.path(),
+            "session-start",
+            &start("startup")
+        ));
+        assert!(first_copy_in(
+            dir.path(),
+            "session-start",
+            &start("compact")
+        ));
+        let stop = |active: bool, message: &str| {
+            json!({"session_id": "s-1", "hook_event_name": "Stop", "prompt_id": "p-1",
+                   "stop_hook_active": active, "last_assistant_message": message})
+        };
+        assert!(first_copy_in(dir.path(), "stop", &stop(false, "Done.")));
+        assert!(first_copy_in(dir.path(), "stop", &stop(true, "Done.")));
+        assert!(first_copy_in(
+            dir.path(),
+            "stop",
+            &stop(true, "Recorded it.")
+        ));
+        let looped = |n: u64| cursor("stop", json!({"status": "completed", "loop_count": n}));
+        assert!(first_copy_in(dir.path(), "stop", &looped(0)));
+        assert!(first_copy_in(dir.path(), "stop", &looped(1)));
+        // a claim past ONCE_SECS is a new event's
+        let read = call("t-9", "s-1");
+        assert!(first_copy_in(dir.path(), "pre-read", &read));
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            let f = std::fs::File::options()
+                .write(true)
+                .open(entry.unwrap().path())
+                .unwrap();
+            f.set_modified(SystemTime::now() - Duration::from_secs(ONCE_SECS + 1))
+                .unwrap();
+        }
+        assert!(first_copy_in(dir.path(), "pre-read", &read));
+    }
+
+    #[test]
+    fn a_payload_that_names_no_single_event_is_never_held_back() {
+        let dir = claim_dir();
+        for input in [
+            // OpenCode's plugin: no event name, no id
+            json!({"session_id": "s-1", "cwd": "/ws", "stop_hook_active": false}),
+            json!({"hook_event_name": "PreToolUse", "tool_input": {"file_path": "/ws/a"}}),
+            // a Stop without its final message, a tool call without its id
+            json!({"session_id": "s-1", "hook_event_name": "Stop", "stop_hook_active": false}),
+            json!({"session_id": "s-1", "hook_event_name": "PostToolUse", "tool_name": "Edit"}),
+            // Antigravity's camelCase payload
+            json!({"conversationId": "c-1", "hookEventName": "Stop"}),
+            Value::Null,
+        ] {
+            assert!(first_copy_in(dir.path(), "stop", &input), "{input}");
+            assert!(first_copy_in(dir.path(), "stop", &input), "{input}");
+        }
+    }
+
+    #[test]
+    fn an_unwritable_claim_dir_runs_every_copy() {
+        let dir = claim_dir();
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, "").unwrap();
+        let read = json!({"session_id": "s-1", "hook_event_name": "PreToolUse",
+                          "tool_use_id": "toolu_01"});
+        assert!(first_copy_in(&file.join("hook-once"), "pre-read", &read));
+        assert!(first_copy_in(&file.join("hook-once"), "pre-read", &read));
     }
 }

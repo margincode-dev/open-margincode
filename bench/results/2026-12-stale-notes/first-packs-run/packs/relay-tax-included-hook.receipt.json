@@ -1,0 +1,179 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-12T22:22:44.016917+00:00",
+  "head_change": "3c48ab7897f83ff21917b459863c028a4fb8399f",
+  "id": "rcp:65433bc0",
+  "items": [
+    {
+      "id": "task:relay-tax-included",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 95
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "rec:275ee502",
+      "reason": "goal-lead",
+      "score": 2.0317540168762207,
+      "source": null,
+      "tier": "summary",
+      "tokens": 64
+    },
+    {
+      "id": "rec:fdc3d1a7",
+      "reason": "goal-lead",
+      "score": 1.4229507446289062,
+      "source": null,
+      "tier": "handle",
+      "tokens": 44
+    },
+    {
+      "id": "rec:2550eb6a",
+      "reason": "semantic",
+      "score": 0.6245477795600891,
+      "source": null,
+      "tier": "handle",
+      "tokens": 33
+    },
+    {
+      "id": "sym:459",
+      "reason": "lexical",
+      "score": 0.7838709950447083,
+      "source": [
+        "tallyho/pricing/tax.py",
+        12,
+        26
+      ],
+      "tier": "full",
+      "tokens": 25
+    },
+    {
+      "id": "sym:461",
+      "reason": "lexical",
+      "score": 0.7838709950447083,
+      "source": [
+        "tallyho/pricing/tax.py",
+        25,
+        26
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:460",
+      "reason": "lexical",
+      "score": 0.7698102593421936,
+      "source": [
+        "tallyho/pricing/tax.py",
+        19,
+        23
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:462",
+      "reason": "lexical",
+      "score": 0.7631069421768188,
+      "source": [
+        "tallyho/pricing/tax.py",
+        29,
+        39
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:458",
+      "reason": "lexical",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/pricing/quote.py",
+        30,
+        53
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:389",
+      "reason": "lexical",
+      "score": 0.5454545617103577,
+      "source": [
+        "tallyho/config.py",
+        15,
+        20
+      ],
+      "tier": "summary",
+      "tokens": 20
+    },
+    {
+      "id": "sym:390",
+      "reason": "lexical",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/config.py",
+        23,
+        47
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:430",
+      "reason": "semantic",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/money.py",
+        45,
+        47
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:386",
+      "reason": "lexical",
+      "score": 0.539338231086731,
+      "source": [
+        "tallyho/cli.py",
+        20,
+        23
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:431",
+      "reason": "semantic",
+      "score": 0.539338231086731,
+      "source": [
+        "tallyho/money.py",
+        49,
+        51
+      ],
+      "tier": "handle",
+      "tokens": 20
+    }
+  ],
+  "omitted": [
+    "- rec:f8b1c892 attempt, open: Splitting Money by multiplying with 1/n (total.times(Decimal(1) / n))…",
+    "- rec:49a951bb attempt, open: CouponBook stores codes as code.upper() and get() looks them up with c…",
+    "- rec:99cab541 attempt, open: list_page never returns more than max_page_size (100) records, whateve…",
+    "- rec:922dc7aa decision, open: Event payloads carry money as integer minor units plus the currency co…",
+    "- rec:dca9448c decision, open: A refund is booked as the exact reverse of the sale: the same three ac…"
+  ],
+  "packer_version": 18,
+  "session": "543096f1-aa19-4c97-a7bd-5476774ce596",
+  "task_id": "0ccbf539-c139-490e-b393-94a1442ee712",
+  "tokens": 688
+}

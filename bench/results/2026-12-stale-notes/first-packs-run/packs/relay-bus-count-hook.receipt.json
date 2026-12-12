@@ -1,0 +1,187 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-12T22:22:18.1612+00:00",
+  "head_change": "7bcaf6cd2638a857b5d20a2ba72f86949526cec8",
+  "id": "rcp:f8955ee4",
+  "items": [
+    {
+      "id": "task:relay-bus-count",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 91
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "rec:3d13d90c",
+      "reason": "goal-lead",
+      "score": 2.0322580337524414,
+      "source": null,
+      "tier": "summary",
+      "tokens": 65
+    },
+    {
+      "id": "rec:83840dc6",
+      "reason": "goal-lead",
+      "score": 1.4229507446289062,
+      "source": null,
+      "tier": "handle",
+      "tokens": 31
+    },
+    {
+      "id": "rec:3f79ebea",
+      "reason": "semantic",
+      "score": 0.610655665397644,
+      "source": null,
+      "tier": "handle",
+      "tokens": 30
+    },
+    {
+      "id": "rec:3b8d029b",
+      "reason": "semantic",
+      "score": 0.5802843570709229,
+      "source": null,
+      "tier": "handle",
+      "tokens": 26
+    },
+    {
+      "id": "sym:15",
+      "reason": "lexical",
+      "score": 0.7838709950447083,
+      "source": [
+        "tallyho/events.py",
+        14,
+        25
+      ],
+      "tier": "full",
+      "tokens": 20
+    },
+    {
+      "id": "sym:18",
+      "reason": "lexical",
+      "score": 0.770024836063385,
+      "source": [
+        "tallyho/events.py",
+        22,
+        25
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:17",
+      "reason": "lexical",
+      "score": 0.7664062976837158,
+      "source": [
+        "tallyho/events.py",
+        19,
+        20
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:16",
+      "reason": "lexical",
+      "score": 0.7633116841316223,
+      "source": [
+        "tallyho/events.py",
+        15,
+        17
+      ],
+      "tier": "full",
+      "tokens": 29
+    },
+    {
+      "id": "sym:138",
+      "reason": "lexical",
+      "score": 0.5625,
+      "source": [
+        "tallyho/workflow.py",
+        24,
+        27
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:137",
+      "reason": "lexical",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/workflow.py",
+        23,
+        50
+      ],
+      "tier": "summary",
+      "tokens": 21
+    },
+    {
+      "id": "sym:14",
+      "reason": "semantic",
+      "score": 0.5486538410186768,
+      "source": [
+        "tallyho/events.py",
+        11,
+        11
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:99",
+      "reason": "semantic",
+      "score": 0.5454545617103577,
+      "source": [
+        "tallyho/store/base.py",
+        10,
+        14
+      ],
+      "tier": "summary",
+      "tokens": 21
+    },
+    {
+      "id": "sym:6",
+      "reason": "lexical",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/config.py",
+        23,
+        47
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:104",
+      "reason": "semantic",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/store/base.py",
+        36,
+        37
+      ],
+      "tier": "handle",
+      "tokens": 20
+    }
+  ],
+  "omitted": [
+    "- rec:0a023714 attempt, open: Splitting Money by multiplying with 1/n (total.times(Decimal(1) / n))…",
+    "- rec:0707d525 attempt, open: Taxing each line separately (taxes.tax per line) and rounding per line…",
+    "- rec:a6541ea5 attempt, open: Currencies have different minor units (JPY 0 decimals, KWD 3). A fixed…",
+    "- rec:f1b72190 decision, open: Order ids are \"o\" plus a six-digit zero-padded sequence (o000001, o000…",
+    "- rec:4253419a decision, open: Product slugs are the slugified SKU and name together: MUG-1 \"Blue mug…"
+  ],
+  "packer_version": 18,
+  "session": "2df9c3ee-6953-48ed-bfdb-3ac6b93a2d28",
+  "task_id": "5e563670-f088-4a4e-916c-d467e1a0dbc6",
+  "tokens": 707
+}

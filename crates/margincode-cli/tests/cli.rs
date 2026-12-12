@@ -2595,6 +2595,62 @@ fn hook_pre_read_adds_what_other_tasks_recorded_about_the_file() {
 }
 
 #[test]
+fn hook_pre_read_reads_the_files_of_a_codex_apply_patch() {
+    let (d, ws, scratch) = started();
+    ok(av(
+        &d,
+        scratch.path(),
+        &[
+            "task",
+            "start",
+            "--repo",
+            "demo",
+            "--title",
+            "Earlier try",
+            "--goal",
+            "Cache names",
+        ],
+    ));
+    ok(av(
+        &d,
+        &d.ws.join("demo/earlier-try"),
+        &[
+            "record",
+            "--kind",
+            "attempt",
+            "--summary",
+            "tried caching hello; greetings went stale",
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+    // the fields of Codex CLI 0.177.3's PreToolUse payload for apply_patch
+    let input = serde_json::json!({
+        "session_id": "019b1c2e-7f3a-7c10-9d2e-5a6b7c8d9e0f",
+        "turn_id": "019b1c2e-8000-7000-8000-000000000001",
+        "transcript_path": null,
+        "cwd": ws,
+        "hook_event_name": "PreToolUse",
+        "model": "gpt-5.5-codex",
+        "permission_mode": "default",
+        "tool_name": "apply_patch",
+        "tool_input": {"command": "*** Begin Patch\n*** Update File: app/greeter.py\n@@\n-a\n+b\n*** End Patch\n"},
+        "tool_use_id": "call_7d2f",
+    })
+    .to_string();
+    let v: serde_json::Value =
+        serde_json::from_str(&ok(av_stdin(&d, &ws, &["hook", "pre-read"], &input))).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    let ctx = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(ctx.contains("greetings went stale"), "{ctx}");
+    // Codex refuses unknown fields in a hook's answer
+    assert_eq!(v.as_object().unwrap().len(), 1, "{v}");
+    assert_eq!(v["hookSpecificOutput"].as_object().unwrap().len(), 2, "{v}");
+}
+
+#[test]
 fn hook_pre_read_is_silent_outside_a_task_and_when_the_daemon_is_down() {
     let d = start_daemon();
     let scratch = TempDir::new().unwrap();
@@ -4558,6 +4614,18 @@ fn init_wires_codex_grok_and_gemini_through_mcp() {
         "cursor"
     );
     assert!(!home.path().join(".claude").exists());
+    let hooks = std::fs::read_to_string(home.path().join(".codex/hooks.json")).unwrap();
+    for sub in ["session-start", "pre-read", "post-edit", "stop"] {
+        assert!(hooks.contains(&format!("av hook {sub}")), "{hooks}");
+    }
+    let said = out
+        .lines()
+        .find(|l| l.starts_with("Codex hooks: "))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(
+        said.contains("/hooks"),
+        "tells the person to trust them: {said}"
+    );
 }
 
 #[test]

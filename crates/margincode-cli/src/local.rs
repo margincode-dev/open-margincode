@@ -389,6 +389,12 @@ pub fn init(
                 claude_mcp(&mcp_url, token, named);
             }
             Agent::Codex => {
+                let hooks_path =
+                    install_codex_hooks(path.parent().expect("the config file is in a directory"))?;
+                println!(
+                    "Codex hooks: {} (Codex runs them once you trust them: type /hooks in codex)",
+                    hooks_path.display()
+                );
                 agents::install_codex(&path, &mcp_url, named.unwrap_or("codex"), token_set)?
             }
             Agent::Grok => {
@@ -691,6 +697,40 @@ fn antigravity_hooks_without_ours(path: &Path) -> Result<agents::Undo> {
     Ok(agents::json_undo(&v))
 }
 
+/// av's four hooks in `hooks.json` of Codex's config dir (`$CODEX_HOME`, default `~/.codex`),
+/// beside other tools' hooks, with a `.bak`. Codex runs `command` with `$SHELL -lc` and
+/// `commandWindows` with `cmd /C`. It reads files through its shell tool, so the pre-read hook
+/// sees only the files of an `apply_patch` (an edit), not a read. Codex runs none of them until
+/// the person trusts them in `/hooks`; it trusts each by its place in the file and a hash, so a
+/// second install writes the same bytes.
+pub fn install_codex_hooks(codex_dir: &Path) -> Result<PathBuf> {
+    let path = codex_dir.join("hooks.json");
+    let codex_hook = |sub: &str| {
+        let mut h = hook(sub);
+        h["commandWindows"] = json!(format!("where av >nul 2>&1 && av hook {sub} || exit /b 0"));
+        h
+    };
+    let mut stop = codex_hook("stop");
+    stop["timeout"] = json!(crate::hook::stop_timeout_secs());
+    let add = [
+        (
+            "SessionStart",
+            json!({ "hooks": [codex_hook("session-start")] }),
+        ),
+        (
+            "PreToolUse",
+            json!({ "matcher": "apply_patch", "hooks": [codex_hook("pre-read")] }),
+        ),
+        (
+            "PostToolUse",
+            json!({ "matcher": "apply_patch", "hooks": [codex_hook("post-edit")] }),
+        ),
+        ("Stop", json!({ "hooks": [stop] })),
+    ];
+    merge_hook_entries(&path, &add)?;
+    Ok(path)
+}
+
 /// Writes SessionStart (the pack) and Stop into `~/.grok/hooks/av.json`. Returns false, and
 /// removes a previous copy of that file, when Claude's settings already load the av hooks or
 /// this `av init` is about to install them (`claude_in_this_run`).
@@ -831,12 +871,24 @@ pub fn plan_uninstall(
                 steps.extend(install_sh_steps(&home.join(".claude/av-hooks")));
             }
             Agent::Codex | Agent::Grok => {
+                let hooks_path = path
+                    .parent()
+                    .expect("the config file is in a directory")
+                    .join("hooks.json");
                 let undo = agents::toml_without_server(&path);
                 steps.push(Step {
                     path,
                     what: server,
                     undo,
                 });
+                if agent == Agent::Codex {
+                    let undo = hooks_without_ours(&hooks_path);
+                    steps.push(Step {
+                        path: hooks_path,
+                        what: "av's hooks",
+                        undo,
+                    });
+                }
                 if agent == Agent::Grok {
                     let path = home.join(".grok/hooks/av.json");
                     let undo = hooks_without_ours(&path);
@@ -1385,7 +1437,10 @@ mod tests {
         let path = config(home, agent);
         match agent {
             Agent::Claude => install_claude_hooks(&path).unwrap(),
-            Agent::Codex => agents::install_codex(&path, URL, "codex", true).unwrap(),
+            Agent::Codex => {
+                agents::install_codex(&path, URL, "codex", true).unwrap();
+                install_codex_hooks(path.parent().unwrap()).unwrap();
+            }
             Agent::Grok => {
                 agents::install_grok(&path, URL, "grok", true).unwrap();
                 // false, and no hooks file, when Claude's settings already load av's hooks
@@ -1471,6 +1526,11 @@ mod tests {
                 &hooks,
                 r#"{"hooks":{"Notification":[{"hooks":[{"type":"command","command":"say hi"}]}]}}"#,
             );
+            seeded.push(hooks);
+        }
+        if agent == Agent::Codex {
+            let hooks = home.join(".codex/hooks.json");
+            write(&hooks, OTHER_CODEX_HOOKS);
             seeded.push(hooks);
         }
         if agent == Agent::Opencode {
@@ -1764,8 +1824,8 @@ mod tests {
         init_files(home.path(), Agent::Gemini);
         let twice = [Agent::Codex, Agent::Gemini, Agent::Codex];
         let steps = plan_uninstall(home.path(), None, None, &twice, None);
-        assert_eq!(steps.len(), 2, "each file once");
-        assert_eq!(uninstall_in(home.path(), &[Agent::Codex], false), 1);
+        assert_eq!(steps.len(), 3, "each file once");
+        assert_eq!(uninstall_in(home.path(), &[Agent::Codex], false), 2);
         assert!(!config(home.path(), Agent::Codex).exists());
         let gemini = std::fs::read_to_string(config(home.path(), Agent::Gemini)).unwrap();
         assert!(gemini.contains("X-Av-Agent"), "{gemini}");
@@ -1870,7 +1930,8 @@ mod tests {
         );
         assert!(steps[0].undo.is_err());
         assert_eq!(steps[0].path, codex);
-        assert_eq!(steps[1].undo.as_ref().unwrap(), &agents::Undo::Delete);
+        assert_eq!(steps[1].undo.as_ref().unwrap(), &agents::Undo::Unchanged);
+        assert_eq!(steps[2].undo.as_ref().unwrap(), &agents::Undo::Delete);
         assert_eq!(std::fs::read_to_string(&codex).unwrap(), "[[[ nope");
     }
 
@@ -1921,5 +1982,100 @@ mod tests {
         assert!(after.get("av").is_none(), "{after}");
         assert!(after["other"]["Stop"].is_array(), "{after}");
         assert_eq!(uninstall_in(home.path(), &[Agent::Antigravity], false), 0);
+    }
+
+    /// Another tool's hooks in Codex's hooks file, as a memory plugin installs them.
+    const OTHER_CODEX_HOOKS: &str = r#"{"hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command","command":"node mem.js context","timeout":20}]}],"PostToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"node mem.js observe","timeout":5}]}]}}"#;
+
+    fn read_json(path: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn codex_hooks_are_the_four_moments_kept_beside_others_and_a_second_write_changes_nothing() {
+        let codex_home = tempfile::tempdir().unwrap();
+        let path = codex_home.path().join("hooks.json");
+        write(&path, OTHER_CODEX_HOOKS);
+        assert_eq!(install_codex_hooks(codex_home.path()).unwrap(), path);
+        let first = std::fs::read_to_string(&path).unwrap();
+        install_codex_hooks(codex_home.path()).unwrap();
+        // Codex trusts a hook by its place and its hash: the same bytes keep the trust
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
+        assert_eq!(
+            std::fs::read_to_string(codex_home.path().join("hooks.json.bak")).unwrap(),
+            first
+        );
+        let v = read_json(&path);
+        assert_eq!(
+            v["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+            "node mem.js context"
+        );
+        assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], ".*");
+        for (event, sub) in [
+            ("SessionStart", "session-start"),
+            ("PreToolUse", "pre-read"),
+            ("PostToolUse", "post-edit"),
+            ("Stop", "stop"),
+        ] {
+            let mine: Vec<&Value> = v["hooks"][event]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| ours(e))
+                .collect();
+            assert_eq!(mine.len(), 1, "{event}: {v}");
+            let h = &mine[0]["hooks"][0];
+            assert_eq!(h["type"], "command");
+            let unix = h["command"].as_str().unwrap();
+            assert!(
+                unix.starts_with("command -v av >/dev/null 2>&1 && av hook "),
+                "{unix}"
+            );
+            assert!(unix.contains(&format!("av hook {sub};")), "{unix}");
+            let windows = h["commandWindows"].as_str().unwrap();
+            assert_eq!(
+                windows,
+                format!("where av >nul 2>&1 && av hook {sub} || exit /b 0")
+            );
+        }
+        for event in ["PreToolUse", "PostToolUse"] {
+            assert_eq!(
+                v["hooks"][event].as_array().unwrap().last().unwrap()["matcher"],
+                "apply_patch"
+            );
+        }
+        assert_eq!(
+            v["hooks"]["Stop"][0]["hooks"][0]["timeout"],
+            json!(crate::hook::stop_timeout_secs())
+        );
+    }
+
+    #[test]
+    fn codex_hooks_follow_codex_home_and_uninstall_leaves_the_other_tools_hooks() {
+        let home = tempfile::tempdir().unwrap();
+        let codex_home = tempfile::tempdir().unwrap();
+        let config = Agent::Codex
+            .config_path(home.path(), Some(codex_home.path().to_path_buf()), None)
+            .unwrap();
+        let path = codex_home.path().join("hooks.json");
+        write(&path, OTHER_CODEX_HOOKS);
+        assert_eq!(install_codex_hooks(config.parent().unwrap()).unwrap(), path);
+        let steps = plan_uninstall(
+            home.path(),
+            Some(codex_home.path().to_path_buf()),
+            None,
+            &[Agent::Codex],
+            None,
+        );
+        let step = steps
+            .iter()
+            .find(|s| s.path == path)
+            .expect("hooks.json is planned");
+        agents::apply_undo(&step.path, step.undo.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            read_json(&path),
+            serde_json::from_str::<Value>(OTHER_CODEX_HOOKS).unwrap()
+        );
+        assert!(!home.path().join(".codex").exists());
     }
 }

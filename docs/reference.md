@@ -2454,8 +2454,13 @@ opens with a warning naming the culprit merge.
   previous one as `*.bak`. With `AV_TOKEN` set, the file only names the variable (Codex
   `bearer_token_env_var`, Grok and Gemini `${AV_TOKEN}`, Cursor `${env:AV_TOKEN}` in a header),
   never the token. All four also get an `X-Av-Agent` header: the `--agent` (or `AV_AGENT`) name, else `codex`, `grok`, `gemini` or `cursor`.
-  An empty or blank config file is read as `{}`. Codex, Gemini and Cursor get no hooks: they call `start_task`/`claim_task` and
-  `get_context` themselves. Grok gets `SessionStart` and `Stop` in `~/.grok/hooks/av.json` unless
+  An empty or blank config file is read as `{}`. Gemini and Cursor get no hooks: they call `start_task`/`claim_task` and
+  `get_context` themselves. Codex gets `SessionStart`, `PreToolUse` and `PostToolUse` (matcher
+  `apply_patch`) and `Stop` in `hooks.json` beside its `config.toml`, merged with other tools'
+  hooks, previous file as `hooks.json.bak`; Codex runs them only after the person trusts them in
+  `/hooks`, and `av init` says so. Codex reads files through its shell tool, so `pre-read` adds
+  the records of the files an `apply_patch` touches, not of a file it reads
+  (`integrations/codex/README.md`). Grok gets `SessionStart` and `Stop` in `~/.grok/hooks/av.json` unless
   `~/.claude/settings.json` already loads them (Grok runs both; see `integrations/grok/README.md`
   for the 8-continuation cap and folder trust). The instructions to give an agent are in
   `integrations/<agent>/README.md`. All of them

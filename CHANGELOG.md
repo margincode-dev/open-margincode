@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`av init --for codex` installs av's hooks for Codex.** Besides the MCP server, it merges four
+  hooks into `$CODEX_HOME/hooks.json` (default `~/.codex`), keeping other tools' hooks and the
+  previous file as `hooks.json.bak`: the start pack on `SessionStart`, other tasks' records of the
+  files an `apply_patch` touches on `PreToolUse`, a checkpoint after it on `PostToolUse`, and the
+  stop check on `Stop`. Codex runs them only after you trust them in `/hooks`, and `av init` says
+  so. `av hook pre-read` and `post-edit` read the paths of a Codex `apply_patch` from its patch
+  text. A file Codex reads through its shell gets no records (no path to look up). `av uninstall
+  --for codex` takes the hooks out too. Checked against Codex CLI 0.177.3: it parses the file;
+  a session running the hooks was not tried.
 - **`av expand` of a superseded record says so.** An agent that expands a record id it got from
   an earlier pack, after another record corrected it, now reads a first line naming the live
   record, `superseded by rec:2ef1ce4f: <its summary>`, then the old record as before; a chain of

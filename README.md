@@ -149,6 +149,9 @@ cd your-repo && av init                       # starts Margincode, adds this rep
 av init --for codex --for gemini --for cursor # the same for other agents (also grok, antigravity, opencode)
 ```
 
+To see it work first, with no model and no API key: [`examples/relay`](examples/relay) hands a task
+from one agent to another, and [`examples/wrong-note`](examples/wrong-note) corrects a wrong record.
+
 **A daemon someone else runs** for your team: if its address offers a sign-in, run
 `av login https://ADDRESS` in your repository. It opens the browser, waits for you to approve
 there, keeps the token in `~/.margincode/credentials.json` and does what `av init` does; every

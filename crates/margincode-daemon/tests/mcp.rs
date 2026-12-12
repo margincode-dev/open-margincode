@@ -2696,6 +2696,75 @@ async fn search_history_and_why_mark_disputed_and_overruled_records() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn why_marks_a_superseded_record() {
+    let e = env().await;
+    let t = start_task(&e, "Quiet greeter").await;
+    let path = ws_dir(&e, &t).join("app/greeter.py");
+    let orig = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("# marked line\n{orig}")).unwrap();
+    let records = async |t: &Value, body: Value| {
+        let path = format!("/v1/tasks/{}/records", id(t));
+        call(&e.app, "POST", &path, Some(body)).await
+    };
+    let (status, rec) = records(
+        &t,
+        json!({"kind": "decision", "summary": "hello never shouts", "agent": "claude",
+               "anchors": [{"path": "app/greeter.py"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rec}");
+    for (op, body) in [
+        ("submit", json!({"agent": "claude"})),
+        (
+            "validate",
+            json!({"agent": "claude", "command": "pytest", "exit_code": 0}),
+        ),
+        (
+            "review",
+            json!({"reviewer": "reviewer", "verdict": "approve"}),
+        ),
+        ("merge", json!({"agent": "merger"})),
+    ] {
+        let (status, got) = call(
+            &e.app,
+            "POST",
+            &format!("/v1/tasks/{}/{op}", id(&t)),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{op}: {got}");
+    }
+    let handle = |r: &Value| format!("rec:{}", &r["id"].as_str().unwrap().replace('-', "")[..8]);
+    let later = start_task(&e, "Loud greeter").await;
+    let (status, live) = records(
+        &later,
+        json!({"kind": "note", "summary": "hello shouts now", "agent": "grok",
+               "supersedes": handle(&rec)}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{live}");
+
+    let s = connect(&e, "claude").await;
+    let why = text(
+        &tool(
+            &e,
+            &s,
+            "why",
+            json!({"repo": "demo", "path": "app/greeter.py", "line": 1}),
+        )
+        .await,
+    );
+    assert!(
+        why.contains(&format!(
+            "- {} decision: hello never shouts (superseded by {})",
+            handle(&rec),
+            handle(&live)
+        )),
+        "{why}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn mcp_record_submit_and_post_review_fit_overlong_summaries() {
     use margincode_core::IntentStore;
     let e = env().await;

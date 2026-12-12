@@ -772,11 +772,18 @@ impl Packer {
             let origins =
                 crate::assemble::Origins::load(&*self.store, &recs, self.plain_records).await?;
             for rec in &recs {
+                let mut text = record_texts(rec, false, false, origins.whence(rec, task.id)).1
+                    [Tier::Summary as usize]
+                    .clone();
+                if let Some((live, _)) = newest_superseder(&*self.store, rec).await {
+                    let at = text.find('\n').unwrap_or(text.len());
+                    text.insert_str(
+                        at,
+                        &format!(" (superseded by {})", short_id("rec", &live.0)),
+                    );
+                }
                 out.push('\n');
-                out.push_str(
-                    &record_texts(rec, false, false, origins.whence(rec, task.id)).1
-                        [Tier::Summary as usize],
-                );
+                out.push_str(&text);
             }
             return Ok(out);
         }
@@ -785,25 +792,37 @@ impl Packer {
         )))
     }
 
-    /// `superseded by rec:<id>: <summary>` naming the newest record of `rec`'s supersede chain,
-    /// or `None` when nothing supersedes `rec`. A repeated or unreadable id ends the walk, so
-    /// the line names the last record read (only the id when not even the first one could be).
+    /// `superseded by rec:<id>: <summary>` naming the newest record of `rec`'s supersede chain
+    /// (only the id when it could not be read), or `None` when nothing supersedes `rec`.
     async fn superseded_line(&self, rec: &margincode_core::Record) -> Option<String> {
-        let first = rec.superseded_by?;
-        let mut seen = std::collections::HashSet::from([rec.id]);
-        let (mut next, mut live) = (Some(first), None);
-        while let Some(id) = next.filter(|id| seen.insert(*id)) {
-            let Ok(r) = self.store.get_record(id).await else {
-                break;
-            };
-            next = r.superseded_by;
-            live = Some(r);
-        }
-        Some(match live {
-            Some(l) => format!("superseded by {}: {}", short_id("rec", &l.id.0), l.summary),
-            None => format!("superseded by {}", short_id("rec", &first.0)),
+        Some(match newest_superseder(&*self.store, rec).await? {
+            (id, Some(summary)) => format!("superseded by {}: {summary}", short_id("rec", &id.0)),
+            (id, None) => format!("superseded by {}", short_id("rec", &id.0)),
         })
     }
+}
+
+/// The newest record of `rec`'s supersede chain, with its summary when it could be read, or
+/// `None` when nothing supersedes `rec`. A repeated or unreadable id ends the walk, so the answer
+/// is the last record read (only the first successor's id when not even that one could be).
+pub async fn newest_superseder(
+    store: &dyn IntentStore,
+    rec: &margincode_core::Record,
+) -> Option<(margincode_core::RecordId, Option<String>)> {
+    let first = rec.superseded_by?;
+    let mut seen = std::collections::HashSet::from([rec.id]);
+    let (mut next, mut live) = (Some(first), None);
+    while let Some(id) = next.filter(|id| seen.insert(*id)) {
+        let Ok(r) = store.get_record(id).await else {
+            break;
+        };
+        next = r.superseded_by;
+        live = Some(r);
+    }
+    Some(match live {
+        Some(l) => (l.id, Some(l.summary)),
+        None => (first, None),
+    })
 }
 
 /// Keep the `max` best-scored code items (ties: lower id first, for determinism).

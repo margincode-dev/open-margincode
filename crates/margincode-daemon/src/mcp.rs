@@ -950,11 +950,12 @@ async fn run_tool(
                         ));
                         for rec in r["records"].as_array().into_iter().flatten() {
                             out.push_str(&format!(
-                                "\n- {} {}: {}{}",
+                                "\n- {} {}: {}{}{}",
                                 rec["id"].as_str().unwrap_or_default(),
                                 rec["kind"].as_str().unwrap_or_default(),
                                 rec["summary"].as_str().unwrap_or_default(),
                                 margincode_core::standing::verdict_mark_from_json(rec),
+                                margincode_core::superseded_mark_from_json(rec),
                             ));
                         }
                     }

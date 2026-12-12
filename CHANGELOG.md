@@ -8,6 +8,11 @@
   corrections names the newest. The MCP `expand` tool and `GET /v1/tasks/{id}/items/{item}`
   answer the same, and the line counts toward the session's expand tokens. Before, the old text
   came with no sign that it was corrected. A record nothing supersedes expands as before.
+- **`av why` and `av expand task:<slug>` mark superseded records.** A record that a newer one
+  corrected is still listed, its line now ending `(superseded by rec:2ef1ce4f)`, the newest record
+  of the chain; the MCP `why` tool prints the same. `GET /v1/repos/{r}/why` adds
+  `superseded_by_latest` (that `rec:` handle) to such a record and nothing to a live one. The
+  context pack is unchanged.
 - **A validation command's by-products stay out of the change.** A snapshot (checkpoint,
   `av validate`, the hooks) no longer takes `__pycache__/`, `*.pyc`, `node_modules/`,
   `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/` or `.DS_Store`, at any depth, even in a repo

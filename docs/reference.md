@@ -1015,6 +1015,8 @@ the MCP tool).
   `superseded by rec:9f8e7d6c: os.replace overwrites on Windows too; os.rename was the problem`,
   then the old record as before. The line counts toward the session's expand tokens. A record
   nothing supersedes expands as before.
+- `av expand task:<slug>` and `av why` still list the old record, its line ending
+  `(superseded by rec:9f8e7d6c)`, the live record at the end of the chain.
 - A correction given no anchor takes the anchors of the record it corrects, so it is shown
   wherever the wrong one was. Given anchors of its own, it keeps those.
 - Any task of the repo may correct a decision, attempt or note, its own included, and the
@@ -2281,6 +2283,12 @@ margincode why app/util.py:42 --repo myrepo    # the task, goal and decisions be
 
 For a line of imported history, `margincode why` prints the record mined from the commit it blames,
 if the repo's history was mined (see [Cold start from git history](#cold-start-from-git-history)).
+
+A record that a newer one corrected is still listed, its line ending
+`(superseded by rec:9f8e7d6c)`, the live record at the end of the chain (`av expand` that id to
+read it). The MCP `why` tool prints the same, and `GET /v1/repos/{r}/why` gives that record's
+`superseded_by_latest` (the `rec:…` handle of the newest record of the chain, unlike a record's
+`superseded_by`, its direct successor's id); a live record has no such field.
 
 `margincode why` reads derived data in the Scion style: per path, a blame computed from each commit's
 parent blame and cached by commit id, so it is computed once and never needs invalidating.

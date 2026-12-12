@@ -230,10 +230,10 @@ pub fn clone(client: &Client, task: &str, dir: &Path, session: &str) -> Result<V
     let dir = &std::path::absolute(dir).map_err(local)?;
     let git = Git::new(dir);
     git.run(&["init", "-q"])?;
-    // as in a workspace: the task file and build output are never part of a change
+    // what a workspace's snapshot leaves out is never part of a change here either
     let info = dir.join(".git/info");
     std::fs::create_dir_all(&info).map_err(local)?;
-    std::fs::write(info.join("exclude"), "/.av-task\n/target/\n").map_err(local)?;
+    std::fs::write(info.join("exclude"), taskfile::AGENT_IGNORES).map_err(local)?;
     // the checkout's bytes are the daemon's bytes: no line-ending or filter conversion
     std::fs::write(info.join("attributes"), "* -text -filter -ident\n").map_err(local)?;
     let (patch, head, tree) = fetch(client, &id, None)?;

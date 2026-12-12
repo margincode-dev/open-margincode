@@ -17,7 +17,14 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing else tested. The examples now ship a `.gitignore` with `__pycache__/`.
 - **Guess.** The snapshot after a validation takes every file in the workspace and applies no
   ignore rules.
-- **Status.** Open. Fix planned next: respect `.gitignore` and a default ignore list.
+- **Status.** Fixed on `claude/project-thread-hssc4u`, not yet merged. The guess was half
+  right: the snapshot already honoured a repo's `.gitignore`; what was missing was a default
+  list. A snapshot and a remote checkout's `.git/info/exclude` now leave out `__pycache__/`,
+  `*.pyc`, `node_modules/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/` and `.DS_Store` at
+  any depth, beside `/.av-task` and `/target/` (`margincode_core::taskfile::AGENT_IGNORES`).
+  Tracked files stay tracked; a repo's `.gitignore` re-includes one. Tests:
+  `vcs::regenerated_output_is_never_snapshotted_even_without_a_gitignore`,
+  `api::a_validation_commands_bytecode_never_reaches_main`.
 
 ## 2026-12-12: `av expand` on a superseded record gives no sign that it was superseded
 

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A validation command's by-products stay out of the change.** A snapshot (checkpoint,
+  `av validate`, the hooks) no longer takes `__pycache__/`, `*.pyc`, `node_modules/`,
+  `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/` or `.DS_Store`, at any depth, even in a repo
+  with no `.gitignore`; before, `python3 -m unittest` put `__pycache__/*.pyc` into the task's
+  changed files and the merge put them on `main`. A remote checkout's `.git/info/exclude` lists
+  the same. Only untracked files are left out: a file `main` already tracks under one of these
+  names stays tracked and its edits are snapshotted. A repo's own `.gitignore` puts one back with
+  `!node_modules/` (a directory) or `!keep.pyc` (a file outside an ignored directory).
 - **An extension catches up on events it missed.** `AppState::events_after(after, limit)` reads
   the events of every repo after an id, oldest first (`limit` 1 to 500), and
   `AppState::last_event_id()` the newest id (0 when none), so a follower of `subscribe_events`

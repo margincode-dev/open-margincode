@@ -4574,6 +4574,38 @@ async fn superseding_a_superseded_record_is_a_conflict_that_names_the_live_one()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn expanding_a_superseded_record_leads_with_the_live_one() {
+    let e = env().await;
+    let a = start_task(&e, "Earlier work").await;
+    let first = record_on(&e, &a, "decision", "names stay lower case", "app/util.py").await;
+    let b = start_task(&e, "Later work").await;
+    let (_, second) = correct(&e, &b, "names are upper case", &handle(&first)).await;
+    let (_, third) = correct(&e, &b, "names are title case", &handle(&second)).await;
+
+    let expand = |rec: &Value| format!("/v1/tasks/{}/items/{}?session=s-1", id(&b), handle(rec));
+    let (status, body) = call(&e.app, "GET", &expand(&first), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let full = body["full"].as_str().unwrap();
+    let (lead, old) = full.split_once('\n').unwrap();
+    assert_eq!(
+        lead,
+        format!("superseded by {}: names are title case", handle(&third))
+    );
+    assert!(
+        old.starts_with(&format!("- {} decision", handle(&first))),
+        "{full}"
+    );
+    assert!(old.contains("names stay lower case"), "{full}");
+
+    let (_, live) = call(&e.app, "GET", &expand(&third), None).await;
+    let live = live["full"].as_str().unwrap();
+    assert!(
+        live.starts_with(&format!("- {} note: names are title case", handle(&third))),
+        "{live}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_task_may_supersede_the_record_it_just_wrote() {
     let e = env().await;
     let t = start_task(&e, "Work").await;

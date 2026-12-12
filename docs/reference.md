@@ -191,7 +191,9 @@ the code and hands any agent a deterministic, token-budgeted context pack built 
   neighbours, records anchored up to two hops away, semantic hits, other tasks touching the same files), which are
   scored and fitted into per-section shares (map 10 % · task 10 % · history 20 % · code 50 % ·
   conventions + live work 10 %, with unused share spilling over). Each item is shown at the
-  richest tier that fits (handle → summary → full); `margincode expand <id>` pulls the rest.
+  richest tier that fits (handle → summary → full); `margincode expand <id>` pulls the rest (a
+  superseded record's first line names the record that replaced it, see
+  [Correcting a record](#correcting-a-record)).
 - **Session ledger**: remembers what each agent session was already sent, so later packs refer
   back instead of resending. A session with no id gets no deduplication.
 - **Receipt**: every pack is stored as a manifest (`rcp:<8 hex>`): what was sent, at what tier and
@@ -1008,6 +1010,11 @@ the MCP tool).
 - The old record is neither deleted nor edited. It stays in its task's records
   (`GET /v1/tasks/{id}/records`, with `superseded_by` set) and is no longer shown by packs, the
   pre-read hook or search, which show the new record instead.
+- `av expand` of the old id (and the MCP `expand` tool, and `GET /v1/tasks/{id}/items/{item}`)
+  still answers, led by one line naming the live record at the end of the chain:
+  `superseded by rec:9f8e7d6c: os.replace overwrites on Windows too; os.rename was the problem`,
+  then the old record as before. The line counts toward the session's expand tokens. A record
+  nothing supersedes expands as before.
 - A correction given no anchor takes the anchors of the record it corrects, so it is shown
   wherever the wrong one was. Given anchors of its own, it keeps those.
 - Any task of the repo may correct a decision, attempt or note, its own included, and the

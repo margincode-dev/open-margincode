@@ -17,7 +17,7 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing else tested. The examples now ship a `.gitignore` with `__pycache__/`.
 - **Guess.** The snapshot after a validation takes every file in the workspace and applies no
   ignore rules.
-- **Status.** Fixed on `claude/project-thread-hssc4u`, not yet merged. The guess was half
+- **Status.** Fixed in #178. The guess was half
   right: the snapshot already honoured a repo's `.gitignore`; what was missing was a default
   list. A snapshot and a remote checkout's `.git/info/exclude` now leave out `__pycache__/`,
   `*.pyc`, `node_modules/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/` and `.DS_Store` at
@@ -35,7 +35,14 @@ the suspected cause, marked as a guess; the status.
   corrects one. Only the records API's `superseded_by` field shows the link.
 - **Ruled out.** Nothing else tested.
 - **Guess.** None.
-- **Status.** Open. Fix planned next, for `av expand`.
+- **Status.** Fixed in #179 for `av expand`: an expansion of a superseded record (CLI, MCP
+  `expand`, `GET /v1/tasks/{id}/items/{item}`) leads with `superseded by rec:<id>: <summary>`,
+  naming the newest record of its chain, then the old text (`Packer::superseded_line`). Tests:
+  `pack::expanding_a_superseded_record_names_the_newest_live_one_first`,
+  `pack::expanding_a_record_in_a_supersede_cycle_still_answers`,
+  `api::expanding_a_superseded_record_leads_with_the_live_one`,
+  `mcp::the_record_tool_corrects_a_record_by_the_handle_a_pack_prints`. Still open: the pack shows
+  the correcting record without saying it corrects one.
 
 ## 2026-12-12: `av search backoff` finds no record when the records say `retry.backoff`
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **`av expand` of a superseded record says so.** An agent that expands a record id it got from
+  an earlier pack, after another record corrected it, now reads a first line naming the live
+  record, `superseded by rec:2ef1ce4f: <its summary>`, then the old record as before; a chain of
+  corrections names the newest. The MCP `expand` tool and `GET /v1/tasks/{id}/items/{item}`
+  answer the same, and the line counts toward the session's expand tokens. Before, the old text
+  came with no sign that it was corrected. A record nothing supersedes expands as before.
 - **A validation command's by-products stay out of the change.** A snapshot (checkpoint,
   `av validate`, the hooks) no longer takes `__pycache__/`, `*.pyc`, `node_modules/`,
   `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/` or `.DS_Store`, at any depth, even in a repo

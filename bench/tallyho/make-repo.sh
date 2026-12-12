@@ -22,5 +22,12 @@ for p in "$here"/fixes/*.patch; do
     "${git[@]}" apply "$p"
     "${git[@]}" commit -qam "$b"
 done
+# bench/tasks-stale: `stale` is `main` plus one commit per stale/*.patch (its first line is the
+# message), so `main` stays the tree every other task set starts from.
+"${git[@]}" checkout -q -b stale main
+for p in "$here"/stale/*.patch; do
+    "${git[@]}" apply "$p"
+    "${git[@]}" commit -qam "$(head -n 1 "$p")"
+done
 "${git[@]}" checkout -q main
 echo "tallyho benchmark repo: $dest"

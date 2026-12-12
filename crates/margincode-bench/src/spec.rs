@@ -58,6 +58,10 @@ pub struct TaskSpec {
     /// The pool note this task needs (the rest are noise for it).
     #[serde(default)]
     pub relay_pair: Option<String>,
+    /// The revision the av arms' relay records are written at, when it is not `base_rev`: their
+    /// anchors are hashed there, so a pack at the base marks a note whose code changed since.
+    #[serde(default)]
+    pub relay_rev: Option<String>,
     #[serde(skip)]
     pub relay_notes: Vec<RelayNote>,
     /// The directory of the spec file, which `LocalTest::source` is relative to.
@@ -265,6 +269,14 @@ pub fn check_spec(spec: &TaskSpec) -> Result<()> {
         Ok(b) => b,
         Err(e) => return fail(format!("base_rev: {e}")),
     };
+    if let Some(rev) = &spec.relay_rev {
+        if spec.relay_pool.is_none() {
+            return fail("relay_rev needs a relay_pool".into());
+        }
+        if let Err(e) = resolve_rev(repo, rev) {
+            return fail(format!("relay_rev: {e}"));
+        }
+    }
     if spec.relevant_files.is_empty() && spec.created_files.is_empty() {
         return fail("relevant_files is empty".into());
     }

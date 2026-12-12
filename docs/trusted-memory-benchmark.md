@@ -20,7 +20,9 @@ work is ranked lower and labelled), and dreams with verdicts.
 
 Most runs compare arms: `cold` (no notes), `notes` (the same notes in a `NOTES.md` the agent is
 told to read), and `av` (the notes as Margincode records). The notes were written for the
-benchmark. Intervals are 95 % Wilson intervals as each run reports them. Thirty sessions over
+benchmark. Intervals are 95 % Wilson intervals as each run reports them. Each run's seed (the
+order of its sessions) is in its `meta.json`; every run here that started sessions through the
+harness used seed 1. Thirty sessions over
 three tasks are not thirty tasks: most runs below say so in their own words, and so does this
 page.
 
@@ -133,7 +135,8 @@ build the tallyho repository with [`bench/tallyho/make-repo.sh`](../bench/tallyh
 [`bench/tasks-relay`](../bench/tasks-relay/README.md) (true lessons, with the pools, including
 the wrong-note pools), [`bench/tasks-relay-wrong`](../bench/tasks-relay-wrong/README.md),
 [`bench/tasks-relay-silent`](../bench/tasks-relay-silent/README.md),
-[`bench/tasks-m0`](../bench/tasks-m0/README.md) and `bench/tasks-heldout`. The ten tasks of
+[`bench/tasks-m0`](../bench/tasks-m0/README.md) and
+[`bench/tasks-heldout`](../bench/tasks-heldout/README.md). The ten tasks of
 `bench/tasks/` come from a private repository and are not in the public repository; no run on
 this page used them.
 
@@ -141,13 +144,18 @@ this page used them.
 
 - **Code that changes after a note was written.** In these runs the notes' anchored code did
   not change between the note and the session. How many stale notes still reach an agent as the code moves, with and
-  without the nightly check, is not measured.
+  without the nightly check, is not measured. One cell of it is pre-registered and not run: three
+  tasks whose note was true until one commit changed its code, the note as an `av` record (marked
+  "changed since recorded") against the same note in a notes file
+  ([pre-registration](../bench/results/2026-12-stale-notes/PREREG.md),
+  [`bench/tasks-stale`](../bench/tasks-stale/README.md)). It has no dream runs.
 - **Notes written by one vendor's agent and read by another's.** Every agent session and every
   dream above ran in Claude Code (the runs name versions 2.1.312 to 2.1.325), on DeepSeek Flash,
   Claude Haiku 5.5 or Claude Sonnet 5.5; the dreams on Sonnet 5.5. The notes were written for the
   benchmark, not by another agent.
 - **Notes from abandoned work.** The standing runs seeded notes as reverted work only.
-- **Large repositories.** Every run here used tallyho, a 25-file library.
+- **Large repositories.** Every run here used tallyho, a small library: 25 Python modules, 32
+  `.py` files with its tests.
 - **Teams of people reviewing verdicts.** No run had a person accept or reject a verdict; the
   verifier was a second agent.
 

@@ -325,7 +325,7 @@ Measured so far (details in `bench/README.md` and `bench/retrieval/`): offline, 
 six public repositories (E1), the first pack names the files a fix touches best of all methods
 (0.96–0.98), and since BM25 and rank fusion went in it also shows more of the changed symbols' 
 signatures than BM25 over symbols at 4k and 8k tokens (0.73 vs 0.64 at 4k; level at 2k). With Claude Haiku on a
-25-file Python project (E3, October 2026; the shipped run, 40 sessions per arm), av took about 13 % fewer turns at equal cost; wall time
+small Python project, tallyho (25 modules, 32 `.py` files with its tests; E3, October 2026; the shipped run, 40 sessions per arm), av took about 13 % fewer turns at equal cost; wall time
 was 2.3 % lower (the cost and wall-time intervals both contain zero). On the openevaluations
 tracker's run of 2026-11-20, on the same four tasks and model, release 0.0.2 cost more than plain
 Claude Code: $0.0679 against $0.0540 for a leg of 12 sessions, too few for a claim. In that run

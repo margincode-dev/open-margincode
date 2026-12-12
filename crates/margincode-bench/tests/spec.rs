@@ -321,3 +321,59 @@ fn the_wrong_lesson_pool_swaps_the_five_dead_end_lessons_and_nothing_else() {
     }
     assert!(right.relay_notes.iter().all(|n| !n.no_commit));
 }
+
+fn with_relay_rev(toml: &str, rev: &str) -> String {
+    toml.replace(
+        "setup_cmd = \"\"\n",
+        &format!("setup_cmd = \"\"\nrelay_pool = \"notes.toml\"\nrelay_pair = \"calc-add\"\nrelay_rev = \"{rev}\"\n"),
+    )
+}
+
+const ONE_NOTE: &str = "[[note]]\npair = \"calc-add\"\nkind = \"decision\"\npath = \"calc.py\"\nsymbol = \"add\"\nsummary = \"add subtracts on purpose.\"\n";
+
+#[test]
+fn relay_rev_names_the_revision_the_pool_is_recorded_at() {
+    let repo = TempDir::new().unwrap();
+    let (base, fix) = fixture_repo(repo.path());
+    let d = TempDir::new().unwrap();
+    std::fs::write(d.path().join("notes.toml"), ONE_NOTE).unwrap();
+    let s = load_spec(&write_spec(
+        &d,
+        &with_relay_rev(&spec_toml(repo.path(), &base, &fix), &base),
+    ))
+    .unwrap();
+    assert_eq!(s.relay_rev.as_deref(), Some(base.as_str()));
+    check_spec(&s).unwrap();
+    let plain = load_spec(&write_spec(&d, &spec_toml(repo.path(), &base, &fix))).unwrap();
+    assert_eq!(plain.relay_rev, None, "default: recorded at base_rev");
+}
+
+#[test]
+fn check_rejects_a_relay_rev_that_does_not_resolve() {
+    let repo = TempDir::new().unwrap();
+    let (base, fix) = fixture_repo(repo.path());
+    let d = TempDir::new().unwrap();
+    std::fs::write(d.path().join("notes.toml"), ONE_NOTE).unwrap();
+    let text = with_relay_rev(&spec_toml(repo.path(), &base, &fix), "no-such-branch");
+    let err = check_spec(&load_spec(&write_spec(&d, &text)).unwrap()).unwrap_err();
+    assert!(
+        err.contains("relay_rev") && err.contains("no-such-branch"),
+        "{err}"
+    );
+}
+
+#[test]
+fn check_rejects_a_relay_rev_without_a_pool() {
+    let repo = TempDir::new().unwrap();
+    let (base, fix) = fixture_repo(repo.path());
+    let d = TempDir::new().unwrap();
+    let text = spec_toml(repo.path(), &base, &fix).replace(
+        "setup_cmd = \"\"\n",
+        &format!("setup_cmd = \"\"\nrelay_rev = \"{base}\"\n"),
+    );
+    let err = check_spec(&load_spec(&write_spec(&d, &text)).unwrap()).unwrap_err();
+    assert!(
+        err.contains("relay_rev") && err.contains("relay_pool"),
+        "{err}"
+    );
+}

@@ -352,6 +352,14 @@ fn seed_relay_records(
     } else {
         None
     };
+    let earlier: Vec<(String, i64)> = std::iter::once((task.clone(), generation))
+        .chain(reverted.clone())
+        .collect();
+    if let Some(rev) = &spec.relay_rev {
+        for (t, g) in &earlier {
+            checkpoint_tree(spec, daemon, t, *g, &spec.base_rev, rev)?;
+        }
+    }
     let mut seeded = Vec::with_capacity(spec.relay_notes.len());
     for n in &spec.relay_notes {
         let (t, g, agent) = match &reverted {
@@ -372,6 +380,11 @@ fn seed_relay_records(
             n.pair.clone(),
             rec["id"].as_str().unwrap_or_default().to_owned(),
         ));
+    }
+    if let Some(rev) = &spec.relay_rev {
+        for (t, g) in &earlier {
+            checkpoint_tree(spec, daemon, t, *g, rev, &spec.base_rev)?;
+        }
     }
     if let Some((t, g)) = &reverted {
         reverted_task(daemon, t, *g)?;
@@ -439,17 +452,71 @@ fn earlier_task(daemon: &Daemon, repo: &str, agent: &str, title: &str) -> Result
     Ok((task, started["task"]["generation"].as_i64().unwrap_or(1)))
 }
 
+fn workspace_of(daemon: &Daemon, task: &str) -> Result<PathBuf> {
+    let t = daemon.get(&format!("/v1/tasks/{task}"))?;
+    Ok(PathBuf::from(
+        t["task"]["workspace_path"]
+            .as_str()
+            .ok_or_else(|| format!("task {task} has no workspace path"))?,
+    ))
+}
+
+/// Turns an earlier task's workspace from the tree of `from` into that of `to` and checkpoints
+/// it, so the records written next hash their anchors at `to` (`relay_rev`).
+fn checkpoint_tree(
+    spec: &TaskSpec,
+    daemon: &Daemon,
+    task: &str,
+    generation: i64,
+    from: &str,
+    to: &str,
+) -> Result<()> {
+    write_tree_change(&spec.repo_path, from, to, &workspace_of(daemon, task)?)?;
+    daemon.post(
+        &format!("/v1/tasks/{task}/checkpoint"),
+        json!({}),
+        Some(generation),
+    )?;
+    Ok(())
+}
+
+/// Writes into `dir` what changes from the tree of `from` to that of `to` in `repo`, so a working
+/// copy of `from` becomes one of `to`.
+pub fn write_tree_change(repo: &Path, from: &str, to: &str, dir: &Path) -> Result<()> {
+    let (from, to) = (resolve_rev(repo, from)?, resolve_rev(repo, to)?);
+    let diff = git_in(
+        repo,
+        &["diff", "--name-status", "--no-renames", "-z", &from, &to],
+    )?;
+    let fields: Vec<String> = diff
+        .split(|b| *b == 0)
+        .filter(|f| !f.is_empty())
+        .map(|f| String::from_utf8_lossy(f).into_owned())
+        .collect();
+    for pair in fields.chunks(2) {
+        let [status, path] = pair else {
+            return Err(format!("git diff {from} {to}: odd output {pair:?}"));
+        };
+        let dest = dir.join(path);
+        if status == "D" {
+            std::fs::remove_file(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+            continue;
+        }
+        let bytes = git_in(repo, &["show", &format!("{to}:{path}")])?;
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::write(&dest, bytes).map_err(|e| format!("{}: {e}", dest.display()))?;
+    }
+    Ok(())
+}
+
 /// The file the reverted task adds and its revert removes again, so trunk's tree is the base's.
 pub const REVERTED_FILE: &str = "AV_BENCH_REVERTED.md";
 
 /// Takes the task through submit, validation, approval and merge, then reverts it, so its records' standing becomes `reverted` (the revert restores the base's tree).
 fn reverted_task(daemon: &Daemon, task: &str, generation: i64) -> Result<()> {
-    let t = daemon.get(&format!("/v1/tasks/{task}"))?;
-    let ws = PathBuf::from(
-        t["task"]["workspace_path"]
-            .as_str()
-            .ok_or("the reverted task has no workspace path")?,
-    );
+    let ws = workspace_of(daemon, task)?;
     std::fs::write(
         ws.join(REVERTED_FILE),
         "Work that was merged, then reverted.\n",
@@ -1468,8 +1535,9 @@ fn hook_query(cfg: &RunConfig, session: &str) -> Result<String> {
 }
 
 /// Sets a relay task up as `run` does for the `av` arm, then asks the daemon for what the hooks
-/// would print instead of starting an agent. Writes `pack.md` (at task start), `hook-pack.md`
-/// and `first-pack.json` under the run directory. Costs nothing.
+/// would print instead of starting an agent. Writes `pack.md` (at task start), `hook-pack.md`,
+/// `pre-read.md` (the pre-read answers) and `first-pack.json` under the run directory. Costs
+/// nothing.
 pub fn first_pack(spec: &TaskSpec, run_id: &str, cfg: &RunConfig) -> Result<FirstPack> {
     let pair = spec
         .relay_pair
@@ -1513,12 +1581,16 @@ pub fn first_pack(spec: &TaskSpec, run_id: &str, cfg: &RunConfig) -> Result<Firs
         .iter()
         .filter(|f| hook_md.contains(f.as_str()))
         .count();
-    let mut pre_read = vec![];
+    let (mut pre_read, mut pre_read_md) = (vec![], String::new());
     for path in &spec.relevant_files {
         let r = daemon.get(&format!(
             "/v1/tasks/{}/records/at?path={path}&session={session}",
             t.id
         ))?;
+        pre_read_md.push_str(&format!(
+            "# {path}\n\n{}\n",
+            r["markdown"].as_str().unwrap_or_default()
+        ));
         let ids: Vec<&str> = r["records"]
             .as_array()
             .map(|a| a.iter().filter_map(Value::as_str).collect())
@@ -1529,6 +1601,7 @@ pub fn first_pack(spec: &TaskSpec, run_id: &str, cfg: &RunConfig) -> Result<Firs
             lesson: ids.contains(&lesson.as_str()),
         });
     }
+    std::fs::write(dir.join("pre-read.md"), pre_read_md).map_err(|e| e.to_string())?;
     let out = FirstPack {
         task: spec.name.clone(),
         lesson,

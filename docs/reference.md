@@ -815,9 +815,11 @@ av remote clone <task-id> D:/work/a-task  # a task that exists; MCP start_task a
 
 `--checkout` refuses a directory that is not empty before it takes any work. A review offered by
 `av next` is printed as without it: the reviewer reads the task by id. Builds in the checkout are
-the client's own (`target/` stays out of every change). To build in the daemon's workspace
-instead, run the container on the store volume as the daemon's user (`--user UID:GID`), or the
-daemon cannot remove the `target/` it leaves when it reclaims the workspace.
+the client's own (`target/`, `__pycache__/` and the rest a snapshot leaves out, see
+[Disk](#disk-what-agents-create-and-what-av-reclaims), stay out of every change). To build in the
+daemon's workspace instead, run the container on the store volume as the daemon's user
+(`--user UID:GID`), or the daemon cannot remove the `target/` it leaves when it reclaims the
+workspace.
 
 The numbers above come from a daemon started with `docker run` and `AV_WS_ROOT` inside its data
 volume; the override is the same setting for the Compose stack.
@@ -2046,8 +2048,14 @@ one target dir (an earlier av did): cargo names a path package's artifacts by it
 the workspace root, so both produce the same names and `cargo test` in one runs the other's test
 binary, a validation that is green or red for the wrong task. A reviewer who validates in the
 owner's workspace reuses its warm build. The snapshot never takes a workspace's top-level
-`target/`, even in a repo that forgot to ignore it. Python and Node already have global caches
-(pip, uv, npm, pnpm), so nothing is written for them.
+`target/`, even in a repo that forgot to ignore it, nor, at any depth, `__pycache__/`, `*.pyc`,
+`node_modules/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/` or `.DS_Store`: what a
+validation command such as `python3 -m unittest` writes stays out of the change. This holds for
+untracked files only: a file `main` already tracks under one of these names stays tracked. A
+repo's `.gitignore` takes precedence, so `!node_modules/` (a directory) or `!keep.pyc` (a file
+outside an ignored directory) puts one back. A remote checkout writes the same list to
+`.git/info/exclude`. Python and Node already have global caches (pip, uv, npm, pnpm), so nothing
+is written for them.
 
 **Dependencies are built once per repo.** Half of a task's `target/` is dependencies, the same in
 every task. When a task's build output is reclaimed (merge, abandon, or the whole workspace), the

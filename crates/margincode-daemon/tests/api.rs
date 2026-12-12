@@ -962,6 +962,39 @@ async fn validate_review_merge_advances_main_for_later_tasks() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_validation_commands_bytecode_never_reaches_main() {
+    // the fixture's .gitignore names only node_modules/, as a repo that never ran Python
+    let e = env().await;
+    let t = start_task(&e, "Upper names").await;
+    write_file(&e, &t, "app/util.py", UPPER);
+    let cache = ws_dir(&e, &t).join("app/__pycache__");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        cache.join("util.cpython-312.pyc"),
+        [0x55u8, 0x0d, 0x0d, 0x0a],
+    )
+    .unwrap();
+    let (status, cp) = post(&e, &t, "checkpoint", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{cp}");
+    assert_eq!(cp["changed"], json!(["app/util.py"]));
+    decide(&e, &t).await;
+    let (status, b) = submit(&e, &t).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    validate(&e, &t, 0).await;
+    let (status, b) = review(&e, &t, "reviewer", "approve").await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let (status, body) = post(&e, &t, "merge", json!({"agent": "merger"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changed"], json!(["app/util.py"]));
+    let peek = start_task(&e, "peek at main").await;
+    assert_eq!(
+        std::fs::read_to_string(ws_dir(&e, &peek).join("app/util.py")).unwrap(),
+        UPPER
+    );
+    assert!(!ws_dir(&e, &peek).join("app/__pycache__").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn approve_requires_a_passing_validation_at_head() {
     let e = env().await;
     let t = start_task(&e, "Upper names").await;

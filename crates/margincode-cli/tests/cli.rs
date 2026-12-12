@@ -7701,6 +7701,17 @@ fn a_checkout_on_another_host_checkpoints_through_a_patch() {
     std::fs::write(dir.join("logo.bin"), &img).unwrap();
     std::fs::create_dir_all(dir.join("target/debug")).unwrap();
     std::fs::write(dir.join("target/debug/big"), [0u8; 64]).unwrap();
+    // the checkout leaves out what a workspace's snapshot leaves out
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".git/info/exclude")).unwrap(),
+        margincode_core::taskfile::AGENT_IGNORES
+    );
+    std::fs::create_dir_all(dir.join("app/__pycache__")).unwrap();
+    std::fs::write(
+        dir.join("app/__pycache__/greeter.cpython-312.pyc"),
+        [0u8; 8],
+    )
+    .unwrap();
 
     let cp = ok(av(&d, &dir, &["checkpoint"]));
     assert!(
@@ -7714,6 +7725,7 @@ fn a_checkout_on_another_host_checkpoints_through_a_patch() {
     assert!(!ws.join("README.md").exists());
     assert_eq!(std::fs::read(ws.join("logo.bin")).unwrap(), img);
     assert!(!ws.join("target").exists());
+    assert!(!ws.join("app/__pycache__").exists());
     let shown = ok(av(
         &d,
         &dir,

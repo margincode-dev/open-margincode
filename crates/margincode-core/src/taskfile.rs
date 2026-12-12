@@ -7,6 +7,25 @@ use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = ".av-task";
 
+/// What a task's snapshot never takes, in `.gitignore` syntax: this file, a workspace's top-level
+/// build output (`target/`, where cargo and maven build), and output tools regenerate at any
+/// depth (Python bytecode and tool caches, `node_modules/`, `.DS_Store`), so a validation command
+/// cannot put its by-products on `main`. Like a `.gitignore`, it applies only to untracked
+/// files: a tracked file under one of these names stays tracked. These patterns come before the
+/// repo's own, so a `.gitignore` re-includes one with `!node_modules/` (a directory) or
+/// `!keep.pyc` (a file outside an ignored directory). A remote checkout writes the same lines to
+/// `.git/info/exclude`.
+pub const AGENT_IGNORES: &str = "/.av-task
+/target/
+__pycache__/
+*.pyc
+node_modules/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.DS_Store
+";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskFile {
     pub task: String,

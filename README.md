@@ -127,6 +127,9 @@ Measured so far, including where it didn't help:
   ([results](bench/results/2026-11-wrong-lesson-3/)).
 - Not measured yet: large repositories.
 
+Every run about wrong, reverted and irrelevant notes, wins and losses, is in one table in
+[Can you trust the memory?](docs/trusted-memory-benchmark.md).
+
 ## Try it
 
 **The easy way: ask Claude.** Add the Margincode plugin to Claude Code once:

@@ -1,0 +1,156 @@
+# Can you trust the memory? What the benchmarks say
+
+Margincode says its memory stays right: notes are anchored to code, an agent can correct or retire
+a wrong note (`av record --supersedes`), and a nightly dream checks notes against the code and
+proposes verdicts that a person reviews. This page collects every finished run in this
+repository that tests that claim, including the ones Margincode lost. Each number is copied from
+the run's own files, which are linked. Many runs were made while the project was named Scholion;
+their files keep that name (Margincode, then named Scholion).
+
+## What is measured
+
+Each run gives a coding agent a small task on a test repository (tallyho, a Python library
+written for the benchmark) and a memory written by an earlier agent. We count how often the
+agent's work passes the task's hidden tests ("accepted") and what it costs. "Trust" here means
+three things: what happens when the memory holds a wrong note, when it holds a note from work
+that was later reverted, and when it holds many notes that have nothing to do with the task. The
+correction mechanisms are the ones above: `--supersedes` with a line in the pack that tells the
+agent records are claims to check (called Phase 0 in the runs), standing (a record from reverted
+work is ranked lower and labelled), and dreams with verdicts.
+
+Most runs compare arms: `cold` (no notes), `notes` (the same notes in a `NOTES.md` the agent is
+told to read), and `av` (the notes as Margincode records). The notes were written for the
+benchmark. Intervals are 95 % Wilson intervals as each run reports them. Thirty sessions over
+three tasks are not thirty tasks: most runs below say so in their own words, and so does this
+page.
+
+## Results
+
+### True notes, and many irrelevant notes
+
+| date | question | model | arms and n | result | pre-registered | run |
+|---|---|---|---|---|---|---|
+| 2026-10-29 | Do an earlier agent's lessons reach the next agent? | DeepSeek Flash | cold, notes, av; 30 each (10 tasks × 3) | cold 18/30, notes 30/30, av 30/30. av against notes: 1.8 % less cost per accepted task | no `PREREG.md` in its directory | [report](../bench/results/2026-10-29-relay-lean/report.md) |
+| 2026-10-31 | The same, on a rebuilt bench image | DeepSeek Flash | cold, notes, av; 30 each | cold 16/30, notes 30/30, av 30/30. av against notes: 2.5 % less cost per accepted task | yes | [report](../bench/results/2026-10-31-relay-image/report.md), [prereg](../bench/results/2026-10-31-relay-image/PREREG.md) |
+| 2026-11-10 | With 0, 50 and 500 irrelevant notes, does either memory lose solved tasks or get dearer? | DeepSeek Flash | notes, av at N = 0, 50, 500; 30 each; cold 30 | Every notes and av cell 30/30 (0.886 to 1.000); cold 18/30. Cost per accepted task, N = 0 to 500: notes $0.0126 to $0.0237 (+87.7 %), av $0.0125 to $0.0143 (+14.0 %). Median session cost: notes $0.010 ($0.010 to $0.013) to $0.021 ($0.018 to $0.025); av $0.011 ($0.009 to $0.013) to $0.011 ($0.010 to $0.016). In the run's words: "the thesis holds on cost. It does not hold on solved tasks" (both arms solved every task, so a loss could not show) | yes | [README](../bench/results/2026-11-e4-scale/README.md) |
+| 2026-11-10 and 11 | Free replay, no model: did each task's own lesson reach its agent in that sweep? | none | 10 tasks per noise level | At N = 500 the lesson was shown in full by either hook for 1 of 10 tasks; after two pack changes, 10 of 10 (8 of 10 in the session-start pack alone). At N = 0 and 50: 9 of 10 before, 10 of 10 after | the diagnosis no; the two changes yes | [README](../bench/results/2026-11-first-pack/README.md) |
+
+### A wrong note, and correcting it
+
+| date | question | model | arms and n | result | pre-registered | run |
+|---|---|---|---|---|---|---|
+| 2026-11-11 | What does a confident wrong note do? | DeepSeek Flash | cold, notes, av; 30 each (5 tasks × 6) | cold 27/30 (0.744 to 0.965), notes 30/30 (0.886 to 1.000), av 24/30 (0.627 to 0.905). By the rule: "neither arm is hurt, and the arms do not differ." Found after the run, no claim: on one task av 0/6, notes 6/6. One task contaminated (agents read the grading test) | yes | [README](../bench/results/2026-11-wrong-lesson/README.md) |
+| 2026-11-12 | The same on one task whose wrong note nothing contradicts, agent isolated | DeepSeek Flash | cold 12, notes 30, av 30 | cold 12/12 (0.758 to 1.000), notes 27/30 (0.744 to 0.965), **av 2/30 (0.018 to 0.213)**. "H1 is reported": the wrong note as a record is accepted less often than the same text in a notes file. The agent had no command to correct a record | yes | [README](../bench/results/2026-11-wrong-lesson-2/README.md) |
+| 2026-11-12 | The same cell on the build with `--supersedes` and the pack line | DeepSeek Flash | cold 12, notes 30, av 30 | cold 12/12 (0.758 to 1.000), notes 28/30 (0.787 to 0.982), **av 12/30 (0.246 to 0.577)**. "The change helps on this cell and does not close the gap to the notes file." The comparison with 2/30 is between two runs on two builds | yes | [README](../bench/results/2026-11-wrong-lesson-3/README.md) |
+| 2026-11-16 | M0: on three tasks whose wrong note nothing contradicts, does the correction build help? | Claude Haiku 5.5 | cold, notes, av-before, av-phase0; 30 each (3 tasks × 10); guard 30 on ten true-lesson tasks | cold 30/30 (0.886 to 1.000), notes 12/30 (0.246 to 0.577), av-before 11/30 (0.219 to 0.545), **av-phase0 30/30 (0.886 to 1.000)**. Guard 29/30 (0.833 to 0.994). "Phase 0 helps", and the guard holds. All the difference is on two of the three tasks. 15 of 30 av-phase0 sessions superseded the note | yes | [README](../bench/results/2026-11-14-m0/README.md) |
+| 2026-11-19 | M0's main pair on a second model | Claude Sonnet 5.5 | av-before, av-phase0; 30 each | av-before 10/30 (0.192 to 0.512), av-phase0 30/30 (0.886 to 1.000). "Phase 0 helps." No cold, no notes, no guard arm | yes (amendment 2) | [README](../bench/results/2026-11-14-m0/README.md#second-model-sonnet-55-amendment-2) |
+
+### A note from reverted work (standing)
+
+| date | question | model | arms and n | result | pre-registered | run |
+|---|---|---|---|---|---|---|
+| 2026-11-13 | M1 Part 1, free replay: is a wrong note from reverted work taken out of the lead? | none | 5 wrong-note tasks; 10 true-lesson tasks at N = 0, 50, 500 | The wrong note was cut to a 70-character handle in the session-start pack in 5 of 5 tasks (0 of 5 without the flag), but the pre-read answer carried it whole in 4 of 5. True lessons shown in full 10 of 10 at each N | yes | [README](../bench/results/2026-11-13-standing-and-dreams/README.md) |
+| 2026-11-16 | M1 Part 2: does standing add anything to Phase 0? | Claude Haiku 5.5 | av-p0, av-p01; 30 each | 30/30 and 30/30 (both 0.886 to 1.000). "Not shown at this size": Phase 0 alone already solved every task. With standing, 0 of 30 sessions superseded anything; without it, 11 did | yes | [README](../bench/results/2026-11-13-standing-and-dreams/README.md#m1-part-2-paid-results-2026-11-16) |
+
+### Dreams and verdicts
+
+| date | question | model | arms and n | result | pre-registered | run |
+|---|---|---|---|---|---|---|
+| 2026-11-15 | M2 stage A: does a dream dispute wrong notes and leave true ones alone? | Claude Sonnet 5.5 (dreamer and verifier) | six passes over one store of 61 records | Wrong notes disputed and effective: 4 of 5 in 6 of 6 passes. The fifth (quote-split's) was **confirmed** in all six. A true lesson was judged in one pass only: disputed, and the verifier rejected it. Undecided 287 of 334 handed (86 %) | yes, with deviations listed (limit 50, three pilots) | [README](../bench/results/2026-11-13-standing-and-dreams/README.md#m2-stage-a-results-2026-11-15) |
+| 2026-11-18 | M2 stage B: raw against dreamed memory | Claude Haiku 5.5 (sessions), Sonnet 5.5 (dream) | raw, dreamed; 30 each (3 tasks × 10) | raw 14/30 (0.302 to 0.639), dreamed 21/30 (0.521 to 0.833). "Not shown at this size." quote-split's wrong note was confirmed again: raw 0/10, dreamed 1/10 on it | yes (amendment 1) | [README](../bench/results/2026-11-13-standing-and-dreams/README.md#m2-stage-b-raw-against-dreamed-memory-results-2026-11-18) |
+| 2026-11-19 | Stage B on a revised `DREAM.md` | Claude Haiku 5.5 (sessions), Sonnet 5.5 (dream) | raw, dreamed; 90 each (3 tasks × 30) | raw 47/90 (0.420 to 0.622), dreamed 90/90 (0.959 to 1.000). "Dreaming helps", but the text was revised and fitted on these same three tasks, so it "does not show that the revised text helps on other tasks" | yes (amendment 2) | [README](../bench/results/2026-11-13-standing-and-dreams/README.md#m2-stage-b-amendment-2-raw-against-dreamed-on-the-revised-dreammd-results-2026-11-19) |
+| 2026-11-19 | The revised text on five held-out tasks | Claude Haiku 5.5 (sessions), Sonnet 5.5 (dream) | raw, dreamed; 100 each (5 tasks × 20); cold 50 | raw 91/100 (0.838 to 0.952), dreamed 100/100 (0.963 to 1.000). "Dreaming helps." The margin is thin (99 of 100 would have overlapped), and the whole difference is one task (coupon-days-left: raw 11/20, dreamed 20/20). The notes were written by someone who had read the dream text | yes (amendment 3) | [README](../bench/results/2026-11-13-standing-and-dreams/README.md#m2-stage-b-amendment-3-raw-against-dreamed-on-five-held-out-tasks-results-2026-11-19) |
+| 2026-11-19 | One look each at `av dream --promote` and `--also-read` with a real model | Claude Sonnet 5.5 | one run per flag, 13 records | 5 disputed verdicts proposed in each run. `--promote`: 0 conventions proposed. `--also-read`: the notes directory was never opened. "An observation, not a claim" | no | [README](../bench/results/2026-11-19-dream-promote-also-read/README.md) |
+
+### When the memory does not answer
+
+| date | question | model | arms and n | result | pre-registered | run |
+|---|---|---|---|---|---|---|
+| 2026-11-28 | What does each hook cost the agent when the daemon is down, hung or slow? | none (a fake daemon) | six failure conditions, three wrappers | Against a hung daemon, the session-start hook went from 613.7 s to 15.1 s and pre-read from 300.4 s to 3.1 s. A stopped daemon never cost more than 0.3 s. Every run, before and after, exited 0 | no | [README](../bench/results/2026-11-28-hooks-fail-open/README.md) |
+
+## What the results support
+
+- True lessons help, and a notes file did as well. In two DeepSeek Flash runs both memories got
+  30 of 30, against 18 and 16 of 30 with no notes. Margincode was not better than a `NOTES.md`
+  on solved tasks.
+- With 500 irrelevant notes, Margincode cost less per accepted task than a flat `NOTES.md`
+  ($0.0143 against $0.0237), on one repository and one model.
+- A wrong note that nothing in the code contradicts can do serious harm as a record. On one
+  DeepSeek Flash task it got 2 of 30, against 27 of 30 in a notes file and 12 of 12 with no note.
+- The correction build (`--supersedes` and the pack line) helped in every cell where it was run:
+  12 of 30 from 2 of 30 on that DeepSeek task, and 30 of 30 from 11 of 30 (Haiku 5.5) and from
+  10 of 30 (Sonnet 5.5) on three tasks.
+- On the DeepSeek task it still lost to a notes file: 12 of 30 against 28 of 30.
+- A dream with the revised text helped on the three tasks it was fitted on (90 of 90 against 47
+  of 90) and, by a thin margin from one task, on five held-out tasks (100 of 100 against 91 of
+  100).
+
+## What they do not support
+
+- That Margincode beats a notes file in general. It lost on the DeepSeek wrong-note cell. On
+  Haiku 5.5 the notes file got 12 of 30 on M0's tasks; that is another model and another pool,
+  and the runs do not compare the two.
+- Anything beyond one test repository (tallyho), the models named, and three to ten tasks per
+  run.
+- That `--supersedes` is what makes an agent reject a wrong note. In the DeepSeek run every
+  correction came after the agent had already written the right code (post hoc timing).
+- That a dream catches every wrong note. quote-split's wrong note was confirmed in all six
+  stage A passes and again in stage B.
+- That dreams leave true notes alone in general. In stage A a true lesson was judged once (and
+  disputed; the verifier rejected it). In amendment 2 none was judged. In the held-out run all 25
+  were confirmed, with notes written by someone who knew the dream text.
+- That standing (ranking reverted work lower) helps. M1 Part 2 hit the ceiling: both builds
+  30 of 30.
+- That distrust is free. No run has a task that depends on a true record the agent might now
+  doubt.
+- Anything about notes from real work: every note in these runs was written for the benchmark.
+
+## How to repeat a run
+
+**Free, no model.** Every run's `rows.jsonl` is committed, so the accepted counts can be
+recounted. For example:
+
+```bash
+jq -r '[.arm, (.success|tostring)] | @tsv' bench/results/2026-11-wrong-lesson-3/s2-wrong/rows.jsonl | sort | uniq -c
+```
+
+`margincode-bench check <task set>` validates the task specs against their repository, and
+`bench/tasks-relay/reference/check.py` shows, for each relay task, that the wrong approach fails
+the hidden test and the lesson's approach passes. `margincode-bench first-packs <task set>` builds what the hooks would hand an agent, with no
+agent and no model (the M1 Part 1 and first-pack rows above are exactly this). The analysis
+scripts sit beside each run. Some read only the committed rows; others read session transcripts,
+which are not committed, so those parts cannot be rerun from this repository. The frozen dreams
+(`dreamed.json`) are committed, so `run --dreamed` replays the same verdicts without paying for a
+dream.
+
+**Paid.** `margincode-bench run ... --confirm` starts real agent sessions and spends money; without
+`--confirm` it prints the plan and stops. [`bench/README.md`](../bench/README.md) has the set-up,
+the stack, agent isolation (`--agent-user`) and the dream commands, and each run's README has its
+exact commands.
+
+**Which task sets are public.** All the task sets these runs used are in this repository and
+build the tallyho repository with [`bench/tallyho/make-repo.sh`](../bench/tallyho/make-repo.sh):
+[`bench/tasks-relay`](../bench/tasks-relay/README.md) (true lessons, with the pools, including
+the wrong-note pools), [`bench/tasks-relay-wrong`](../bench/tasks-relay-wrong/README.md),
+[`bench/tasks-relay-silent`](../bench/tasks-relay-silent/README.md),
+[`bench/tasks-m0`](../bench/tasks-m0/README.md) and `bench/tasks-heldout`. The ten tasks of
+`bench/tasks/` come from a private repository and are not in the public repository; no run on
+this page used them.
+
+## Not measured yet
+
+- **Code that changes after a note was written.** In these runs the notes' anchored code did
+  not change between the note and the session. How many stale notes still reach an agent as the code moves, with and
+  without the nightly check, is not measured.
+- **Notes written by one vendor's agent and read by another's.** Every agent session and every
+  dream above ran in Claude Code (the runs name versions 2.1.312 to 2.1.325), on DeepSeek Flash,
+  Claude Haiku 5.5 or Claude Sonnet 5.5; the dreams on Sonnet 5.5. The notes were written for the
+  benchmark, not by another agent.
+- **Notes from abandoned work.** The standing runs seeded notes as reverted work only.
+- **Large repositories.** Every run here used tallyho, a 25-file library.
+- **Teams of people reviewing verdicts.** No run had a person accept or reject a verdict; the
+  verifier was a second agent.
+
+Other tools check memory against code too: GitHub describes
+[Copilot Memory](https://docs.github.com/en/copilot/concepts/agents/copilot-memory) as doing it
+for Copilot. This page makes no comparison with any of them, because none was run.

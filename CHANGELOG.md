@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **One page for the memory benchmarks.** `docs/trusted-memory-benchmark.md` puts every finished run about wrong notes, notes from reverted work, irrelevant notes and dreams in one table, losses included, with what the results support and what they do not, how to repeat a run, and what is not measured yet. Linked from the README and `bench/README.md`. Docs only.
 - **The Claude Code plugin carries av's hooks (plugin 0.2.0).** Installing
   `margincode@margincode` now gives Claude Code the four hooks `av init` writes (the pack at
   session start, other tasks' records when a file is opened, checkpoints after edits, the record

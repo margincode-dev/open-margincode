@@ -21,6 +21,10 @@
 > ([Public task sets](#public-task-sets)): `bench/tasks-tallyho` (a small Python shop library)
 > and `bench/tasks-scholion` (this repository with injected bugs).
 
+The runs about memory you can trust (wrong notes, reverted work, irrelevant notes, dreams) are
+summed up, with links to each result, in
+[`docs/trusted-memory-benchmark.md`](../docs/trusted-memory-benchmark.md).
+
 Plan 4 (`docs/superpowers/plans/2026-10-18-agentvcs-plan-4-benchmark.md`). Ten real tasks from
 a private Python repository (below, "the bench repo") run with headless Claude Code in three arms that start from the same scrubbed
 single-commit tree:

@@ -88,5 +88,5 @@ CLI's end-to-end flow, also run `scripts/smoke.sh`.
 
 ## Security
 
-Please report security problems privately (a GitHub security advisory on this repository) rather
-than in a public issue.
+Please report security problems privately, not in a public issue; [SECURITY.md](SECURITY.md) says
+how. Everyone taking part is asked to follow the [code of conduct](CODE_OF_CONDUCT.md).

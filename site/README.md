@@ -39,6 +39,12 @@ API, start a daemon on an empty database and run `scripts/demo-replay.py` (see i
 script stops if a caption's claim (say, "the pack leads with the dead end") no longer holds in the
 output; fix the caption or the story, not the check.
 
+`docs/img/demo.gif`, the animation at the top of the repository's README, is ten states of `/demo`
+(steps 2 to 14: the task starts, Claude's decision and dead end, the handoff, Codex's claim and
+brief, review, merge) shot from the player at a 1000×700 viewport in the dark theme, about 23
+seconds, looping. After a re-recording, serve `site/` and run `node scripts/demo-gif.mjs` (needs
+Playwright and ffmpeg; its header says how); if the steps moved, change its `PLAN` first.
+
 ## Preview
 
 ```bash

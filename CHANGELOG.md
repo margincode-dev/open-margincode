@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **The Claude Code plugin carries av's hooks (plugin 0.2.0).** Installing
+  `margincode@margincode` now gives Claude Code the four hooks `av init` writes (the pack at
+  session start, other tasks' records when a file is opened, checkpoints after edits, the record
+  check at stop), with the same matchers and timeouts; each does nothing while `av` is not on
+  `PATH`. Until Margincode is set up, a new session gets one line saying `/margincode:setup`
+  does it: when `av` is missing, or, outside a task in a git repository, when no daemon answers
+  or the daemon on this machine has no repository of that name or path. `/margincode:setup`
+  still installs the binaries and runs `av init`, now `av init --claude-plugin`: it starts the
+  daemon, adds the repository and registers the `av` MCP server with `claude mcp add`, writes no
+  hooks into `~/.claude/settings.json` and takes out av's that an earlier `av init` left there
+  (keeping `settings.json.bak`), so no hook runs twice. A plain `av init` does the same when
+  `~/.claude/settings.json` turns on a `margincode@…` plugin; without the plugin it writes the
+  hooks as before. The plugin does not carry the MCP server: its address and token can come from
+  `av login`, which a plugin's config cannot read. The plugin's `Stop` timeout is the default
+  660 s, so a longer `AV_HOOK_WAIT_SECS` is cut short there. Checked with
+  `claude plugin validate` (2.1.346); not run in a Claude Code session.
 - **`av init --for codex` installs av's hooks for Codex.** Besides the MCP server, it merges four
   hooks into `$CODEX_HOME/hooks.json` (default `~/.codex`), keeping other tools' hooks and the
   previous file as `hooks.json.bak`: the start pack on `SessionStart`, other tasks' records of the

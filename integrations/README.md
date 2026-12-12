@@ -10,7 +10,7 @@ each folder's README.
 
 | Agent | `av init` | Config file | MCP entry | Hooks av installs | Instructions file | Verified |
 |---|---|---|---|---|---|---|
-| [Claude Code](claude-code/) | `--for claude` (or `claude-code/install.sh`, or the plugin in `claude-code/plugin/`) | `~/.claude/settings.json` | `claude mcp add` | `SessionStart` (a pack), `PreToolUse` (other tasks' records when a file is opened), `PostToolUse` (checkpoints), `Stop` (asks for records) (`claude-code/install.sh`) | `CLAUDE.md` | the CLI the benchmark runs (`bench/`) |
+| [Claude Code](claude-code/) | `--for claude` (or `claude-code/install.sh`); with the plugin in `claude-code/plugin/`, `--claude-plugin` | `~/.claude/settings.json`, or none with the plugin | `claude mcp add` | `SessionStart` (a pack), `PreToolUse` (other tasks' records when a file is opened), `PostToolUse` (checkpoints), `Stop` (asks for records): from `claude-code/plugin/hooks/hooks.json` when the plugin is installed, else in `settings.json` (`claude-code/install.sh` writes the same) | `CLAUDE.md` | the CLI the benchmark runs (`bench/`); the plugin with `claude plugin validate` (2.1.346), not in a session |
 | [OpenAI Codex CLI](codex/README.md) | `--for codex` | `$CODEX_HOME/config.toml` | `[mcp_servers.av]` `url`, `http_headers`, `bearer_token_env_var` | `SessionStart`, `PreToolUse` and `PostToolUse` on `apply_patch` (records of the files an edit touches; a checkpoint), `Stop` (`$CODEX_HOME/hooks.json`; Codex runs them once trusted in `/hooks`) | `AGENTS.md` | MCP against CLI 0.166.0 on 2026-11-04; the hooks file against CLI 0.177.3 on 2026-12-12, parsed, not run ([codex](codex/README.md#verified)) |
 | [Google Gemini CLI](gemini/README.md) | `--for gemini` | `~/.gemini/settings.json` | `mcpServers.av` `httpUrl`, `headers` | none (Gemini has hooks; not run without a key) | `GEMINI.md` | against CLI 0.66.0 on 2026-11-04, config and MCP connection only, no key ([gemini](gemini/README.md)) |
 | [xAI Grok Build](grok/README.md) | `--for grok` | `~/.grok/config.toml` | `[mcp_servers.av]` `url`, `headers` | `SessionStart`, `Stop` (`~/.grok/hooks/av.json`) | `AGENTS.md` | against CLI 1.0.70 on 2026-10-31 ([grok](grok/README.md)) |
@@ -19,6 +19,14 @@ each folder's README.
 | [OpenCode](opencode/README.md) | `--for opencode` | `~/.config/opencode/opencode.json` (`$XDG_CONFIG_HOME`) | `mcp.servers.av` `type`, `url`, `headers` (the token itself, not a variable) | a plugin, `plugins/av.js`: the pack on a session's first prompt, other tasks' records on `read`, checkpoints on edits, the stop check on idle ([opencode](opencode/README.md#hooks)) | `AGENTS.md` | against 2.3.2 on 2026-11-22: config, connection, and the four hooks in sessions on a free model ([opencode](opencode/README.md)) |
 | [Meta Muse Code](muse/README.md) | `av --agent muse init --for mcp-json --path FILE` | unverified | `mcpServers.av` (key names unverified) | none; `av next` with `av-wrap.sh` | unverified | `muse --help` only, 2026-10-31 ([muse](muse/README.md)) |
 | Any other CLI | `--for mcp-json --path FILE` | yours | `mcpServers.av` `type`, `url`, `headers` | none; wrap it with [`generic/av-wrap.sh`](generic/av-wrap.sh) | yours | n/a |
+
+**Claude Code plugin.** Installing `margincode@margincode` gives Claude Code av's four hooks
+(each does nothing while `av` is not on `PATH`) and the `setup`, `doctor` and `team` skills.
+`/margincode:setup` still installs the binaries and runs `av init --claude-plugin`: the daemon,
+the repository and the `av` MCP server, with no hooks in `settings.json`, so none runs twice. A
+plain `av init` does the same when `~/.claude/settings.json` turns the plugin on; with the
+plugin turned on only in a project's settings, pass `--claude-plugin`. Until setup has run, a
+new session in a git repository gets one line saying so.
 
 Agents without av hooks call `start_task` and the other tools themselves; give them the text in
 [`agents-instructions.md`](agents-instructions.md), to put in their instructions file (`AGENTS.md`,

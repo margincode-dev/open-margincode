@@ -43,7 +43,7 @@ fn healthy(client: &Client) -> bool {
     client.get_text("/healthz").is_ok()
 }
 
-fn local_port(url: &str) -> Option<u16> {
+pub(crate) fn local_port(url: &str) -> Option<u16> {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let authority = rest.split('/').next().unwrap_or_default();
     let (host, port) = match authority.rsplit_once(':') {
@@ -343,7 +343,10 @@ fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<
 }
 
 /// `mcp_json` is the file for [`Agent::McpJson`]; `agent_name` is written as `X-Av-Agent`, and
-/// each agent CLI's own name is when none was given. The repo's name, if there is one.
+/// each agent CLI's own name is when none was given. `claude_plugin`: Claude Code runs av's
+/// hooks from the margincode plugin, as it does when its user settings turn that plugin on. The
+/// repo's name, if there is one.
+#[allow(clippy::too_many_arguments)]
 pub fn init(
     client: &Client,
     url: &str,
@@ -352,6 +355,7 @@ pub fn init(
     agents: &[Agent],
     mcp_json: Option<&Path>,
     agent_name: &str,
+    claude_plugin: bool,
 ) -> Result<Option<String>> {
     let repo = if local_port(url).is_none() && source.is_none() {
         if !healthy(client) {
@@ -368,6 +372,8 @@ pub fn init(
     let mcp_url = format!("{}/mcp", url.trim_end_matches('/'));
     let codex_home = env_path("CODEX_HOME");
     let xdg_config_home = env_path("XDG_CONFIG_HOME");
+    let claude_plugin =
+        claude_plugin || claude_plugin_enabled(&home().join(".claude/settings.json"));
     for &agent in agents {
         let path = match agent {
             Agent::McpJson => mcp_json
@@ -380,8 +386,18 @@ pub fn init(
         let token_set = token.is_some();
         match agent {
             Agent::Claude => {
-                install_claude_hooks(&path)?;
-                println!("Claude Code hooks: {}", path.display());
+                if !claude_plugin {
+                    install_claude_hooks(&path)?;
+                    println!("Claude Code hooks: {}", path.display());
+                } else if strip_claude_hooks(&path)? {
+                    println!(
+                        "Claude Code hooks: the margincode plugin runs them; removed av's from {} \
+                         so none fires twice",
+                        path.display()
+                    );
+                } else {
+                    println!("Claude Code hooks: the margincode plugin runs them");
+                }
                 println!(
                     "  a one-shot run (claude -p) waits at its end for more work: run it with AV_HOOK_WAIT_SECS=0"
                 );
@@ -401,7 +417,8 @@ pub fn init(
                 agents::install_grok(&path, &mcp_url, named.unwrap_or("grok"), token_set)?;
                 let home_dir = home();
                 let hooks_path = home_dir.join(".grok/hooks/av.json");
-                if install_grok_hooks(&home_dir, agents.contains(&Agent::Claude))? {
+                let claude_hooks = agents.contains(&Agent::Claude).then_some(!claude_plugin);
+                if install_grok_hooks(&home_dir, claude_hooks)? {
                     println!("Grok Build hooks: {}", hooks_path.display());
                 } else {
                     println!(
@@ -617,6 +634,37 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Claude Code's settings at `path` turn on a plugin named `margincode`, from any marketplace
+/// (`enabledPlugins`, keyed `plugin@marketplace`); that plugin carries av's four hooks.
+pub fn claude_plugin_enabled(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(settings) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    settings
+        .get("enabledPlugins")
+        .and_then(Value::as_object)
+        .is_some_and(|plugins| {
+            plugins
+                .iter()
+                .any(|(key, on)| key.split('@').next() == Some("margincode") && on == &json!(true))
+        })
+}
+
+/// Takes av's hooks out of Claude Code's settings, keeping `settings.json.bak`; true when there
+/// were any.
+fn strip_claude_hooks(path: &Path) -> Result<bool> {
+    let text = match hooks_without_ours(path)? {
+        agents::Undo::Unchanged => return Ok(false),
+        agents::Undo::Rewrite(text) => text,
+        agents::Undo::Delete => "{}\n".to_owned(),
+    };
+    agents::write_with_backup(path, &text)?;
+    Ok(true)
+}
+
 fn claude_config_home(path: &Path) -> Option<PathBuf> {
     let dir = path.parent()?;
     if dir.file_name().and_then(|s| s.to_str()) != Some(".claude") {
@@ -732,12 +780,12 @@ pub fn install_codex_hooks(codex_dir: &Path) -> Result<PathBuf> {
 }
 
 /// Writes SessionStart (the pack) and Stop into `~/.grok/hooks/av.json`. Returns false, and
-/// removes a previous copy of that file, when Claude's settings already load the av hooks or
-/// this `av init` is about to install them (`claude_in_this_run`).
-pub fn install_grok_hooks(home_dir: &Path, claude_in_this_run: bool) -> Result<bool> {
+/// removes a previous copy of that file, when Claude's settings will load the av hooks:
+/// `claude_hooks` when this `av init` decides it (it wires Claude Code), else as they are now.
+pub fn install_grok_hooks(home_dir: &Path, claude_hooks: Option<bool>) -> Result<bool> {
     let path = home_dir.join(".grok/hooks/av.json");
     let settings = home_dir.join(".claude/settings.json");
-    if claude_in_this_run || claude_settings_have_ours(&settings) {
+    if claude_hooks.unwrap_or_else(|| claude_settings_have_ours(&settings)) {
         strip_our_hooks_file(&path)?;
         return Ok(false);
     }
@@ -1318,6 +1366,90 @@ mod tests {
         assert!(path.with_extension("json.bak").exists());
     }
 
+    /// Each hook as (event, matcher, `av hook` subcommand, timeout), sorted.
+    fn hook_shape(hooks: &Value) -> Vec<(String, String, String, Value)> {
+        let mut shape = Vec::new();
+        for (event, entries) in hooks.as_object().unwrap() {
+            for entry in entries.as_array().unwrap() {
+                for h in entry["hooks"].as_array().unwrap() {
+                    let command = h["command"].as_str().unwrap();
+                    let sub = command
+                        .split("av hook ")
+                        .nth(1)
+                        .and_then(|rest| rest.split([' ', ';']).next())
+                        .unwrap_or_else(|| panic!("no `av hook` in {command}"));
+                    let matcher = entry["matcher"].as_str().unwrap_or_default();
+                    shape.push((
+                        event.clone(),
+                        matcher.to_owned(),
+                        sub.to_owned(),
+                        h["timeout"].clone(),
+                    ));
+                }
+            }
+        }
+        shape.sort_by(|a, b| (&a.0, &a.2).cmp(&(&b.0, &b.2)));
+        shape
+    }
+
+    /// The plugin's file is static, so its Stop timeout is the one for the default wait.
+    #[test]
+    fn the_claude_code_plugin_runs_the_hooks_av_init_writes() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../integrations/claude-code/plugin/hooks/hooks.json");
+        let plugin: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        install_claude_hooks(&path).unwrap();
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+
+        let mut expected = hook_shape(&written["hooks"]);
+        let default_wait = crate::hook::stop_timeout_for(crate::hook::DEFAULT_WAIT_SECS);
+        for hook in &mut expected {
+            if hook.0 == "Stop" {
+                hook.3 = json!(default_wait);
+            }
+        }
+        assert_eq!(
+            hook_shape(&plugin["hooks"]),
+            expected,
+            "the plugin's hooks.json and install_claude_hooks differ"
+        );
+        for entries in plugin["hooks"].as_object().unwrap().values() {
+            for h in entries[0]["hooks"].as_array().unwrap() {
+                let command = h["command"].as_str().unwrap();
+                assert!(command.contains("command -v av"), "{command}");
+                assert!(
+                    command.ends_with("; exit 0"),
+                    "never fails a session: {command}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_margincode_plugin_on_in_user_settings_carries_the_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert!(!claude_plugin_enabled(&path), "no file");
+        for (text, on) in [
+            (r#"{"enabledPlugins":{"margincode@margincode":true}}"#, true),
+            (r#"{"enabledPlugins":{"margincode@team-tools":true}}"#, true),
+            (
+                r#"{"enabledPlugins":{"margincode@margincode":false}}"#,
+                false,
+            ),
+            (r#"{"enabledPlugins":{"other@margincode":true}}"#, false),
+            (r#"{"enabledPlugins":{"margincode-x@m":true}}"#, false),
+            (r#"{"model":"x"}"#, false),
+            ("{ not json", false),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(claude_plugin_enabled(&path), on, "{text}");
+        }
+    }
+
     #[test]
     fn invalid_settings_are_left_alone() {
         let dir = tempfile::tempdir().unwrap();
@@ -1341,7 +1473,7 @@ mod tests {
         let hooks = grok.path().join(".grok/hooks/av.json");
         std::fs::create_dir_all(hooks.parent().unwrap()).unwrap();
         std::fs::write(&hooks, " \n").unwrap();
-        assert!(install_grok_hooks(grok.path(), false).unwrap());
+        assert!(install_grok_hooks(grok.path(), None).unwrap());
         assert!(grok_hooks(grok.path())["hooks"]["Stop"].is_array());
     }
 
@@ -1353,8 +1485,8 @@ mod tests {
     #[test]
     fn grok_hooks_file_is_session_start_and_stop_and_a_second_write_does_not_duplicate() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(install_grok_hooks(dir.path(), false).unwrap());
-        assert!(install_grok_hooks(dir.path(), false).unwrap());
+        assert!(install_grok_hooks(dir.path(), None).unwrap());
+        assert!(install_grok_hooks(dir.path(), None).unwrap());
         let v = grok_hooks(dir.path());
         let start = v["hooks"]["SessionStart"][0]["hooks"][0]["command"]
             .as_str()
@@ -1374,7 +1506,7 @@ mod tests {
         edited["hooks"]["Notification"] =
             json!([{ "hooks": [{ "type": "command", "command": "say hi" }] }]);
         std::fs::write(&path, serde_json::to_string(&edited).unwrap()).unwrap();
-        assert!(install_grok_hooks(dir.path(), false).unwrap());
+        assert!(install_grok_hooks(dir.path(), None).unwrap());
         let v = grok_hooks(dir.path());
         assert_eq!(
             v["hooks"]["Notification"][0]["hooks"][0]["command"],
@@ -1386,7 +1518,7 @@ mod tests {
     #[test]
     fn grok_hooks_are_left_out_when_claude_settings_already_load_them() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(install_grok_hooks(dir.path(), false).unwrap());
+        assert!(install_grok_hooks(dir.path(), None).unwrap());
         let settings = dir.path().join(".claude/settings.json");
         std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
         std::fs::write(
@@ -1394,7 +1526,7 @@ mod tests {
             r#"{"model":"x","hooks":{"Stop":[{"hooks":[{"type":"command","command":"av hook stop"}]}]}}"#,
         )
         .unwrap();
-        assert!(!install_grok_hooks(dir.path(), false).unwrap());
+        assert!(!install_grok_hooks(dir.path(), None).unwrap());
         assert!(
             !dir.path().join(".grok/hooks/av.json").exists(),
             "a second copy would fire twice"
@@ -1405,8 +1537,11 @@ mod tests {
                 .contains("\"model\"")
         );
         let bare = tempfile::tempdir().unwrap();
-        assert!(!install_grok_hooks(bare.path(), true).unwrap());
+        assert!(!install_grok_hooks(bare.path(), Some(true)).unwrap());
         assert!(!bare.path().join(".grok/hooks/av.json").exists());
+        // Claude Code takes them from its plugin, which Grok does not load
+        assert!(install_grok_hooks(dir.path(), Some(false)).unwrap());
+        assert!(dir.path().join(".grok/hooks/av.json").exists());
     }
 
     const URL: &str = "http://127.0.0.1:7420/mcp";
@@ -1444,7 +1579,7 @@ mod tests {
             Agent::Grok => {
                 agents::install_grok(&path, URL, "grok", true).unwrap();
                 // false, and no hooks file, when Claude's settings already load av's hooks
-                install_grok_hooks(home, false).unwrap();
+                install_grok_hooks(home, None).unwrap();
             }
             Agent::Gemini => agents::install_gemini(&path, URL, "gemini", true).unwrap(),
             Agent::Cursor => agents::install_cursor(&path, URL, "cursor", true).unwrap(),
@@ -1721,7 +1856,7 @@ mod tests {
     #[test]
     fn dropping_groks_copy_keeps_a_command_the_person_added_to_it() {
         let home = tempfile::tempdir().unwrap();
-        assert!(install_grok_hooks(home.path(), false).unwrap());
+        assert!(install_grok_hooks(home.path(), None).unwrap());
         let grok = home.path().join(".grok/hooks/av.json");
         let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&grok).unwrap()).unwrap();
         v["hooks"]["Stop"][0]["hooks"]
@@ -1938,7 +2073,7 @@ mod tests {
     #[test]
     fn installing_claude_hooks_removes_the_grok_copy() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(install_grok_hooks(dir.path(), false).unwrap());
+        assert!(install_grok_hooks(dir.path(), None).unwrap());
         let settings = dir.path().join(".claude/settings.json");
         install_claude_hooks(&settings).unwrap();
         assert!(!dir.path().join(".grok/hooks/av.json").exists());

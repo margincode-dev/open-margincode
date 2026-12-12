@@ -20,12 +20,13 @@ Check which agent CLIs are installed: `command -v claude codex gemini grok curso
 Connect each one the user wants, from inside the repository:
 
 ```bash
-av init --for claude --for codex --for gemini --for grok --for cursor --for antigravity --for opencode   # only the ones installed
+av init --claude-plugin --for claude --for codex --for gemini --for grok --for cursor --for antigravity --for opencode   # only the ones installed
 av --agent NAME init --for mcp-json --path FILE   # any other client with an mcpServers JSON file
 ```
 
 Each command keeps a `*.bak` copy of every config file it changes. Tell the user that before you
-run it.
+run it. `--claude-plugin` leaves Claude Code's hooks to this plugin, so `av init` writes none into
+`~/.claude/settings.json` (and takes out ones an earlier run left there).
 
 ## 3. Describe each agent
 
@@ -52,7 +53,7 @@ agent.
 
 ## 4. Agents without hooks need instructions
 
-Claude Code and Grok Build get hooks, so they know to keep taking jobs. Codex, Gemini CLI and
+Claude Code (through this plugin) and Grok Build get hooks, so they know to keep taking jobs. Codex, Gemini CLI and
 Cursor Agent do not have hooks. For those, offer to add the block under "Instructions for agents
 without hooks" from
 https://raw.githubusercontent.com/margincode-dev/open-margincode/main/integrations/agents-instructions.md

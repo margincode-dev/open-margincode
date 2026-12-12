@@ -6,8 +6,9 @@ description: Install Margincode, one memory for all the coding agents you pay fo
 # Set up Margincode
 
 When you are done, these should all be true: the Margincode daemon answers on
-`http://localhost:7420`, this repository has been added, Claude Code has the `av` MCP server
-and hooks, and the user knows how to start their first task.
+`http://localhost:7420`, this repository has been added, Claude Code has the `av` MCP server,
+and the user knows how to start their first task. Claude Code's four hooks come with this
+plugin: they do nothing until `av` is installed, and `av init` does not write them again.
 
 Run the commands yourself, one step at a time, and say in one line what each one does. If a
 step fails, stop and follow the `doctor` skill in this plugin (`/margincode:doctor`) before you go on.
@@ -53,35 +54,41 @@ Before you run `av init`, tell the user what it changes:
   appear under `~/ws`.
 - It adds this repository to Margincode. Margincode keeps its own copy; the user's checkout is not
   changed.
-- In `~/.claude/settings.json` it adds four hooks (`SessionStart`, `PreToolUse`, `PostToolUse`,
-  `Stop`) and keeps the previous file as `settings.json.bak`. It also registers the `av` MCP
-  server with `claude mcp add`.
+- It registers the `av` MCP server with `claude mcp add` (user scope). The hooks
+  (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`) are this plugin's, so `av init
+  --claude-plugin` writes none into `~/.claude/settings.json`. If an earlier `av init` put av's
+  hooks there, it takes them out, so no hook runs twice, and keeps the previous file as
+  `settings.json.bak`.
 - If other agents were named, it adds the `av` server to each one's config file and keeps the
   previous file as `*.bak`.
 
 ## 4. Run it
 
 ```bash
-av init                                              # Claude Code only
-av init --for claude --for codex --for gemini        # only if the user named more agents
+av init --claude-plugin                                          # Claude Code only
+av init --claude-plugin --for claude --for codex --for gemini    # only if the user named more agents
 ```
 
 If any `--for` is given, Claude Code is only connected when `--for claude` is in the list too. A
-large repository takes a while to import; `av init` waits for it.
+large repository takes a while to import; `av init` waits for it. If `av init` does not know
+`--claude-plugin`, the installed `av` is older than this plugin: run the installer in step 2
+again.
 
 ## 5. Check that it works
 
 - `curl -sf http://localhost:7420/healthz` succeeds.
 - `av repo list` lists the repository.
 - `claude mcp list` shows `av` as connected.
-- `grep -c "av hook" ~/.claude/settings.json` prints 4 or more.
+- `claude plugin list` shows `margincode@margincode` enabled (it carries the hooks), and
+  `grep -c "av hook" ~/.claude/settings.json` prints 0 (or the file is absent), so no hook runs
+  twice.
 
 ## 6. Tell the user what comes next
 
 Keep it short:
 
 1. **Restart Claude Code** (exit, then run `claude` again). This session started before the
-   hooks and the `av` server existed, so it cannot use them.
+   `av` server existed, so it cannot use it, and its hooks found no daemon when it started.
 2. In the new session, ask: *"start an av task to <the goal>"*. Claude gets its own workspace
    under `~/ws/<repo>/<task>`, records its decisions and dead ends as it works and submits when
    it is done. That is the first checkpoint: the next session on this repo, or on the same task,

@@ -73,8 +73,11 @@ Flash for about $0.03; it shows the loop working, not token savings. What change
 
 **Ask Claude to set it up**: `claude plugin marketplace add margincode-dev/open-margincode`, then `claude plugin
 install margincode@margincode`, then say *"set up Margincode for this repo"* (`/margincode:setup`; `/margincode:team`
-for several agents, `/margincode:doctor` when something is broken). The skills are in
-`integrations/claude-code/plugin/`.
+for several agents, `/margincode:doctor` when something is broken). The plugin, in
+`integrations/claude-code/plugin/`, carries the skills and Claude Code's four av hooks
+(`hooks/hooks.json`); setup installs the binaries and runs `av init --claude-plugin`, which
+starts the daemon, adds the repository and registers the `av` MCP server, and writes no hooks
+(see [Agent integrations](#agent-integrations)).
 
 **Try it by hand** (no Docker: the daemon runs its own Postgres; Linux and macOS):
 
@@ -531,7 +534,7 @@ and an embedder (below); packs then rank by structure and Postgres full-text.
 | `AV_PG_INSTALL_DIR` | (none) | an existing PostgreSQL 16 installation (the directory holding `bin/`, e.g. `/usr/lib/postgresql/16`) instead of the bundled or downloaded one |
 | `AV_DAEMON_BIN` | next to `av`, else `PATH` | the `margincode-daemon` that `av up` starts |
 
-`av init [--name NAME] [--source PATH] [--for claude|codex|grok|gemini|cursor|antigravity|opencode|mcp-json]...` adds the git repository of the current
+`av init [--name NAME] [--source PATH] [--for claude|codex|grok|gemini|cursor|antigravity|opencode|mcp-json]... [--no-claude | --claude-plugin]` adds the git repository of the current
 directory (as an import job it polls, so size is no problem) and wires the named agent CLIs
 (default: Claude Code). `--for mcp-json` also needs `--path FILE`. `--source PATH` imports PATH
 as the daemon sees it instead of this directory's git root: a daemon in Docker reads its own
@@ -540,7 +543,11 @@ daemon on another machine (any host but `localhost`, `127.0.0.1` or `[::1]`), `a
 any directory and sends no path of this machine: it wires the agent CLIs, and its repo is
 `--name`, else the one named after this directory's git root when the daemon has it. With
 neither it says `no repo added` and lists the daemon's repos; a `--name` the daemon does not have
-is an error that lists them; `--source PATH` still adds PATH as the daemon sees it. See
+is an error that lists them; `--source PATH` still adds PATH as the daemon sees it.
+`--claude-plugin` leaves Claude Code's hooks to the margincode plugin: it writes none into
+`~/.claude/settings.json` and takes out av's that are there (keeping `settings.json.bak`), so
+no hook runs twice; the MCP server is still added. It is the default when
+`~/.claude/settings.json` turns on a `margincode@…` plugin (`enabledPlugins`). See
 [Agent integrations](#agent-integrations) and [Many agents at once](#many-agents-at-once).
 
 `av uninstall [--for AGENT]... [--path FILE] [--dry-run]` undoes the agent wiring of `av init`
@@ -2370,6 +2377,23 @@ opens with a warning naming the culprit merge.
   title and goal, each possibly absent) is handed it, and only while the task it gave is still the
   agent's under the same claim. A retry in another session, or after a daemon restart, does not
   find it: the task waits for its lease to run out, as before.
+- **Claude Code, through the plugin**: `margincode@margincode` (this repository's
+  `.claude-plugin/marketplace.json`) runs the same four hooks as below from its
+  `hooks/hooks.json`, with `av init`'s matchers and timeouts (a test keeps the two in step),
+  each a no-op when `av` is not on `PATH`. Its `Stop` timeout is fixed at 660 s, the default
+  wait plus 60 s; with a longer `AV_HOOK_WAIT_SECS`, Claude Code cancels the hook first. Its
+  `SessionStart` sets `AV_HOOK_SETUP_HINT=1`: outside a task, in a git repository, the hook then
+  prints one line saying `/margincode:setup` sets Margincode up when the daemon does not answer,
+  or when a daemon on this machine has no repository of this directory's name or path (one
+  `GET /v1/repos`; a daemon on another machine is asked nothing more). Without `av` it prints
+  that line itself. The plugin does not carry the MCP server: its address and token can come
+  from `av login` (`credentials.json`), which Claude Code cannot read, a plugin server's tools
+  would be named `mcp__plugin_margincode_av__*`, not `mcp__av__*`, and it would show as failed
+  until setup ran; `av init` registers it with `claude mcp add`. With the plugin turned on in
+  `~/.claude/settings.json`, `av init` writes no hooks there and removes av's (`--claude-plugin`
+  does the same anywhere, for example with the plugin turned on only in a project's
+  `.claude/settings.json`); after `claude plugin uninstall margincode@margincode`, run `av init`
+  again to get the hooks in `settings.json`. `av uninstall` does not touch the plugin.
 - **Claude Code**: `integrations/claude-code/install.sh` (needs `jq`) copies three hooks to `~/.claude/av-hooks/` and
   merges them into `~/.claude/settings.json` (previous file kept as `settings.json.bak`; running it again replaces
   them). `SessionStart` prints an 800-token pack for the task of the session's directory (a fresh pack session at
@@ -2461,7 +2485,7 @@ opens with a warning naming the culprit merge.
   `/hooks`, and `av init` says so. Codex reads files through its shell tool, so `pre-read` adds
   the records of the files an `apply_patch` touches, not of a file it reads
   (`integrations/codex/README.md`). Grok gets `SessionStart` and `Stop` in `~/.grok/hooks/av.json` unless
-  `~/.claude/settings.json` already loads them (Grok runs both; see `integrations/grok/README.md`
+  `~/.claude/settings.json` already loads them, or `av init` is writing them there; the hooks of Claude Code's plugin do not count (Grok runs both; see `integrations/grok/README.md`
   for the 8-continuation cap and folder trust). The instructions to give an agent are in
   `integrations/<agent>/README.md`. All of them
   share one memory, so a dead end Claude recorded is in the pack Codex gets.

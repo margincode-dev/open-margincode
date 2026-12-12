@@ -7,6 +7,61 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-12: `av validate` snapshots whatever the validation command wrote into the workspace
+
+- **Where.** `av validate -- python3 -m unittest ...` then `av submit` and `av merge`, release
+  0.0.8, seen while writing `examples/relay`.
+- **Seen.** In a repo with no `.gitignore`, `python3 -m unittest` left `__pycache__/*.pyc` in the
+  workspace. `av validate` snapshotted them, `av submit` listed them among the changed files, and
+  the merge put them on `main`.
+- **Ruled out.** Nothing else tested. The examples now ship a `.gitignore` with `__pycache__/`.
+- **Guess.** The snapshot after a validation takes every file in the workspace and applies no
+  ignore rules.
+- **Status.** Open. Fix planned next: respect `.gitignore` and a default ignore list.
+
+## 2026-12-12: `av expand` on a superseded record gives no sign that it was superseded
+
+- **Where.** `av expand <id>` and the context pack, release 0.0.8, seen while writing
+  `examples/wrong-note`.
+- **Seen.** `av expand rec:<id>` on a superseded record prints it exactly as a live one, with no
+  mark that a newer record corrects it. The pack shows the correcting record without saying it
+  corrects one. Only the records API's `superseded_by` field shows the link.
+- **Ruled out.** Nothing else tested.
+- **Guess.** None.
+- **Status.** Open. Fix planned next, for `av expand`.
+
+## 2026-12-12: `av search backoff` finds no record when the records say `retry.backoff`
+
+- **Where.** `av search`, release 0.0.8, seen while writing `examples/wrong-note`.
+- **Seen.** A record whose summary says `retry.backoff` is not found by `av search backoff`.
+  `av search capped` and `av search retry` do find it.
+- **Ruled out.** Nothing; the cause was not checked.
+- **Guess.** Full-text tokenising keeps `retry.backoff` as one token.
+- **Status.** Open.
+
+## 2026-12-12: a handoff record appears in the pack as raw JSON, empty fields included
+
+- **Where.** `av context` (the pack's "Decisions & dead ends"), release 0.0.8, seen while writing
+  `examples/relay`.
+- **Seen.** After `av handoff --done ... --remaining ...`, the pack lists the record as
+  `- rec:0d676509 handoff: a test for punctuated titles`, followed by the line
+  `{"done":"slugify strips punctuation inside words","remaining":"a test for punctuated titles","broken":"","questions":""}`.
+  The `broken` and `questions` fields are empty and still printed.
+- **Ruled out.** Nothing tested.
+- **Guess.** None.
+- **Status.** Open.
+
+## 2026-12-12: there is no command or API route to remove a repo from a daemon
+
+- **Where.** `av repo add`, release 0.0.8, seen while writing `examples/relay` and
+  `examples/wrong-note`.
+- **Seen.** Both example scripts register a repo under a new name. Run against an existing daemon,
+  the repo stays registered after the run; the scripts say so at the end ("av has no command to
+  remove a repo").
+- **Ruled out.** Nothing else tested.
+- **Guess.** None.
+- **Status.** Open.
+
 ## 2026-12-05: an MCP agent in a checkout is told the daemon's workspace path
 
 - **Where.** `crates/margincode-daemon/src/mcp.rs`, the `get_context`, `start_task` and

@@ -1,0 +1,41 @@
+# Security
+
+## Reporting a vulnerability
+
+Email hello@margincode.dev with "security" in the subject. Please do not open a public issue for a
+vulnerability.
+
+Include:
+
+- the version (`av --version`);
+- how to reproduce it;
+- what an attacker gains.
+
+Margincode has one maintainer. You get a reply within 3 working days. A fix ships in a release with
+an entry in [CHANGELOG.md](CHANGELOG.md), and you are credited there if you want to be.
+
+## Supported versions
+
+Only the latest release. Releases are tagged `release/X.Y.Z`.
+
+## What this project is and is not
+
+Margincode has not had an outside security audit. Most of the code was written by AI coding agents
+(see "How it was built" in the [README](README.md)). Treat it as a tool for your own machine or a
+network you trust. What it does and does not do:
+
+- The daemon listens on `127.0.0.1:7420` by default. A non-loopback `AV_LISTEN` needs `AV_TOKEN`
+  or `AV_LISTEN_OPEN=1`, or the daemon refuses to start.
+- Auth is one optional shared token, `AV_TOKEN`, on every route but `/healthz` and `/ui`. Without
+  it the daemon is open to anyone who can reach the port.
+- The daemon never runs repository commands. Validations are reported by clients.
+- Margincode collects no telemetry.
+
+## Past advisories
+
+Release 0.0.5 shipped two security fixes (details in [CHANGELOG.md](CHANGELOG.md)):
+
+- A daemon without `AV_TOKEN` now refuses requests a web page on another site could send through
+  the browser (DNS rebinding).
+- A backup remote's user and password no longer reach the daemon's log, the backup's stored error,
+  the API or the MCP `status` tool.

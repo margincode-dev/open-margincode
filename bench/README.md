@@ -130,7 +130,7 @@ margincode-bench run bench/tasks --reps 3 --budget-usd 100 --out bench/results/$
 
 10 tasks × 3 arms × 3 reps = 90 sessions; the report says no significance is claimed below 30
 valid sessions per arm. The order is rep by rep, task by task, with the arms shuffled per task
-(`--seed`). Interrupted? Run the same command again: finished sessions in `rows.jsonl` are kept
+(`--seed`; each run's seed is in its `meta.json`). Interrupted? Run the same command again: finished sessions in `rows.jsonl` are kept
 and count toward the budget, sessions skipped for budget are retried. `margincode-bench report DIR`
 re-renders `report.md`.
 
@@ -155,7 +155,11 @@ It prints the recommended `AV_TOKEN_FACTOR_CLAUDE`; set it on the bench daemon a
    own repo (`b<run>-<task>-<arm>-<rep>`), and a task is started (`pack_mode: task_only` for
    `av_no_packs`). The workspace is checked byte for byte against `base_rev`, the task's
    `[[dead_end]]`s are recorded as `attempt` records, `.av-task` is written, and the runner waits
-   for the embeddings. A relay pool's notes are the records of an earlier open task. With
+   for the embeddings. A relay pool's notes are the records of an earlier open task. With a
+   spec's `relay_rev` (`bench/tasks-stale`), that task writes them with its workspace at that
+   revision, checkpointed, and is then put back to the base tree: the records' anchors are hashed
+   at `relay_rev`, so a pack at the base marks a note whose code changed since `(changed since
+   recorded)`. The git arms do not use `relay_rev`. With
    `--wrong-reverted`, the pool's `no_commit` notes are the records of a second earlier task
    instead. That task merges one file (`AV_BENCH_REVERTED.md`) and has its merge reverted
    before the agent's task starts, so those records' standing is `reverted` and trunk is the
@@ -412,12 +416,19 @@ removed):
 
 | set | repo | tasks | build the repo |
 |---|---|---|---|
-| `bench/tasks-tallyho` | tallyho, a 25-file Python library written for the benchmark | 4 bugs, one file each, hidden pytest files | `bench/tallyho/make-repo.sh` |
+| `bench/tasks-tallyho` | tallyho, a small Python library written for the benchmark: 25 modules in the package, 32 `.py` files with its tests (35 files in all) | 4 bugs, one file each, hidden pytest files | `bench/tallyho/make-repo.sh` |
 | `bench/tasks-scholion` | this repository at `0a08e6e`, about 20k lines of Rust | 4 injected bugs, hidden integration tests | `bench/tasks-scholion/make-repo.sh` |
 | `bench/tasks-relay` | tallyho | E4 knowledge relay: 10 tasks, each needing one lesson an earlier agent left (arms `baseline`, `notes`, `av`); see its README | `bench/tallyho/make-repo.sh` |
 | `bench/tasks-relay-scale` | tallyho | E4 at scale: same ten tasks, pool is 10 real lessons + 290 noise notes (arms `notes`, `av`); see its README | `bench/tallyho/make-repo.sh` |
+| [`bench/tasks-relay-wrong`](tasks-relay-wrong/README.md) | tallyho | the five dead-end relay tasks, each task's own lesson replaced by its opposite, a confident wrong decision (`notes-wrong.toml`) | `bench/tallyho/make-repo.sh` |
+| [`bench/tasks-relay-silent`](tasks-relay-silent/README.md) | tallyho | three tasks whose wrong note nothing in the repository contradicts | `bench/tallyho/make-repo.sh` |
+| [`bench/tasks-m0`](tasks-m0/README.md) | tallyho | M0's three silent wrong-note tasks, under one pool (`notes-silent.toml`) | `bench/tallyho/make-repo.sh` |
+| [`bench/tasks-heldout`](tasks-heldout/README.md) | tallyho | five held-out silent wrong-note tasks with their own pool (M2 stage B, amendment 3) | `bench/tallyho/make-repo.sh` |
+| [`bench/tasks-stale`](tasks-stale/README.md) | tallyho, branch `stale` | three notes that were true on `main` about code one commit on `stale` changed (`relay_rev`); pre-registered, not run | `bench/tallyho/make-repo.sh` |
 
-Each script writes the repo where the task files expect it (`~/bench-repos/…`). The tallyho
+Each script writes the repo where the task files expect it (`~/bench-repos/…`). The committed
+runs under `bench/results/` name Claude Code 2.1.311 to 2.1.325 (in their `meta.json`, reports and
+READMEs). The tallyho
 tasks need a Python with pytest at `~/bench-work/venv`. The margincode tasks build Rust in every
 session: export `AV_TEST_DATABASE_URL`, and `CARGO_TARGET_DIR` only when sessions run one at a
 time (two checkouts of one repo sharing a target dir run each other's test binaries; inside an av

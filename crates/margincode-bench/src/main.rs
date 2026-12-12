@@ -782,6 +782,7 @@ fn main() -> ExitCode {
                     ("receipt.json", "start.receipt.json"),
                     ("hook-pack.md", "hook.md"),
                     ("hook-receipt.json", "hook.receipt.json"),
+                    ("pre-read.md", "pre-read.md"),
                 ] {
                     let to = packs.join(format!("{}-{to}", spec.name));
                     std::fs::copy(dir.join(from), &to)

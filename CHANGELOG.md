@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **A benchmark cell for notes about code that changed since, pre-registered.** `bench/tasks-stale` holds three tasks whose note was true on tallyho `main` and is wrong on a new `stale` branch (`bench/tallyho/make-repo.sh` adds it; `main` is unchanged), with a check script that proves it without a model. A task spec's new `relay_rev` makes the av arm's records hashed at that revision, so the pack marks them "changed since recorded"; `first-packs` also keeps the pre-read answers (`<task>-pre-read.md`). `bench/results/2026-12-stale-notes/` has the pre-registration, the free replay and the commands for the paid run; no paid session has run. The benchmark page and `bench/README.md` now link every public task set, name the seeds' place and the Claude Code versions, and count tallyho's files.
 - **One page for the memory benchmarks.** `docs/trusted-memory-benchmark.md` puts every finished run about wrong notes, notes from reverted work, irrelevant notes and dreams in one table, losses included, with what the results support and what they do not, how to repeat a run, and what is not measured yet. Linked from the README and `bench/README.md`. Docs only.
 - **The Claude Code plugin carries av's hooks (plugin 0.2.0).** Installing
   `margincode@margincode` now gives Claude Code the four hooks `av init` writes (the pack at

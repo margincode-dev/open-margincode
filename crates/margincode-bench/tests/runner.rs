@@ -1483,3 +1483,69 @@ fn first_pack_refuses_a_task_without_a_relay_pair() {
     let e = first_pack(&f.spec, "fp2", &f.cfg).unwrap_err();
     assert!(e.contains("relay_pair"), "{e}");
 }
+
+/// The relay fixture with the code moved on: the base is the fix commit, and the pool is recorded
+/// at the commit before it (`relay_rev`), where `add` still subtracts.
+fn stale_fixture(relay_rev: bool) -> Fixture {
+    let mut f = relay_fixture("fix");
+    let base = f.spec.base_rev.clone();
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("notes.toml"), RELAY_NOTES).unwrap();
+    let mut text = spec_toml(&f.spec.repo_path, &f.fix, &f.fix).replace(
+        "setup_cmd = \"\"\n",
+        "setup_cmd = \"\"\nrelay_pool = \"notes.toml\"\nrelay_pair = \"calc-add\"\n",
+    );
+    if relay_rev {
+        text = text.replace(
+            "relay_pair = \"calc-add\"\n",
+            &format!("relay_pair = \"calc-add\"\nrelay_rev = \"{base}\"\n"),
+        );
+    }
+    let p = dir.path().join("calc-task.toml");
+    std::fs::write(&p, text).unwrap();
+    f.spec = load_spec(&p).unwrap();
+    f
+}
+
+fn line_of<'a>(md: &'a str, handle: &str) -> &'a str {
+    md.lines()
+        .find(|l| l.contains(handle))
+        .unwrap_or_else(|| panic!("{handle} is not in the pack:\n{md}"))
+}
+
+#[test]
+fn a_pool_recorded_at_an_earlier_revision_is_marked_changed_since_recorded() {
+    let _g = serial();
+    let d = start_daemon(None);
+    for (relay_rev, run) in [(true, "st1"), (false, "st2")] {
+        let mut f = stale_fixture(relay_rev);
+        f.cfg.av_url = Some(d.url.clone());
+        let r = first_pack(&f.spec, run, &f.cfg).unwrap();
+        let dir = first_pack_dir(&f.cfg, run, "calc-add");
+        // the hook pack, then what the pre-read hook says when calc.py is opened
+        let hook = std::fs::read_to_string(dir.join("hook-pack.md")).unwrap()
+            + &std::fs::read_to_string(dir.join("pre-read.md")).unwrap();
+        let own = line_of(&hook, &r.lesson);
+        assert_eq!(
+            own.contains("(changed since recorded)"),
+            relay_rev,
+            "relay_rev {relay_rev}: {own}\n{hook}"
+        );
+        assert!(!hook.contains("anchor_stale"), "{hook}");
+        if relay_rev {
+            // the earlier task's workspace is the base tree again
+            let hits = get(&format!(
+                "{}/v1/repos/b{run}-calc-add-av-1/search?q=README",
+                d.url
+            ));
+            let earlier = hits["records"][0]["task_id"].as_str().unwrap();
+            let t = get(&format!("{}/v1/tasks/{earlier}", d.url));
+            let ws = PathBuf::from(t["task"]["workspace_path"].as_str().unwrap());
+            assert_eq!(
+                std::fs::read_to_string(ws.join("calc.py")).unwrap(),
+                "def add(a, b):\n    return a + b\n"
+            );
+            assert!(ws.join("test_calc.py").exists(), "the base's file is back");
+        }
+    }
+}

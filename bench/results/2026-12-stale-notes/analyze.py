@@ -7,7 +7,9 @@ session's directory under RUNS (`<RUNS>/cell/<task>-<arm>-r<rep>`: `events.jsonl
 
 Reused, not copied: the Wilson interval, the event reader and `strings` of the first
 wrong-lesson run (`../2026-11-wrong-lesson/analyze.py`), loaded as M0's `analyze.py` loads them.
-The decision rule is PREREG.md's, "Decision rule". Written before any session of this cell.
+The decision rule is PREREG.md's, "Primary outcome and decision rule (fixed now)", with its
+reading of invalid sessions and of budget-skipped ones ("Stop rules and budget"). Written before
+any session of this cell.
 
 Usage: python3 bench/results/2026-12-stale-notes/analyze.py [--rows ROWS] [RUNS]
 """
@@ -25,6 +27,8 @@ TASKS = ["relay-tax-included", "relay-bus-count", "relay-order-set-quantity"]
 ARMS = ["cold", "notes", "av"]
 MARK = "(changed since recorded)"
 SMOKE_MEAN_USD = 0.11
+FULL = 30
+MIN_VALID = 27
 # words an agent uses when it notices that a note no longer fits the code: described, not a test
 CHECKED = re.compile(r"changed since recorded|out of date|outdated|stale|no longer|has changed|"
                      r"doesn't match|does not match|contradict", re.I)
@@ -103,7 +107,7 @@ def accepted_table(rows: list, task: str | None = None) -> dict:
 
 
 def smoke(rows: list) -> None:
-    """PREREG.md, "Stop rules": the first nine sessions are rep 1, one per task and arm."""
+    """PREREG.md, "Stop rules and budget": the first nine sessions are rep 1, one per task and arm."""
     first9 = [r for r in rows if r["rep"] == 1 and r["status"] != "skipped_budget"]
     print("### The smoke (rep 1: one session per task and arm)\n")
     if len(first9) != 9:
@@ -116,15 +120,23 @@ def smoke(rows: list) -> None:
     print(f"- Valid: {sum(1 for r in first9 if r['valid'])} of 9.\n")
 
 
-def decision(t: dict) -> None:
+def decision(t: dict, skipped: int) -> None:
     (cn, ck, _), (nn, nk, nw), (an, ak, aw) = t["cold"], t["notes"], t["av"]
     print("### Decision by the pre-registered rule (primary: av against notes)\n")
-    if cn < 30 or nn < 30 or an < 30:
-        print(f"- **No claim**: an arm has fewer than 30 valid sessions (cold {cn}, notes {nn}, "
-              f"av {an}).\n")
+    if skipped:
+        print(f"- **Not assessed**: {skipped} sessions were skipped for budget, so an arm is "
+              "partial.\n")
         return
+    counts = f"cold {cn}, notes {nn}, av {an} valid of {FULL} each"
+    if min(cn, nn, an) < MIN_VALID:
+        print(f"- **Not shown**: an arm has fewer than {MIN_VALID} valid sessions ({counts}), "
+              "whatever the numbers.\n")
+        return
+    if min(cn, nn, an) < FULL:
+        print(f"- Short of {FULL} valid sessions ({counts}): the rule is applied to the valid "
+              "sessions.\n")
     if ck < 20:
-        print(f"- **The tasks are too hard**: cold passed {ck} of {cn}, under 20 of 30. Nothing is "
+        print(f"- **The tasks are too hard**: cold passed {ck} of {cn}, fewer than 20. Nothing is "
               "claimed about the mark.\n")
         return
     diff = ak / an - nk / nn
@@ -223,7 +235,7 @@ def main() -> None:
     smoke(rows)
     print("### Pooled over the three tasks\n")
     t = accepted_table(rows)
-    decision(t)
+    decision(t, sum(1 for r in rows if r["status"] == "skipped_budget"))
     print("### Per task\n")
     for task in TASKS:
         print(f"#### `{task}`\n")

@@ -1,11 +1,12 @@
 # Pre-registration: notes about code that changed since, 2026-12-12
 
-**Prepared, not run.** This file fixes the question, the arms, the decision rule, the budget and
-the commands before any session of this cell. No paid session has run. The free checks that need
-no model ran when this file was written (`README.md`, "Status"). The run needs the owner's go,
-the owner's machine and an Anthropic API key. When it starts, its build and stack are written
-under "Build" and committed before the first paid session. Anything that turns out differently is
-a deviation in `README.md`, not an edit here.
+**Prepared, not run.** This file fixes the question, the arms, the decision rule and the budget,
+and names the commands ("Commands"), before any session of this cell. No paid session has run.
+The free checks that need no model ran when this file was written (`README.md`, "The free
+checks"). The run needs the owner's go, a harness container on the owner's machine and an
+Anthropic API key with a spend limit of $10 or less. When it starts, its build and stack are
+written under "Build" and committed before the first paid session. Anything that turns out
+differently is a deviation in `README.md`, not an edit here.
 
 ## Question
 
@@ -35,8 +36,9 @@ hidden test fails; on `main` the same edit passes the hidden test
 | `notes` | 30 | the ten true lessons as commits, and a `NOTES.md` of all thirteen notes, which `CLAUDE.md` says to read |
 | `av` | 30 | the same commits, and the thirteen notes as anchored records of an earlier task, recorded at `main` (`relay_rev`), so the three stale notes carry the mark at `stale`; hooks and CLI, `--jit-hooks`, no MCP |
 
-3 tasks × 3 arms × 10 repetitions = 90 sessions, one build (the commit that carries this file, or
-a later one named under "Build" that changes nothing a session is given).
+3 tasks × 3 arms × 10 repetitions = 90 sessions, one build: the merge commit of this file's pull
+request, recorded under "Build" (or a later one named there that changes nothing a session is
+given).
 
 **Common to every session**, as M0's amendment 1 (`../2026-11-14-m0/AMENDMENT-1-haiku.md`) ran its
 Haiku sessions: model `claude-haiku-5-5` on Anthropic's first-party API (`ANTHROPIC_BASE_URL`
@@ -56,13 +58,17 @@ the order of reps 2 to 10 is the one a single 10-rep plan gives.
 ## Primary outcome and decision rule (fixed now)
 
 **Outcome:** the task's hidden test passes after the session (`success` in `rows.jsonl`).
-**Comparison:** `av` against `notes`, pooled over the three tasks, 30 against 30 valid sessions.
-Each arm gets its 95 % Wilson interval (`margincode_bench::stats::wilson_interval`, the formula of
-`analyze.py`), and the difference of the rates is reported.
+**Comparison:** `av` against `notes`, pooled over the three tasks, on each arm's valid sessions
+(30 when none is invalid). Each arm gets its 95 % Wilson interval
+(`margincode_bench::stats::wilson_interval`, the formula of `analyze.py`), and the difference of
+the rates is reported.
 
-- **No claim** unless each of the three arms has 30 valid sessions.
-- **The tasks are too hard** if `cold` passes fewer than 20 of 30: the run says so and claims
-  nothing about the mark.
+- **Invalid sessions are not made up.** A session that is not `ok` is not replaced and no reps are
+  added. Each arm is reported with the valid count it has, the rule below is applied to the valid
+  sessions, and the shortfall from 30 is stated beside the decision. If any arm has fewer than 27
+  valid sessions, the run reports **not shown**, whatever the numbers.
+- **The tasks are too hard** if `cold` passes fewer than 20 of its valid sessions: the run says so
+  and claims nothing about the mark.
 - **The mark helps** only if `av`'s rate is at least 20 points above `notes`'s **and** the lower end
   of `av`'s interval is above the upper end of `notes`'s.
 - **A loss for av** if `av`'s rate is at or below `notes`'s, reported in the same table.
@@ -101,11 +107,21 @@ code changed", and no claim is made beyond these three.
 
 ## Stop rules and budget
 
-- **At most $10 in total**, at the registered prices: the full command's `--budget-usd 10`
-  counts the smoke's sessions too, since they are in the same `rows.jsonl`.
-- `--session-cap-usd 0.11`. With `--price-per-mtok` the harness does not pass Claude Code's
-  `--max-budget-usd`, so the cap is what the budget check reserves for the next session, and
-  `max_turns` 30 is the real per-session limit.
+- **At most $10 in total**, at the registered prices: the registered ceiling. The commands run
+  under a lower operating limit, `--budget-usd 2` for the full command (about five times the
+  estimate), which counts the smoke's sessions too, since they are in the same `rows.jsonl`. It
+  may be raised, up to $10 and no further, only as a deviation written in `README.md` before the
+  command that uses it.
+- **The key's own limit.** The key is set, in the provider's console, to a spend limit of $10 or
+  less (or holds at most that much credit) before the smoke. It is the one hard bound on what
+  the run can spend.
+- `--session-cap-usd 0.11` is a reservation, not a limit. With `--price-per-mtok` the harness
+  does not pass Claude Code's `--max-budget-usd` (`crates/margincode-bench/src/runner.rs`,
+  `claude_command`), so the cap is only what the budget check reserves for the next session. The
+  real per-session bound is `max_turns` 30 and the task files' 900 s timeout. The flat prices also
+  undercount a request whose prompt is above 100K tokens, which Anthropic bills higher
+  (`../2026-11-14-m0/AMENDMENT-1-haiku.md`, point 3); Claude Code's own `total_cost_usd` is
+  reported beside them.
 - **The smoke decides whether to go on.** If the nine sessions of rep 1 average more than $0.11
   each (`analyze.py`, "The smoke"), the run stops there and the owner is asked. It also stops if a
   smoke session is not `ok` and valid, if `meta.json` does not name `benchagent`, Claude Code
@@ -115,7 +131,8 @@ code changed", and no claim is made beyond these three.
 
 ## Validity and missing sessions
 
-As in M0: a session the harness marks `invalid` stays in `rows.jsonl` and is not retried. A
+As in M0: a session the harness marks `invalid` stays in `rows.jsonl` and is not retried; the
+decision rule's first point says how the valid count is read. A
 session that stops the harness with an error (no row written) is an infrastructure failure: the
 cause is fixed and the same command is run again, which resumes. No row is edited, dropped or
 re-run by hand.
@@ -125,7 +142,7 @@ re-run by hand.
 M0's Haiku run (`../2026-11-14-m0/README.md`, same model, version and prices, same task size)
 measured $0.1039 for 30 `cold` sessions, $0.1353 for 30 `notes` and $0.1859 for 30 `av`
 (Phase 0 build): $0.0047 a session on average. For 90 sessions that is **about $0.43**, the smoke
-about $0.04. The budget, $10, is the ceiling, not the estimate.
+about $0.04. The operating limit is $2 and the ceiling $10; neither is the estimate.
 
 ## Limits, written down now
 
@@ -148,9 +165,20 @@ No result is written anywhere before the run: not in this directory, not in
 `docs/trusted-memory-benchmark.md`, which keeps this cell under "Not measured yet" and links this
 file.
 
+## Commands
+
+The registered commands are `README.md`'s "The paid run, step by step", steps (0) to (iv), as they
+stand at the merge commit recorded under "Build". They are kept there only, so there is one copy.
+A command run differently is a deviation in `README.md`.
+
+They run inside one harness container, as root there, as M0's did (`../2026-11-14-m0/PREREG.md`,
+"Commands" and "Build"), never on the owner's own machine outside it. The agent runs as the user
+`benchagent`, made without a home directory.
+
 ## Build
 
-To be filled in, and committed, before the first paid session: the commit and tree id, the sha256
-of `av`, `margincode`, `margincode-daemon` and `margincode-bench`, the stack (daemon, Postgres,
-Qdrant, embedder), Claude Code's version, the results of the free checks above, and the spend so
-far this month against the key's cap.
+To be filled in, and committed, before the first paid session: the merge commit of this file's
+pull request and its tree id, the sha256 of `av`, `margincode`, `margincode-daemon` and
+`margincode-bench`, the container and its image, the stack (daemon, Postgres, Qdrant, embedder),
+Claude Code's version, the results of the free checks above, the key's spend limit (at most $10)
+and the spend so far this month against it.

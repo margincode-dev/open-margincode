@@ -136,16 +136,21 @@ claude plugin marketplace add margincode-dev/open-margincode
 claude plugin install margincode@margincode
 ```
 
-Then open Claude Code in your repository and say *"set up Margincode for this repo"* (or run
-`/margincode:setup`). Claude installs it, connects your agents and checks that everything works.
-`/margincode:team` sets up several agents to share one backlog, and `/margincode:doctor` fixes a setup
-that isn't working.
+The plugin carries Claude Code's four av hooks (the pack at session start, other tasks' records
+when a file is opened, checkpoints after edits, the record check at stop) and three skills. The
+hooks do nothing until `av` is installed; until then a new session gets one line saying setup
+is needed. Then open Claude Code in your repository and say *"set up Margincode for this repo"*
+(or run `/margincode:setup`). Claude installs the binaries and runs `av init --claude-plugin`,
+which starts the daemon, adds the repository and registers the `av` MCP server with
+`claude mcp add`, leaving the hooks to the plugin; then it checks that everything works and asks
+you to restart Claude Code. `/margincode:team` sets up several agents to share one backlog, and
+`/margincode:doctor` fixes a setup that isn't working.
 
 **By hand** (Linux, macOS on Apple silicon, or Windows through WSL):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/margincode-dev/open-margincode/main/scripts/install.sh | sh
-cd your-repo && av init                       # starts Margincode, adds this repo, connects Claude Code
+cd your-repo && av init                       # starts Margincode, adds this repo, connects Claude Code (hooks + MCP)
 av init --for codex --for gemini --for cursor # the same for other agents (also grok, antigravity, opencode)
 ```
 

@@ -2125,6 +2125,144 @@ fn init_prints_the_claude_mcp_command_without_the_token() {
     );
 }
 
+/// With the margincode plugin on in Claude Code's user settings, or `--claude-plugin`, the
+/// plugin runs av's hooks: `av init` writes none and takes out the ones an older install left,
+/// so no hook fires twice. With the plugin off it writes them as before.
+#[cfg(unix)]
+#[test]
+fn init_leaves_the_hooks_to_the_claude_code_plugin() {
+    let (url, _heads) = header_log("{}");
+    let home = TempDir::new().unwrap();
+    let repo = TempDir::new().unwrap();
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    let bin = TempDir::new().unwrap();
+    std::os::unix::fs::symlink(which("git"), bin.path().join("git")).unwrap();
+    let env = [
+        ("HOME", home.path().to_str().unwrap()),
+        ("PATH", bin.path().to_str().unwrap()),
+    ];
+    let settings = home.path().join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap()
+    };
+    let av_hooks = |v: &serde_json::Value| v.to_string().matches("av hook ").count();
+    let older = |plugins: &str| {
+        format!(
+            r#"{{"enabledPlugins":{plugins},"hooks":{{
+                "Stop":[{{"hooks":[{{"type":"command","command":"say done"}}]}}],
+                "SessionStart":[{{"hooks":[{{"type":"command","command":"command -v av >/dev/null 2>&1 && av hook session-start; exit 0"}}]}}]
+            }}}}"#
+        )
+    };
+
+    std::fs::write(&settings, older(r#"{"margincode@margincode":true}"#)).unwrap();
+    let shown = ok(av_env(&url, repo.path(), &env, &["init", "--name", "demo"]));
+    assert!(shown.contains("margincode plugin"), "{shown}");
+    let v = read();
+    assert_eq!(av_hooks(&v), 0, "{v}");
+    assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "say done");
+    assert_eq!(v["enabledPlugins"]["margincode@margincode"], true);
+    assert!(home.path().join(".claude/settings.json.bak").is_file());
+    let again = ok(av_env(&url, repo.path(), &env, &["init", "--name", "demo"]));
+    assert!(again.contains("margincode plugin"), "{again}");
+    assert_eq!(av_hooks(&read()), 0);
+
+    std::fs::write(&settings, older("{}")).unwrap();
+    ok(av_env(
+        &url,
+        repo.path(),
+        &env,
+        &["init", "--name", "demo", "--claude-plugin"],
+    ));
+    assert_eq!(av_hooks(&read()), 0, "{}", read());
+
+    std::fs::write(&settings, older(r#"{"margincode@margincode":false}"#)).unwrap();
+    let shown = ok(av_env(&url, repo.path(), &env, &["init", "--name", "demo"]));
+    assert!(!shown.contains("margincode plugin"), "{shown}");
+    assert_eq!(av_hooks(&read()), 4, "{}", read());
+}
+
+/// The plugin's SessionStart hook, run as Claude Code runs it: one line when `av` is missing or
+/// this repository is not set up, and nothing once it is. `av hook session-start` without the
+/// plugin's variable says nothing, as before.
+#[cfg(unix)]
+#[test]
+fn the_plugin_session_start_hook_says_once_that_setup_is_needed() {
+    let hooks: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            repo_root().join("integrations/claude-code/plugin/hooks/hooks.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let command = hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let home = TempDir::new().unwrap();
+    let repo = home.path().join("demo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let no_av = TempDir::new().unwrap();
+    let with_av = TempDir::new().unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_av"), with_av.path().join("av")).unwrap();
+    let payload =
+        serde_json::json!({"session_id": "cc-1", "source": "startup", "cwd": repo}).to_string();
+    let run = |path: &Path, url: &str, command: &str| -> Output {
+        use std::io::Write as _;
+        let mut child = Command::new(which("sh"))
+            .arg("-c")
+            .arg(command)
+            .current_dir(&repo)
+            .env_clear()
+            .env("PATH", path)
+            .env("HOME", home.path())
+            .env("AV_HOME", home.path().join("av-home"))
+            .env("AV_URL", url)
+            .env("AV_FOOTPRINT", "off")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.as_bytes())
+            .unwrap();
+        let o = child.wait_with_output().unwrap();
+        assert!(o.status.success(), "{}", err(&o));
+        o
+    };
+    let lines = |o: &Output| out(o).lines().map(str::to_owned).collect::<Vec<_>>();
+
+    let missing = lines(&run(no_av.path(), "http://127.0.0.1:1", &command));
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(missing[0].contains("/margincode:setup"), "{missing:?}");
+    assert!(missing[0].contains("av is not"), "{missing:?}");
+
+    let down = lines(&run(with_av.path(), "http://127.0.0.1:1", &command));
+    assert_eq!(down.len(), 1, "{down:?}");
+    assert!(down[0].contains("/margincode:setup"), "{down:?}");
+    assert!(down[0].contains("not set up"), "{down:?}");
+
+    let (other, _) = header_log(r#"[{"name":"elsewhere","git_source":"/x/elsewhere"}]"#);
+    let not_added = lines(&run(with_av.path(), &other, &command));
+    assert_eq!(not_added, down, "a daemon without this repository");
+
+    let (has, _) = header_log(r#"[{"name":"demo","git_source":null}]"#);
+    assert!(out(&run(with_av.path(), &has, &command)).is_empty());
+
+    let plain = run(
+        with_av.path(),
+        "http://127.0.0.1:1",
+        "av hook session-start",
+    );
+    assert!(out(&plain).is_empty(), "{}", out(&plain));
+}
+
 /// A home for `av init`: every agent CLI's config lands under it.
 fn init_home() -> (TempDir, Vec<(&'static str, String)>) {
     let home = TempDir::new().unwrap();

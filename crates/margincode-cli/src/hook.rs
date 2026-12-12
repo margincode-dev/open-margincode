@@ -195,7 +195,8 @@ fn session_start_in(
 ) {
     let input = hook_input();
     let antigravity = is_antigravity(&input);
-    let found = start_dir(&input).and_then(|d| taskfile::find(&d));
+    let dir = start_dir(&input);
+    let found = dir.as_deref().and_then(taskfile::find);
     let session =
         session_id_of(&input).or_else(|| found.as_ref().map(|(_, tf)| tf.session.clone()));
     let task_ws_root = found
@@ -228,6 +229,10 @@ fn session_start_in(
             // session a Rust task after a Python one
             export_target_dir();
         }
+    } else if std::env::var_os("AV_HOOK_SETUP_HINT").is_some()
+        && let Some(line) = dir.as_deref().and_then(|d| setup_hint(client, d))
+    {
+        lines.push(line);
     }
     if antigravity {
         if lines.is_empty() {
@@ -246,6 +251,31 @@ fn session_start_in(
     if let Some(session) = session {
         snapshot_footprint(client, &session, task_ws_root);
     }
+}
+
+/// For the Claude Code plugin's SessionStart hook (`AV_HOOK_SETUP_HINT`), which runs before
+/// `av init` may have: one line when `dir` is in a git repository that no daemon here has. A
+/// daemon on another machine names repositories its own way, so there only its answer counts.
+fn setup_hint(client: &Client, dir: &Path) -> Option<String> {
+    let root = dir.ancestors().find(|d| d.join(".git").exists())?;
+    if client.get_text("/healthz").is_ok() {
+        crate::local::local_port(client.base())?;
+        let repos = client.get("/v1/repos", &[]).ok()?;
+        let name = crate::local::repo_name(root);
+        let source = root.to_string_lossy();
+        let added = repos.as_array()?.iter().any(|r| {
+            r["name"].as_str() == Some(name.as_str())
+                || r["git_source"].as_str() == Some(source.as_ref())
+        });
+        if added {
+            return None;
+        }
+    }
+    Some(
+        "Margincode's Claude Code plugin is installed, but Margincode is not set up for this \
+         repository or its daemon is not running: /margincode:setup sets it up."
+            .to_owned(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -898,7 +928,7 @@ fn notices_output(answer: &Value, event: &str) -> Option<String> {
 const NUDGE_SYMBOLS: usize = 8;
 
 /// How long `stop` waits for work, in seconds (`AV_HOOK_WAIT_SECS`); 0 turns the wait off.
-const DEFAULT_WAIT_SECS: u64 = 600;
+pub(crate) const DEFAULT_WAIT_SECS: u64 = 600;
 const DEFAULT_MAX_CONTINUES: u32 = 20;
 /// Seconds between two looks at the backlog while waiting, as in `av watch`'s default.
 const POLL: Duration = Duration::from_secs(15);

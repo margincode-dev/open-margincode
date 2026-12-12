@@ -1,7 +1,7 @@
 {
   "name": "margincode",
   "description": "One memory for all the coding agents you pay for. Ask Claude to install Margincode, connect your agents and fix a broken setup",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": {
     "name": "VINH BUI",
     "url": "https://github.com/vinhqbui"

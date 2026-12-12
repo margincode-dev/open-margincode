@@ -63,8 +63,8 @@ its own Postgres under `/data/pg` (lite mode); keep `/data` on a volume. The das
      `~/.local/bin` (or `MARGINCODE_INSTALL_DIR`);
    - Homebrew: `brew uninstall margincode`, then `brew untap margincode-dev/open-margincode`;
    - cargo-binstall: `cargo uninstall margincode-cli margincode-daemon`;
-   - the Claude Code plugin: `claude plugin uninstall margincode@margincode`, then
-     `claude plugin marketplace remove margincode`.
+   - the Claude Code plugin (its hooks go with it): `claude plugin uninstall
+     margincode@margincode`, then `claude plugin marketplace remove margincode`.
 4. Optional, and it cannot be undone: delete the data. That is the records and repositories in
    `~/.margincode` (`AV_HOME`; an older install may use `~/.scholion`), the task workspaces in
    `~/ws` (`AV_WS_ROOT`), and, for Docker, the volume `margincode` (`docker volume rm margincode`)

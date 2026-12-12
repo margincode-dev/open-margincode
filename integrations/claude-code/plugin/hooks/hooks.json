@@ -1,0 +1,48 @@
+{
+  "description": "Margincode: av's pack at session start, other tasks' records when a file is opened, checkpoints after edits, the record check at stop",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v av >/dev/null 2>&1; then AV_HOOK_SETUP_HINT=1 av hook session-start; else echo \"Margincode's Claude Code plugin is installed, but av is not: /margincode:setup installs and sets it up.\"; fi; exit 0"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Read|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v av >/dev/null 2>&1 && av hook pre-read; exit 0"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v av >/dev/null 2>&1 && av hook post-edit; exit 0"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v av >/dev/null 2>&1 && av hook stop; exit 0",
+            "timeout": 660
+          }
+        ]
+      }
+    ]
+  }
+}

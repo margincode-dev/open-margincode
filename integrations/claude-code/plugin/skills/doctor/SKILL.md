@@ -44,15 +44,25 @@ before you do anything else.
 
 ## 4. Is Claude Code connected?
 
-- `claude mcp list` should show `av` as connected. If `av` is missing, run `av init` again, or
-  `claude mcp add --transport http av http://localhost:7420/mcp`. If it is listed but failed,
-  the daemon is down (go back to check 2).
-- A session started before setup cannot see the `av` server or the hooks. Restart Claude Code.
+- `claude mcp list` should show `av` as connected. If `av` is missing, run
+  `av init --claude-plugin` again, or
+  `claude mcp add --transport http --scope user av http://localhost:7420/mcp`. If it is listed
+  but failed, the daemon is down (go back to check 2).
+- A session started before setup cannot see the `av` server. Restart Claude Code.
 
-## 5. Are the hooks doing nothing?
+## 5. Are the hooks doing nothing, or running twice?
 
-`grep -c "av hook" ~/.claude/settings.json` should print 4 or more. If it prints less, run
-`av init` again (it replaces earlier Margincode hooks and keeps `settings.json.bak`).
+With this plugin, the hooks are the plugin's own (`hooks/hooks.json`), not lines in
+`~/.claude/settings.json`. `/hooks` in Claude Code lists each hook with where it comes from.
+
+- `claude plugin list` should show `margincode@margincode` enabled. If it is disabled,
+  `claude plugin enable margincode@margincode`, then restart Claude Code.
+- `grep -c "av hook" ~/.claude/settings.json` should print 0 (or the file is absent). More means
+  av's hooks are there too, from an `av init` run without the plugin, and every hook runs twice
+  (two packs, two checkpoints). `av init --claude-plugin` takes them out and keeps
+  `settings.json.bak`. A plain `av init` takes them out by itself when
+  `~/.claude/settings.json` turns the plugin on; a plugin turned on only in the repository's
+  `.claude/settings.json` is not seen, so pass `--claude-plugin` there.
 
 The hooks are **silent outside a task**, by design. They only act when Claude Code runs inside a
 task workspace (`~/ws/<repo>/<task>`, the directory with an `.av-task` file). Start a task first

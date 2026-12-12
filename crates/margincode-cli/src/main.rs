@@ -85,6 +85,12 @@ enum Cmd {
         /// Leave Claude Code's settings alone (same as naming only other agents).
         #[arg(long)]
         no_claude: bool,
+        /// Claude Code runs av's hooks from the margincode plugin: write none into
+        /// ~/.claude/settings.json and take out the ones an earlier `av init` put there (the
+        /// default when those settings turn on a `margincode@…` plugin). The MCP server is still
+        /// added.
+        #[arg(long, conflicts_with = "no_claude")]
+        claude_plugin: bool,
         /// JSON file for `--for mcp-json`. Merges `mcpServers.av` into it.
         #[arg(long, value_name = "FILE", value_parser = parse_local_path)]
         path: Option<PathBuf>,
@@ -2076,6 +2082,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             name,
             agents,
             no_claude,
+            claude_plugin,
             path,
             mine_history,
             source,
@@ -2092,6 +2099,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 &agents,
                 path.as_deref(),
                 &cli.agent,
+                *claude_plugin,
             )?;
             if *mine_history > 0 {
                 let repo = repo.ok_or_else(|| {

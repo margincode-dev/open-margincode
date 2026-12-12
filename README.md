@@ -222,4 +222,5 @@ as audited infrastructure. Some of the design borrows ideas from Anthropic's pub
 Margincode is an independent project, **not affiliated with or endorsed by Anthropic**.
 
 **Editions.** This repository is the free Community edition ([MIT](LICENSE)). It works with any
-number of agents, with no seat limit. A hosted Commercial edition, **Margincode Cloud**, is planned but not available yet.
+number of agents, with no seat limit. A hosted Commercial edition, **Margincode Cloud**, opens by
+invitation on 1 January 2027: [cloud.margincode.dev](https://cloud.margincode.dev).

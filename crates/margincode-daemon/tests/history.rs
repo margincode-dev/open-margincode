@@ -358,7 +358,7 @@ async fn mined_records_reach_agents_below_their_own_and_why_names_the_commit() {
     assert_eq!(recs[0]["summary"], DEFAULTS);
     assert_eq!(recs[0]["by"], "git");
     assert_eq!(recs[0]["origin"], "git history");
-    assert!(recs[0].get("superseded_by").is_none(), "{why}");
+    assert!(recs[0].get("superseded_by_latest").is_none(), "{why}");
 
     let (status, live) = call(
         &e.app,
@@ -382,5 +382,9 @@ async fn mined_records_reach_agents_below_their_own_and_why_names_the_commit() {
         "rec:{}",
         &live["id"].as_str().unwrap().replace('-', "")[..8]
     );
-    assert_eq!(why["records"][0]["superseded_by"], json!(live), "{why}");
+    assert_eq!(
+        why["records"][0]["superseded_by_latest"],
+        json!(live),
+        "{why}"
+    );
 }

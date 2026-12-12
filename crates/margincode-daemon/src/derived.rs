@@ -146,13 +146,13 @@ fn handle(id: margincode_core::RecordId) -> String {
 
 async fn mark_superseded(st: &AppState, v: &mut Value, rec: &margincode_core::Record) {
     if let Some((live, _)) = margincode_pack::newest_superseder(&*st.store, rec).await {
-        v["superseded_by"] = json!(handle(live));
+        v["superseded_by_latest"] = json!(handle(live));
     }
 }
 
 /// Why a line of main is the way it is: the commit that last changed it, that commit's task with
 /// its goal, and the task's decisions, dead ends, notes and review findings. A superseded one
-/// carries `superseded_by`, the newest record of its supersede chain.
+/// carries `superseded_by_latest`, the newest record of its supersede chain.
 pub(crate) async fn why(
     State(st): State<AppState>,
     Path(repo): Path<String>,

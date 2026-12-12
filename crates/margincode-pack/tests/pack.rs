@@ -259,6 +259,48 @@ async fn expanding_a_record_in_a_supersede_cycle_still_answers() {
 }
 
 #[tokio::test]
+async fn expanding_a_task_with_a_supersede_cycle_still_answers() {
+    let fx = fixture().await;
+    let t = fx.task.id;
+    let a = fx
+        .store
+        .add_record(record(t, RecordKind::Note, "first say", "", vec![]))
+        .await
+        .unwrap();
+    let mut nb = record(t, RecordKind::Note, "second say", "", vec![]);
+    nb.supersedes = Some(a.id);
+    let b = fx.store.add_record(nb).await.unwrap();
+    // The store never makes a cycle (a record names an older one); written by hand here.
+    sqlx::query("UPDATE records SET supersedes = $1 WHERE id = $2")
+        .bind(b.id.0)
+        .bind(a.id.0)
+        .execute(fx.store.pool())
+        .await
+        .unwrap();
+    let text = fx
+        .packer
+        .expand(t, &format!("task:{}", fx.task.slug))
+        .await
+        .unwrap();
+    assert!(
+        text.contains(&format!(
+            "- {} note: first say (superseded by {})",
+            short(&a),
+            short(&b)
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "- {} note: second say (superseded by {})",
+            short(&b),
+            short(&a)
+        )),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn expanding_a_task_marks_its_superseded_records() {
     let fx = fixture().await;
     let t = fx.task.id;

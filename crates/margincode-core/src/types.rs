@@ -154,10 +154,10 @@ pub fn supersede_refusal(old: RecordKind, by: RecordKind, own_task: bool) -> Opt
     }
 }
 
-/// ` (superseded by <handle>)` from a record JSON object's `superseded_by` (as `av why` gives
-/// it: the newest record of the chain), or nothing when the record is live.
+/// ` (superseded by <handle>)` from a why row's `superseded_by_latest` (the newest record of the
+/// chain), or nothing when the record is live.
 pub fn superseded_mark_from_json(rec: &serde_json::Value) -> String {
-    rec["superseded_by"]
+    rec["superseded_by_latest"]
         .as_str()
         .map(|h| format!(" (superseded by {h})"))
         .unwrap_or_default()

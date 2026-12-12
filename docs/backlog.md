@@ -18,8 +18,9 @@ the suspected cause, marked as a guess; the status.
 - **Status.** Fixed in #180: each superseded
   record's line ends `(superseded by rec:<id>)`, the newest record of its chain
   (`margincode_pack::newest_superseder`, the walk #179 added), and `GET /v1/repos/{r}/why` gives
-  it `superseded_by`. Tests:
+  it `superseded_by_latest`. Tests:
   `pack::expanding_a_task_marks_its_superseded_records`,
+  `pack::expanding_a_task_with_a_supersede_cycle_still_answers`,
   `api::why_marks_a_superseded_record_with_the_live_one`, `mcp::why_marks_a_superseded_record`,
   `history::mined_records_reach_agents_below_their_own_and_why_names_the_commit`,
   `repo_add_mines_history_and_why_names_the_mined_commit` (cli).

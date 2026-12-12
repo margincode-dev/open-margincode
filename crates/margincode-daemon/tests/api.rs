@@ -4618,7 +4618,7 @@ async fn why_marks_a_superseded_record_with_the_live_one() {
         .into_iter()
         .find(|r| r["kind"] == "decision")
         .unwrap();
-    assert!(decision.get("superseded_by").is_none(), "{decision}");
+    assert!(decision.get("superseded_by_latest").is_none(), "{decision}");
 
     let b = start_task(&e, "Later work").await;
     let target = decision["id"].as_str().unwrap();
@@ -4630,7 +4630,11 @@ async fn why_marks_a_superseded_record_with_the_live_one() {
         .into_iter()
         .find(|r| r["id"] == decision["id"])
         .unwrap();
-    assert_eq!(row["superseded_by"], json!(handle(&third)), "{after}");
+    assert_eq!(
+        row["superseded_by_latest"],
+        json!(handle(&third)),
+        "{after}"
+    );
     assert_eq!(row["summary"], decision["summary"], "kept, only marked");
 }
 

@@ -8,7 +8,7 @@ whichever agent comes next a small brief built from them.
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/margincode-dev/open-margincode?include_prereleases)](https://github.com/margincode-dev/open-margincode/releases)
 
-[![A recorded run: Codex's brief leads with Claude's decision and dead end](docs/img/demo-replay.png)](https://open.margincode.dev/demo)
+[![A recorded run: Codex's brief leads with Claude's decision and dead end](docs/img/demo.gif)](https://open.margincode.dev/demo)
 
 Measured in the open: with an earlier agent's lessons, 30 of 30 runs accepted against 18 of 30
 without them, and a hand-kept `NOTES.md` did as well ([run](bench/results/2026-10-29-relay-lean/));

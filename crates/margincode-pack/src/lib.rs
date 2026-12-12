@@ -15,7 +15,7 @@ pub use budget::{Allocation, Item, Section, allocate, allocate_with_shares};
 pub use bundle::{Bundle, BundleRequest};
 pub use packer::{
     CodeDetail, Expanded, PACKER_VERSION, Pack, PackRequest, Packer, PendingPack,
-    RECORDS_AT_TOKENS, RecordsAt,
+    RECORDS_AT_TOKENS, RecordsAt, newest_superseder,
 };
 pub use score::is_test_code;
 pub use tokens::estimate_tokens;

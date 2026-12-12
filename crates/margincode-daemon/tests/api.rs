@@ -4606,6 +4606,35 @@ async fn expanding_a_superseded_record_leads_with_the_live_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn why_marks_a_superseded_record_with_the_live_one() {
+    let e = env().await;
+    let (a, _) = merged_task(&e, "Upper names", "app/util.py", UPPER).await;
+    let rows = |body: &Value| body["records"].as_array().unwrap().clone();
+    let why = "/v1/repos/demo/why?path=app/util.py&line=2";
+    let (status, before) = call(&e.app, "GET", why, None).await;
+    assert_eq!(status, StatusCode::OK, "{before}");
+    assert_eq!(before["task"]["slug"], a["task"]["slug"], "{before}");
+    let decision = rows(&before)
+        .into_iter()
+        .find(|r| r["kind"] == "decision")
+        .unwrap();
+    assert!(decision.get("superseded_by").is_none(), "{decision}");
+
+    let b = start_task(&e, "Later work").await;
+    let target = decision["id"].as_str().unwrap();
+    let (_, second) = correct(&e, &b, "names are title case", target).await;
+    let (_, third) = correct(&e, &b, "names keep their case", &handle(&second)).await;
+
+    let (_, after) = call(&e.app, "GET", why, None).await;
+    let row = rows(&after)
+        .into_iter()
+        .find(|r| r["id"] == decision["id"])
+        .unwrap();
+    assert_eq!(row["superseded_by"], json!(handle(&third)), "{after}");
+    assert_eq!(row["summary"], decision["summary"], "kept, only marked");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_task_may_supersede_the_record_it_just_wrote() {
     let e = env().await;
     let t = start_task(&e, "Work").await;

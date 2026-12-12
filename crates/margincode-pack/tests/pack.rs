@@ -259,6 +259,49 @@ async fn expanding_a_record_in_a_supersede_cycle_still_answers() {
 }
 
 #[tokio::test]
+async fn expanding_a_task_marks_its_superseded_records() {
+    let fx = fixture().await;
+    let t = fx.task.id;
+    let a = fx
+        .store
+        .add_record(record(
+            t,
+            RecordKind::Decision,
+            "retry.backoff is capped at 5s",
+            "",
+            vec![anchor("app/greeter.py", None)],
+        ))
+        .await
+        .unwrap();
+    let mut nb = record(t, RecordKind::Decision, "capped at 30s", "", vec![]);
+    nb.supersedes = Some(a.id);
+    let b = fx.store.add_record(nb).await.unwrap();
+    let mut nc = record(t, RecordKind::Decision, "capped at 60s", "", vec![]);
+    nc.supersedes = Some(b.id);
+    let c = fx.store.add_record(nc).await.unwrap();
+
+    let text = fx
+        .packer
+        .expand(t, &format!("task:{}", fx.task.slug))
+        .await
+        .unwrap();
+    let mark = format!(" (superseded by {})", short(&c));
+    assert!(
+        text.contains(&format!(
+            "- {} decision: retry.backoff is capped at 5s{mark}\n  anchors: app/greeter.py",
+            short(&a)
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("- {} decision: capped at 30s{mark}", short(&b))),
+        "{text}"
+    );
+    let live = format!("- {} decision: capped at 60s", short(&c));
+    assert!(text.lines().any(|l| l == live), "{text}");
+}
+
+#[tokio::test]
 async fn second_pack_in_same_session_references_instead_of_resending() {
     let fx = fixture().await;
     let first = fx

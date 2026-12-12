@@ -7417,6 +7417,46 @@ fn repo_add_mines_history_and_why_names_the_mined_commit() {
             && o.contains("note from git history: Greet by name so the log reads as a sentence"),
         "{o}"
     );
+    assert!(!o.contains("superseded"), "{o}");
+
+    let mined = o
+        .lines()
+        .find(|l| l.contains("from git history"))
+        .and_then(|l| l.split_whitespace().nth(1))
+        .unwrap()
+        .to_owned();
+    ok(av(
+        &d,
+        scratch.path(),
+        &[
+            "task", "start", "--repo", "demo", "--title", "Rename", "--goal", "Say hi",
+        ],
+    ));
+    let line = ok(av(
+        &d,
+        &d.ws.join("demo/rename"),
+        &[
+            "record",
+            "--kind",
+            "note",
+            "--summary",
+            "the greeting says hi now",
+            "--supersedes",
+            &mined,
+        ],
+    ));
+    let live = recorded_handle(&line);
+    let o = ok(av(
+        &d,
+        scratch.path(),
+        &["why", "app/greeter.py:3", "--repo", "demo"],
+    ));
+    assert!(
+        o.contains(&format!(
+            "- {mined} note from git history: Greet by name so the log reads as a sentence (superseded by {live})"
+        )),
+        "{o}"
+    );
 }
 
 fn notes_fixture() -> (Daemon, PathBuf, TempDir, String) {

@@ -358,4 +358,29 @@ async fn mined_records_reach_agents_below_their_own_and_why_names_the_commit() {
     assert_eq!(recs[0]["summary"], DEFAULTS);
     assert_eq!(recs[0]["by"], "git");
     assert_eq!(recs[0]["origin"], "git history");
+    assert!(recs[0].get("superseded_by").is_none(), "{why}");
+
+    let (status, live) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{id}/records"),
+        Some(
+            json!({"kind": "note", "summary": "DEFAULTS moved to yaml", "agent": "claude",
+                    "supersedes": recs[0]["id"]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{live}");
+    let (_, why) = call(
+        &e.app,
+        "GET",
+        "/v1/repos/hist/why?path=app/config.py&line=1",
+        None,
+    )
+    .await;
+    let live = format!(
+        "rec:{}",
+        &live["id"].as_str().unwrap().replace('-', "")[..8]
+    );
+    assert_eq!(why["records"][0]["superseded_by"], json!(live), "{why}");
 }

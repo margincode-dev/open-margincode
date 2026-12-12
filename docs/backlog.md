@@ -7,6 +7,23 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-12: `av why` and `av expand task:` list superseded records with no mark
+
+- **Where.** `av why path:line` (`derived::why`, the MCP `why` tool) and `av expand task:<slug>`
+  (`Packer::expand`), release 0.0.8, found after #179.
+- **Seen.** Both list a task's records, superseded ones included, each line as if it were live,
+  so an agent can read a corrected record as the current one.
+- **Ruled out.** Nothing else tested.
+- **Guess.** None.
+- **Status.** Fixed in #180: each superseded
+  record's line ends `(superseded by rec:<id>)`, the newest record of its chain
+  (`margincode_pack::newest_superseder`, the walk #179 added), and `GET /v1/repos/{r}/why` gives
+  it `superseded_by`. Tests:
+  `pack::expanding_a_task_marks_its_superseded_records`,
+  `api::why_marks_a_superseded_record_with_the_live_one`, `mcp::why_marks_a_superseded_record`,
+  `history::mined_records_reach_agents_below_their_own_and_why_names_the_commit`,
+  `repo_add_mines_history_and_why_names_the_mined_commit` (cli).
+
 ## 2026-12-12: `av validate` snapshots whatever the validation command wrote into the workspace
 
 - **Where.** `av validate -- python3 -m unittest ...` then `av submit` and `av merge`, release

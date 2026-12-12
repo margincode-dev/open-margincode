@@ -3283,22 +3283,24 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 println!("task {}: {}", s(&r["task"]["slug"]), s(&r["task"]["goal"]));
                 for rec in r["records"].as_array().into_iter().flatten() {
                     println!(
-                        "- {} {}: {}{}",
+                        "- {} {}: {}{}{}",
                         s(&rec["id"]),
                         s(&rec["kind"]),
                         s(&rec["summary"]),
                         margincode_core::standing::verdict_mark_from_json(rec),
+                        margincode_core::superseded_mark_from_json(rec),
                     );
                 }
             } else {
                 println!("(not from an av task: imported history)");
                 for rec in r["records"].as_array().into_iter().flatten() {
                     println!(
-                        "- {} {} from git history: {}{}",
+                        "- {} {} from git history: {}{}{}",
                         s(&rec["id"]),
                         s(&rec["kind"]),
                         s(&rec["summary"]),
                         margincode_core::standing::verdict_mark_from_json(rec),
+                        margincode_core::superseded_mark_from_json(rec),
                     );
                 }
             }

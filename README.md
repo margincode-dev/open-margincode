@@ -4,25 +4,17 @@
 pins one-line notes (decisions, and what didn't work) to the code they are about, and hands
 whichever agent comes next a small brief built from them.
 
-- **Lessons reach the next agent:** 30 of 30 runs accepted against 18 of 30 without them (DeepSeek
-  Flash); a hand-kept `NOTES.md` did as well at ten notes ([run](bench/results/2026-10-29-relay-lean/)).
-- **It holds up as memory grows:** with 500 unrelated notes, 39.9 % cheaper per accepted task
-  than a flat `NOTES.md`; both solved 30 of 30, so this shows cost ([run](bench/results/2026-11-e4-scale/)).
-- **Agents get past wrong notes:** 30 of 30 runs accepted with a wrong note, against 11 of 30 before
-  (Haiku 5.5, [run](bench/results/2026-11-14-m0/)); on DeepSeek Flash the gain was smaller and a
-  notes file still did better ([Does it help?](#does-it-help)).
-
-For one agent alone, it is not shown to cost less ([Does it help?](#does-it-help)).
-
-The memory crosses vendors: Claude Code starts a job, Codex picks it up from the brief, Gemini
-reviews it, and the reviewer merges.
-
-*σχόλιον (margincode): a note written in the margin of a manuscript. Margincode keeps notes in the
-margins of your code, so your AI agents stop forgetting.*
-
 [![GitHub stars](https://img.shields.io/github/stars/margincode-dev/open-margincode?style=social)](https://github.com/margincode-dev/open-margincode/stargazers)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/margincode-dev/open-margincode?include_prereleases)](https://github.com/margincode-dev/open-margincode/releases)
+
+[![A recorded run: Codex's brief leads with Claude's decision and dead end](docs/img/demo-replay.png)](https://open.margincode.dev/demo)
+
+Measured in the open: with an earlier agent's lessons, 30 of 30 runs accepted against 18 of 30
+without them, and a hand-kept `NOTES.md` did as well ([run](bench/results/2026-10-29-relay-lean/));
+with 500 unrelated notes stored, 39.9 % cheaper per accepted task than a flat `NOTES.md`
+([run](bench/results/2026-11-e4-scale/)). For one agent alone it is not shown to cost less.
+[All results, including where it lost](#does-it-help).
 
 **Try it in a minute.** In Claude Code:
 
@@ -32,9 +24,8 @@ claude plugin install margincode@margincode
 ```
 
 then say *"set up Margincode for this repo"*. Or by hand: install with the one-line script in
-[Try it](#try-it), then `cd your-repo && av init`. Free and open source (MIT), no account, no Docker.
-
-[![A recorded run: Codex's brief leads with Claude's decision and dead end](docs/img/demo-replay.png)](https://open.margincode.dev/demo)
+[Try it](#try-it), then `cd your-repo && av init`. Free and open source (MIT), no account, no
+Docker; the daemon brings its own Postgres.
 
 ## A short story
 
@@ -57,6 +48,12 @@ hands it to whichever agent comes next.
 ## Why it exists
 
 Many developers now pay for more than one agent subscription, such as Claude Code, Codex, Gemini, Grok, Cursor or Antigravity, because each model is better at something different. Today those agents cannot share what they learned about your code, so every handoff between them is a diff with no reasoning, and each one starts from zero and repeats the dead ends of the others. Margincode gives all your subscriptions one repository, one backlog and one shared memory, so the next agent, from any vendor, starts where the last one stopped.
+
+The memory crosses vendors: Claude Code starts a job, Codex picks it up from the brief, Gemini
+reviews it, and the reviewer merges.
+
+*σχόλιον (margincode): a note written in the margin of a manuscript. Margincode keeps notes in the
+margins of your code, so your AI agents stop forgetting.*
 
 ## What you get
 
@@ -112,9 +109,9 @@ Measured so far, including where it didn't help:
   was stopped. The two runs differ in day and in Claude Code version
   ([report](https://github.com/vinhqbui/openevaluations/blob/main/docs/results/2026-11-21-tracker-haiku-margincode-0.0.4.md)).
 - When one agent's lessons were passed on to the next (Claude Code on DeepSeek Flash, 10 tasks ×
-  3 runs, lessons written for the benchmark), cost per accepted task dropped by **42.2 %**, and 30
-  of 30 runs were accepted instead of 18. A hand-written `NOTES.md` did as well (Margincode 1.8 %
-  cheaper), so this is the lessons, not Margincode ([results](bench/results/2026-10-29-relay-lean/)).
+  3 runs, one lesson per task written for the benchmark), cost per accepted task dropped by
+  **42.2 %**, and 30 of 30 runs were accepted instead of 18. A hand-written `NOTES.md` did as well
+  (Margincode 1.8 % cheaper), so this is the lessons, not Margincode ([results](bench/results/2026-10-29-relay-lean/)).
 - With 500 unrelated notes next to the ten that matter, cost per accepted task on DeepSeek Flash
   was **$0.0143 with Margincode against $0.0237 with a flat `NOTES.md`, 39.9 % less**. Without
   the extra notes the two cost the same ($0.0125 and $0.0126). Both had 30 of 30 runs accepted, so
@@ -216,9 +213,11 @@ second look, and `av init --for antigravity` connects Google's Antigravity CLI
 **Privacy.** Your repositories, tasks, records, and context packs stay on your own machine in the local daemon (`127.0.0.1:7420` by default) and its PostgreSQL database; Margincode collects no telemetry. The installer (`scripts/install.sh`) only queries GitHub Releases for `margincode-dev/open-margincode` to download the release archive and its `.sha256` checksum. If you run `av login` against a remote daemon, `av` saves an access token for that daemon in `~/.margincode/credentials.json`.
 
 **How it was built.** Margincode is vibe-coded: AI coding agents (mostly Claude Code) wrote almost all
-of the code, tests and docs, with one human steering and reviewing. Treat it as an experiment, not
-as audited infrastructure. Some of the design borrows ideas from Anthropic's public article
-[Redesigning source control](https://www.anthropic.com/research/redesigning-source-control).
+of the code, tests and docs, with one human steering and reviewing. It has not had an outside
+security audit. What is checked: fmt, clippy with warnings as errors and the whole test suite pass
+before every pull request, a scale benchmark runs every night against a release build, and
+release 0.0.5 shipped two security fixes. Some of the design borrows ideas from Anthropic's
+public article [Redesigning source control](https://www.anthropic.com/research/redesigning-source-control).
 Margincode is an independent project, **not affiliated with or endorsed by Anthropic**.
 
 **Editions.** This repository is the free Community edition ([MIT](LICENSE)). It works with any

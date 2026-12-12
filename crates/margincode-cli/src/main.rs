@@ -77,7 +77,7 @@ enum Cmd {
         /// Repo name (default: the repository's directory name).
         #[arg(long)]
         name: Option<String>,
-        /// Agent CLI to wire to the daemon (repeatable): claude (hooks and MCP), codex, grok,
+        /// Agent CLI to wire to the daemon (repeatable): claude or codex (hooks and MCP), grok,
         /// gemini, cursor, antigravity, opencode (MCP), or mcp-json (merge into --path). Default:
         /// claude.
         #[arg(long = "for", value_enum)]

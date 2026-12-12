@@ -2,9 +2,10 @@
 //! gets hooks in `~/.claude/settings.json` (`local::install_claude_hooks`). Grok Build gets the
 //! same SessionStart and Stop hooks in `~/.grok/hooks/av.json` unless that settings file already
 //! loads them (Grok runs both). OpenCode gets all four hooks from a plugin in its config dir
-//! (`plugins/av.js`, [`install_opencode_plugin`]). Codex, Gemini CLI and Cursor Agent get the
-//! MCP server only, and their agent calls `start_task` and `context` itself (or runs under
-//! `integrations/generic/av-wrap.sh`); so does Antigravity. Antigravity's and OpenCode's files
+//! (`plugins/av.js`, [`install_opencode_plugin`]). Codex gets them in `$CODEX_HOME/hooks.json`
+//! (`local::install_codex_hooks`). Gemini CLI and Cursor Agent get the MCP server only, and their
+//! agent calls `start_task` and `context` itself (or runs under
+//! `integrations/generic/av-wrap.sh`). Antigravity's and OpenCode's files
 //! hold the token itself when there is one. `mcp-json` merges the same server into any JSON file
 //! that has an `mcpServers` object (`--path`). Each writer merges into the CLI's own config file,
 //! keeps everything else in it, replaces an earlier `av` entry, and keeps the previous file as
@@ -24,7 +25,7 @@ pub const SERVER: &str = "av";
 pub enum Agent {
     /// Claude Code: hooks in ~/.claude/settings.json, MCP through `claude mcp add`.
     Claude,
-    /// OpenAI Codex CLI: MCP in $CODEX_HOME/config.toml (default ~/.codex).
+    /// OpenAI Codex CLI: MCP in $CODEX_HOME/config.toml (default ~/.codex), hooks in hooks.json.
     Codex,
     /// xAI Grok Build: MCP in ~/.grok/config.toml.
     Grok,

@@ -109,13 +109,36 @@ fn session_id_of(input: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The files a Codex `apply_patch` call adds, updates or deletes, in patch order. Codex sends
+/// the patch text as `tool_input.command`; its paths are relative to `cwd` or absolute.
+fn patch_paths(input: &Value) -> Vec<PathBuf> {
+    if input["tool_name"] != "apply_patch" {
+        return Vec::new();
+    }
+    let Some(patch) = input["tool_input"]["command"].as_str() else {
+        return Vec::new();
+    };
+    let cwd = PathBuf::from(input["cwd"].as_str().unwrap_or_default());
+    patch
+        .lines()
+        .filter_map(|line| {
+            ["*** Update File: ", "*** Add File: ", "*** Delete File: "]
+                .iter()
+                .find_map(|header| line.strip_prefix(header))
+        })
+        .map(|path| cwd.join(path.trim()))
+        .collect()
+}
+
 fn start_dir(input: &Value) -> Option<PathBuf> {
     let tool_file = input["tool_input"]["file_path"]
         .as_str()
         .or_else(|| input["toolCall"]["args"]["Path"].as_str())
         .or_else(|| input["toolCall"]["args"]["TargetFile"].as_str())
-        .or_else(|| input["toolCall"]["args"]["path"].as_str());
-    if let Some(dir) = tool_file.and_then(|f| PathBuf::from(f).parent().map(PathBuf::from)) {
+        .or_else(|| input["toolCall"]["args"]["path"].as_str())
+        .map(PathBuf::from)
+        .or_else(|| patch_paths(input).into_iter().next());
+    if let Some(dir) = tool_file.and_then(|f| f.parent().map(PathBuf::from)) {
         return Some(dir);
     }
     if let Some(cwd) = input["cwd"].as_str() {
@@ -717,8 +740,8 @@ fn footprint_reason(added: &[(PathBuf, u64)], total: u64, task_dir: Option<&Path
     }
 }
 
-/// What other tasks recorded about the file about to be read or edited, as Claude Code
-/// `additionalContext`, each record once per session.
+/// What other tasks recorded about the file about to be read or edited (each file of a Codex
+/// `apply_patch`), as `additionalContext`, each record once per session.
 pub fn pre_read(client: &Client) {
     budgeted(
         client,
@@ -738,30 +761,41 @@ fn pre_read_in(client: &Client) {
     let Some((dir, tf)) = start_dir(&input).and_then(|d| taskfile::find(&d)) else {
         return;
     };
-    let Some(file) = input["tool_input"]["file_path"].as_str().map(PathBuf::from) else {
-        return;
+    let files = match input["tool_input"]["file_path"].as_str() {
+        Some(file) => vec![PathBuf::from(file)],
+        None => patch_paths(&input),
     };
-    let Some(path) = file
-        .strip_prefix(&dir)
-        .ok()
-        .and_then(|p| p.to_str())
-        .map(|p| p.replace('\\', "/"))
-    else {
-        return;
-    };
-    let query = [("path", path.as_str()), ("session", tf.session.as_str())];
-    match client.get(&format!("/v1/tasks/{}/records/at", tf.task), &query) {
-        Ok(r) => {
-            let md = r["markdown"].as_str().unwrap_or_default();
-            if !md.is_empty() {
-                let event = input["hook_event_name"].as_str().unwrap_or("PreToolUse");
-                println!(
-                    "{}",
-                    json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": md}})
-                );
+    let mut found = Vec::new();
+    for file in files {
+        let Some(path) = file
+            .strip_prefix(&dir)
+            .ok()
+            .and_then(|p| p.to_str())
+            .map(|p| p.replace('\\', "/"))
+        else {
+            continue;
+        };
+        let query = [("path", path.as_str()), ("session", tf.session.as_str())];
+        match client.get(&format!("/v1/tasks/{}/records/at", tf.task), &query) {
+            Ok(r) => {
+                let md = r["markdown"].as_str().unwrap_or_default();
+                if !md.is_empty() {
+                    found.push(md.to_owned());
+                }
+            }
+            Err(e) => {
+                eprintln!("av: hook pre-read: {e}");
+                break;
             }
         }
-        Err(e) => eprintln!("av: hook pre-read: {e}"),
+    }
+    if !found.is_empty() {
+        let event = input["hook_event_name"].as_str().unwrap_or("PreToolUse");
+        let md = found.join("\n");
+        println!(
+            "{}",
+            json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": md}})
+        );
     }
 }
 
@@ -1266,5 +1300,63 @@ mod tests {
         let claude = json!({"session_id": "s-1", "cwd": "/ws"});
         assert!(!is_antigravity(&claude));
         assert_eq!(session_id_of(&claude).as_deref(), Some("s-1"));
+    }
+
+    /// A PreToolUse payload as Codex CLI 0.177.3 sends it for an `apply_patch` call (the fields
+    /// of `PreToolUseCommandInput` in codex-rs/hooks/src/schema.rs; PostToolUse adds
+    /// `tool_response`).
+    fn codex_apply_patch(cwd: &str, patch: &str) -> Value {
+        json!({
+            "session_id": "019b1c2e-7f3a-7c10-9d2e-5a6b7c8d9e0f",
+            "turn_id": "019b1c2e-8000-7000-8000-000000000001",
+            "transcript_path": null,
+            "cwd": cwd,
+            "hook_event_name": "PreToolUse",
+            "model": "gpt-5.5-codex",
+            "permission_mode": "default",
+            "tool_name": "apply_patch",
+            "tool_input": {"command": patch},
+            "tool_use_id": "call_7d2f",
+        })
+    }
+
+    #[test]
+    fn a_codex_patch_names_the_files_it_touches_resolved_against_cwd() {
+        let patch = "*** Begin Patch\n*** Update File: app/greeter.py\n@@ def greet():\n-    \
+                     return 'hi'\n+    return 'hello'\n*** Add File: app/new.py\n+x = 1\n\
+                     *** Delete File: /ws/other/old.py\n*** End Patch\n";
+        let input = codex_apply_patch("/ws/demo/task", patch);
+        assert_eq!(
+            patch_paths(&input),
+            vec![
+                PathBuf::from("/ws/demo/task/app/greeter.py"),
+                PathBuf::from("/ws/demo/task/app/new.py"),
+                PathBuf::from("/ws/other/old.py"),
+            ]
+        );
+        assert!(!is_antigravity(&input));
+        assert_eq!(
+            session_id_of(&input).as_deref(),
+            Some("019b1c2e-7f3a-7c10-9d2e-5a6b7c8d9e0f")
+        );
+
+        // the patch's first file finds the task, not the session's cwd: a Stop hook may have
+        // handed the session a task in another workspace
+        let elsewhere = codex_apply_patch(
+            "/home/me",
+            "*** Begin Patch\n*** Update File: /ws/demo/next/src/lib.rs\n@@\n-a\n+b\n*** End Patch",
+        );
+        assert_eq!(
+            start_dir(&elsewhere),
+            Some(PathBuf::from("/ws/demo/next/src"))
+        );
+
+        let mut shell = codex_apply_patch("/ws", patch);
+        shell["tool_name"] = json!("Bash");
+        assert!(
+            patch_paths(&shell).is_empty(),
+            "only apply_patch carries a patch"
+        );
+        assert_eq!(start_dir(&shell), Some(PathBuf::from("/ws")));
     }
 }

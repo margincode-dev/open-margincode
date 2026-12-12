@@ -22,9 +22,22 @@
   daemon plus the footprint snapshot, a remote checkout's git steps or the wait for work). Claude
   Code's hooks, the plugin's and `av init`'s, also set `"shell": "bash"`, so Windows without Git
   Bash does not hand them to PowerShell.
-- **`av init` keeps each `*.bak` once.** The first change to a file that was already there keeps
-  it as `*.bak`; a later `av init` no longer writes over it, so the `.bak` stays the file as it
-  was before av (all writers: Claude Code's settings, Codex, Grok Build, Cursor and the rest).
+- **`av init` keeps each `*.bak` once, and only of a file from before av.** The first change to a
+  file that was already there keeps it as `*.bak`; a later `av init` no longer writes over it, so
+  the `.bak` stays the file as it was before av (all writers: Claude Code's settings, Codex, Grok
+  Build, Cursor and the rest). A file av made from nothing, or one that already holds av's
+  entries (an `av hook` command or an `X-Av-Agent` header), gets no `.bak`: a second `av init`
+  no longer keeps av's own first output as one.
+- **`av init --for cursor --cursor-project`** also writes Cursor's three hooks into the
+  repository's `.cursor/hooks.json`, by the same merge rules as the user file. Off by default,
+  since that file is usually committed and so reaches teammates. A user report on Cursor's forum
+  (topic 177989) says `cursor-agent` on macOS loaded the project file but not
+  `~/.cursor/hooks.json`; not confirmed here. `av init` names each hooks file it wrote and, with
+  the user file only, prints one line naming the option. Cursor runs both copies, and each
+  event's work is done once; `av uninstall --for cursor` takes out the copy in the current git
+  repository too. The Cursor page also says which name a hook acts under when Claude Code's copy
+  and Cursor's both fire, and that the commands are POSIX `sh` (on Windows without one they do
+  nothing).
 
 - **A benchmark cell for notes about code that changed since, pre-registered.** `bench/tasks-stale` holds three tasks whose note was true on tallyho `main` and is wrong on a new `stale` branch (`bench/tallyho/make-repo.sh` adds it; `main` is unchanged), with a check script that proves it without a model. A task spec's new `relay_rev` makes the av arm's records hashed at that revision, so the pack marks them "changed since recorded"; `first-packs` also keeps the pre-read answers (`<task>-pre-read.md`). `bench/results/2026-12-stale-notes/` has the pre-registration, the free replay and the commands for the paid run; no paid session has run. The benchmark page and `bench/README.md` now link every public task set, name the seeds' place and the Claude Code versions, and count tallyho's files.
 - **One page for the memory benchmarks.** `docs/trusted-memory-benchmark.md` puts every finished run about wrong notes, notes from reverted work, irrelevant notes and dreams in one table, losses included, with what the results support and what they do not, how to repeat a run, and what is not measured yet. Linked from the README and `bench/README.md`. Docs only.

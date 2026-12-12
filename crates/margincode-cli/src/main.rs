@@ -91,6 +91,11 @@ enum Cmd {
         /// added.
         #[arg(long, conflicts_with = "no_claude")]
         claude_plugin: bool,
+        /// With `--for cursor`: also write Cursor's hooks into this repository's
+        /// .cursor/hooks.json, beside ~/.cursor/hooks.json. Off by default: that file is usually
+        /// committed, so it reaches everyone who clones the repository.
+        #[arg(long)]
+        cursor_project: bool,
         /// JSON file for `--for mcp-json`. Merges `mcpServers.av` into it.
         #[arg(long, value_name = "FILE", value_parser = parse_local_path)]
         path: Option<PathBuf>,
@@ -104,7 +109,8 @@ enum Cmd {
         source: Option<String>,
     },
     /// Take out what `av init` added to agent configs, entry by entry: hooks, the `av` MCP
-    /// server, the OpenCode plugin. Works with no daemon. Keeps av's data and the binaries.
+    /// server, the OpenCode plugin, and for cursor the hooks in this git repository's
+    /// .cursor/hooks.json too. Works with no daemon. Keeps av's data and the binaries.
     Uninstall {
         /// Agent CLI to unwire (repeatable), as for `init --for`. Default: every one, and
         /// mcp-json when --path is given.
@@ -2083,11 +2089,17 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             agents,
             no_claude,
             claude_plugin,
+            cursor_project,
             path,
             mine_history,
             source,
         } => {
             let agents = agents_to_wire(agents, *no_claude, path.as_deref())?;
+            if *cursor_project && !agents.contains(&agents::Agent::Cursor) {
+                return Err(CliError::Local(
+                    "--cursor-project goes with --for cursor".into(),
+                ));
+            }
             let repo = local::init(
                 &client,
                 &url,
@@ -2100,6 +2112,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 path.as_deref(),
                 &cli.agent,
                 *claude_plugin,
+                *cursor_project,
             )?;
             if *mine_history > 0 {
                 let repo = repo.ok_or_else(|| {

@@ -344,7 +344,8 @@ fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<
 
 /// `mcp_json` is the file for [`Agent::McpJson`]; `agent_name` is written as `X-Av-Agent`, and
 /// each agent CLI's own name is when none was given. `claude_plugin`: Claude Code runs av's
-/// hooks from the margincode plugin, as it does when its user settings turn that plugin on. The
+/// hooks from the margincode plugin, as it does when its user settings turn that plugin on.
+/// `cursor_project`: Cursor's hooks also go into this repository's `.cursor/hooks.json`. The
 /// repo's name, if there is one.
 #[allow(clippy::too_many_arguments)]
 pub fn init(
@@ -356,6 +357,7 @@ pub fn init(
     mcp_json: Option<&Path>,
     agent_name: &str,
     claude_plugin: bool,
+    cursor_project: bool,
 ) -> Result<Option<String>> {
     let repo = if local_port(url).is_none() && source.is_none() {
         if !healthy(client) {
@@ -435,6 +437,20 @@ pub fn init(
                 let dir = path.parent().expect("the config file is in a directory");
                 let hooks_path = install_cursor_hooks(dir, name)?;
                 println!("Cursor hooks: {}", hooks_path.display());
+                if cursor_project {
+                    let project = install_cursor_hooks(&git_root()?.join(".cursor"), name)?;
+                    println!(
+                        "Cursor project hooks: {} (once committed, they reach everyone who \
+                         clones the repository)",
+                        project.display()
+                    );
+                } else {
+                    println!(
+                        "  cursor-agent (the CLI) may not load that user file (a user report, \
+                         forum topic 177989): `av init --for cursor --cursor-project` also writes \
+                         them into this repository's .cursor/hooks.json"
+                    );
+                }
                 agents::install_cursor(&path, &mcp_url, name, token_set)?
             }
             Agent::Antigravity => {
@@ -781,7 +797,8 @@ pub fn install_codex_hooks(codex_dir: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// av's hooks in Cursor's user hooks file, `hooks.json` in `cursor_dir` (`~/.cursor`), beside
+/// av's hooks in Cursor's hooks file `hooks.json` in `cursor_dir` (`~/.cursor`, or a
+/// repository's `.cursor` for `av init --cursor-project`; Cursor runs both), beside
 /// other hooks and keys, with a `.bak` (cursor.com/docs/hooks, read 2026-12-12): `sessionStart`
 /// (the pack, as `additional_context`), `postToolUse` on `Write|Delete` (a checkpoint, notices as
 /// `additional_context`) and `stop` (`followup_message`). Cursor's entries are flat, its file
@@ -1155,17 +1172,33 @@ fn install_sh_steps(dir: &Path) -> Vec<Step> {
     steps
 }
 
+/// The copy of Cursor's hooks `av init --cursor-project` wrote into the repository at `root`.
+fn cursor_project_step(root: &Path) -> Step {
+    let path = root.join(".cursor/hooks.json");
+    let undo = cursor_hooks_without_ours(&path);
+    Step {
+        path,
+        what: "av's hooks",
+        undo,
+    }
+}
+
 /// `av uninstall`: takes out what `av init` added for `agents`, entry by entry, and says what it
 /// left in place. A file it cannot read is named and makes the command fail after the others.
 pub fn uninstall(agents: &[Agent], mcp_json: Option<&Path>, dry_run: bool) -> Result<()> {
     let home = home();
-    let steps = plan_uninstall(
+    let mut steps = plan_uninstall(
         &home,
         env_path("CODEX_HOME"),
         env_path("XDG_CONFIG_HOME"),
         agents,
         mcp_json,
     );
+    if agents.contains(&Agent::Cursor)
+        && let Ok(root) = git_root()
+    {
+        steps.push(cursor_project_step(&root));
+    }
     let (mut changed, mut failed) = apply_steps(&steps, dry_run);
     let backups: Vec<PathBuf> = steps
         .iter()
@@ -1459,7 +1492,8 @@ mod tests {
             v["hooks"]["PostToolUse"][0]["matcher"],
             "Edit|Write|MultiEdit"
         );
-        assert!(path.with_extension("json.bak").exists());
+        // it held av's hooks (install.sh's) already, so it is not the file as it was before av
+        assert!(!path.with_extension("json.bak").exists());
     }
 
     /// Each hook as (event, matcher, `av hook` subcommand, timeout, shell), sorted.
@@ -1841,8 +1875,10 @@ mod tests {
         }
     }
 
+    /// A config av made from nothing has no `.bak` (there was no file before av), however often
+    /// `av init` runs, and uninstall deletes it (Antigravity's is left empty, as it ships).
     #[test]
-    fn uninstall_deletes_a_config_init_made_from_nothing_and_leaves_its_backups() {
+    fn uninstall_deletes_a_config_init_made_from_nothing_which_has_no_backup() {
         for agent in ALL {
             let home = tempfile::tempdir().unwrap();
             init_files(home.path(), agent);
@@ -1851,15 +1887,19 @@ mod tests {
                 .into_iter()
                 .filter(|(p, _)| p.to_string_lossy().ends_with(".bak"))
                 .collect();
-            assert!(!baks.is_empty(), "{agent:?}");
             assert!(uninstall_in(home.path(), &[agent], false) > 0, "{agent:?}");
             let mut want = baks.clone();
             if agent == Agent::Antigravity {
                 want.push((config(home.path(), agent), Vec::new()));
                 want.sort();
+            } else {
+                assert!(baks.is_empty(), "{agent:?}: {baks:?}");
             }
             let left: Vec<(PathBuf, Vec<u8>)> = snapshot(home.path()).into_iter().collect();
-            assert_eq!(left, want, "{agent:?}: only the backups init kept");
+            assert_eq!(
+                left, want,
+                "{agent:?}: nothing but what was there before av"
+            );
             assert_eq!(uninstall_in(home.path(), &ALL, false), 0, "{agent:?}");
         }
     }
@@ -2330,17 +2370,70 @@ mod tests {
             std::fs::read_to_string(dir.path().join(".grok/hooks/av.json.bak")).unwrap(),
             r#"{"hooks":{}}"#
         );
-        // no file before av: nothing to keep, and the first rewrite keeps av's first version
+        // no file before av: there is nothing to keep, then or on any later write
         let cursor = dir.path().join(".cursor");
         install_cursor_hooks(&cursor, "cursor").unwrap();
-        let first = std::fs::read_to_string(cursor.join("hooks.json")).unwrap();
+        install_cursor_hooks(&cursor, "cursor").unwrap();
+        install_cursor_hooks(&cursor, "cur sor").unwrap();
         assert!(!cursor.join("hooks.json.bak").exists());
-        install_cursor_hooks(&cursor, "cursor").unwrap();
-        install_cursor_hooks(&cursor, "cursor").unwrap();
+        let settings = dir.path().join("fresh/.claude/settings.json");
+        install_claude_hooks(&settings).unwrap();
+        install_claude_hooks(&settings).unwrap();
+        assert!(!dir.path().join("fresh/.claude/settings.json.bak").exists());
+        // a file that already holds av's entries (its .bak deleted) is not the file before av
+        let bak = dir.path().join(".claude/settings.json.bak");
+        std::fs::remove_file(&bak).unwrap();
+        install_claude_hooks(&dir.path().join(".claude/settings.json")).unwrap();
+        assert!(!bak.exists());
+    }
+
+    /// `--cursor-project` writes the same hooks into a repository's `.cursor/hooks.json` with the
+    /// rules of the user file, and `av uninstall` takes them out of both.
+    #[test]
+    fn cursor_project_hooks_are_the_user_hooks_and_uninstall_takes_out_both() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let project = repo.path().join(".cursor/hooks.json");
+        write(&project, OTHER_CURSOR_HOOKS);
+        let user = install_cursor_hooks(&home.path().join(".cursor"), "cursor").unwrap();
         assert_eq!(
-            std::fs::read_to_string(cursor.join("hooks.json.bak")).unwrap(),
-            first
+            install_cursor_hooks(&repo.path().join(".cursor"), "cursor").unwrap(),
+            project
         );
+        let first = std::fs::read_to_string(&project).unwrap();
+        install_cursor_hooks(&repo.path().join(".cursor"), "cursor").unwrap();
+        assert_eq!(std::fs::read_to_string(&project).unwrap(), first);
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join(".cursor/hooks.json.bak")).unwrap(),
+            OTHER_CURSOR_HOOKS
+        );
+        let (u, p) = (read_json(&user), read_json(&project));
+        for event in ["sessionStart", "postToolUse", "stop"] {
+            let ours = |v: &Value| {
+                v["hooks"][event]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|h| our_command(h))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ours(&u), ours(&p), "{event}");
+            assert_eq!(ours(&p).len(), 1, "{event}");
+        }
+        let mut steps = plan_uninstall(home.path(), None, None, &[Agent::Cursor], None);
+        steps.push(cursor_project_step(repo.path()));
+        let (changed, failed) = apply_steps(&steps, false);
+        assert_eq!((changed, failed), (2, 0));
+        assert!(!user.exists(), "made from nothing");
+        assert_eq!(
+            read_json(&project),
+            serde_json::from_str::<Value>(OTHER_CURSOR_HOOKS).unwrap()
+        );
+        assert!(matches!(
+            cursor_project_step(repo.path()).undo,
+            Ok(agents::Undo::Unchanged)
+        ));
     }
 
     /// Another tool's hooks in Cursor's user hooks file, with a key av does not know.

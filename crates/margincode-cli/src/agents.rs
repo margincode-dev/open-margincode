@@ -482,8 +482,9 @@ pub fn opencode_plugin_undo(config_dir: &Path) -> (PathBuf, Result<Undo>) {
 }
 
 /// Writes `text` to `path`, keeping the file as it was before av first wrote it as `<path>.bak`.
-/// An existing `.bak` is never written over: after a second `av init` it would hold av's own
-/// output and the person's original would be gone.
+/// So a `.bak` is made only from a file with nothing of av's in it ([`holds_avs`]), and an
+/// existing one is never written over: either way it would hold av's own output, and for a file
+/// av made from nothing there is no earlier version to keep.
 pub fn write_with_backup(path: &Path, text: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
@@ -492,11 +493,21 @@ pub fn write_with_backup(path: &Path, text: &str) -> Result<()> {
     let mut bak = path.as_os_str().to_owned();
     bak.push(".bak");
     let bak = PathBuf::from(bak);
-    if path.exists() && !bak.exists() {
+    if !bak.exists()
+        && let Ok(before) = std::fs::read_to_string(path)
+        && !holds_avs(&before)
+    {
         std::fs::copy(path, &bak)
             .map_err(|e| local(format!("cannot back up {}: {e}", path.display())))?;
     }
     std::fs::write(path, text).map_err(|e| local(format!("cannot write {}: {e}", path.display())))
+}
+
+/// Whether a config file's text already holds an entry av wrote: every hook av writes runs
+/// `av hook` (or a script in `av-hooks`, from `integrations/claude-code/install.sh`), and every
+/// MCP server entry sends `X-Av-Agent`.
+fn holds_avs(text: &str) -> bool {
+    text.contains("av hook ") || text.contains("av-hooks") || text.contains("X-Av-Agent")
 }
 
 #[cfg(test)]
@@ -680,6 +691,8 @@ mod tests {
     fn antigravity_writes_the_token_itself_only_when_there_is_one() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mcp_config.json");
+        // a file from before av, so there is a `.bak`
+        std::fs::write(&path, "{}").unwrap();
         install_antigravity(&path, URL, "antigravity", Some("t0k3n")).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         assert_eq!(
@@ -746,6 +759,7 @@ mod tests {
     fn opencode_writes_the_token_itself_only_when_there_is_one() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("opencode.json");
+        std::fs::write(&path, "{}").unwrap();
         install_opencode(&path, URL, "opencode", Some("t0k3n")).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         assert_eq!(
@@ -932,6 +946,37 @@ mod tests {
             toml_without_server(&dir.path().join("missing.toml")).unwrap(),
             Undo::Unchanged
         );
+    }
+
+    /// The `.bak` is the file as it was before av: made from a person's file on av's first
+    /// write and kept after, and never made from a file that holds av's entry already.
+    #[test]
+    fn a_backup_is_made_only_from_a_file_that_existed_before_av() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = dir.path().join("mine/mcp.json");
+        std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+        std::fs::write(&mine, r#"{"mcpServers":{"other":{"url":"x"}}}"#).unwrap();
+        install_cursor(&mine, URL, "cursor", false).unwrap();
+        install_cursor(&mine, URL, "cur sor", false).unwrap();
+        assert_eq!(
+            read(&dir.path().join("mine/mcp.json.bak")),
+            r#"{"mcpServers":{"other":{"url":"x"}}}"#
+        );
+        // av made it from nothing: no .bak on the first write or any later one
+        let fresh = dir.path().join("fresh/mcp.json");
+        install_cursor(&fresh, URL, "cursor", false).unwrap();
+        install_cursor(&fresh, URL, "cursor", true).unwrap();
+        assert!(!dir.path().join("fresh/mcp.json.bak").exists());
+        let toml = dir.path().join("fresh/config.toml");
+        install_codex(&toml, URL, "codex", false).unwrap();
+        install_codex(&toml, URL, "codex", true).unwrap();
+        assert!(!dir.path().join("fresh/config.toml.bak").exists());
+        // the person's entries added later beside av's do not make it a file from before av
+        let mut v: Value = serde_json::from_str(&read(&fresh)).unwrap();
+        v["mcpServers"]["mine"] = json!({"url": "y"});
+        std::fs::write(&fresh, v.to_string()).unwrap();
+        install_cursor(&fresh, URL, "cursor", false).unwrap();
+        assert!(!dir.path().join("fresh/mcp.json.bak").exists());
     }
 
     /// A directory stands for any config that exists but cannot be read; as root too.

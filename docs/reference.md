@@ -534,7 +534,7 @@ and an embedder (below); packs then rank by structure and Postgres full-text.
 | `AV_PG_INSTALL_DIR` | (none) | an existing PostgreSQL 16 installation (the directory holding `bin/`, e.g. `/usr/lib/postgresql/16`) instead of the bundled or downloaded one |
 | `AV_DAEMON_BIN` | next to `av`, else `PATH` | the `margincode-daemon` that `av up` starts |
 
-`av init [--name NAME] [--source PATH] [--for claude|codex|grok|gemini|cursor|antigravity|opencode|mcp-json]... [--no-claude | --claude-plugin]` adds the git repository of the current
+`av init [--name NAME] [--source PATH] [--for claude|codex|grok|gemini|cursor|antigravity|opencode|mcp-json]... [--no-claude | --claude-plugin] [--cursor-project]` adds the git repository of the current
 directory (as an import job it polls, so size is no problem) and wires the named agent CLIs
 (default: Claude Code). `--for mcp-json` also needs `--path FILE`. `--source PATH` imports PATH
 as the daemon sees it instead of this directory's git root: a daemon in Docker reads its own
@@ -549,9 +549,14 @@ is an error that lists them; `--source PATH` still adds PATH as the daemon sees 
 no hook runs twice; the MCP server is still added. It is the default when
 `~/.claude/settings.json` turns on a `margincode@…` plugin (`enabledPlugins`). See
 [Agent integrations](#agent-integrations) and [Many agents at once](#many-agents-at-once).
-Each `*.bak` that `av init` keeps is written once, the first time it changes a file that was
-already there, and never written over: it stays the file as it was before av, however often
-`av init` runs again.
+`--cursor-project` (with `--for cursor`, off by default) also writes Cursor's three hooks into
+this repository's `.cursor/hooks.json`, by the same rules as `~/.cursor/hooks.json`; that file is
+usually committed, so they reach everyone who clones the repository. Without it, `av init` prints
+one line naming it for `cursor-agent` users (`integrations/cursor/README.md`, "Project hooks").
+Each `*.bak` that `av init` keeps is the file as it was before av: it is written only from a
+file that was there and holds nothing of av's yet (no `av hook` command, no `X-Av-Agent` header),
+the first time `av init` changes it, and never written over, however often `av init` runs again.
+A file av made from nothing gets no `.bak`.
 
 `av uninstall [--for AGENT]... [--path FILE] [--dry-run]` undoes the agent wiring of `av init`
 (and of `integrations/claude-code/install.sh`), entry by entry, with no daemon: the hook entries
@@ -565,7 +570,8 @@ file stays. JSON files are written
 back the way `av init` writes them (two-space indent; key order can change), TOML files keep
 their bytes, except comments directly above `[mcp_servers.av]`, which belong to it. A file with no
 av entry is not touched, so a second run changes nothing and says so. No `*.bak` is written, and
-the ones `av init` kept are listed, not removed. The default is every agent (`mcp-json` only with
+the ones `av init` kept are listed, not removed. For `cursor` it also takes av's hooks out of
+`.cursor/hooks.json` in the git repository of the current directory, if there is one. The default is every agent (`mcp-json` only with
 `--path`). A file it cannot read, parse or change is named, the others are still done, and the command
 then fails. The listed backups beside the Antigravity and OpenCode configs can hold the token
 itself. It keeps the daemon's data, the workspaces and the binaries; `docs/install.md`,
@@ -2500,7 +2506,9 @@ opens with a warning naming the culprit merge.
   …` so the hook acts under the MCP entry's name. No `pre-read`: no Cursor event both names the
   file read and passes text to the agent. `av hook` knows Cursor's payload by `cursor_version`,
   finds the task from `cwd` or `workspace_roots[0]` (Cursor runs a user hook in `~/.cursor`) and
-  prints `{}` when it has nothing to say. Checked against Cursor's hooks documentation on
+  prints `{}` when it has nothing to say. `--cursor-project` writes the same hooks into the
+  repository's `.cursor/hooks.json` too; Cursor runs both, and each event's work is done once.
+  Checked against Cursor's hooks documentation on
   2026-12-12, not run in a Cursor session (`integrations/cursor/README.md`). Codex gets `SessionStart`, `PreToolUse` and `PostToolUse` (matcher
   `apply_patch`) and `Stop` in `hooks.json` beside its `config.toml`, merged with other tools'
   hooks, previous file as `hooks.json.bak`; Codex runs them only after the person trusts them in

@@ -4940,7 +4940,7 @@ fn init_wires_codex_grok_and_gemini_through_mcp() {
 }
 
 #[test]
-fn init_cursor_project_also_writes_the_repositorys_hooks_and_uninstall_takes_them_out() {
+fn init_cursor_project_writes_repo_hooks_only_uninstall_cursor_project_removes() {
     let d = start_daemon();
     let home = TempDir::new().unwrap();
     let env = [("HOME", home.path().to_str().unwrap()), ("CODEX_HOME", "")];
@@ -5007,19 +5007,59 @@ fn init_cursor_project_also_writes_the_repositorys_hooks_and_uninstall_takes_the
         std::fs::read_to_string(d.src.join(".cursor/hooks.json.bak")).unwrap(),
         theirs
     );
-    let out = ok(av_env(
+    // a bare uninstall leaves the repository's (shared, committed) file alone and says so
+    let bin = TempDir::new().unwrap();
+    fake_claude(bin.path(), &bin.path().join("claude.log"), false, 0);
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let env = [
+        ("HOME", home.path().to_str().unwrap()),
+        ("CODEX_HOME", ""),
+        ("XDG_CONFIG_HOME", ""),
+        ("PATH", path.as_str()),
+    ];
+    let ours = std::fs::read(&project).unwrap();
+    let left_line = format!(
+        "Left in place: av's hooks in {} (this repository's, usually committed): \
+         `av uninstall --for cursor --cursor-project` takes them out (with --dry-run, it shows \
+         what it would do first)",
+        project.display()
+    );
+    let out = ok(av_env(&d.url, &d.src, &env, &["uninstall"]));
+    assert_eq!(std::fs::read(&project).unwrap(), ours, "{out}");
+    assert!(out.lines().any(|l| l == left_line), "{out}");
+    assert!(!user.exists(), "{out}");
+    let refused = av_env(&d.url, &d.src, &env, &["uninstall", "--cursor-project"]);
+    assert!(!refused.status.success());
+    assert!(
+        err(&refused).contains("--cursor-project goes with --for cursor"),
+        "{}",
+        err(&refused)
+    );
+    assert_eq!(std::fs::read(&project).unwrap(), ours);
+    let flagged = ["uninstall", "--for", "cursor", "--cursor-project"];
+    let dry = ok(av_env(
         &d.url,
         &d.src,
         &env,
-        &["uninstall", "--for", "cursor"],
+        &[&flagged[..], &["--dry-run"]].concat(),
     ));
+    assert!(dry.contains(&project.display().to_string()), "{dry}");
+    assert_eq!(std::fs::read(&project).unwrap(), ours, "{dry}");
+    let out = ok(av_env(&d.url, &d.src, &env, &flagged));
     assert!(out.contains(&project.display().to_string()), "{out}");
+    assert!(!out.contains("Left in place: av's hooks"), "{out}");
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&project).unwrap())
             .unwrap(),
         serde_json::from_str::<serde_json::Value>(theirs).unwrap()
     );
-    assert!(!user.exists(), "{out}");
+    // no av entries left in it: nothing said about it
+    let out = ok(av_env(&d.url, &d.src, &env, &["uninstall"]));
+    assert!(!out.contains(".cursor/hooks.json"), "{out}");
 }
 
 #[test]

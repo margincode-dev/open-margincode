@@ -847,8 +847,30 @@ pub fn install_cursor_hooks(cursor_dir: &Path, agent: &str) -> Result<PathBuf> {
         *list = Value::Array(kept);
     }
     let text = serde_json::to_string_pretty(&doc).expect("serializable") + "\n";
-    agents::write_with_backup(&path, &text)?;
+    if tracked_by_git(&path) {
+        std::fs::write(&path, &text)
+            .map_err(|e| local(format!("cannot write {}: {e}", path.display())))?;
+    } else {
+        agents::write_with_backup(&path, &text)?;
+    }
     Ok(path)
+}
+
+/// Whether git tracks `path`: git then holds the file as it was before av, so no `.bak` is
+/// needed beside it (a repository's `.cursor/hooks.json` is usually committed).
+fn tracked_by_git(path: &Path) -> bool {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    dir.is_dir()
+        && Command::new("git")
+            .current_dir(dir)
+            .args(["ls-files", "--error-unmatch", "--"])
+            .arg(name)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
 }
 
 /// Cursor's hooks file without av's entries; with nothing but `version` left, the file goes.
@@ -1185,7 +1207,14 @@ fn cursor_project_step(root: &Path) -> Step {
 
 /// `av uninstall`: takes out what `av init` added for `agents`, entry by entry, and says what it
 /// left in place. A file it cannot read is named and makes the command fail after the others.
-pub fn uninstall(agents: &[Agent], mcp_json: Option<&Path>, dry_run: bool) -> Result<()> {
+/// `cursor_project`: also this git repository's `.cursor/hooks.json`, which is otherwise left
+/// as it is (it is usually committed) and named when it holds av's hooks.
+pub fn uninstall(
+    agents: &[Agent],
+    mcp_json: Option<&Path>,
+    cursor_project: bool,
+    dry_run: bool,
+) -> Result<()> {
     let home = home();
     let mut steps = plan_uninstall(
         &home,
@@ -1194,10 +1223,21 @@ pub fn uninstall(agents: &[Agent], mcp_json: Option<&Path>, dry_run: bool) -> Re
         agents,
         mcp_json,
     );
-    if agents.contains(&Agent::Cursor)
+    let mut project_left = None;
+    if cursor_project {
+        let root =
+            git_root().map_err(|_| local("--cursor-project runs inside a git repository"))?;
+        steps.push(cursor_project_step(&root));
+    } else if agents.contains(&Agent::Cursor)
         && let Ok(root) = git_root()
     {
-        steps.push(cursor_project_step(&root));
+        let step = cursor_project_step(&root);
+        if matches!(
+            step.undo,
+            Ok(agents::Undo::Rewrite(_) | agents::Undo::Delete)
+        ) {
+            project_left = Some(step.path);
+        }
     }
     let (mut changed, mut failed) = apply_steps(&steps, dry_run);
     let backups: Vec<PathBuf> = steps
@@ -1239,6 +1279,14 @@ pub fn uninstall(agents: &[Agent], mcp_json: Option<&Path>, dry_run: bool) -> Re
             )
         }
     );
+    if let Some(path) = project_left {
+        println!(
+            "Left in place: av's hooks in {} (this repository's, usually committed): \
+             `av uninstall --for cursor --cursor-project` takes them out (with --dry-run, it shows \
+             what it would do first)",
+            path.display()
+        );
+    }
     if av_home().join("daemon.pid").exists() {
         println!("A daemon `av up` started may still be running: `av down` stops it.");
     }
@@ -2388,7 +2436,7 @@ mod tests {
     }
 
     /// `--cursor-project` writes the same hooks into a repository's `.cursor/hooks.json` with the
-    /// rules of the user file, and `av uninstall` takes them out of both.
+    /// rules of the user file, and `av uninstall --for cursor --cursor-project` takes them out of both.
     #[test]
     fn cursor_project_hooks_are_the_user_hooks_and_uninstall_takes_out_both() {
         let home = tempfile::tempdir().unwrap();
@@ -2434,6 +2482,27 @@ mod tests {
             cursor_project_step(repo.path()).undo,
             Ok(agents::Undo::Unchanged)
         ));
+    }
+
+    /// A hooks file git tracks gets no `.bak` beside it: git holds the file as it was before av.
+    #[test]
+    fn cursor_hooks_tracked_by_git_get_no_backup() {
+        let repo = tempfile::tempdir().unwrap();
+        let project = repo.path().join(".cursor/hooks.json");
+        write(&project, OTHER_CURSOR_HOOKS);
+        let git = |args: &[&str]| {
+            let s = Command::new("git")
+                .current_dir(repo.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(s.status.success(), "{s:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", ".cursor/hooks.json"]);
+        install_cursor_hooks(&repo.path().join(".cursor"), "cursor").unwrap();
+        assert!(read_json(&project)["hooks"]["stop"].is_array());
+        assert!(!repo.path().join(".cursor/hooks.json.bak").exists());
     }
 
     /// Another tool's hooks in Cursor's user hooks file, with a key av does not know.

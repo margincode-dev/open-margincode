@@ -556,9 +556,10 @@ one line naming it for `cursor-agent` users (`integrations/cursor/README.md`, "P
 Each `*.bak` that `av init` keeps is the file as it was before av: it is written only from a
 file that was there and holds nothing of av's yet (no `av hook` command, no `X-Av-Agent` header),
 the first time `av init` changes it, and never written over, however often `av init` runs again.
-A file av made from nothing gets no `.bak`.
+A file av made from nothing gets no `.bak`, nor does a hooks file git tracks (the repository's
+`.cursor/hooks.json` once committed): git holds its earlier version.
 
-`av uninstall [--for AGENT]... [--path FILE] [--dry-run]` undoes the agent wiring of `av init`
+`av uninstall [--for AGENT]... [--cursor-project] [--path FILE] [--dry-run]` undoes the agent wiring of `av init`
 (and of `integrations/claude-code/install.sh`), entry by entry, with no daemon: the hook entries
 whose command is av's (another command in the same entry stays), the MCP server named `av`
 (Claude Code's through `claude mcp remove --scope user av`), the OpenCode plugin `plugins/av.js`
@@ -570,8 +571,13 @@ file stays. JSON files are written
 back the way `av init` writes them (two-space indent; key order can change), TOML files keep
 their bytes, except comments directly above `[mcp_servers.av]`, which belong to it. A file with no
 av entry is not touched, so a second run changes nothing and says so. No `*.bak` is written, and
-the ones `av init` kept are listed, not removed. For `cursor` it also takes av's hooks out of
-`.cursor/hooks.json` in the git repository of the current directory, if there is one. The default is every agent (`mcp-json` only with
+the ones `av init` kept are listed, not removed. The repository's `.cursor/hooks.json`
+(`av init --cursor-project`) is shared and usually committed, so `av uninstall` leaves it as it
+is: only `--cursor-project` with `--for cursor` takes av's hooks out of it, in the git repository
+of the current directory (`--cursor-project` without `--for cursor` is refused, and the default
+every-agent set does not imply it). Without it, when that file holds av's hooks, `av uninstall`
+prints one line naming the file and `av uninstall --for cursor --cursor-project` (with
+`--dry-run` to see what it would do first). The default is every agent (`mcp-json` only with
 `--path`). A file it cannot read, parse or change is named, the others are still done, and the command
 then fails. The listed backups beside the Antigravity and OpenCode configs can hold the token
 itself. It keeps the daemon's data, the workspaces and the binaries; `docs/install.md`,

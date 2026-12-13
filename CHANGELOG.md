@@ -34,8 +34,11 @@
   (topic 177989) says `cursor-agent` on macOS loaded the project file but not
   `~/.cursor/hooks.json`; not confirmed here. `av init` names each hooks file it wrote and, with
   the user file only, prints one line naming the option. Cursor runs both copies, and each
-  event's work is done once; `av uninstall --for cursor` takes out the copy in the current git
-  repository too. The Cursor page also says which name a hook acts under when Claude Code's copy
+  event's work is done once. `av uninstall` leaves that shared file alone: only
+  `av uninstall --for cursor --cursor-project` takes av's hooks out of the current git
+  repository's copy (`--cursor-project` without `--for cursor` is refused), and without it
+  `av uninstall` prints one line naming the file and that command when the file holds av's hooks.
+  A hooks file git tracks gets no `.bak` (git holds the earlier version). The Cursor page also says which name a hook acts under when Claude Code's copy
   and Cursor's both fire, and that the commands are POSIX `sh` (on Windows without one they do
   nothing).
 

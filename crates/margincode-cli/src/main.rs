@@ -109,13 +109,16 @@ enum Cmd {
         source: Option<String>,
     },
     /// Take out what `av init` added to agent configs, entry by entry: hooks, the `av` MCP
-    /// server, the OpenCode plugin, and for cursor the hooks in this git repository's
-    /// .cursor/hooks.json too. Works with no daemon. Keeps av's data and the binaries.
+    /// server, the OpenCode plugin. Works with no daemon. Keeps av's data and the binaries.
     Uninstall {
         /// Agent CLI to unwire (repeatable), as for `init --for`. Default: every one, and
         /// mcp-json when --path is given.
         #[arg(long = "for", value_enum)]
         agents: Vec<agents::Agent>,
+        /// With `--for cursor`: also take av's hooks out of this git repository's
+        /// .cursor/hooks.json (left alone without it: that file is usually committed).
+        #[arg(long)]
+        cursor_project: bool,
         /// JSON file for `--for mcp-json`.
         #[arg(long, value_name = "FILE", value_parser = parse_local_path)]
         path: Option<PathBuf>,
@@ -2123,9 +2126,15 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
         }
         Cmd::Uninstall {
             agents,
+            cursor_project,
             path,
             dry_run,
         } => {
+            if *cursor_project && !agents.contains(&agents::Agent::Cursor) {
+                return Err(CliError::Local(
+                    "--cursor-project goes with --for cursor".into(),
+                ));
+            }
             let mut agents = if agents.is_empty() {
                 <agents::Agent as clap::ValueEnum>::value_variants()
                     .iter()
@@ -2142,7 +2151,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             if path.is_some() && !agents.contains(&agents::Agent::McpJson) {
                 return Err(CliError::Local("--path is only for --for mcp-json".into()));
             }
-            local::uninstall(&agents, path.as_deref(), *dry_run)?;
+            local::uninstall(&agents, path.as_deref(), *cursor_project, *dry_run)?;
         }
         Cmd::Repo {
             cmd:

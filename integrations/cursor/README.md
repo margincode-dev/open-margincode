@@ -39,8 +39,9 @@ Checked against `cursor-agent` 2026.10.22 on 2026-10-31:
 
 Checked against Cursor's hooks documentation on 2026-12-12 (cursor.com/docs/hooks, which now
 redirects to docs.grok.com/build/agents-window/hooks, and cursor.com/docs/reference/third-party-hooks),
-**not run in a real Cursor session**. `av uninstall --for cursor` takes them out again (and the
-copy in the current git repository's `.cursor/hooks.json`, if there is one).
+**not run in a real Cursor session**. `av uninstall --for cursor` takes them out of
+`~/.cursor/hooks.json` again; the repository's copy only with `--cursor-project` (see
+[Project hooks](#project-hooks)).
 
 ```json
 {
@@ -110,7 +111,17 @@ hooks kept, an earlier entry of av's replaced (so a second run changes nothing),
 a file from before av, the same fail-open commands and timeouts. It is off by default because that
 file is usually committed, so it reaches everyone who clones the repository; a teammate without
 `av` on `PATH` gets hooks that do nothing. `av init` names each file it wrote; when it wrote only
-the user file it prints one line naming this option.
+the user file it prints one line naming this option. Once the file is committed, `av init` keeps
+no `.bak` beside it: git holds the earlier version.
+
+Each committed command carries `AV_AGENT='<name>'`, the `--agent` name `av init` ran with
+(default `cursor`), so a custom name travels to every teammate. When the user file and the
+project file carry different names, which copy does an event's work is not determined (the first
+to claim it, below), so the name that event acts under is not either.
+
+`av uninstall` leaves the project file alone, since it is shared: it prints one line naming the
+file when it holds av's hooks. `av uninstall --for cursor --cursor-project` takes av's hooks out
+of it (other hooks and keys kept); add `--dry-run` to see what it would change first.
 
 Why: a user report on Cursor's forum (topic 177989, "Cursor CLI 2026.11.05 (macOS): user-level
 ~/.cursor/hooks.json is never loaded; project-level .cursor/hooks.json works", 2026-11-10) says

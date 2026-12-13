@@ -2163,7 +2163,8 @@ fn init_leaves_the_hooks_to_the_claude_code_plugin() {
     assert_eq!(av_hooks(&v), 0, "{v}");
     assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "say done");
     assert_eq!(v["enabledPlugins"]["margincode@margincode"], true);
-    assert!(home.path().join(".claude/settings.json.bak").is_file());
+    // it held av's hooks already, so it is not the file as it was before av: no `.bak`
+    assert!(!home.path().join(".claude/settings.json.bak").exists());
     let again = ok(av_env(&url, repo.path(), &env, &["init", "--name", "demo"]));
     assert!(again.contains("margincode plugin"), "{again}");
     assert_eq!(av_hooks(&read()), 0);
@@ -4914,6 +4915,12 @@ fn init_wires_codex_grok_and_gemini_through_mcp() {
         "tells the person to trust them: {said}"
     );
     assert!(out.contains("Cursor hooks: "), "{out}");
+    assert!(
+        out.contains("forum topic 177989") && out.contains("--cursor-project"),
+        "only the user file written: the opt-in is named: {out}"
+    );
+    assert!(!out.contains("Cursor project hooks"), "{out}");
+    assert!(!d.src.join(".cursor").exists(), "off by default");
     let cursor_hooks: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(home.path().join(".cursor/hooks.json")).unwrap(),
     )
@@ -4930,6 +4937,129 @@ fn init_wires_codex_grok_and_gemini_through_mcp() {
             "{command}"
         );
     }
+}
+
+#[test]
+fn init_cursor_project_writes_repo_hooks_only_uninstall_cursor_project_removes() {
+    let d = start_daemon();
+    let home = TempDir::new().unwrap();
+    let env = [("HOME", home.path().to_str().unwrap()), ("CODEX_HOME", "")];
+    let refused = av_env(
+        &d.url,
+        &d.src,
+        &env,
+        &[
+            "init",
+            "--name",
+            "demo",
+            "--for",
+            "codex",
+            "--cursor-project",
+        ],
+    );
+    assert!(!refused.status.success());
+    assert!(
+        err(&refused).contains("--cursor-project goes with --for cursor"),
+        "{}",
+        err(&refused)
+    );
+    let project = d.src.join(".cursor/hooks.json");
+    std::fs::create_dir_all(project.parent().unwrap()).unwrap();
+    let theirs = r#"{"version":1,"hooks":{"afterFileEdit":[{"command":"./fmt.sh"}]}}"#;
+    std::fs::write(&project, theirs).unwrap();
+    let args = [
+        "init",
+        "--name",
+        "demo",
+        "--for",
+        "cursor",
+        "--cursor-project",
+    ];
+    let out = ok(av_env(&d.url, &d.src, &env, &args));
+    let user = home.path().join(".cursor/hooks.json");
+    assert!(
+        out.contains(&format!("Cursor hooks: {}", user.display())),
+        "{out}"
+    );
+    assert!(out.contains("Cursor project hooks: "), "{out}");
+    assert!(out.contains(".cursor/hooks.json"), "{out}");
+    assert!(!out.contains("forum topic"), "{out}");
+    ok(av_env(&d.url, &d.src, &env, &args));
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&project).unwrap()).unwrap();
+    assert_eq!(v["hooks"]["afterFileEdit"][0]["command"], "./fmt.sh");
+    for (event, sub) in [
+        ("sessionStart", "session-start"),
+        ("postToolUse", "post-edit"),
+        ("stop", "stop"),
+    ] {
+        let list = v["hooks"][event].as_array().unwrap();
+        assert_eq!(list.len(), 1, "idempotent: {v}");
+        assert!(
+            list[0]["command"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("AV_AGENT='cursor' av hook {sub}; exit 0")),
+            "{v}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(d.src.join(".cursor/hooks.json.bak")).unwrap(),
+        theirs
+    );
+    // a bare uninstall leaves the repository's (shared, committed) file alone and says so
+    let bin = TempDir::new().unwrap();
+    fake_claude(bin.path(), &bin.path().join("claude.log"), false, 0);
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let env = [
+        ("HOME", home.path().to_str().unwrap()),
+        ("CODEX_HOME", ""),
+        ("XDG_CONFIG_HOME", ""),
+        ("PATH", path.as_str()),
+    ];
+    let ours = std::fs::read(&project).unwrap();
+    let left_line = format!(
+        "Left in place: av's hooks in {} (this repository's, usually committed): \
+         `av uninstall --for cursor --cursor-project` takes them out (with --dry-run, it shows \
+         what it would do first)",
+        project.display()
+    );
+    let out = ok(av_env(&d.url, &d.src, &env, &["uninstall"]));
+    assert_eq!(std::fs::read(&project).unwrap(), ours, "{out}");
+    assert!(out.lines().any(|l| l == left_line), "{out}");
+    assert!(!user.exists(), "{out}");
+    let refused = av_env(&d.url, &d.src, &env, &["uninstall", "--cursor-project"]);
+    assert!(!refused.status.success());
+    assert!(
+        err(&refused).contains("--cursor-project goes with --for cursor"),
+        "{}",
+        err(&refused)
+    );
+    assert_eq!(std::fs::read(&project).unwrap(), ours);
+    let flagged = ["uninstall", "--for", "cursor", "--cursor-project"];
+    let dry = ok(av_env(
+        &d.url,
+        &d.src,
+        &env,
+        &[&flagged[..], &["--dry-run"]].concat(),
+    ));
+    assert!(dry.contains(&project.display().to_string()), "{dry}");
+    assert_eq!(std::fs::read(&project).unwrap(), ours, "{dry}");
+    let out = ok(av_env(&d.url, &d.src, &env, &flagged));
+    assert!(out.contains(&project.display().to_string()), "{out}");
+    assert!(!out.contains("Left in place: av's hooks"), "{out}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&project).unwrap())
+            .unwrap(),
+        serde_json::from_str::<serde_json::Value>(theirs).unwrap()
+    );
+    // no av entries left in it: nothing said about it
+    let out = ok(av_env(&d.url, &d.src, &env, &["uninstall"]));
+    assert!(!out.contains(".cursor/hooks.json"), "{out}");
 }
 
 #[test]

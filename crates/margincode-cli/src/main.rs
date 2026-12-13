@@ -91,6 +91,11 @@ enum Cmd {
         /// added.
         #[arg(long, conflicts_with = "no_claude")]
         claude_plugin: bool,
+        /// With `--for cursor`: also write Cursor's hooks into this repository's
+        /// .cursor/hooks.json, beside ~/.cursor/hooks.json. Off by default: that file is usually
+        /// committed, so it reaches everyone who clones the repository.
+        #[arg(long)]
+        cursor_project: bool,
         /// JSON file for `--for mcp-json`. Merges `mcpServers.av` into it.
         #[arg(long, value_name = "FILE", value_parser = parse_local_path)]
         path: Option<PathBuf>,
@@ -110,6 +115,10 @@ enum Cmd {
         /// mcp-json when --path is given.
         #[arg(long = "for", value_enum)]
         agents: Vec<agents::Agent>,
+        /// With `--for cursor`: also take av's hooks out of this git repository's
+        /// .cursor/hooks.json (left alone without it: that file is usually committed).
+        #[arg(long)]
+        cursor_project: bool,
         /// JSON file for `--for mcp-json`.
         #[arg(long, value_name = "FILE", value_parser = parse_local_path)]
         path: Option<PathBuf>,
@@ -2083,11 +2092,17 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             agents,
             no_claude,
             claude_plugin,
+            cursor_project,
             path,
             mine_history,
             source,
         } => {
             let agents = agents_to_wire(agents, *no_claude, path.as_deref())?;
+            if *cursor_project && !agents.contains(&agents::Agent::Cursor) {
+                return Err(CliError::Local(
+                    "--cursor-project goes with --for cursor".into(),
+                ));
+            }
             let repo = local::init(
                 &client,
                 &url,
@@ -2100,6 +2115,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 path.as_deref(),
                 &cli.agent,
                 *claude_plugin,
+                *cursor_project,
             )?;
             if *mine_history > 0 {
                 let repo = repo.ok_or_else(|| {
@@ -2110,9 +2126,15 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
         }
         Cmd::Uninstall {
             agents,
+            cursor_project,
             path,
             dry_run,
         } => {
+            if *cursor_project && !agents.contains(&agents::Agent::Cursor) {
+                return Err(CliError::Local(
+                    "--cursor-project goes with --for cursor".into(),
+                ));
+            }
             let mut agents = if agents.is_empty() {
                 <agents::Agent as clap::ValueEnum>::value_variants()
                     .iter()
@@ -2129,7 +2151,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             if path.is_some() && !agents.contains(&agents::Agent::McpJson) {
                 return Err(CliError::Local("--path is only for --for mcp-json".into()));
             }
-            local::uninstall(&agents, path.as_deref(), *dry_run)?;
+            local::uninstall(&agents, path.as_deref(), *cursor_project, *dry_run)?;
         }
         Cmd::Repo {
             cmd:

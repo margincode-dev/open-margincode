@@ -507,6 +507,7 @@ pub fn login(args: LoginArgs) -> Result<()> {
         None,
         args.agent_name,
         false,
+        false,
     )?;
     let from_env: Vec<&str> = args
         .agents

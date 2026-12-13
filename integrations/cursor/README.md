@@ -2,9 +2,12 @@
 
 `av init --for cursor` (in the git repository to add) writes the `av` MCP server into
 `~/.cursor/mcp.json` and three hooks into `~/.cursor/hooks.json`, keeping the rest of each file.
-The first time `av init` changes a file that was already there, it keeps that file as `*.bak`; a
-later run leaves the `.bak` alone, so it stays the file as it was before av. The Cursor editor
-reads the same files, so it gets the server and the hooks too.
+When a file was there before av, the first `av init` that changes it keeps it as `*.bak`; a later
+run leaves the `.bak` alone, so it stays the file as it was before av. A file av made from nothing
+(or one that already holds av's entries) gets no `.bak`, since there is no earlier version to keep.
+The Cursor editor reads the same files, so it gets the server and the hooks too.
+With `--cursor-project`, the hooks also go into the repository's `.cursor/hooks.json` (see
+[Project hooks](#project-hooks)).
 
 ```json
 {
@@ -36,7 +39,9 @@ Checked against `cursor-agent` 2026.10.22 on 2026-10-31:
 
 Checked against Cursor's hooks documentation on 2026-12-12 (cursor.com/docs/hooks, which now
 redirects to docs.grok.com/build/agents-window/hooks, and cursor.com/docs/reference/third-party-hooks),
-**not run in a real Cursor session**. `av uninstall --for cursor` takes them out again.
+**not run in a real Cursor session**. `av uninstall --for cursor` takes them out of
+`~/.cursor/hooks.json` again; the repository's copy only with `--cursor-project` (see
+[Project hooks](#project-hooks)).
 
 ```json
 {
@@ -63,8 +68,9 @@ redirects to docs.grok.com/build/agents-window/hooks, and cursor.com/docs/refere
 | `pre-read` | **not available in Cursor** | other tasks' records about a file when it is opened. `beforeReadFile` names the file but may only allow or deny; `preToolUse` may only allow, deny or rewrite the input; `postToolUse` passes text to the agent, but Cursor documents no `tool_input` fields for `Read`. No event both names the file read and gives text to the agent, so av installs none. The agent can still ask for them with the `why` and `get_context` MCP tools |
 
 What av relies on, from that documentation:
-- The user file is `~/.cursor/hooks.json` (a project's is `<project>/.cursor/hooks.json`; av writes
-  only the user file). `version` must be `1`; `hooks` maps event names to lists of flat
+- The user file is `~/.cursor/hooks.json`, a project's is `<project>/.cursor/hooks.json` (read
+  from the workspace root only); hooks from both run. av writes the user file, and the project
+  file only with `--cursor-project`. `version` must be `1`; `hooks` maps event names to lists of flat
   definitions (`command`, `type`, `timeout` in seconds, `matcher`, `failClosed`, `loop_limit`).
   Other keys and other tools' hooks are kept.
 - Every payload has `conversation_id`, `generation_id`, `hook_event_name`, `cursor_version` and
@@ -91,8 +97,44 @@ spare), `postToolUse` 30 s (5 s on the daemon plus a remote checkout's git steps
 `AV_HOOK_WAIT_SECS` when `av init` runs. Cursor's own default is "platform default", not given.
 
 `AV_AGENT` names the hook as the MCP entry names the session: `cursor`, or the `--agent` name
-`av init` was given. The commands are POSIX shell; on Windows, where Cursor pipes hook input
-through PowerShell, they are not checked.
+`av init` was given.
+
+**Windows.** The commands are POSIX `sh` (`command -v`, `VAR=value cmd`, `; exit 0`). On Windows
+without a `sh` to run them, they do nothing: the command fails, and Cursor goes on without it
+(fail open). Nothing else about Windows is checked.
+
+## Project hooks
+
+`av init --for cursor --cursor-project` writes the same three hooks into the repository's
+`.cursor/hooks.json` as well as into `~/.cursor/hooks.json`, by the same rules: other keys and
+hooks kept, an earlier entry of av's replaced (so a second run changes nothing), a `.bak` only of
+a file from before av, the same fail-open commands and timeouts. It is off by default because that
+file is usually committed, so it reaches everyone who clones the repository; a teammate without
+`av` on `PATH` gets hooks that do nothing. `av init` names each file it wrote; when it wrote only
+the user file it prints one line naming this option. Once the file is committed, `av init` keeps
+no `.bak` beside it: git holds the earlier version.
+
+Each committed command carries `AV_AGENT='<name>'`, the `--agent` name `av init` ran with
+(default `cursor`), so a custom name travels to every teammate. When the user file and the
+project file carry different names, which copy does an event's work is not determined (the first
+to claim it, below), so the name that event acts under is not either.
+
+`av uninstall` leaves the project file alone, since it is shared: it prints one line naming the
+file when it holds av's hooks. `av uninstall --for cursor --cursor-project` takes av's hooks out
+of it (other hooks and keys kept); add `--dry-run` to see what it would change first.
+
+Why: a user report on Cursor's forum (topic 177989, "Cursor CLI 2026.11.05 (macOS): user-level
+~/.cursor/hooks.json is never loaded; project-level .cursor/hooks.json works", 2026-11-10) says
+`cursor-agent` on macOS fired no hook from the user file, interactive or with `-p`, while the
+project file's hooks fired. A Cursor team member answered that the CLI reads the user file the
+same way, but skips it without a message when it cannot read it at the path it resolves, and
+asked for `echo "$HOME"; ls -la ~/.cursor/hooks.json`; the outcome is not in the thread. The same
+reply says headless mode (`-p`) does not run `stop` (nor `beforeSubmitPrompt` or
+`afterAgentResponse`) yet, a known issue, so in a `-p` run the stop check does not happen from
+either file. None of this is confirmed here.
+
+With both files, Cursor runs both copies of each hook with one payload; `av hook` lets the first
+copy do the work and the other exits at once (see below), so an event is handled once.
 
 **Claude Code's hooks too.** Cursor also runs the hooks in `~/.claude/settings.json` and a
 project's `.claude/settings*.json` when "Include Third-Party Plugins, Skills, and Other Configs"
@@ -103,6 +145,10 @@ call, by the generation and loop count at a stop, once per conversation at sessi
 the work, the other exits at once. The documentation does not say which fields Cursor gives
 Claude Code's hooks, so whether the two copies' payloads match is not checked. Claude Code's
 `PreToolUse` copy of `pre-read` has no Cursor copy and runs as it did before.
+When both copies do fire, whichever claims the event first decides the name the hook acts under:
+Cursor's copy acts as `cursor` (`AV_AGENT`) and is refused when the task's `.av-task` names another
+owner. The Claude Code copy has no `AV_AGENT`, so it acts as `agent` (av's default name), is never
+refused for its name, and asks the stop check as the owner `.av-task` names, else as `agent`.
 
 To make an agent without a backlog loop keep taking jobs, put the loop from
 [`../agents-instructions.md`](../agents-instructions.md) in `AGENTS.md` or the prompt (the CLI

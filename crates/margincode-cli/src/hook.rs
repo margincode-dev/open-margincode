@@ -1621,6 +1621,36 @@ mod tests {
         assert!(!first_copy_in(dir.path(), "stop", &cursor_stop));
     }
 
+    /// `av init --for cursor --cursor-project` puts the same three hooks in the repository's
+    /// `.cursor/hooks.json` and in `~/.cursor/hooks.json`; Cursor runs both copies of each with
+    /// one payload, so each event does its work once.
+    #[test]
+    fn the_project_and_user_copies_of_one_cursor_event_run_once() {
+        let dir = claim_dir();
+        let start = cursor(
+            "sessionStart",
+            json!({"session_id": "c0ffee00-1111-2222-3333-444455556666",
+                   "is_background_agent": false, "composer_mode": "agent"}),
+        );
+        let post = cursor(
+            "postToolUse",
+            json!({"tool_name": "Write", "tool_input": {}, "tool_output": "{}",
+                   "tool_use_id": "abc123", "cwd": "/ws/demo/task", "duration": 12}),
+        );
+        let stop = cursor("stop", json!({"status": "completed", "loop_count": 0}));
+        for (sub, payload) in [
+            ("session-start", &start),
+            ("post-edit", &post),
+            ("stop", &stop),
+        ] {
+            assert!(
+                first_copy_in(dir.path(), sub, payload),
+                "project copy: {sub}"
+            );
+            assert!(!first_copy_in(dir.path(), sub, payload), "user copy: {sub}");
+        }
+    }
+
     #[test]
     fn different_events_each_run() {
         let dir = claim_dir();

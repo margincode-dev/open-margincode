@@ -4,18 +4,21 @@
 this cell has run. The PREREG for v2 is written and frozen only after its tasks exist and pass
 their free checks, and before any registered session. Whatever it says then wins over this note.
 
-The first cell ([`README.md`](README.md), [`PREREG.md`](PREREG.md)) is a loss for av by its
-registered rule: every arm, `cold` included, was accepted 30 of 30. This note says why it could
-not tell the arms apart and what a second cell needs so that it can.
+The first cell ([`README.md`](README.md), [`PREREG.md`](PREREG.md)) is uninformative: every arm,
+`cold` included, was accepted 30 of 30 (a ceiling), so it could not separate the arms. Its
+registered rule scores it "A loss for av" at +0.0 points; "uninformative" is a reading made after
+the run, because the pre-registration had no rule for tasks that are too easy. This note says
+why it likely could not tell the arms apart and what a second cell needs so that it can.
 
 ## Why v1 could not discriminate
 
-Each v1 task's note was about the very code the agent had to read to do the task
+The likely reason, not tested. Each v1 task's note was about the very code the agent had to read to do the task
 ([`bench/tasks-stale/README.md`](../../tasks-stale/README.md): "S's own code on `stale`, which
-the agent has to read"). So the agent saw the code contradict the note, with or without the
-mark: 22 of 30 `notes` sessions said so in their text. And `cold` needed no memory at all to
-pass. A stale note that the code in front of the agent refutes does no harm, and there is
-nothing for the mark to repair.
+the agent has to read"). So the agent could see the code contradict the note, with or without
+the mark: the assistant text of 22 of 30 `notes` sessions matched `analyze.py`'s word list
+(stale, outdated, no longer, ...), which the script calls a description, not a test (`cold`: 0
+of 30). And `cold` needed no memory at all to pass. A stale note that the code in front of the
+agent refutes would do no harm, and leave nothing for the mark to repair.
 
 ## What v2 tasks need
 
@@ -64,11 +67,12 @@ paid run.
 - **Find why the note counted as not shown whole in 10 of 30 v1 `av` sessions.** The committed
   files point at `analyze.py`: it matches the note as plain text in `pre-read.out`, which holds
   the hook's JSON, where `relay-tax-included`'s `"` is written `\"` (README, "Why 10 av sessions
-  count as 'note not shown whole'"). That is likely, not established. It is settled by reading
-  the v1 session directories if they were kept, per task; if they were not, the question stays
-  open and v2's measure is fixed and tested anyway. v2's script decodes the hook's JSON before it
-  matches, and its made-up fixture includes a `pre-read.out` in the hook's real form, with a note
-  that has a `"` in it.
+  count as 'note not shown whole'"). That is a hypothesis, not established: a reviewer's rebuild
+  of the pre-read answers as the hook's one-line JSON reproduced the mismatch for the
+  tax-included note only, and the v1 per-session files were removed with the run's containers,
+  so it cannot be confirmed from that run. v2's measure is fixed and tested anyway. v2's script
+  decodes the hook's JSON before it matches, and its made-up fixture includes a `pre-read.out` in
+  the hook's real form, with a note that has a `"` in it.
 - **The free `first-packs` replay on the run's own stack is a hard gate per task.** A task whose
   note is not shown whole with the mark in its replay does not enter the registered set.
 

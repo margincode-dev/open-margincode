@@ -424,7 +424,7 @@ removed):
 | [`bench/tasks-relay-silent`](tasks-relay-silent/README.md) | tallyho | three tasks whose wrong note nothing in the repository contradicts | `bench/tallyho/make-repo.sh` |
 | [`bench/tasks-m0`](tasks-m0/README.md) | tallyho | M0's three silent wrong-note tasks, under one pool (`notes-silent.toml`) | `bench/tallyho/make-repo.sh` |
 | [`bench/tasks-heldout`](tasks-heldout/README.md) | tallyho | five held-out silent wrong-note tasks with their own pool (M2 stage B, amendment 3) | `bench/tallyho/make-repo.sh` |
-| [`bench/tasks-stale`](tasks-stale/README.md) | tallyho, branch `stale` | three notes that were true on `main` about code one commit on `stale` changed (`relay_rev`); run once (2026-12-12, Haiku 5.5): every arm 30 of 30, a loss for av by its rule ([result](results/2026-12-stale-notes/README.md)) | `bench/tallyho/make-repo.sh` |
+| [`bench/tasks-stale`](tasks-stale/README.md) | tallyho, branch `stale` | three notes that were true on `main` about code one commit on `stale` changed (`relay_rev`); run once (2026-12-12, Haiku 5.5): uninformative, every arm, `cold` included, 30 of 30 (a ceiling), so nothing is shown either way about the mark; the pre-registered rule scores it "A loss for av" at +0.0 points, and "uninformative" is a reading made after the run (the pre-registration had no rule for tasks too easy) ([result](results/2026-12-stale-notes/README.md)) | `bench/tallyho/make-repo.sh` |
 
 Each script writes the repo where the task files expect it (`~/bench-repos/…`). The committed
 runs under `bench/results/` name Claude Code 2.1.311 to 2.1.325 (in their `meta.json`, reports and

@@ -59,7 +59,7 @@ page.
 
 | date | question | model | arms and n | result | pre-registered | run |
 |---|---|---|---|---|---|---|
-| 2026-12-12 | When the code under a note changed after it was written, does av's "(changed since recorded)" mark help, against the same note in a notes file? | Claude Haiku 5.5 | cold, notes, av; 30 each (3 tasks × 10) | cold 30/30, notes 30/30, av 30/30 (each 0.886 to 1.000). By the rule: **"A loss for av"**, difference +0.0 points. Not registered: every arm, cold included, passed every session, so these tasks could not tell the arms apart. Mean session cost $0.0043, $0.0050, $0.0055 (cold, notes, av) | yes | [README](../bench/results/2026-12-stale-notes/README.md) |
+| 2026-12-12 | When the code under a note changed after it was written, does av's "(changed since recorded)" mark help, against the same note in a notes file? | Claude Haiku 5.5 | cold, notes, av; 30 each (3 tasks × 10) | cold 30/30, notes 30/30, av 30/30 (each 0.886 to 1.000). Uninformative: every arm, cold included, was accepted 30 of 30 (a ceiling), so the tasks could not separate the arms and nothing is shown either way about the mark. The pre-registered rule scores it **"A loss for av"** at +0.0 points (it reports av at or below notes as a loss); "uninformative" is a reading made after the run, because the pre-registration had no rule for tasks that are too easy. Mean session cost $0.0043, $0.0050, $0.0055 (cold, notes, av) | yes | [README](../bench/results/2026-12-stale-notes/README.md) |
 
 ### Dreams and verdicts
 
@@ -110,8 +110,11 @@ page.
   were confirmed, with notes written by someone who knew the dream text.
 - That standing (ranking reverted work lower) helps. M1 Part 2 hit the ceiling: both builds
   30 of 30.
-- That the "(changed since recorded)" mark helps. Its one run is a loss for av by its rule: all
-  three arms 30 of 30, so the tasks could not separate them.
+- That the "(changed since recorded)" mark helps. Its one run is uninformative: all three arms,
+  `cold` included, were accepted 30 of 30 (a ceiling), so the tasks could not separate them. The
+  pre-registered rule scores it "A loss for av" at +0.0 points; "uninformative" is a reading made
+  after the run (the pre-registration had no rule for tasks that are too easy). The run does not
+  support the claim that the mark helps, and does not count against it either.
 - That distrust is free. No run has a task that depends on a true record the agent might now
   doubt.
 - Anything about notes from real work: every note in these runs was written for the benchmark.
@@ -153,7 +156,10 @@ this page used them.
 ## Not measured yet
 
 - **Code that changes after a note was written, when the stale note misleads.** One cell ran
-  (above) and counts as a loss for av; on its three tasks the stale note misled no arm, so
+  (above) and is listed as uninformative, with its registered label, "A loss for av" at +0.0
+  points, beside it (every arm 30 of 30; "uninformative" is read after the run, since the
+  pre-registration had no rule for tasks too easy). On its three tasks the stale note misled no
+  arm, so
   whether the mark helps when a stale note does mislead is still not shown either way. A second
   cell is designed, not registered ([design note](../bench/results/2026-12-stale-notes/V2-DESIGN.md)).
   How many stale notes still reach an agent as the code moves, with and without the nightly

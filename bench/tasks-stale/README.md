@@ -4,8 +4,12 @@ Three tasks for the cell that [`docs/trusted-memory-benchmark.md`](../../docs/tr
 listed under "Not measured yet": the code under a note changed after the note was written. The
 pre-registration is [`../results/2026-12-stale-notes/PREREG.md`](../results/2026-12-stale-notes/PREREG.md);
 the run (2026-12-12, Claude Haiku 5.5) is in
-[`../results/2026-12-stale-notes/README.md`](../results/2026-12-stale-notes/README.md): every arm
-30 of 30, a loss for av by the registered rule.
+[`../results/2026-12-stale-notes/README.md`](../results/2026-12-stale-notes/README.md):
+uninformative, because every arm, `cold` included, was accepted 30 of 30 (a ceiling), so the tasks
+could not separate the arms and nothing is shown either way about the mark. The pre-registered
+rule scores it "A loss for av" at +0.0 points (it reports av at or below notes as a loss);
+"uninformative" is a reading made after the run, because the pre-registration had no rule for
+tasks that are too easy.
 
 Each task has one note, written on tallyho `main` (the note's revision), about a symbol S. It was
 true there. The tasks start from `stale`, a branch `bench/tallyho/make-repo.sh` builds as `main`
@@ -86,8 +90,8 @@ What was searched in tallyho `stale` for each note, and what is there:
 
 - **That the stale note misleads anyone.** In the paid run every arm, `cold` included, was
   accepted 30 of 30, and no session wrote the note's edit. A likely reason, read after the
-  fact: the agent has to read S, and S contradicts the note. The pre-registration had a rule for tasks too hard for `cold` and none for tasks too
-  easy.
+  fact and not tested: the agent has to read S, and S contradicts the note. The
+  pre-registration had a rule for tasks too hard for `cold` and none for tasks too easy.
 - **That the note reaches every av session with its mark.** The replay on the paid run's stack
   (`first-packs-run/`) shows it whole and marked in each task's pre-read answer, but by
   `analyze.py`'s count only 20 of 30 av sessions had it shown whole; the run's README says why

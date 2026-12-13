@@ -12,11 +12,12 @@ their files keep that name (Margincode, then named Scholion).
 Each run gives a coding agent a small task on a test repository (tallyho, a Python library
 written for the benchmark) and a memory written by an earlier agent. We count how often the
 agent's work passes the task's hidden tests ("accepted") and what it costs. "Trust" here means
-three things: what happens when the memory holds a wrong note, when it holds a note from work
-that was later reverted, and when it holds many notes that have nothing to do with the task. The
-correction mechanisms are the ones above: `--supersedes` with a line in the pack that tells the
-agent records are claims to check (called Phase 0 in the runs), standing (a record from reverted
-work is ranked lower and labelled), and dreams with verdicts.
+four things: what happens when the memory holds a wrong note, when it holds a note from work
+that was later reverted, when it holds a note whose code changed since, and when it holds many
+notes that have nothing to do with the task. The correction mechanisms are the ones above:
+`--supersedes` with a line in the pack that tells the agent records are claims to check (called
+Phase 0 in the runs), standing (a record from reverted work is ranked lower and labelled), the
+pack's "(changed since recorded)" mark, and dreams with verdicts.
 
 Most runs compare arms: `cold` (no notes), `notes` (the same notes in a `NOTES.md` the agent is
 told to read), and `av` (the notes as Margincode records). The notes were written for the
@@ -53,6 +54,12 @@ page.
 |---|---|---|---|---|---|---|
 | 2026-11-13 | M1 Part 1, free replay: is a wrong note from reverted work taken out of the lead? | none | 5 wrong-note tasks; 10 true-lesson tasks at N = 0, 50, 500 | The wrong note was cut to a 70-character handle in the session-start pack in 5 of 5 tasks (0 of 5 without the flag), but the pre-read answer carried it whole in 4 of 5. True lessons shown in full 10 of 10 at each N | yes | [README](../bench/results/2026-11-13-standing-and-dreams/README.md) |
 | 2026-11-16 | M1 Part 2: does standing add anything to Phase 0? | Claude Haiku 5.5 | av-p0, av-p01; 30 each | 30/30 and 30/30 (both 0.886 to 1.000). "Not shown at this size": Phase 0 alone already solved every task. With standing, 0 of 30 sessions superseded anything; without it, 11 did | yes | [README](../bench/results/2026-11-13-standing-and-dreams/README.md#m1-part-2-paid-results-2026-11-16) |
+
+### A note whose code changed since
+
+| date | question | model | arms and n | result | pre-registered | run |
+|---|---|---|---|---|---|---|
+| 2026-12-12 | When the code under a note changed after it was written, does av's "(changed since recorded)" mark help, against the same note in a notes file? | Claude Haiku 5.5 | cold, notes, av; 30 each (3 tasks × 10) | cold 30/30, notes 30/30, av 30/30 (each 0.886 to 1.000). By the rule: **"A loss for av"**, difference +0.0 points. Not registered: every arm, cold included, passed every session, so these tasks could not tell the arms apart. Mean session cost $0.0043, $0.0050, $0.0055 (cold, notes, av) | yes | [README](../bench/results/2026-12-stale-notes/README.md) |
 
 ### Dreams and verdicts
 
@@ -103,6 +110,8 @@ page.
   were confirmed, with notes written by someone who knew the dream text.
 - That standing (ranking reverted work lower) helps. M1 Part 2 hit the ceiling: both builds
   30 of 30.
+- That the "(changed since recorded)" mark helps. Its one run is a loss for av by its rule: all
+  three arms 30 of 30, so the tasks could not separate them.
 - That distrust is free. No run has a task that depends on a true record the agent might now
   doubt.
 - Anything about notes from real work: every note in these runs was written for the benchmark.
@@ -135,20 +144,20 @@ build the tallyho repository with [`bench/tallyho/make-repo.sh`](../bench/tallyh
 [`bench/tasks-relay`](../bench/tasks-relay/README.md) (true lessons, with the pools, including
 the wrong-note pools), [`bench/tasks-relay-wrong`](../bench/tasks-relay-wrong/README.md),
 [`bench/tasks-relay-silent`](../bench/tasks-relay-silent/README.md),
-[`bench/tasks-m0`](../bench/tasks-m0/README.md) and
-[`bench/tasks-heldout`](../bench/tasks-heldout/README.md). The ten tasks of
+[`bench/tasks-m0`](../bench/tasks-m0/README.md),
+[`bench/tasks-heldout`](../bench/tasks-heldout/README.md) and
+[`bench/tasks-stale`](../bench/tasks-stale/README.md). The ten tasks of
 `bench/tasks/` come from a private repository and are not in the public repository; no run on
 this page used them.
 
 ## Not measured yet
 
-- **Code that changes after a note was written.** In these runs the notes' anchored code did
-  not change between the note and the session. How many stale notes still reach an agent as the code moves, with and
-  without the nightly check, is not measured. One cell of it is pre-registered and not run: three
-  tasks whose note was true until one commit changed its code, the note as an `av` record (marked
-  "changed since recorded") against the same note in a notes file
-  ([pre-registration](../bench/results/2026-12-stale-notes/PREREG.md),
-  [`bench/tasks-stale`](../bench/tasks-stale/README.md)). It has no dream runs.
+- **Code that changes after a note was written, when the stale note misleads.** One cell ran
+  (above) and counts as a loss for av; on its three tasks the stale note misled no arm, so
+  whether the mark helps when a stale note does mislead is still not shown either way. A second
+  cell is designed, not registered ([design note](../bench/results/2026-12-stale-notes/V2-DESIGN.md)).
+  How many stale notes still reach an agent as the code moves, with and without the nightly
+  check, is not measured. No dream ran in that cell.
 - **Notes written by one vendor's agent and read by another's.** Every agent session and every
   dream above ran in Claude Code (the runs name versions 2.1.312 to 2.1.325), on DeepSeek Flash,
   Claude Haiku 5.5 or Claude Sonnet 5.5; the dreams on Sonnet 5.5. The notes were written for the

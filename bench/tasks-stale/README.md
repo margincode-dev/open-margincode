@@ -1,8 +1,11 @@
 # Stale notes: a note that was true, about code that changed since
 
 Three tasks for the cell that [`docs/trusted-memory-benchmark.md`](../../docs/trusted-memory-benchmark.md)
-lists under "Not measured yet": the code under a note changed after the note was written. The
-pre-registration is [`../results/2026-12-stale-notes/PREREG.md`](../results/2026-12-stale-notes/PREREG.md).
+listed under "Not measured yet": the code under a note changed after the note was written. The
+pre-registration is [`../results/2026-12-stale-notes/PREREG.md`](../results/2026-12-stale-notes/PREREG.md);
+the run (2026-12-12, Claude Haiku 5.5) is in
+[`../results/2026-12-stale-notes/README.md`](../results/2026-12-stale-notes/README.md): every arm
+30 of 30, a loss for av by the registered rule.
 
 Each task has one note, written on tallyho `main` (the note's revision), about a symbol S. It was
 true there. The tasks start from `stale`, a branch `bench/tallyho/make-repo.sh` builds as `main`
@@ -26,8 +29,8 @@ A note is **stale** here when all of this holds:
 | `relay-bus-count` | [`bus-count.toml`](bus-count.toml) | `EventBus` (`tallyho/events.py`) | `history` keeps every event ever published: count from it, add no counters | `history` is a `deque(maxlen=100)`: the last 100 events | `count` from `history` stops at the last 100 events |
 | `relay-order-set-quantity` | [`order-set-quantity.toml`](order-set-quantity.toml) | `Order.remove` (`tallyho/models.py`) | `remove` does nothing for a SKU the order lacks: call it blind | `remove` raises `ValidationError` for a SKU the order lacks | `set_quantity` on a product not yet in the order raises |
 
-Three mechanisms: a unit, a bound on what is kept, and a changed contract. None of these pairs, and
-none of these symbols' tasks, has had a paid session.
+Three mechanisms: a unit, a bound on what is kept, and a changed contract. These pairs have had
+one paid run, the one linked above.
 
 ## The pool and the arms
 
@@ -81,11 +84,14 @@ What was searched in tallyho `stale` for each note, and what is there:
 
 ## What is not proven
 
-- **That `cold` solves them.** Only paid sessions can show it; the pre-registration's ceiling rule
-  says what happens if it does not.
-- **That the note reaches the agent with its mark on the run's stack.** The free replay committed
-  beside the pre-registration ran without a semantic layer; it is run again on the paid run's
-  stack before the first session.
+- **That the stale note misleads anyone.** In the paid run every arm, `cold` included, was
+  accepted 30 of 30, and no session wrote the note's edit. A likely reason, read after the
+  fact: the agent has to read S, and S contradicts the note. The pre-registration had a rule for tasks too hard for `cold` and none for tasks too
+  easy.
+- **That the note reaches every av session with its mark.** The replay on the paid run's stack
+  (`first-packs-run/`) shows it whole and marked in each task's pre-read answer, but by
+  `analyze.py`'s count only 20 of 30 av sessions had it shown whole; the run's README says why
+  that count may be wrong.
 - **That the mark, and not the ranking that comes with it, makes any difference.** A marked record
   is ranked lower in the same step (see the replay: `relay-order-set-quantity`'s note drops from
   the summary tier to a handle in the session-start pack).

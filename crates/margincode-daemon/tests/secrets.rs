@@ -361,3 +361,20 @@ async fn an_old_backlog_item_holding_a_key_is_dropped_and_cannot_wedge_next() {
     }
     assert!(!events(&e).await.contains(&key[10..30]));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_target_holding_a_key_is_refused_and_not_listed() {
+    let e = env().await;
+    let key = fake_key();
+    for body in [
+        json!({"repo": "demo", "title": format!("Ship {key}")}),
+        json!({"repo": "demo", "title": "Ship v1", "detail": format!("token {key}")}),
+    ] {
+        let (status, said) = call(&e.app, "POST", "/v1/targets", Some(body)).await;
+        refused(status, &said);
+    }
+    let (status, body) = call(&e.app, "GET", "/v1/targets?repo=demo", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["targets"].as_array().map(Vec::len), Some(0), "{body}");
+    assert!(!events(&e).await.contains(&key[10..30]));
+}

@@ -2296,9 +2296,10 @@ Postgres credentials in the compose file are development-only.
 A record cannot be edited or deleted, and every agent on the daemon reads it (packs, search,
 `av notes`, the dashboard). So the daemon refuses, with `400`, a record whose text looks like it
 holds a credential: its summary, body, or an anchor's path or symbol. The same check covers a
-task's title and goal, a backlog item's title, goal and `why`, a review's findings, a revert's
-reason, a question and a person's answer to it, and a dream verdict's reason and proposed rule,
-on every route (HTTP, MCP, `av record`, `av submit --record`). Nothing is written on a refusal: a
+task's title and goal, a backlog item's title, goal and `why`, a target's title and detail
+(`av target add`, `POST /v1/targets`), a review's findings, a revert's reason, a question and a
+person's answer to it, and a dream verdict's reason and proposed rule, on whichever route writes
+them (HTTP, MCP, `av record`, `av submit --record`). Nothing is written on a refusal: a
 `submit` or a review whose one record is refused writes none of them, and a refused revert leaves
 main as it was. The answer names the kind of key and never repeats the text:
 
@@ -2310,12 +2311,21 @@ What counts (each one only with its documented prefix, so ordinary prose, ids, h
 pass): an Anthropic API key (`sk-ant-`), an OpenAI-style key (`sk-proj-`, `sk-svcacct-`,
 `sk-admin-`, or `sk-` and 32 or more letters and digits), an xAI key (`xai-`), an AWS access key
 id (`AKIA`/`ASIA` and 16 capitals or digits; AWS's documented example is let through), a GitHub
-token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), a Slack token (`xoxb-` and its
-siblings), a Google API key (`AIza`), a Stripe live secret or restricted key (`sk_live_`,
+token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), a GitLab personal access token
+(`glpat-` and 20 or more characters, with a routable token's `.<version>.<checksum>` ending
+blanked too), a Slack token (`xoxb-` and its siblings, an app-level
+`xapp-`, a rotating `xoxe.xoxp-`, `xoxe.xoxb-` or `xoxe.xapp-`, a refresh `xoxe-`), a Hugging
+Face token (`hf_` and 30 or more letters and digits), an npm access token (`npm_` and 36 or more
+letters and digits), a Google API key (`AIza`), a Stripe live secret or restricted key (`sk_live_`,
 `rk_live_`), a private key block (`-----BEGIN ... PRIVATE KEY-----` followed by key data), and a
 JSON web token (three dot-separated parts, the first two starting `eyJ`). A prefix followed by a
-placeholder (`xxxx...`, one case of letters only) or by an ellipsis is not a key. There is no
-entropy guess and no `password=` matching.
+placeholder (`xxxx...`, one case of letters only) or by an ellipsis is not a key, and neither
+is a name that only starts like one (`hf_hub_download`, `npm_config_cache`, `xapp-token`). There
+is no entropy guess and no `password=` matching. The formats are the vendors' own: [Slack](https://docs.slack.dev/authentication/tokens)
+and [its token rotation](https://docs.slack.dev/authentication/using-token-rotation),
+[Hugging Face](https://huggingface.co/docs/hub/security-tokens),
+[npm](https://github.blog/changelog/2021-09-23-npm-has-a-new-access-token-format),
+[GitLab](https://docs.gitlab.com/security/tokens).
 
 Program output is blanked, not refused: nobody wrote it, and a test that prints a fixture token
 must not block approval at that head. A validation's `output_tail` and each of its convention
@@ -2324,14 +2334,17 @@ checks' `output_tail` (`av validate`, the MCP `validate` tool), and a post-merge
 string replaced by a marker that names its kind and holds no part of it, such as
 `[removed: looks like a JSON web token]`; a private key block goes whole, up to its END line. The
 validation is stored and counts as any other. What the reporter wrote stays under the refusal:
-the validation's command (its summary) and a check's command.
+the validation's command (its summary).
 
 A backlog item posted before this check, whose title or goal holds a key, would be refused each
 time `next` started it and offered again. `next` drops it instead (state `dropped`, as
 `av backlog drop` does; its text is not copied anywhere), goes on to the next item, and answers
 the refusal, with the item's id, only when nothing else could be started.
 
-It checks new records only: records already stored, and those of an older daemon, are not
+Not checked: a repository's constitution amendments and conventions (and a convention's check
+command), the post-merge check command (`av repo settings --check`, and the `command` a runner
+reports with a check), a dream verdict's evidence (JSON), and rows written before the check
+existed. It checks new writes only: records already stored, and those of an older daemon, are not
 scanned. A commit message that holds a key is not mined into a note ([Cold start from git
 history](#cold-start-from-git-history)). `AV_RECORD_SECRET_CHECK=off` turns the check off for the
 whole daemon, for a repository whose subject is key formats (nothing is blanked either); there

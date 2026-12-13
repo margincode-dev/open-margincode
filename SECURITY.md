@@ -33,10 +33,12 @@ network you trust. What it does and does not do:
 - Auth is one optional shared token, `AV_TOKEN`, on every route but `/healthz` and `/ui`. Without
   it the daemon is open to anyone who can reach the port.
 - The daemon never runs repository commands. Validations are reported by clients.
-- A record, a task's title and goal, or a dream verdict that looks like it holds a credential (an
-  API key, a token, a private key block) is refused before it is stored, since records cannot be
-  edited or deleted. Only prefix-anchored shapes are matched, so this catches pasted keys, not every
-  secret; `AV_RECORD_SECRET_CHECK=off` turns it off.
+- A record, a task's title and goal, a backlog item, a target, or a dream verdict that looks like
+  it holds a credential (an API key, a token, a private key block) is refused before it is stored,
+  since records cannot be edited or deleted. Only prefix-anchored shapes are matched, so this
+  catches pasted keys, not every secret; constitution amendments, conventions and the post-merge
+  check command are not checked (the list is in "Keys in records" in `docs/reference.md`);
+  `AV_RECORD_SECRET_CHECK=off` turns it off.
 - Margincode collects no telemetry.
 
 ## Past advisories

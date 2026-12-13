@@ -23,8 +23,9 @@ the top).
   2.1.318, the agent as the user `benchagent`, as the first cell ran
   ([`../2026-12-stale-notes/README.md`](../2026-12-stale-notes/README.md), "Result"). Those
   versions are pinned here, not floating.
-- **Budget**: a cap of **$2** for the whole pilot, held by the key's own spend limit (step
-  (ii)); the commands' operating limit is `--budget-usd 1`, a soft one. Raising it up to $2, and
+- **Budget**: a cap of **$2** for the whole pilot, held by the harness's `--hard-cap-usd 2`
+  (step (ii); the key has no spend limit of its own); the commands' operating limit is
+  `--budget-usd 1`, a soft one. Raising it up to $2, and
   no further, is a deviation written below before the command that uses it. By the first cell's
   measure ($0.444 for 90 Haiku sessions) the 70 sessions cost about $0.35.
 
@@ -57,9 +58,9 @@ the mark in the replay on the run's own stack) before the PREREG names it. The f
   **$0.025** a session (70 × $0.025 = $1.75, under the $2 cap; the first cell's smoke measured
   $0.0048), and `meta.json` names `2.1.318 (Claude Code)`, `benchagent`, `claude-haiku-5-5` and,
   as `av_rev`, the commit archived in (0). Otherwise the pilot stops there and the owner is
-  asked. `--session-cap-usd 0.11` is another number: what the budget check holds back for the
-  next session before starting it, not a bound on what that session costs nor a bar for the
-  mean.
+  asked. `--session-cap-usd 0.11` is another number: what the budget checks hold back for the
+  next session before starting it, and, with `--hard-cap-usd`, the `--max-budget-usd` Claude
+  Code is given for each session; not a bar for the mean.
 - A mean between about $0.013 and $0.025 still goes on, but then the 70 sessions do not fit
   under `--budget-usd 1` (a session starts only while the spent plus $0.11 is within it), so the
   last ones are skipped for budget unless the limit is raised (a deviation, up to $2).
@@ -132,20 +133,31 @@ bench/results/2026-12-stale-notes-2/fixture-made-up/check.sh                    
 
 ### (ii) The smoke: rep 1, fourteen sessions
 
-Before it: **set the key's spend limit to $2** in the provider's console (or let it hold at
-most $2 of credit). That limit is the pilot's only hard cap, because the harness's is soft:
+The key has no spend limit at the provider, so the pilot's hard cap is the harness's
+**`--hard-cap-usd 2`** (in `$PILOT`). It bounds the worst-case real cost of the sessions the
+harness starts: no session starts once the sum so far, each session counted as the larger of
+Claude Code's reported cost and the harness's estimate (a session with no result event as the
+whole $0.11), plus $0.11 would pass $2. Inside a session it relies on Claude Code: every session
+is given `--max-budget-usd 0.11`, and the harness stops nothing that is already running, so the
+real spend stays within $2 only as long as Claude Code honours that limit. `--budget-usd 1` stays
+the operating limit; if the provider's console lets a spend limit be set on the key, setting it to
+$2 as well is recommended, but nothing here assumes it.
 
-- with `--price-per-mtok` the harness does not pass Claude Code's `--max-budget-usd`
-  (`runner.rs`, `claude_command`), so no session is stopped at `--session-cap-usd`; a session is
-  bounded only by `max_turns` 30 and the 900 s timeout of the task files;
+`--budget-usd` alone is soft:
+
+- without `--hard-cap-usd`, with `--price-per-mtok` the harness does not pass Claude Code's
+  `--max-budget-usd` (`runner.rs`, `claude_command`), so no session is stopped at
+  `--session-cap-usd`; a session is bounded only by `max_turns` 30 and the 900 s timeout of the
+  task files;
 - `--budget-usd` adds up the harness's own estimates, the tokens each session's events show at
   the flat `--price-per-mtok` prices (`metrics.rs`, `compute_priced`), not what the provider
   bills; those prices undercount a prompt above 100K tokens, which Anthropic bills higher
   (`../2026-11-14-m0/AMENDMENT-1-haiku.md`, point 3);
 - it is checked before each session, not during one (`orchestrate.rs`, `run_sessions`).
 
-(Without `--price-per-mtok` a session with no result event would be charged `--session-cap-usd`;
-with it, as here, such a session is charged the tokens its events show.)
+(For `--budget-usd`, without `--price-per-mtok` a session with no result event would be charged
+`--session-cap-usd`; with it, as here, such a session is charged the tokens its events show. For
+`--hard-cap-usd` it counts as the whole $0.11 either way.)
 
 The key is read into the shell, never typed on a command line, echoed or written to a file.
 
@@ -155,7 +167,8 @@ unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
 export ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-5-5 ANTHROPIC_SMALL_FAST_MODEL=claude-haiku-5-5 \
   CLAUDE_CODE_SUBAGENT_MODEL=claude-haiku-5-5 DISABLE_AUTOUPDATER=1
 PILOT="bench/tasks-stale2 --arms cold,notes --seed 1 \
-  --price-per-mtok 0.10,0.125,0.01,0.50 --session-cap-usd 0.11 --out /srv/results/pilot \
+  --price-per-mtok 0.10,0.125,0.01,0.50 --session-cap-usd 0.11 --hard-cap-usd 2 \
+  --out /srv/results/pilot \
   --agent-user benchagent --av-rev $REV"
 margincode-bench run $PILOT --reps 1 --budget-usd 1             # prints the plan, spends nothing
 margincode-bench run $PILOT --reps 1 --budget-usd 1 --confirm   # 14 sessions
@@ -163,6 +176,7 @@ jq -r '.claude_version, .agent_isolation, .models[]' /srv/results/pilot/meta.jso
 [ "$(jq -r .av_rev /srv/results/pilot/meta.json)" = "$REV" ] && echo "av_rev is $REV"   # else stop
 jq -r .status /srv/results/pilot/rows.jsonl | sort | uniq -c          # 14 ok, nothing else
 jq -s 'map(.cost_usd) | add / length' /srv/results/pilot/rows.jsonl   # under 0.025 to go on
+jq -r .hard_cap_usd /srv/results/pilot/meta.json                     # 2
 ```
 
 `margincode-bench run --confirm` refuses an `--av-rev` that is not a commit id (7 to 40 lowercase
@@ -207,11 +221,40 @@ cell's write-up is merged.
 stale notes did not mislead".
 
 Every flag above was checked against `margincode-bench run --help` of this build (`--arms`,
-`--reps`, `--seed`, `--price-per-mtok`, `--session-cap-usd`, `--out`, `--agent-user`,
-`--av-rev`, `--budget-usd`, `--confirm`), and the plan line was printed without `--confirm`:
-`plan: 7 tasks × 2 arms × 5 reps = 70 sessions (seed 1)`. No flag had to be added for arms or
-reps; `--av-rev` was added in the same change as this file, and limited to a commit id after a
-review, before any session.
+`--reps`, `--seed`, `--price-per-mtok`, `--session-cap-usd`, `--hard-cap-usd`, `--out`,
+`--agent-user`, `--av-rev`, `--budget-usd`, `--confirm`), and both plans were printed without
+`--confirm`, with `$PILOT` as above (the uid is the machine's that printed them):
+
+```text
+$ margincode-bench run $PILOT --reps 1 --budget-usd 1
+plan: 7 tasks × 2 arms × 1 reps = 14 sessions (seed 1)
+model: claude-haiku-5-5
+  cold: 7 sessions (below 30: no significance claim)
+  notes: 7 sessions (below 30: no significance claim)
+estimated cost: unknown (run a pilot or pass --est-session-usd); worst case $1.54 at the $0.11 per-session cap
+budget: $1.00; sessions stop launching once spent + one session's cap would exceed it
+hard cap: $2.00; every session gets claude --max-budget-usd 0.11, and sessions stop launching once the worst-case real cost so far (per session the larger of Claude Code's reported cost and the estimate, or the cap without a result) + one session's cap would exceed it
+agent isolation: the agent runs as user benchagent (uid 30033); what that user can read is checked before the first session
+dry run: nothing launched (pass --confirm to run)
+
+$ margincode-bench run $PILOT --reps 5 --budget-usd 1
+plan: 7 tasks × 2 arms × 5 reps = 70 sessions (seed 1)
+model: claude-haiku-5-5
+  cold: 35 sessions
+  notes: 35 sessions
+estimated cost: unknown (run a pilot or pass --est-session-usd); worst case $7.70 at the $0.11 per-session cap
+budget: $1.00; sessions stop launching once spent + one session's cap would exceed it
+hard cap: $2.00; every session gets claude --max-budget-usd 0.11, and sessions stop launching once the worst-case real cost so far (per session the larger of Claude Code's reported cost and the estimate, or the cap without a result) + one session's cap would exceed it
+agent isolation: the agent runs as user benchagent (uid 30033); what that user can read is checked before the first session
+dry run: nothing launched (pass --confirm to run)
+```
+
+A `--budget-usd` above 2 is refused at start-up with `--hard-cap-usd 2` (`--budget-usd 3.00 is
+above --hard-cap-usd 2.00`), so raising the operating limit past the cap needs the cap raised in
+the same command, which is a deviation. No flag had to be added for arms or reps; `--av-rev` was
+added in the same change as this file, and limited to a commit id after a review, before any
+session; `--hard-cap-usd` was added after it, before any session, because the key has no spend
+limit of its own.
 
 ---
 

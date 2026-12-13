@@ -261,6 +261,7 @@ fn gate(agent: Option<AgentUser>, av_bin: Option<&Path>) -> Gate {
         av_ws_root: Some(daemon.ws_root.clone()),
         wrong_reverted: false,
         dreamed: None,
+        hard_cap_usd: None,
     };
 
     let mut g = Gate {

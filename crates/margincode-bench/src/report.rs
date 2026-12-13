@@ -39,6 +39,11 @@ pub struct Row {
     /// cl100k tokens handed over before the agent starts: `NOTES.md` in `notes`, the start pack (`pack.md`) in the av arms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_tokens: Option<u64>,
+    /// Claude Code's own `total_cost_usd` from the session's result event (at Claude's prices,
+    /// whatever the model). `None` when the stream had no result event, and in rows written
+    /// before it was kept; `run --hard-cap-usd` counts both as the session cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_cost_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -72,6 +77,10 @@ pub struct Meta {
     /// origin standing. `None` when no av arm ran, and in older results; both read as off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_records: Option<bool>,
+    /// `run --hard-cap-usd`: the run launched no session that could take its worst-case cost
+    /// above this. `None` when not given, and in older results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hard_cap_usd: Option<f64>,
 }
 
 impl Meta {

@@ -44,6 +44,27 @@ context compiler (`av_no_packs → av`).
 session's cap (`--session-cap-usd`, default $2.00, enforced by `claude --max-budget-usd`) would
 exceed it.
 
+`--budget-usd` adds up the harness's own costs: Claude Code's `total_cost_usd`, or, with
+`--price-per-mtok`, an estimate from the tokens the events show at those flat prices; with
+`--price-per-mtok`, `claude --max-budget-usd` is not passed (Claude Code's own figure is at
+Claude's prices). `--hard-cap-usd N` (off by default) adds a limit on the worst-case real cost,
+for a key with no spend limit of its own:
+
+- every claude session gets `--max-budget-usd` at `--session-cap-usd`, with or without
+  `--price-per-mtok`;
+- each finished session counts as the larger of Claude Code's reported cost and the estimate; a
+  session with no result event (killed, timed out, crashed), and a kept row from before the
+  harness recorded Claude Code's figure (`claude_cost_usd`), counts as at least
+  `--session-cap-usd`; on a resume the sum is rebuilt from the kept rows;
+- no session starts once that sum plus one session's cap would exceed `N`: it is recorded as
+  `skipped_budget` with a reason that starts `hard cap`, the run says so in one line (how many
+  sessions were not started, and the worst-case sum) and exits 2, as a budget skip does;
+- `run` refuses an `N` below `--session-cap-usd`, a `--budget-usd` above `N`, and `--vendor
+  grok` (no per-session limit); `meta.json` records `hard_cap_usd`, and the plan shows it.
+
+The harness stops launching sessions; it relies on Claude Code's own per-session limit inside a
+session. So the real spend stays within `N` as long as Claude Code honours `--max-budget-usd`.
+
 ## Tonight, step by step
 
 ### 0. Build

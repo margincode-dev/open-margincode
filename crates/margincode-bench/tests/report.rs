@@ -23,6 +23,7 @@ fn m(first: Option<u64>, total: u64, cost: f64, dead: u32) -> SessionMetrics {
 }
 
 fn row(task: &str, arm: &str, rep: u32, success: bool, metrics: SessionMetrics) -> Row {
+    let metrics_cost = metrics.cost_usd;
     Row {
         task: task.into(),
         arm: arm.into(),
@@ -34,6 +35,7 @@ fn row(task: &str, arm: &str, rep: u32, success: bool, metrics: SessionMetrics) 
         wall_secs: 60.0 * rep as f64,
         metrics: Some(metrics),
         memory_tokens: None,
+        claude_cost_usd: Some(metrics_cost),
     }
 }
 
@@ -96,6 +98,7 @@ fn meta() -> Meta {
         agent_isolation: None,
         memory: None,
         plain_records: None,
+        hard_cap_usd: None,
     }
 }
 
@@ -188,9 +191,11 @@ fn plan_is_rep_major_with_seeded_arm_order() {
 
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 echo run >> "$FAKE_MARKER"
+[ -n "$FAKE_RUN_ARGS" ] && echo "$@" >> "$FAKE_RUN_ARGS"
 printf 'def add(a, b):\n    return a + b\n' > calc.py
 echo "{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"$PWD\"}"
-echo "{\"type\":\"result\",\"subtype\":\"success\",\"num_turns\":1,\"total_cost_usd\":0.4,\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}"
+[ -n "$FAKE_RUN_NO_RESULT" ] && exit 1
+echo "{\"type\":\"result\",\"subtype\":\"success\",\"num_turns\":1,\"total_cost_usd\":${FAKE_RUN_COST:-0.4},\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}"
 "#;
 
 struct Setup {
@@ -202,6 +207,12 @@ struct Setup {
 }
 
 fn setup() -> Setup {
+    // SAFETY: every caller holds SERIAL; a test that panicked must not leave its fake's mode behind.
+    unsafe {
+        for v in ["FAKE_RUN_ARGS", "FAKE_RUN_NO_RESULT", "FAKE_RUN_COST"] {
+            std::env::remove_var(v);
+        }
+    }
     let repo = TempDir::new().unwrap();
     let (base, fix) = fixture_repo(repo.path());
     let specs_dir = TempDir::new().unwrap();
@@ -243,6 +254,7 @@ fn setup() -> Setup {
         av_ws_root: None,
         wrong_reverted: false,
         dreamed: None,
+        hard_cap_usd: None,
     };
     let out = work.path().join("results");
     Setup {
@@ -673,4 +685,213 @@ fn a_run_writes_its_isolation_and_refuses_to_resume_into_results_of_another() {
     };
     std::fs::write(&meta_path, serde_json::to_vec(&old).unwrap()).unwrap();
     run(&s.specs, &a, &s.cfg).expect("resumes");
+}
+
+fn priced(s: &Setup, hard_cap: Option<f64>) -> RunConfig {
+    RunConfig {
+        // two tokens a session: the estimate is all but nothing
+        prices: Some(margincode_bench::metrics::Prices::parse("0.1,0.125,0.01,0.5").unwrap()),
+        hard_cap_usd: hard_cap,
+        ..s.cfg.clone()
+    }
+}
+
+fn launched(s: &Setup) -> usize {
+    std::fs::read_to_string(&s.marker)
+        .map(|t| t.lines().count())
+        .unwrap_or(0)
+}
+
+fn hard_capped(rows: &[Row]) -> usize {
+    rows.iter()
+        .filter(|r| {
+            r.status == Status::SkippedBudget
+                && r.reason
+                    .as_deref()
+                    .is_some_and(|w| w.starts_with("hard cap"))
+        })
+        .count()
+}
+
+#[test]
+fn the_hard_cap_counts_claudes_reported_cost_when_above_the_estimate_and_resumes_without_launching()
+{
+    let _g = serial();
+    let s = setup();
+    // SAFETY: SERIAL is held.
+    unsafe { std::env::set_var("FAKE_MARKER", &s.marker) };
+    // Claude Code reports $0.40 a session, the estimate is ~$0: worst case .4 + .5 fits in $1.00,
+    // .8 + .5 does not; the soft budget alone (estimates) would have launched all four
+    let cfg = priced(&s, Some(1.0));
+    let r = run(&s.specs, &args(&s, 1.0, true), &cfg).unwrap();
+    assert_eq!(r.exit_code, 2);
+    assert_eq!(launched(&s), 2);
+    let rows = read_rows(&s.out.join("rows.jsonl")).unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(hard_capped(&rows), 2, "{rows:?}");
+    let ran: Vec<&Row> = rows.iter().filter(|r| r.status == Status::Ok).collect();
+    assert!(ran.iter().all(|r| r.cost_usd < 0.01), "{ran:?}");
+    assert!(
+        ran.iter().all(|r| r.claude_cost_usd == Some(0.4)),
+        "{ran:?}"
+    );
+    let stop = r.hard_cap_stop.expect("the hard cap stopped it");
+    assert_eq!(stop.not_started, 2);
+    assert!((stop.worst_case_usd - 0.8).abs() < 1e-9, "{stop:?}");
+    let line = stop.line();
+    assert!(
+        line.contains("hard cap of $1.00 stopped the run")
+            && line.contains("2 sessions not started")
+            && line.contains("$0.80"),
+        "{line}"
+    );
+    let report = std::fs::read_to_string(s.out.join("report.md")).unwrap();
+    assert!(report.contains("rep 2: hard cap"), "{report}");
+    let meta: Meta =
+        serde_json::from_slice(&std::fs::read(s.out.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(meta.hard_cap_usd, Some(1.0));
+
+    // resumed with the same cap: the kept rows rebuild the worst case, nothing more launches
+    let r = run(&s.specs, &args(&s, 1.0, true), &cfg).unwrap();
+    assert_eq!(r.exit_code, 2);
+    assert_eq!(launched(&s), 2);
+    let rows = read_rows(&s.out.join("rows.jsonl")).unwrap();
+    assert_eq!((rows.len(), hard_capped(&rows)), (4, 2), "{rows:?}");
+}
+
+#[test]
+fn a_session_without_a_result_counts_as_the_session_cap_toward_the_hard_cap() {
+    let _g = serial();
+    let s = setup();
+    // SAFETY: SERIAL is held.
+    unsafe {
+        std::env::set_var("FAKE_MARKER", &s.marker);
+        std::env::set_var("FAKE_RUN_NO_RESULT", "1");
+    }
+    // each session counts as its $0.50 cap: .5 + .5 fits in $1.20, 1.0 + .5 does not
+    let r = run(&s.specs, &args(&s, 1.2, true), &priced(&s, Some(1.2))).unwrap();
+    unsafe { std::env::remove_var("FAKE_RUN_NO_RESULT") };
+    assert_eq!(r.exit_code, 2);
+    assert_eq!(launched(&s), 2);
+    let rows = read_rows(&s.out.join("rows.jsonl")).unwrap();
+    assert!(
+        rows.iter()
+            .filter(|r| r.status != Status::SkippedBudget)
+            .all(|r| r.claude_cost_usd.is_none()),
+        "{rows:?}"
+    );
+    assert_eq!(hard_capped(&rows), 2);
+    assert!((r.hard_cap_stop.unwrap().worst_case_usd - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_row_from_before_claudes_cost_was_kept_counts_as_at_least_the_session_cap() {
+    let _g = serial();
+    let s = setup();
+    // SAFETY: SERIAL is held.
+    unsafe { std::env::set_var("FAKE_MARKER", &s.marker) };
+    std::fs::create_dir_all(&s.out).unwrap();
+    // an older harness's row: an estimate of $0.01 and no `claude_cost_usd`
+    let old = r#"{"task":"calc-add","arm":"baseline","rep":1,"status":"ok","success":true,"wall_secs":1.0,"cost_usd":0.01}"#;
+    std::fs::write(s.out.join("rows.jsonl"), format!("{old}\n")).unwrap();
+    // .5 (the old row) + .5 fits in $1.00; then .9 + .5 does not: one of the three launches
+    let r = run(&s.specs, &args(&s, 1.0, true), &priced(&s, Some(1.0))).unwrap();
+    assert_eq!(r.exit_code, 2);
+    assert_eq!(launched(&s), 1);
+    let stop = r.hard_cap_stop.unwrap();
+    assert_eq!(stop.not_started, 2);
+    assert!((stop.worst_case_usd - 0.9).abs() < 1e-9, "{stop:?}");
+}
+
+#[test]
+fn the_hard_cap_gives_claude_its_session_cap_with_prices_and_shows_in_the_plan() {
+    let _g = serial();
+    let s = setup();
+    let argv = s.marker.with_extension("args");
+    // SAFETY: SERIAL is held.
+    unsafe {
+        std::env::set_var("FAKE_MARKER", &s.marker);
+        std::env::set_var("FAKE_RUN_ARGS", &argv);
+    }
+    let a = RunArgs {
+        reps: 1,
+        ..args(&s, 5.0, true)
+    };
+    run(&s.specs, &a, &priced(&s, Some(5.0))).unwrap();
+    let with = std::fs::read_to_string(&argv).unwrap();
+    assert_eq!(with.matches("--max-budget-usd 0.50").count(), 2, "{with}");
+
+    // without the flag, a priced run is as before: no Claude Code budget, nothing in the plan
+    std::fs::remove_dir_all(&s.out).unwrap();
+    std::fs::remove_file(&argv).unwrap();
+    let r = run(&s.specs, &a, &priced(&s, None)).unwrap();
+    unsafe { std::env::remove_var("FAKE_RUN_ARGS") };
+    assert_eq!(r.exit_code, 0);
+    assert!(r.hard_cap_stop.is_none());
+    let without = std::fs::read_to_string(&argv).unwrap();
+    assert!(!without.contains("--max-budget-usd"), "{without}");
+    assert!(!r.plan_text.contains("hard cap"), "{}", r.plan_text);
+    let meta = std::fs::read_to_string(s.out.join("meta.json")).unwrap();
+    assert!(!meta.contains("hard_cap"), "{meta}");
+
+    let plan = run(
+        &s.specs,
+        &RunArgs {
+            confirm: false,
+            ..args(&s, 1.0, false)
+        },
+        &priced(&s, Some(2.0)),
+    )
+    .unwrap();
+    assert_eq!(plan.exit_code, 3);
+    assert!(
+        plan.plan_text.contains("hard cap: $2.00"),
+        "{}",
+        plan.plan_text
+    );
+}
+
+#[test]
+fn the_hard_cap_refuses_a_larger_session_cap_or_budget_at_start_up() {
+    let _g = serial();
+    let s = setup();
+    // SAFETY: SERIAL is held.
+    unsafe { std::env::set_var("FAKE_MARKER", &s.marker) };
+    for confirm in [true, false] {
+        // the session cap is $0.50
+        let err = run(&s.specs, &args(&s, 0.4, confirm), &priced(&s, Some(0.4)))
+            .err()
+            .expect("refused");
+        assert!(
+            err.contains("--session-cap-usd") && err.contains("--hard-cap-usd"),
+            "{err}"
+        );
+        let err = run(&s.specs, &args(&s, 2.5, confirm), &priced(&s, Some(2.0)))
+            .err()
+            .expect("refused");
+        assert!(
+            err.contains("--budget-usd") && err.contains("--hard-cap-usd"),
+            "{err}"
+        );
+        let err = run(&s.specs, &args(&s, 1.0, confirm), &priced(&s, Some(0.0)))
+            .err()
+            .expect("refused");
+        assert!(err.contains("--hard-cap-usd"), "{err}");
+        let grok = RunConfig {
+            vendor: margincode_bench::runner::Vendor::Grok,
+            ..priced(&s, Some(2.0))
+        };
+        let err = run(&s.specs, &args(&s, 1.0, confirm), &grok)
+            .err()
+            .expect("refused");
+        assert!(
+            err.contains("--hard-cap-usd") && err.contains("grok"),
+            "{err}"
+        );
+    }
+    // equal is allowed
+    let r = run(&s.specs, &args(&s, 0.5, false), &priced(&s, Some(0.5))).unwrap();
+    assert_eq!(r.exit_code, 3);
+    assert_eq!(launched(&s), 0);
+    assert!(!s.out.exists());
 }

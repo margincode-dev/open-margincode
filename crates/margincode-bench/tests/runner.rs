@@ -107,6 +107,7 @@ fn fixture(mode: &str) -> Fixture {
         av_ws_root: None,
         wrong_reverted: false,
         dreamed: None,
+        hard_cap_usd: None,
     };
     Fixture {
         _repo: repo,
@@ -1175,6 +1176,12 @@ fn priced_runs_do_not_pass_claudes_own_budget_cap() {
     run_session(&f.spec, Arm::Baseline, 1, "r5", &f.cfg).unwrap();
     let a = std::fs::read_to_string(&args).unwrap();
     assert!(!a.contains("--max-budget-usd"), "{a}");
+
+    // `run --hard-cap-usd`: Claude Code's own per-session limit, whatever the prices
+    f.cfg.hard_cap_usd = Some(2.0);
+    run_session(&f.spec, Arm::Baseline, 2, "r5", &f.cfg).unwrap();
+    let a = std::fs::read_to_string(&args).unwrap();
+    assert!(a.trim_end().ends_with("--max-budget-usd 1.00"), "{a}");
 }
 
 #[test]

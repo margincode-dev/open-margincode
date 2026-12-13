@@ -181,9 +181,10 @@ enum Cmd {
         /// for the av arms.
         #[arg(long, env = "AV_WS_ROOT")]
         av_ws_root: Option<PathBuf>,
-        /// The commit this harness was built from, for meta.json. Without it, `git rev-parse`
-        /// in the source tree the binary was built in; a tree without `.git` (a `git archive`)
-        /// gives `unknown`, and `--confirm` then refuses to start.
+        /// The commit this harness was built from, for meta.json: its id, 7 to 40 lowercase hex
+        /// digits. Without it, `git rev-parse` in the source tree the binary was built in; a
+        /// tree without `.git` (a `git archive`) gives `unknown`. `--confirm` refuses to start
+        /// unless the value is a commit id.
         #[arg(long, env = "AV_BENCH_REV")]
         av_rev: Option<String>,
     },

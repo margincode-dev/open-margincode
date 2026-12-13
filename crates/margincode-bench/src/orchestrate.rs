@@ -291,9 +291,12 @@ pub fn run(specs: &[TaskSpec], args: &RunArgs, cfg: &RunConfig) -> Result<RunRep
         return Err("--budget-usd must be positive".into());
     }
     if !args.meta.rev_known() {
-        return Err("the build's commit is not known, so meta.json could not record it: pass \
-                    --av-rev <commit> (or set AV_BENCH_REV) to the commit this harness was built from"
-            .into());
+        return Err(format!(
+            "the build's commit is {:?}, not a commit id (7 to 40 of 0-9a-f), so meta.json \
+             could not record it: pass --av-rev (or set AV_BENCH_REV) to the commit this \
+             harness was built from",
+            args.meta.av_rev
+        ));
     }
     let plain_records = match args.arms.iter().any(|a| a.uses_av()) {
         true => {

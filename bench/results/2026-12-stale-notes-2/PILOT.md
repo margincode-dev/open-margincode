@@ -23,10 +23,10 @@ the top).
   2.1.318, the agent as the user `benchagent`, as the first cell ran
   ([`../2026-12-stale-notes/README.md`](../2026-12-stale-notes/README.md), "Result"). Those
   versions are pinned here, not floating.
-- **Budget**: a cap of **$2** for the whole pilot; the commands' operating limit is
-  `--budget-usd 1`. Raising it up to $2, and no further, is a deviation written below before
-  the command that uses it. By the first cell's measure ($0.444 for 90 Haiku sessions) the 70
-  sessions cost about $0.35.
+- **Budget**: a cap of **$2** for the whole pilot, held by the key's own spend limit (step
+  (ii)); the commands' operating limit is `--budget-usd 1`, a soft one. Raising it up to $2, and
+  no further, is a deviation written below before the command that uses it. By the first cell's
+  measure ($0.444 for 90 Haiku sessions) the 70 sessions cost about $0.35.
 
 ## The selection rule (fixed now)
 
@@ -52,31 +52,74 @@ the mark in the replay on the run's own stack) before the PREREG names it. The f
 
 ## Stop rules
 
-- **The smoke**: rep 1 first (14 sessions). Go on only if its mean cost per session is under
-  $0.11, `meta.json` names `2.1.318 (Claude Code)`, `benchagent`, `claude-haiku-5-5` and an
-  `av_rev` that is the commit archived into the container (never `unknown`: the harness refuses
-  `--confirm` then).
+- **The smoke**: rep 1 first (14 sessions). Go on only if all 14 rows are `ok` (the first
+  cell's rule: a smoke session that is not `ok` stops the run), their mean cost is under
+  **$0.025** a session (70 × $0.025 = $1.75, under the $2 cap; the first cell's smoke measured
+  $0.0048), and `meta.json` names `2.1.318 (Claude Code)`, `benchagent`, `claude-haiku-5-5` and,
+  as `av_rev`, the commit archived in (0). Otherwise the pilot stops there and the owner is
+  asked. `--session-cap-usd 0.11` is another number: what the budget check holds back for the
+  next session before starting it, not a bound on what that session costs nor a bar for the
+  mean.
+- A mean between about $0.013 and $0.025 still goes on, but then the 70 sessions do not fit
+  under `--budget-usd 1` (a session starts only while the spent plus $0.11 is within it), so the
+  last ones are skipped for budget unless the limit is raised (a deviation, up to $2).
 - **Budget**: sessions stop launching before `--budget-usd` would be exceeded (the harness's own
-  check). Sessions skipped for budget are reported as such; a task left with fewer than 4 valid
-  sessions in an arm is dropped by rule 1.
+  check, made before each session; the one running then finishes). Sessions skipped for budget
+  are reported as such; a task left with fewer than 4 valid sessions in an arm is dropped by
+  rule 1.
 
 ## Commands
 
-The same container and steps as the first cell ([`../2026-12-stale-notes/README.md`](../2026-12-stale-notes/README.md),
-"The paid run, step by step", (0) and (i)), inside one harness container only, never on the
-owner's machine outside it, with `HOME=/srv`. The `cold` and `notes` arms start no av task, so the
-pilot needs no bench daemon, no semantic layer and no `--jit-hooks`.
+Inside one harness container only, never on the owner's machine outside it, with `HOME=/srv` (the
+task files name `~/bench-repos/tallyho` and `~/bench-work/venv`). The steps are written out here,
+not taken from the first cell's (0) and (i), because the `cold` and `notes` arms need less. Read
+in the harness at the commit this file was written in:
 
-### (0) and (i): the container, the build, the free checks
+- **No av, no daemon, no stack.** A run starts a daemon only if an arm uses av
+  (`crates/margincode-bench/src/orchestrate.rs`, `run`); a `cold` or `notes` session works in a
+  scrubbed git copy of the task repository (`runner.rs`, `run_session`), with no hooks
+  (`settings`) and no MCP server (`mcp_config`), and the agent-user preflight asks for the `av`
+  CLI and the import directory only when an arm uses av (`isolate.rs`, `preflight`). So: no
+  Postgres, Qdrant or TEI, no `margincode-daemon`, `av` or `margincode` binary, no `--av-url`,
+  `--av-ws-root` or `--jit-hooks`.
+- **Still needed**: `margincode-bench` built at the commit run, Claude Code 2.1.318 (its
+  `--version` goes into `meta.json`; the agent user must be able to run it), git, the tallyho
+  repository with its `stale2` branch (`make-repo.sh`), the venv the task files name, `jq` for the
+  checks below, and the agent user `benchagent` with the modes the preflight checks (it refuses a
+  run while that user can enter the bench tree, the task repository or the results).
+- **Kept without a check here**: node 22 and Python 3.13, the first cell's versions in the same
+  `rust:1.97.1` image, and the pytest pins, which are the free replay's.
 
-As the first cell's (0), then inside the container:
+### (0) The container
+
+On the host, in a checkout of the commit to run (the merge of this file's change, or later):
 
 ```bash
+REV=$(git rev-parse HEAD) && echo "$REV"    # the commit the pilot runs; it goes into meta.json
+docker run -d --init --name stale2-pilot rust:1.97.1 sleep infinity
+docker exec stale2-pilot mkdir -p -m 700 /srv/open-margincode
+git archive "$REV" | docker exec -i stale2-pilot tar -x -C /srv/open-margincode
+echo "$REV" | docker exec -i stale2-pilot sh -c 'umask 077 && cat > /srv/REV'
+docker exec -it stale2-pilot bash          # every step below runs in here
+```
+
+Inside, with node 22 and npm installed as in the first cell's container (not pinned here):
+
+```bash
+apt-get update && apt-get install -y python3-venv jq
 useradd -M -d /nonexistent -s /usr/sbin/nologin benchagent
-export HOME=/srv
-cd /srv/open-margincode                # a `git archive` of <commit>: no .git, so pass the commit below
-cargo build --release --locked -p margincode-bench -p margincode-cli -p margincode-daemon
-install -d -m 755 /srv/bin && cp target/release/{av,margincode,margincode-daemon,margincode-bench} /srv/bin/
+mkdir -p /srv/bench-work /srv/bench-repos /srv/results
+chmod 711 /srv /srv/bench-work                              # the work root: the agent passes through
+chmod 700 /srv/open-margincode /srv/bench-repos /srv/results  # closed to the agent
+export HOME=/srv REV=$(cat /srv/REV)                         # in every shell that runs a step below
+```
+
+### (i) The build, the free checks
+
+```bash
+cd /srv/open-margincode                # a `git archive` of $REV: no .git, so --av-rev passes it
+cargo build --release --locked -p margincode-bench
+install -d -m 755 /srv/bin && cp target/release/margincode-bench /srv/bin/
 export PATH=/srv/bin:$PATH
 npm install -g @anthropic-ai/claude-code@2.1.318 && claude --version   # 2.1.318 (Claude Code)
 rm -rf /srv/bench-repos/tallyho && bench/tallyho/make-repo.sh /srv/bench-repos/tallyho
@@ -89,10 +132,22 @@ bench/results/2026-12-stale-notes-2/fixture-made-up/check.sh                    
 
 ### (ii) The smoke: rep 1, fourteen sessions
 
-Before it: the key has a spend limit of $10 or less, set in the provider's console (or holds at
-most that much credit); the harness cannot bound the spend itself with `--price-per-mtok`
-(first cell's README, (ii)). The key is read into the shell, never typed on a command line,
-echoed or written to a file.
+Before it: **set the key's spend limit to $2** in the provider's console (or let it hold at
+most $2 of credit). That limit is the pilot's only hard cap, because the harness's is soft:
+
+- with `--price-per-mtok` the harness does not pass Claude Code's `--max-budget-usd`
+  (`runner.rs`, `claude_command`), so no session is stopped at `--session-cap-usd`; a session is
+  bounded only by `max_turns` 30 and the 900 s timeout of the task files;
+- `--budget-usd` adds up the harness's own estimates, the tokens each session's events show at
+  the flat `--price-per-mtok` prices (`metrics.rs`, `compute_priced`), not what the provider
+  bills; those prices undercount a prompt above 100K tokens, which Anthropic bills higher
+  (`../2026-11-14-m0/AMENDMENT-1-haiku.md`, point 3);
+- it is checked before each session, not during one (`orchestrate.rs`, `run_sessions`).
+
+(Without `--price-per-mtok` a session with no result event would be charged `--session-cap-usd`;
+with it, as here, such a session is charged the tokens its events show.)
+
+The key is read into the shell, never typed on a command line, echoed or written to a file.
 
 ```bash
 read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
@@ -101,12 +156,18 @@ export ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-5-5 ANTHROPIC_SMALL_FAST_MODEL
   CLAUDE_CODE_SUBAGENT_MODEL=claude-haiku-5-5 DISABLE_AUTOUPDATER=1
 PILOT="bench/tasks-stale2 --arms cold,notes --seed 1 \
   --price-per-mtok 0.10,0.125,0.01,0.50 --session-cap-usd 0.11 --out /srv/results/pilot \
-  --agent-user benchagent --av-rev <commit>"
+  --agent-user benchagent --av-rev $REV"
 margincode-bench run $PILOT --reps 1 --budget-usd 1             # prints the plan, spends nothing
 margincode-bench run $PILOT --reps 1 --budget-usd 1 --confirm   # 14 sessions
-jq -r '.claude_version, .agent_isolation, .av_rev, .models[]' /srv/results/pilot/meta.json
-jq -s 'map(.cost_usd) | add / length' /srv/results/pilot/rows.jsonl   # under 0.11 to go on
+jq -r '.claude_version, .agent_isolation, .models[]' /srv/results/pilot/meta.json
+[ "$(jq -r .av_rev /srv/results/pilot/meta.json)" = "$REV" ] && echo "av_rev is $REV"   # else stop
+jq -r .status /srv/results/pilot/rows.jsonl | sort | uniq -c          # 14 ok, nothing else
+jq -s 'map(.cost_usd) | add / length' /srv/results/pilot/rows.jsonl   # under 0.025 to go on
 ```
+
+`margincode-bench run --confirm` refuses an `--av-rev` that is not a commit id (7 to 40 lowercase
+hex digits), so a placeholder left in `$PILOT` stops it before any session; the comparison above
+is what shows the id is the commit that was archived and built.
 
 ### (iii) The other 56 sessions: reps 2 to 5
 
@@ -115,7 +176,10 @@ margincode-bench run $PILOT --reps 5 --budget-usd 1 --confirm
 ```
 
 The same `--out` resumes: rep 1's rows are kept and count toward the budget. An interrupted
-command is run again as it is.
+command is run again as it is. Every command uses the same `$PILOT`, so the same `--av-rev`: a
+resumed run rewrites `meta.json` with its own command's values (`orchestrate.rs`,
+`run_sessions`), and nothing compares its `av_rev` with the earlier one's. After it, run the
+`av_rev` comparison of (ii) again.
 
 ### (iv) Analyse
 
@@ -146,7 +210,8 @@ Every flag above was checked against `margincode-bench run --help` of this build
 `--reps`, `--seed`, `--price-per-mtok`, `--session-cap-usd`, `--out`, `--agent-user`,
 `--av-rev`, `--budget-usd`, `--confirm`), and the plan line was printed without `--confirm`:
 `plan: 7 tasks × 2 arms × 5 reps = 70 sessions (seed 1)`. No flag had to be added for arms or
-reps; `--av-rev` was added in the same change as this file.
+reps; `--av-rev` was added in the same change as this file, and limited to a commit id after a
+review, before any session.
 
 ---
 

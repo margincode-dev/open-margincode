@@ -415,7 +415,7 @@ fn sessions_to(
         est_session_usd: None,
         pilot: None,
         meta: Meta {
-            av_rev: "test".into(),
+            av_rev: "0123abc".into(),
             ..Meta::default()
         },
     };
@@ -1282,7 +1282,7 @@ fn a_run_that_stops_on_an_error_closes_its_run_directory() {
         meta: Meta {
             noise: Some(5),
             noise_seed: Some(1),
-            av_rev: "test".into(),
+            av_rev: "0123abc".into(),
             ..Meta::default()
         },
     };

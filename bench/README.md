@@ -137,7 +137,9 @@ re-renders `report.md`.
 `meta.json` records the commit the harness was built from (`av_rev`): `--av-rev <commit>` (or
 `AV_BENCH_REV`) when given, else `git rev-parse` in the source tree the binary was built in. A tree
 without `.git` (a `git archive` copied into a container, as the stale-notes run had) gives
-`unknown`, and `run --confirm` then refuses to start; pass the commit you archived.
+`unknown`. `run --confirm` starts only when the value is a commit id (7 to 40 lowercase hex
+digits), so `unknown` or a placeholder left in a command is refused; pass the commit you archived.
+A resumed run rewrites `meta.json` with its own value, so pass the same one every time.
 
 Commit `bench/results/<date>/` (`rows.jsonl`, `meta.json`, `report.md`); the transcripts stay in
 `~/bench-work/runs`.

@@ -345,7 +345,10 @@ fn a_paid_run_does_not_start_without_the_builds_commit() {
     let s = setup();
     // SAFETY: SERIAL is held.
     unsafe { std::env::set_var("FAKE_MARKER", &s.marker) };
-    for rev in ["unknown", ""] {
+    // `<commit>` is PILOT.md's placeholder left unsubstituted
+    for rev in [
+        "unknown", "", "<commit>", " abc1234", "ABC1234", "abc123", "test",
+    ] {
         let a = RunArgs {
             meta: Meta {
                 av_rev: rev.into(),
@@ -355,6 +358,11 @@ fn a_paid_run_does_not_start_without_the_builds_commit() {
         };
         let err = run(&s.specs, &a, &s.cfg).err().expect("refused");
         assert!(err.contains("--av-rev"), "{err}");
+        assert!(
+            err.contains(&format!("{rev:?}")),
+            "names what it got: {err}"
+        );
+        assert!(err.contains("7 to 40"), "{err}");
         let plan = RunArgs {
             confirm: false,
             ..a
@@ -363,6 +371,31 @@ fn a_paid_run_does_not_start_without_the_builds_commit() {
     }
     assert!(!s.marker.exists(), "nothing launched");
     assert!(!s.out.exists());
+}
+
+#[test]
+fn a_builds_commit_is_7_to_40_lowercase_hex() {
+    let known = |rev: &str| {
+        Meta {
+            av_rev: rev.into(),
+            ..meta()
+        }
+        .rev_known()
+    };
+    assert!(known("e0504ce"));
+    assert!(known("0123456789abcdef0123456789abcdef01234567"));
+    for rev in [
+        "<commit>",
+        "unknown",
+        "",
+        "e0504c",
+        "0123456789abcdef0123456789abcdef012345678",
+        "E0504CE",
+        "e0504cg",
+        "test",
+    ] {
+        assert!(!known(rev), "{rev:?}");
+    }
 }
 
 #[test]

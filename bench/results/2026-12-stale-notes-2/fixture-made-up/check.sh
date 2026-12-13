@@ -4,8 +4,11 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 a=$here/../analyze.py
-python3 "$a" --rows "$here/rows.jsonl" "$here/runs" | diff - "$here/expected.txt"
-python3 "$a" --pilot --rows "$here/pilot-rows.jsonl" | diff - "$here/expected-pilot.txt"
+# carriage returns are dropped on both sides: Python on Windows prints CRLF, and a checkout
+# there may hold the expected files with CRLF too
+lf() { tr -d '\r' < "$1"; }
+python3 "$a" --rows "$here/rows.jsonl" "$here/runs" | tr -d '\r' | diff - <(lf "$here/expected.txt")
+python3 "$a" --pilot --rows "$here/pilot-rows.jsonl" | tr -d '\r' | diff - <(lf "$here/expected-pilot.txt")
 python3 - "$here" <<'PY'
 import json, sys, tomllib
 from pathlib import Path

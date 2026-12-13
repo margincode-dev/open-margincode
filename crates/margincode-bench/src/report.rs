@@ -46,7 +46,8 @@ pub struct Meta {
     pub date: String,
     pub claude_version: String,
     /// The commit the harness was built from: `run --av-rev`, else `git rev-parse` in the
-    /// source tree it was built in, else `unknown` (then `run --confirm` refuses to start).
+    /// source tree it was built in, else `unknown`; `run --confirm` refuses to start unless it
+    /// is a commit id (`rev_known`).
     pub av_rev: String,
     pub models: Vec<String>,
     pub seed: u64,
@@ -74,9 +75,14 @@ pub struct Meta {
 }
 
 impl Meta {
-    /// Whether `av_rev` names a commit: a paid run does not start without one.
+    /// Whether `av_rev` is a commit id (7 to 40 lowercase hex digits, as `git rev-parse`
+    /// prints): a paid run does not start without one.
     pub fn rev_known(&self) -> bool {
-        !self.av_rev.trim().is_empty() && self.av_rev != "unknown"
+        (7..=40).contains(&self.av_rev.len())
+            && self
+                .av_rev
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     }
 
     pub fn isolation(&self) -> &str {

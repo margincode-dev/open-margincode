@@ -529,6 +529,7 @@ and an embedder (below); packs then rank by structure and Postgres full-text.
 | `AV_EXEC_BIT` | `auto` | whether a snapshot records a workspace file's executable bit: `auto` (as jj does: when the filesystem can hold it), `respect`, or `ignore` (each file keeps its mode from the repo, a new file is not executable, and checkouts write no executable bit). Set `ignore` when workspaces are edited from Windows through a Docker Desktop bind mount, where every file Windows creates reads as executable in the container |
 | `AV_COMMIT_AUTHOR` | `Margincode <margincode@localhost>` | `Name <email>`: the author and committer of every commit the daemon writes (merges, reverts, snapshots). It is one value for the whole daemon; who did a task's work is in the merge message's trailers (`Av-Owner`, `Av-Reviewer`, `Av-Merged-By`). Both parts non-empty; no quotes, backslashes, angle brackets or control characters, and no space in the email: the daemon refuses to start otherwise. The daemon holds no key, so commits are not signed |
 | `AV_PLAIN_RECORDS` | off | `on`: serve records as they were before an agent could correct another task's records and before a record carried its task's outcome, for a benchmark arm that measures those two. Packs and `records/at` print no line inviting `--supersedes`, a record's rank and line ignore what became of its task (verdicts still mark, lower and hide records), record lists carry no `standing`, and superseding another task's record is refused (422). `GET /v1/version` says `plain_records`, and `margincode-bench run` writes it into `meta.json`. |
+| `AV_RECORD_SECRET_CHECK` | `refuse` | `off`: store key-shaped text in records as it comes ([Keys in records](#keys-in-records)). Any other value than `refuse` or `off` stops the daemon at start. |
 | `AV_DATABASE_URL` | (none) | use this Postgres instead of the daemon's own |
 | `AV_PG_DIR` | `$AV_HOME/pg` | data, password and binaries of the daemon's own Postgres |
 | `AV_PG_INSTALL_DIR` | (none) | an existing PostgreSQL 16 installation (the directory holding `bin/`, e.g. `/usr/lib/postgresql/16`) instead of the bundled or downloaded one |
@@ -742,6 +743,7 @@ Defaults (override with environment variables before `up`):
 | `AV_EXEC_BIT` | `auto` | whether a snapshot records a workspace file's executable bit: `auto` (as jj does: when the filesystem can hold it), `respect`, or `ignore` (each file keeps its mode from the repo, a new file is not executable, and checkouts write no executable bit). Set `ignore` when workspaces are edited from Windows through a Docker Desktop bind mount, where every file Windows creates reads as executable in the container. |
 | `AV_COMMIT_AUTHOR` | (unset: `Margincode <margincode@localhost>`) | `Name <email>`: the author and committer of every commit the daemon writes. |
 | `AV_PLAIN_RECORDS` | off | `on`: serve records as they were before an agent could correct another task's records and before a record carried its task's outcome, for a benchmark arm that measures those two. Packs and `records/at` print no line inviting `--supersedes`, a record's rank and line ignore what became of its task (verdicts still mark, lower and hide records), record lists carry no `standing`, and superseding another task's record is refused (422). `GET /v1/version` says `plain_records`, and `margincode-bench run` writes it into `meta.json`. |
+| `AV_RECORD_SECRET_CHECK` | `refuse` | `off`: store key-shaped text in records as it comes ([Keys in records](#keys-in-records)). Any other value than `refuse` or `off` stops the daemon at start. |
 | `AV_INDEX_MAX_FANOUT` | (none) | a call whose bare name more than N other symbols define (`new`, `get`) links to none of them in the code graph. Cuts the edges of big repos (tokio: 71% at 64) without a measured loss in packs (`bench/results/2026-11-03-e1-fanout-cap/`). Set it before importing: stored edges keep the cap they were built with, and `reindex` skips unchanged files. |
 
 ### Docker Desktop without WSL integration
@@ -2287,6 +2289,38 @@ before a name is taken: a task start, a claim, `next`, and an MCP session's `ini
 when it refuses; `av` sends `AV_CALLER` as `X-Av-Caller` for such a resolver); the Community daemon alone has no callers. Repository names are restricted to a single path component,
 `margincode repo add` only accepts an existing local directory. A backup remote (set with `av repo backup` or named to `av repo advance`) is a path, a `file://`, `http(s)://`, `ssh://` or `git://` URL, or `[user@]host:path`; one that looks like a git option, or that runs a program (`ext::`, any other `helper::address`, any other scheme), is refused with `400`. The git the daemon runs for a clone, a backup push or an advance fetch gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_SSH_VARIANT`, `SSH_AUTH_SOCK`, the CA variables (`GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`, `SSL_CERT_FILE`, `SSL_CERT_DIR`) and the proxy variables of the daemon's environment, and runs no hooks: neither the store's nor, for a remote that is a path on the daemon's machine, the remote repository's (its `core.alternateRefsCommand` and a checked-out branch's `updateInstead` are off too). A git setting given only through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n` in the daemon's environment no longer reaches it; put it in the global config instead.
 Postgres credentials in the compose file are development-only.
+
+### Keys in records
+
+A record cannot be edited or deleted, and every agent on the daemon reads it (packs, search,
+`av notes`, the dashboard). So the daemon refuses, with `400`, a record whose text looks like it
+holds a credential: its summary, body, or an anchor's path or symbol. The same check covers a
+task's title and goal, a backlog item's title, goal and `why`, a review's findings, a revert's
+reason, a question and a person's answer to it, and a dream verdict's reason and proposed rule,
+on every route (HTTP, MCP, `av record`, `av submit --record`). Nothing is written on a refusal: a
+`submit` or a review whose one record is refused writes none of them, and a refused revert leaves
+main as it was. The answer names the kind of key and never repeats the text:
+
+```
+this record looks like it holds a GitHub token; records are shared with every agent and cannot be edited or deleted. Take it out and try again.
+```
+
+What counts (each one only with its documented prefix, so ordinary prose, ids, hashes and paths
+pass): an Anthropic API key (`sk-ant-`), an OpenAI-style key (`sk-proj-`, `sk-svcacct-`,
+`sk-admin-`, or `sk-` and 32 or more letters and digits), an xAI key (`xai-`), an AWS access key
+id (`AKIA`/`ASIA` and 16 capitals or digits; AWS's documented example is let through), a GitHub
+token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), a Slack token (`xoxb-` and its
+siblings), a Google API key (`AIza`), a Stripe live secret or restricted key (`sk_live_`,
+`rk_live_`), a private key block (`-----BEGIN ... PRIVATE KEY-----` followed by key data), and a
+JSON web token (three dot-separated parts, the first two starting `eyJ`). A prefix followed by a
+placeholder (`xxxx...`, one case of letters only) or by an ellipsis is not a key. There is no
+entropy guess and no `password=` matching.
+
+It checks new records only: records already stored, and those of an older daemon, are not
+scanned. A commit message that holds a key is not mined into a note ([Cold start from git
+history](#cold-start-from-git-history)). `AV_RECORD_SECRET_CHECK=off` turns the check off for the
+whole daemon, for a repository whose subject is key formats; there is no per-request switch, so
+an agent cannot turn it off for itself.
 
 ## Post-merge checks
 

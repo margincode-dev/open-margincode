@@ -327,6 +327,17 @@ pub(crate) fn ask_level_from(value: Option<&str>) -> Result<margincode_core::que
     }
 }
 
+/// `AV_RECORD_SECRET_CHECK`: `refuse` (also when unset or blank) is `true`, `off` is `false`.
+pub(crate) fn record_secret_check_from(value: Option<&str>) -> Result<bool> {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("" | "refuse") => Ok(true),
+        Some("off") => Ok(false),
+        Some(v) => Err(AvError::Invalid(format!(
+            "AV_RECORD_SECRET_CHECK must be refuse or off, got {v}"
+        ))),
+    }
+}
+
 fn parse_switch(name: &str, value: Option<&str>) -> Result<bool> {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         None | Some("") | Some("on" | "1" | "true" | "yes") => Ok(true),
@@ -436,7 +447,14 @@ pub fn embed_authorization(api_key: Option<&str>) -> Option<String> {
 
 /// `database_url` is `cfg.database_url`, or the lite-mode server's when that is unset.
 pub async fn build_state(cfg: &Config, database_url: &str) -> Result<AppState> {
-    let store = Arc::new(PgStore::connect_with(database_url, cfg.pg_max_connections).await?);
+    // read here, not into `Config`, for the reason `AV_ALLOWED_HOSTS` is
+    let refuse_secrets =
+        record_secret_check_from(std::env::var("AV_RECORD_SECRET_CHECK").ok().as_deref())?;
+    let store = Arc::new(
+        PgStore::connect_with(database_url, cfg.pg_max_connections)
+            .await?
+            .with_record_secret_check(refuse_secrets),
+    );
     let index = Arc::new(PgIndex::new(store.pool().clone()).with_max_fanout(cfg.index_max_fanout));
     let mut jj =
         JjVcs::new(cfg.store_root.clone(), cfg.ws_root.clone()).with_exec_bit(cfg.exec_bit);
@@ -501,6 +519,18 @@ pub async fn build_state(cfg: &Config, database_url: &str) -> Result<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_record_secret_check_refuses_unless_turned_off() {
+        assert!(record_secret_check_from(None).unwrap());
+        assert!(record_secret_check_from(Some(" ")).unwrap());
+        assert!(record_secret_check_from(Some("refuse")).unwrap());
+        assert!(!record_secret_check_from(Some("OFF")).unwrap());
+        let err = record_secret_check_from(Some("warn"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("AV_RECORD_SECRET_CHECK"), "{err}");
+    }
 
     #[test]
     fn the_ask_level_is_balanced_unless_set_and_refused_unless_one_of_three() {

@@ -12,6 +12,9 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct PgStore {
     pool: PgPool,
+    /// `AV_RECORD_SECRET_CHECK`: refuse key-shaped text in what agents share for good (on unless
+    /// turned off with `with_record_secret_check`).
+    refuse_secrets: bool,
 }
 
 pub(crate) fn serr(e: sqlx::Error) -> AvError {
@@ -554,7 +557,29 @@ impl PgStore {
             .run(&pool)
             .await
             .map_err(|e| AvError::Store(e.to_string()))?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            refuse_secrets: true,
+        })
+    }
+
+    /// `false` stores key-shaped text as it comes (`AV_RECORD_SECRET_CHECK=off`).
+    pub fn with_record_secret_check(mut self, on: bool) -> Self {
+        self.refuse_secrets = on;
+        self
+    }
+
+    /// `Invalid` naming the kind when `found` is a credential shape and the check is on.
+    pub fn refuse_secret(&self, what: &str, found: Option<secretscan::SecretKind>) -> Result<()> {
+        match found {
+            Some(kind) if self.refuse_secrets => Err(kind.refusal(what)),
+            _ => Ok(()),
+        }
+    }
+
+    /// `refuse_secret` over a record's free text (`NewRecord::secret_like`).
+    pub fn check_record(&self, r: &NewRecord) -> Result<()> {
+        self.refuse_secret("this record", r.secret_like())
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -940,6 +965,10 @@ impl IntentStore for PgStore {
     }
 
     async fn create_task(&self, t: NewTask) -> Result<Task> {
+        self.refuse_secret(
+            "this task's title or goal",
+            secretscan::first_secret([t.title.as_str(), t.goal.as_str()]),
+        )?;
         let base = task_slug(&t.title);
         let id = Uuid::new_v4();
         for n in 1u32.. {
@@ -1057,6 +1086,7 @@ impl IntentStore for PgStore {
         r: NewRecord,
     ) -> Result<(TaskStatus, Record)> {
         r.validate()?;
+        self.check_record(&r)?;
         let from = self.get_task(id).await?.status;
         let to = margincode_core::lifecycle::next(from, event)?;
         let mut tx = self.pool.begin().await.map_err(serr)?;
@@ -1336,6 +1366,10 @@ impl IntentStore for PgStore {
             non_blank("title", &item.title)?,
             non_blank("goal", &item.goal)?,
         );
+        self.refuse_secret(
+            "this backlog item",
+            secretscan::first_secret([&title, &goal, item.why.as_deref().unwrap_or_default()]),
+        )?;
         let needs = clean_tags(&item.needs)?;
         let prefer = item
             .prefer
@@ -1864,6 +1898,7 @@ impl IntentStore for PgStore {
         receipt: Option<&str>,
     ) -> Result<Record> {
         r.validate()?;
+        self.check_record(&r)?;
         if !anchor_hashes.is_empty() && anchor_hashes.len() != r.anchors.len() {
             return Err(AvError::Invalid(format!(
                 "{} anchor hashes for {} anchors",

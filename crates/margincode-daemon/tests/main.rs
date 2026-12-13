@@ -17,6 +17,7 @@ mod outcomes;
 mod questions;
 mod remote;
 mod routing;
+mod secrets;
 mod serve;
 mod swarm;
 mod worker;

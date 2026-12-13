@@ -4,6 +4,7 @@ pub mod lifecycle;
 pub mod outcome;
 pub mod question;
 pub mod routing;
+pub mod secretscan;
 pub mod standing;
 pub mod taskfile;
 mod traits;

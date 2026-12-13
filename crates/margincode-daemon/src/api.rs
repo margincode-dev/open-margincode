@@ -868,6 +868,14 @@ pub(crate) async fn check_record(
     if n > MAX_SUMMARY_CHARS {
         return Err(AvError::SummaryTooLong(n));
     }
+    st.pg.refuse_secret(
+        "this record",
+        margincode_core::secretscan::in_record(
+            &b.summary,
+            b.body.as_deref().unwrap_or_default(),
+            b.anchors.as_deref().unwrap_or_default(),
+        ),
+    )?;
     if let Some(rc) = &b.receipt {
         st.store.get_receipt(rc).await?;
     }

@@ -909,8 +909,12 @@ pub(crate) struct Finding {
 
 /// What the store would refuse in a finding, checked for all of them before any is written: the
 /// store checks each summary only as it writes it. Errors name the finding's index.
-fn check_findings(findings: &[Finding]) -> Result<()> {
+fn check_findings(st: &AppState, findings: &[Finding]) -> Result<()> {
     for (i, f) in findings.iter().enumerate() {
+        st.pg.refuse_secret(
+            &format!("findings[{i}]"),
+            margincode_core::secretscan::in_record(&f.summary, &f.body, &f.anchors),
+        )?;
         let n = f.summary.chars().count();
         if f.summary.trim().is_empty() {
             return Err(AvError::Invalid(format!(
@@ -964,7 +968,7 @@ pub(crate) async fn review(
         .into());
     }
     // before anything is written: a refusal leaves no verdict and no review records
-    check_findings(&b.findings)?;
+    check_findings(&st, &b.findings)?;
     let action = crate::Guarded::Review {
         task: &task,
         reviewer: &b.reviewer,
@@ -1288,6 +1292,11 @@ pub(crate) async fn revert(
     let _task_guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     next(task.status, Event::Revert)?;
+    // the note is written after main is reverted: refuse its text before anything moves
+    st.pg.refuse_secret(
+        "this revert's reason",
+        margincode_core::secretscan::secret_like(&b.reason),
+    )?;
     let state = st.store.merge_state(task.id).await?;
     let Some(merged) = state.merge_commit.clone() else {
         return Err(AvError::IllegalState("this task has no merge to revert".into()).into());

@@ -388,3 +388,27 @@ async fn mined_records_reach_agents_below_their_own_and_why_names_the_commit() {
         "{why}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_message_holding_a_key_is_not_mined() {
+    let e = env().await;
+    let src = history_repo();
+    let p = src.path();
+    write(p, "app/config.py", "TOKEN = None\n");
+    git(p, &["add", "-A"]);
+    let message = format!(
+        "Read the deploy token from the environment, not {}_{}",
+        "ghp",
+        "aB3".repeat(12)
+    );
+    commit_at(p, 10_000, &["commit", "-q", "-m", &message]);
+    let job = import(&e, "hist", p, 50).await;
+    assert_eq!(
+        job["mined_records"], 3,
+        "the three of history_repo only: {job}"
+    );
+    assert_eq!(
+        summaries(&mined(&e, "hist").await),
+        vec![CACHE, DEFAULTS, TOML]
+    );
+}

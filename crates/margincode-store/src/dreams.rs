@@ -385,6 +385,11 @@ impl PgStore {
     /// first: one verdict per record and run, and one `promote` waiting or accepted per record.
     /// Either refusal is `Conflict` with the reason.
     pub async fn insert_verdict(&self, v: NewVerdict<'_>) -> Result<VerdictRow> {
+        let rule = v.convention.as_ref().map_or("", |c| c.text.as_str());
+        self.refuse_secret(
+            "this verdict",
+            margincode_core::secretscan::first_secret([v.reason, rule]),
+        )?;
         let id = Uuid::new_v4();
         let mut tx = self.pool().begin().await.map_err(serr)?;
         let rec = format!("rec:{}", &v.record.0.simple().to_string()[..8]);

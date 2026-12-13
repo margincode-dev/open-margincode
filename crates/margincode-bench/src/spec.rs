@@ -92,6 +92,8 @@ pub struct RelayNote {
     pub pair: String,
     /// A record kind: `attempt` (a dead end) or `decision`.
     pub kind: String,
+    /// The file the note is anchored on; empty (left out) for a note with no anchor at all.
+    #[serde(default)]
     pub path: String,
     #[serde(default)]
     pub symbol: Option<String>,
@@ -131,6 +133,13 @@ fn load_relay(spec: &mut TaskSpec) -> Result<()> {
         if !matches!(n.kind.as_str(), "attempt" | "decision" | "note") {
             return Err(format!(
                 "{}: note for {}: kind must be attempt, decision or note",
+                path.display(),
+                n.pair
+            ));
+        }
+        if n.path.is_empty() && n.symbol.is_some() {
+            return Err(format!(
+                "{}: note for {}: a symbol needs a path (leave both out for no anchor)",
                 path.display(),
                 n.pair
             ));

@@ -7,6 +7,7 @@ mod conflict;
 mod isolation;
 mod metrics;
 mod noise;
+mod relay_variants;
 mod report;
 mod retrieval;
 mod retrieval_gate;

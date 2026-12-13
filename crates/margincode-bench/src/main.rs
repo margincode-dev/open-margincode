@@ -816,11 +816,12 @@ fn main() -> ExitCode {
                         .map_err(|e| format!("{}: {e}", to.display()))?;
                 }
                 println!(
-                    "{}: at start {}, hook pack {}, in full {}",
+                    "{}: at start {}, hook pack {}, in full {}, hook pack median {:.1} ms",
                     row.task,
                     row.at_start.place(),
                     row.at_hook.place(),
-                    row.in_full()
+                    row.in_full(),
+                    row.pack_median_ms.unwrap_or_default()
                 );
                 lines.push_str(&serde_json::to_string(&row).map_err(|e| e.to_string())?);
                 lines.push('\n');

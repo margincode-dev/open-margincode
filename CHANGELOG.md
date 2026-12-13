@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`margincode-bench first-packs` times the hook pack and says whether the daemon had a semantic layer.** Each task's row (`first-pack.json`, `first-packs.jsonl`) gains `pack_ms` (the hook pack request timed 5 times: the one the row is read from, then the same query under fresh sessions after the pre-read answers), `pack_median_ms`, `index_wait_ms` (how long it waited for the repo's embeddings) and `semantic` (from the daemon's outbox route). `first-packs.md` adds a `hook pack ms (median)` column and one line with the semantic layer, the latency's median and slowest request, and the embedding wait. Earlier results still parse (the new fields default to absent and print as `-` or `not recorded`). A relay pool note may now leave out `path` (and `symbol`): it is seeded as a record with no anchor. New generated task sets `bench/tasks-relay-reworded`, `-unanchored` and `-reworded-unanchored`, and `bench/results/2026-12-no-embeddings/` (design, pre-registration, commands, analysis with a made-up fixture), not run.
 - **The Claude Code plugin carries the `av` MCP server.** `margincode@margincode` 0.3.0 adds
   `.mcp.json`: Claude Code asks for the Margincode server (by default this machine's daemon,
   `http://127.0.0.1:7420`; for Margincode Cloud `https://cloud.margincode.dev/o/<org>`) and an

@@ -377,3 +377,21 @@ fn check_rejects_a_relay_rev_without_a_pool() {
         "{err}"
     );
 }
+
+#[test]
+fn load_rejects_a_pool_note_with_a_symbol_but_no_path() {
+    let repo = TempDir::new().unwrap();
+    let (base, fix) = fixture_repo(repo.path());
+    let d = TempDir::new().unwrap();
+    std::fs::write(
+        d.path().join("notes.toml"),
+        ONE_NOTE.replace("path = \"calc.py\"\n", ""),
+    )
+    .unwrap();
+    let text = with_relay_rev(&spec_toml(repo.path(), &base, &fix), &base);
+    let err = load_spec(&write_spec(&d, &text)).unwrap_err();
+    assert!(
+        err.contains("calc-add") && err.contains("symbol") && err.contains("path"),
+        "{err}"
+    );
+}

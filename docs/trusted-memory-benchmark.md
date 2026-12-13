@@ -172,6 +172,12 @@ this page used them.
   nothing decided ([`NEXT.md`](../bench/results/2026-12-stale-notes-2/NEXT.md)).
   How many stale notes still reach an agent as the code moves, with and without the nightly
   check, is not measured. No dream ran in that cell.
+- **Notes without embeddings.** Whether the task's own note reaches the start pack and the
+  pre-read hook with no semantic layer, against Ollama `embeddinggemma-2`, when the goal shares
+  no word with the note or the note has no anchor: a free cell is designed and pre-registered,
+  not run ([design](../bench/results/2026-12-no-embeddings/DESIGN.md),
+  [prereg](../bench/results/2026-12-no-embeddings/PREREG.md)). It measures delivery, not
+  accepted tasks.
 - **Notes written by one vendor's agent and read by another's.** Every agent session and every
   dream above ran in Claude Code (the runs name versions 2.1.312 to 2.1.325), on DeepSeek Flash,
   Claude Haiku 5.5 or Claude Sonnet 5.5; the dreams on Sonnet 5.5. The notes were written for the

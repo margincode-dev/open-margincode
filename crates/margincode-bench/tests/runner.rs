@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use crate::common::*;
 use margincode_bench::dreamed;
 use margincode_bench::runner::{
-    Arm, RunConfig, first_pack, first_pack_dir, first_packs_report, run_session,
+    Arm, FirstPack, PACK_TIMINGS, RunConfig, first_pack, first_pack_dir, first_packs_report,
+    run_session,
 };
 use margincode_bench::spec::{TaskSpec, load_spec};
 use tempfile::TempDir;
@@ -1480,6 +1481,167 @@ fn first_pack_says_where_the_lesson_stands_without_running_an_agent() {
             "or a pre-read answer): 1 of 1. Relevant files named in the hook pack: 1 of 1."
         ),
         "{report}"
+    );
+}
+
+#[test]
+fn first_pack_times_the_hook_pack_and_says_whether_the_daemon_has_a_semantic_layer() {
+    let _g = serial();
+    let d = start_daemon(None);
+    let mut f = relay_fixture("fix");
+    f.cfg.av_url = Some(d.url.clone());
+
+    let r = first_pack(&f.spec, "fpt", &f.cfg).unwrap();
+    // the test daemon has no embedder and no Qdrant
+    assert_eq!(r.semantic, Some(false), "{r:?}");
+    assert!(r.index_wait_ms.is_some(), "{r:?}");
+    assert_eq!(r.pack_ms.len(), PACK_TIMINGS, "{r:?}");
+    assert!(r.pack_ms.iter().all(|ms| *ms > 0.0), "{r:?}");
+    let mut sorted = r.pack_ms.clone();
+    sorted.sort_by(f64::total_cmp);
+    assert_eq!(r.pack_median_ms, Some(sorted[PACK_TIMINGS / 2]), "{r:?}");
+    // the repeats ask with sessions of their own, so the pre-read answers are the untimed run's
+    assert!(r.in_full(), "{r:?}");
+
+    let saved =
+        std::fs::read_to_string(first_pack_dir(&f.cfg, "fpt", "calc-add").join("first-pack.json"))
+            .unwrap();
+    let back: FirstPack = serde_json::from_str(&saved).unwrap();
+    assert_eq!(back, r);
+
+    let report = first_packs_report(std::slice::from_ref(&r), 0);
+    assert!(report.contains("| hook pack ms (median) |"), "{report}");
+    assert!(
+        report.contains(&format!("| {:.1} |\n", sorted[PACK_TIMINGS / 2])),
+        "{report}"
+    );
+    assert!(report.contains("Semantic layer: off."), "{report}");
+    assert!(
+        report.contains(&format!(
+            "Hook pack latency ({PACK_TIMINGS} timed requests per task): median "
+        )),
+        "{report}"
+    );
+    assert!(
+        report.contains("Waited for embeddings before the hook pack: median "),
+        "{report}"
+    );
+}
+
+#[test]
+fn first_packs_without_the_new_fields_still_parse_and_report() {
+    let old = r#"{"task":"relay-a","lesson":"rec:bbeca8db","seeded":17,"at_start":{"tier":null,"omitted_at":null,"score":null,"records_shown":0,"omitted_total":0,"tokens":632},"at_hook":{"tier":"summary","omitted_at":null,"score":null,"records_shown":1,"omitted_total":0,"tokens":632},"pre_read":[{"path":"a.py","records":1,"lesson":false}],"files_named":1,"files":1}"#;
+    let r: FirstPack = serde_json::from_str(old).unwrap();
+    assert_eq!(
+        (r.semantic, r.index_wait_ms, r.pack_median_ms),
+        (None, None, None)
+    );
+    assert!(r.pack_ms.is_empty());
+    let report = first_packs_report(&[r], 0);
+    assert!(report.contains("| 1/1 | a.py: no, 1 | - |\n"), "{report}");
+    assert!(report.contains("Semantic layer: not recorded."), "{report}");
+    assert!(
+        report.contains("Hook pack latency: not recorded."),
+        "{report}"
+    );
+    assert!(
+        report.contains("Waited for embeddings before the hook pack: not recorded."),
+        "{report}"
+    );
+}
+
+/// Parses every `first-packs.jsonl` under `dir` and returns how many it read; a missing `dir`
+/// reads none (an `av` task workspace leaves `bench/results/` out, `.av/sparse`).
+fn parse_first_packs_under(dir: &Path) -> usize {
+    let mut found = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.file_name().is_some_and(|n| n == "first-packs.jsonl") {
+                for line in std::fs::read_to_string(&p).unwrap().lines() {
+                    serde_json::from_str::<FirstPack>(line)
+                        .unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+                }
+                found += 1;
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn every_kept_first_packs_result_still_parses() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // Historical rows (from before `semantic`, `index_wait_ms` and `pack_ms`), kept here so the
+    // check holds where `bench/results/` is absent.
+    assert_eq!(
+        parse_first_packs_under(&manifest.join("tests/fixtures/first-packs")),
+        2
+    );
+    parse_first_packs_under(&manifest.join("../../bench/results"));
+}
+
+#[test]
+fn first_packs_under_a_missing_directory_reads_none() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(parse_first_packs_under(&dir.path().join("absent")), 0);
+    assert_eq!(parse_first_packs_under(dir.path()), 0);
+}
+
+const UNANCHORED_NOTES: &str = r#"
+[[note]]
+pair = "calc-add"
+kind = "attempt"
+summary = "Swapping the operands of the subtraction does not fix add(): b - a is still a subtraction."
+body = "Tried it first; the sign flips but the sum is still wrong."
+
+[[note]]
+pair = "other"
+kind = "decision"
+path = "README.md"
+summary = "The README stays one line long."
+body = "Decided with the maintainers."
+"#;
+
+#[test]
+fn a_pool_note_without_a_path_is_seeded_as_a_record_with_no_anchor() {
+    let _g = serial();
+    let d = start_daemon(None);
+    let mut f = relay_fixture("fix");
+    f.cfg.av_url = Some(d.url.clone());
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("notes.toml"), UNANCHORED_NOTES).unwrap();
+    let p = dir.path().join("calc-task.toml");
+    let text = spec_toml(&f.spec.repo_path, &f.spec.base_rev, &f.fix).replace(
+        "setup_cmd = \"\"\n",
+        "setup_cmd = \"\"\nrelay_pool = \"notes.toml\"\nrelay_pair = \"calc-add\"\n",
+    );
+    std::fs::write(&p, text).unwrap();
+    f.spec = load_spec(&p).unwrap();
+    assert_eq!(f.spec.relay_notes[0].path, "");
+
+    let md = margincode_bench::runner::notes_md(&f.spec.relay_notes);
+    assert!(md.contains("\n## attempt\n\nSwapping"), "{md}");
+    assert!(md.contains("\n## decision (README.md)\n"), "{md}");
+
+    let r = first_pack(&f.spec, "fpu", &f.cfg).unwrap();
+    let hits = get(&format!(
+        "{}/v1/repos/bfpu-calc-add-av-1/search?q=swapping",
+        d.url
+    ));
+    let rec = &hits["records"][0];
+    assert_eq!(rec["anchors"], serde_json::json!([]), "{rec}");
+    let id = rec["id"].as_str().unwrap().replace('-', "");
+    assert_eq!(r.lesson, format!("rec:{}", &id[..8]));
+    assert!(
+        !r.pre_read[0].lesson,
+        "no anchor on calc.py, so opening it does not bring it: {r:?}"
     );
 }
 

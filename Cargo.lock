@@ -2702,6 +2702,7 @@ dependencies = [
  "margincode-core",
  "margincode-daemon",
  "margincode-index",
+ "margincode-pack",
  "margincode-store",
  "margincode-testutil",
  "margincode-vcs",

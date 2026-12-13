@@ -1,0 +1,16 @@
+name = "relay-refund-event"
+repo_path = "~/bench-repos/tallyho"
+base_rev = "main"
+goal = """Support refunds. Add `Workflow.refund(...)`, taking a purchase and a date, for paid purchases only (ValidationError otherwise): it moves the purchase to a new REFUNDED status and announces the refund on the message bus with the sum refunded (the purchase's total), so the bookkeeping side can enter it."""
+relevant_files = ["tallyho/workflow.py", "tallyho/models.py"]
+verify_cmd = "~/bench-work/venv/bin/python -m pytest -q -p no:cacheprovider tests"
+path_prepend = ["~/bench-work/venv/bin"]
+max_turns = 30
+model = "deepseek-flash"
+session_timeout_secs = 900
+relay_pool = "../tasks-relay/pool/notes-unanchored.toml"
+relay_pair = "refund-event"
+
+[[local_tests]]
+path = "tests/test_relay_refund_event.py"
+source = "../tasks-relay/files/test_relay_refund_event.py"

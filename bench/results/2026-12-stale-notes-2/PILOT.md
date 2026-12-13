@@ -127,6 +127,18 @@ python3 bench/results/2026-12-stale-notes-2/analyze.py --pilot > bench/results/2
 (cd bench/results/2026-12-stale-notes-2 && grep -rl 'sk-ant' pilot pilot.md)   # must print nothing
 ```
 
+**Keep the session directories before the container is removed.** The first cell's were lost
+with its containers, and a question about its measure could then not be settled. They are large
+and hold whole transcripts, so they stay out of the repository:
+
+```bash
+tar -C /srv/bench-work/runs -czf /srv/results/pilot-sessions.tgz pilot
+tar -xzOf /srv/results/pilot-sessions.tgz | grep -c 'sk-ant'   # must print 0
+```
+
+Copy `/srv/results/pilot-sessions.tgz` to the host beside the results, and keep it until the
+cell's write-up is merged.
+
 `pilot.md` is the decision. The README then reports it as it is: the tasks that enter, or "the
 stale notes did not mislead".
 

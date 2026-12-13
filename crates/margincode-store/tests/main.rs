@@ -9,6 +9,7 @@ mod outbox;
 mod outcomes;
 mod repos;
 mod routing;
+mod secrets;
 mod store;
 mod targets;
 mod verdicts;

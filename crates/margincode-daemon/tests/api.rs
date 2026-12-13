@@ -6868,3 +6868,29 @@ async fn diff_honours_optional_file_and_byte_limits() {
         "{by_total}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revert_whose_reason_holds_a_key_leaves_main_and_the_task_as_they_were() {
+    let e = env().await;
+    let (a, _) = merged_task(&e, "Upper names", "app/util.py", UPPER).await;
+    let reason = format!("it printed {}_{}", "ghp", "aB3".repeat(12));
+    let (status, body) = post(
+        &e,
+        &a,
+        "revert",
+        json!({"agent": "merger", "reason": reason}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("a GitHub token"),
+        "{body}"
+    );
+    assert_eq!(
+        main_file(&e, "app/util.py").await,
+        UPPER,
+        "main is not reverted"
+    );
+    let (_, task) = call(&e.app, "GET", &format!("/v1/tasks/{}", id(&a)), None).await;
+    assert_eq!(task["task"]["status"], "merged", "{task}");
+}

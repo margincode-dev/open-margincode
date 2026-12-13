@@ -290,6 +290,11 @@ impl NewRecord {
         }
         Ok(())
     }
+
+    /// A credential-shaped string in the record's free text (`secretscan::in_record`).
+    pub fn secret_like(&self) -> Option<crate::secretscan::SecretKind> {
+        crate::secretscan::in_record(&self.summary, &self.body, &self.anchors)
+    }
 }
 
 /// What the handing-off agent says about the task; stored as the JSON body of a `handoff` record.
@@ -878,6 +883,28 @@ mod tests {
             "no url here",
         ] {
             assert_eq!(without_credentials(kept), kept);
+        }
+    }
+
+    #[test]
+    fn a_record_is_scanned_in_every_free_text_field() {
+        let key = format!("{}_{}", "ghp", "aB3".repeat(12));
+        assert_eq!(new_record("plain".into()).secret_like(), None);
+        let in_summary = new_record(format!("token {key}"));
+        let mut in_body = new_record("plain".into());
+        in_body.body = format!("{{\"done\": \"{key}\"}}");
+        let mut in_path = new_record("plain".into());
+        in_path.anchors = vec![Anchor {
+            path: format!("keys/{key}.txt"),
+            symbol: None,
+        }];
+        let mut in_symbol = new_record("plain".into());
+        in_symbol.anchors = vec![Anchor {
+            path: "src/lib.rs".into(),
+            symbol: Some(key.clone()),
+        }];
+        for r in [in_summary, in_body, in_path, in_symbol] {
+            assert_eq!(r.secret_like(), Some(crate::secretscan::SecretKind::GitHub));
         }
     }
 

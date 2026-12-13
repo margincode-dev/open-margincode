@@ -108,6 +108,7 @@ services:
       AV_EXEC_BIT: ${AV_EXEC_BIT:-auto}
       # on: records without correction lines or origin standing (a benchmark arm).
       AV_PLAIN_RECORDS: ${AV_PLAIN_RECORDS:-off}
+      AV_RECORD_SECRET_CHECK: ${AV_RECORD_SECRET_CHECK:-refuse}
       # Name <email> of every commit the daemon writes (empty: Margincode <margincode@localhost>).
       AV_COMMIT_AUTHOR: ${AV_COMMIT_AUTHOR:-}
       # A call whose name more than N other symbols define links to none (empty: no cap).

@@ -136,21 +136,24 @@ pub(crate) async fn mine(st: &AppState, repo: &str, limit: usize) -> Result<Mine
         } else {
             format!("{rest}\n\nMined from git commit {short}.")
         };
-        st.store
-            .add_record(NewRecord {
-                task_id: task.id,
-                kind: RecordKind::Note,
-                summary: history::clip_chars(subject.trim(), MAX_SUMMARY_CHARS),
-                body,
-                change_id: Some(c.change.clone()),
-                supersedes: None,
-                author_agent: MINED_AUTHOR.to_owned(),
-                anchors: paths
-                    .into_iter()
-                    .map(|path| Anchor { path, symbol: None })
-                    .collect(),
-            })
-            .await?;
+        let note = NewRecord {
+            task_id: task.id,
+            kind: RecordKind::Note,
+            summary: history::clip_chars(subject.trim(), MAX_SUMMARY_CHARS),
+            body,
+            change_id: Some(c.change.clone()),
+            supersedes: None,
+            author_agent: MINED_AUTHOR.to_owned(),
+            anchors: paths
+                .into_iter()
+                .map(|path| Anchor { path, symbol: None })
+                .collect(),
+        };
+        // a commit message holding a key is left in git, not copied into a record
+        if st.pg.check_record(&note).is_err() {
+            continue;
+        }
+        st.store.add_record(note).await?;
         out.records += 1;
     }
     Ok(out)

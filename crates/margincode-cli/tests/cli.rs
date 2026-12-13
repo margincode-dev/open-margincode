@@ -331,6 +331,34 @@ fn expanded(d: &Daemon, ws: &Path, stdout: &str) -> String {
 }
 
 #[test]
+fn record_says_why_a_key_shaped_record_is_refused_and_never_echoes_it() {
+    let (d, ws, _scratch) = started();
+    let key = format!("{}_{}", "ghp", "aB3".repeat(12));
+    let body = format!("export GH_TOKEN={key}");
+    let o = av(
+        &d,
+        &ws,
+        &[
+            "record",
+            "--kind",
+            "note",
+            "--summary",
+            "the deploy token",
+            "--body",
+            &body,
+        ],
+    );
+    assert!(!o.status.success(), "{}", out(&o));
+    let said = format!("{}{}", out(&o), err(&o));
+    assert!(
+        said.contains("looks like it holds a GitHub token"),
+        "{said}"
+    );
+    assert!(said.contains("HTTP 400"), "{said}");
+    assert!(!said.contains(&key[..12]), "{said}");
+}
+
+#[test]
 fn record_fits_an_overlong_summary_and_keeps_the_whole_text_in_body() {
     let (d, ws, _scratch) = started();
     let long = format!(

@@ -595,3 +595,35 @@ async fn a_rule_in_force_is_one_of_this_repository_or_the_organisation_by_its_ow
         "a convention covers only its paths"
     );
 }
+
+#[tokio::test]
+async fn a_verdict_whose_reason_or_rule_holds_a_key_is_refused() {
+    let (_db, s) = store().await;
+    let rec = record(&s, "the client reads its token from the environment").await;
+    let key = format!("{}_{}", "ghp", "aB3".repeat(12));
+    let reason = format!("it should use {key}");
+    let e = s
+        .insert_verdict(NewVerdict {
+            reason: &reason,
+            ..verdict(&rec, "disputed", None)
+        })
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("a GitHub token"), "{e}");
+    let e = s
+        .insert_verdict(NewVerdict {
+            convention: Some(margincode_store::Promoted {
+                text: format!("tokens look like {key}"),
+                scope_glob: "**".into(),
+            }),
+            ..verdict(&rec, "promote", None)
+        })
+        .await
+        .unwrap_err();
+    assert!(!e.to_string().contains(&key[..10]), "{e}");
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM record_verdicts")
+        .fetch_one(s.pool())
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+}

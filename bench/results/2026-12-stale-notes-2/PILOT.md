@@ -270,4 +270,36 @@ limit of its own.
 
 ## Deviations
 
-None yet.
+Written on 2026-12-13, after the pilot's 70 sessions (all `ok`; the result is in
+[`README.md`](README.md), "Pilot result"). No deviation touched the sessions, the arms, the
+budget, the rule or the analysis. The plan above the line is the text as committed before the
+pilot, unchanged; the changes are recorded here only.
+
+1. **The decision's file name.** Step (iv) wrote `analyze.py --pilot` to `pilot.md`. On a
+   case-insensitive file system (Windows, macOS) that is the same path as this file, so the
+   operator's command overwrote `PILOT.md` with the decision. `PILOT.md` was restored from git
+   (this file, as committed before the pilot) and the decision was saved as
+   [`pilot-decision.md`](pilot-decision.md), `analyze.py --pilot`'s output unchanged. Step (iv)
+   is read as writing `pilot-decision.md`, and "`pilot.md` is the decision" as
+   "`pilot-decision.md` is the decision". Its two commands, as changed, are:
+
+   ```bash
+   python3 bench/results/2026-12-stale-notes-2/analyze.py --pilot > bench/results/2026-12-stale-notes-2/pilot-decision.md
+   (cd bench/results/2026-12-stale-notes-2 && grep -rl 'sk-ant' pilot pilot-decision.md)   # must print nothing
+   ```
+
+   The session archive (`pilot-sessions.tgz`) is kept outside the repository, as step (iv) says.
+2. **A version check that stops (proposed for any rerun).** The checks of (0) and (i) only print
+   `stop:`; nothing halts a step that follows. For any rerun, step (ii) should begin, before the
+   key is read, with this line:
+
+   ```bash
+   node --version | grep -q '^v22\.' && claude --version | grep -q '^2\.1\.318 ' \
+     || { echo "stop: node 22 and Claude Code 2.1.318 are needed"; exit 1; }
+   ```
+
+   Run it on its own line: in the interactive shell of (0) a failure closes that shell and
+   returns to the host, which is the stop (do not go on, and re-export (0)'s variables if the
+   shell is entered again); in a script it ends the script. Without `exit` it would only print,
+   as the checks of (0) and (i) do. The pilot itself ran on those versions (`pilot/meta.json`:
+   `2.1.318 (Claude Code)`); the line was not part of the pilot's step (ii).

@@ -60,6 +60,7 @@ page.
 | date | question | model | arms and n | result | pre-registered | run |
 |---|---|---|---|---|---|---|
 | 2026-12-12 | When the code under a note changed after it was written, does av's "(changed since recorded)" mark help, against the same note in a notes file? | Claude Haiku 5.5 | cold, notes, av; 30 each (3 tasks × 10) | cold 30/30, notes 30/30, av 30/30 (each 0.886 to 1.000). Uninformative: every arm, cold included, was accepted 30 of 30 (a ceiling), so the tasks could not separate the arms and nothing is shown either way about the mark. The pre-registered rule scores it **"A loss for av"** at +0.0 points (it reports av at or below notes as a loss); "uninformative" is a reading made after the run, because the pre-registration had no rule for tasks that are too easy. Mean session cost $0.0043, $0.0050, $0.0055 (cold, notes, av) | yes | [README](../bench/results/2026-12-stale-notes/README.md) |
+| 2026-12-13 | A pilot, not a registered run: on seven tasks whose stale note is about a module the task does not edit, does the unmarked note mislead (the check before registering a second cell)? | Claude Haiku 5.5 | cold, notes; 35 each (7 tasks × 5); no av arm | cold 35/35, notes 35/35: every task 5 of 5 in both arms. By the rule written before the pilot (a task enters only if cold ≥ 4 of 5 and notes ≤ 3 of 5; fewer than 4 tasks, no PREREG), **0 of 7 tasks enter, "the stale notes did not mislead"**, and no registered run follows. The av arm never ran, so this says nothing about the mark either way. Mean session cost $0.0049, $0.0062 (cold, notes) | the selection rule yes; it is a pilot, not a registered run | [README](../bench/results/2026-12-stale-notes-2/README.md#pilot-result), [plan](../bench/results/2026-12-stale-notes-2/PILOT.md) |
 
 ### Dreams and verdicts
 
@@ -114,7 +115,9 @@ page.
   `cold` included, were accepted 30 of 30 (a ceiling), so the tasks could not separate them. The
   pre-registered rule scores it "A loss for av" at +0.0 points; "uninformative" is a reading made
   after the run (the pre-registration had no rule for tasks that are too easy). The run does not
-  support the claim that the mark helps, and does not count against it either.
+  support the claim that the mark helps, and does not count against it either. A pilot for a
+  second cell, on seven tasks whose note is about a module the task does not open, found no
+  stale note that misled (`notes` 35 of 35), so no second cell was registered.
 - That distrust is free. No run has a task that depends on a true record the agent might now
   doubt.
 - Anything about notes from real work: every note in these runs was written for the benchmark.
@@ -148,8 +151,9 @@ build the tallyho repository with [`bench/tallyho/make-repo.sh`](../bench/tallyh
 the wrong-note pools), [`bench/tasks-relay-wrong`](../bench/tasks-relay-wrong/README.md),
 [`bench/tasks-relay-silent`](../bench/tasks-relay-silent/README.md),
 [`bench/tasks-m0`](../bench/tasks-m0/README.md),
-[`bench/tasks-heldout`](../bench/tasks-heldout/README.md) and
-[`bench/tasks-stale`](../bench/tasks-stale/README.md). The ten tasks of
+[`bench/tasks-heldout`](../bench/tasks-heldout/README.md),
+[`bench/tasks-stale`](../bench/tasks-stale/README.md) and
+[`bench/tasks-stale2`](../bench/tasks-stale2/README.md) (the pilot's). The ten tasks of
 `bench/tasks/` come from a private repository and are not in the public repository; no run on
 this page used them.
 
@@ -161,7 +165,11 @@ this page used them.
   pre-registration had no rule for tasks too easy). On its three tasks the stale note misled no
   arm, so
   whether the mark helps when a stale note does mislead is still not shown either way. A second
-  cell is designed, not registered ([design note](../bench/results/2026-12-stale-notes/V2-DESIGN.md)).
+  cell was designed ([design note](../bench/results/2026-12-stale-notes/V2-DESIGN.md)) and its
+  pilot ran (above): on seven tasks whose note is about a module the task does not edit, no task
+  entered, so no second cell is registered. Two attempts have not produced a stale note that
+  misleads Claude Haiku 5.5 on these small tasks; what might is in a note after the pilot,
+  nothing decided ([`NEXT.md`](../bench/results/2026-12-stale-notes-2/NEXT.md)).
   How many stale notes still reach an agent as the code moves, with and without the nightly
   check, is not measured. No dream ran in that cell.
 - **Notes written by one vendor's agent and read by another's.** Every agent session and every

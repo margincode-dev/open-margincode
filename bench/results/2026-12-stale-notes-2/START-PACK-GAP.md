@@ -81,3 +81,6 @@ registered run, either the replay on the run's own stack (with its semantic laye
 notes arriving, or the PREREG says plainly that the `av` arm tests av as it delivers today and
 reports delivery beside the outcome. That choice is made when the PREREG is written, after the
 pilot, and before any registered session.
+
+The pilot ran on 2026-12-13 (`cold` and `notes` only; no task entered, since `notes` was accepted
+35 of 35); what that means for this note is in [`NEXT.md`](NEXT.md).

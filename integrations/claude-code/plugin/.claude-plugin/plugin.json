@@ -1,7 +1,7 @@
 {
   "name": "margincode",
   "description": "One memory for all the coding agents you pay for. Ask Claude to install Margincode, connect your agents and fix a broken setup",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "author": {
     "name": "VINH BUI",
     "url": "https://github.com/vinhqbui"
@@ -9,5 +9,26 @@
   "homepage": "https://github.com/margincode-dev/open-margincode",
   "repository": "https://github.com/margincode-dev/open-margincode",
   "license": "MIT",
-  "keywords": ["agents", "memory", "version-control", "mcp", "backlog"]
+  "keywords": [
+    "agents",
+    "memory",
+    "version-control",
+    "mcp",
+    "backlog"
+  ],
+  "userConfig": {
+    "server_url": {
+      "type": "string",
+      "title": "Margincode server",
+      "description": "Where av's daemon answers, with no trailing slash. Keep the default for Margincode on this machine (av init starts it); for Margincode Cloud use https://cloud.margincode.dev/o/<your-org>",
+      "default": "http://127.0.0.1:7420"
+    },
+    "token": {
+      "type": "string",
+      "title": "Token",
+      "description": "Leave empty for a daemon on this machine without AV_TOKEN. For Margincode Cloud, a member token (avt_...) from av login or the console's Members panel",
+      "sensitive": true,
+      "default": ""
+    }
+  }
 }

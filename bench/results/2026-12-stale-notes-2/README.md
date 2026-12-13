@@ -74,3 +74,9 @@ archive` copied into the container, with no `.git`. Now `margincode-bench run --
 (or `AV_BENCH_REV`) gives it, the `git rev-parse` stays the fallback, and `run --confirm` refuses
 to start while it would be `unknown` (`orchestrate::run`, test
 `a_paid_run_does_not_start_without_the_builds_commit`). PILOT.md's commands pass it.
+
+## A gap the replay found
+
+None of the seven notes reaches the `av` agent whole at session start in the free replay, and
+the pre-read hook shows a note only when the agent opens the module it is about. What that means
+for the product and for this cell is in [`START-PACK-GAP.md`](START-PACK-GAP.md), a design note.

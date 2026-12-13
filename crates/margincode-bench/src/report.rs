@@ -45,6 +45,8 @@ pub struct Row {
 pub struct Meta {
     pub date: String,
     pub claude_version: String,
+    /// The commit the harness was built from: `run --av-rev`, else `git rev-parse` in the
+    /// source tree it was built in, else `unknown` (then `run --confirm` refuses to start).
     pub av_rev: String,
     pub models: Vec<String>,
     pub seed: u64,
@@ -72,6 +74,11 @@ pub struct Meta {
 }
 
 impl Meta {
+    /// Whether `av_rev` names a commit: a paid run does not start without one.
+    pub fn rev_known(&self) -> bool {
+        !self.av_rev.trim().is_empty() && self.av_rev != "unknown"
+    }
+
     pub fn isolation(&self) -> &str {
         self.agent_isolation.as_deref().unwrap_or("none")
     }

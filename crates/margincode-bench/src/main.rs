@@ -181,6 +181,11 @@ enum Cmd {
         /// for the av arms.
         #[arg(long, env = "AV_WS_ROOT")]
         av_ws_root: Option<PathBuf>,
+        /// The commit this harness was built from, for meta.json. Without it, `git rev-parse`
+        /// in the source tree the binary was built in; a tree without `.git` (a `git archive`)
+        /// gives `unknown`, and `--confirm` then refuses to start.
+        #[arg(long, env = "AV_BENCH_REV")]
+        av_rev: Option<String>,
     },
     /// Print the noise notes `run --noise N` would add for a repo, as a relay pool (TOML), and
     /// how large they make `NOTES.md`. No daemon, no agent.
@@ -509,19 +514,22 @@ fn output(cmd: &mut Command) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-fn meta(cfg: &RunConfig, specs: &[TaskSpec], seed: u64) -> Meta {
+fn meta(cfg: &RunConfig, specs: &[TaskSpec], seed: u64, av_rev: Option<&str>) -> Meta {
     let mut models: Vec<String> = specs.iter().map(|s| s.model.clone()).collect();
     models.sort();
     models.dedup();
     Meta {
         date: output(Command::new("date").arg("-u").arg("+%Y-%m-%d %H:%M UTC")),
         claude_version: output(Command::new(&cfg.claude_bin).arg("--version")),
-        av_rev: output(
-            Command::new("git")
-                .arg("-C")
-                .arg(env!("CARGO_MANIFEST_DIR"))
-                .args(["rev-parse", "--short", "HEAD"]),
-        ),
+        av_rev: match av_rev.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => r.to_owned(),
+            None => output(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(env!("CARGO_MANIFEST_DIR"))
+                    .args(["rev-parse", "--short", "HEAD"]),
+            ),
+        },
         models,
         seed,
         av_mcp: Some(cfg.av_mcp),
@@ -703,6 +711,7 @@ fn main() -> ExitCode {
             noise_seed,
             agent_user,
             av_ws_root,
+            av_rev,
         } => (|| {
             let mut specs = load_tasks(&tasks)?;
             if !only.is_empty() {
@@ -736,7 +745,7 @@ fn main() -> ExitCode {
                 meta: Meta {
                     noise,
                     noise_seed: noise.map(|_| noise_seed),
-                    ..meta(&cfg, &specs, seed)
+                    ..meta(&cfg, &specs, seed, av_rev.as_deref())
                 },
             };
             let r = run(&specs, &args, &cfg)?;

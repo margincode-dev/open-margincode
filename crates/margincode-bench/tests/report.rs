@@ -340,6 +340,32 @@ fn dry_run_prints_plan_with_session_count_and_estimated_cost_without_running() {
 }
 
 #[test]
+fn a_paid_run_does_not_start_without_the_builds_commit() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let s = setup();
+    // SAFETY: SERIAL is held.
+    unsafe { std::env::set_var("FAKE_MARKER", &s.marker) };
+    for rev in ["unknown", ""] {
+        let a = RunArgs {
+            meta: Meta {
+                av_rev: rev.into(),
+                ..meta()
+            },
+            ..args(&s, 10.0, true)
+        };
+        let err = run(&s.specs, &a, &s.cfg).err().expect("refused");
+        assert!(err.contains("--av-rev"), "{err}");
+        let plan = RunArgs {
+            confirm: false,
+            ..a
+        };
+        assert_eq!(run(&s.specs, &plan, &s.cfg).unwrap().exit_code, 3);
+    }
+    assert!(!s.marker.exists(), "nothing launched");
+    assert!(!s.out.exists());
+}
+
+#[test]
 fn av_arms_check_the_daemon_before_the_first_session() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = setup();

@@ -290,6 +290,11 @@ pub fn run(specs: &[TaskSpec], args: &RunArgs, cfg: &RunConfig) -> Result<RunRep
     if args.budget_usd <= 0.0 {
         return Err("--budget-usd must be positive".into());
     }
+    if !args.meta.rev_known() {
+        return Err("the build's commit is not known, so meta.json could not record it: pass \
+                    --av-rev <commit> (or set AV_BENCH_REV) to the commit this harness was built from"
+            .into());
+    }
     let plain_records = match args.arms.iter().any(|a| a.uses_av()) {
         true => {
             let url = cfg.av_url.as_deref().ok_or("the av arms need --av-url")?;

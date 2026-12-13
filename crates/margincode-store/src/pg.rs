@@ -1598,6 +1598,10 @@ impl IntentStore for PgStore {
                 routing::TARGET_TITLE_MAX
             )));
         }
+        self.refuse_secret(
+            "this target's title or detail",
+            secretscan::first_secret([title.as_str(), t.detail.as_str()]),
+        )?;
         let created_by = non_blank("created_by", &t.created_by)?;
         let id = Uuid::new_v4();
         sqlx::query(

@@ -18,6 +18,9 @@ pub enum SecretKind {
     AwsAccessKey,
     GitHub,
     Slack,
+    HuggingFace,
+    Npm,
+    GitLab,
     GoogleApi,
     StripeLive,
     PrivateKey,
@@ -33,6 +36,9 @@ impl SecretKind {
             Self::AwsAccessKey => "an AWS access key id",
             Self::GitHub => "a GitHub token",
             Self::Slack => "a Slack token",
+            Self::HuggingFace => "a Hugging Face token",
+            Self::Npm => "an npm access token",
+            Self::GitLab => "a GitLab personal access token",
             Self::GoogleApi => "a Google API key",
             Self::StripeLive => "a Stripe live secret key",
             Self::PrivateKey => "a private key block",
@@ -87,7 +93,22 @@ static SHAPES: LazyLock<Vec<(SecretKind, Regex, Tail)>> = LazyLock::new(|| {
             r"\b(?:gh[pousr]_(?P<t>[A-Za-z0-9]{36,})|github_pat_(?P<u>[A-Za-z0-9_]{60,}))",
             Tail::Mixed,
         ),
-        shape(Slack, r"\bxox[abprs]-(?P<t>[A-Za-z0-9-]{20,})", Tail::Mixed),
+        // xapp- app-level and xoxe. rotating tokens, xoxe- refresh tokens:
+        // https://docs.slack.dev/authentication/tokens, https://docs.slack.dev/authentication/using-token-rotation
+        shape(
+            Slack,
+            r"\b(?:xox[abprs]|xapp|xoxe(?:\.(?:xox[abprs]|xapp))?)-(?P<t>[A-Za-z0-9-]{20,})",
+            Tail::Mixed,
+        ),
+        // `hf_` and letters (34 today): https://huggingface.co/docs/hub/security-tokens
+        shape(HuggingFace, r"\bhf_(?P<t>[A-Za-z0-9]{30,})", Tail::Mixed),
+        // `npm_`, GitHub's format (30 base62 and a 6-character CRC32):
+        // https://github.blog/changelog/2021-09-23-npm-has-a-new-access-token-format
+        shape(Npm, r"\bnpm_(?P<t>[A-Za-z0-9]{36,})", Tail::Mixed),
+        // `glpat-` and 20 characters, or a routable base64url payload of 27 or more:
+        // https://docs.gitlab.com/security/tokens,
+        // https://handbook.gitlab.com/handbook/engineering/architecture/design-documents/cells/routable_tokens/
+        shape(GitLab, r"\bglpat-(?P<t>[A-Za-z0-9_-]{20,})", Tail::Mixed),
         shape(GoogleApi, r"\bAIza(?P<t>[0-9A-Za-z_-]{35})", Tail::Mixed),
         shape(
             StripeLive,
@@ -252,6 +273,26 @@ mod tests {
                 format!("{}-12345-67890-{}", "xoxb", fake(24)),
                 SecretKind::Slack,
             ),
+            (
+                format!("{}-1-A0{}-1234567890-{}", "xapp", "BCD12E", fake(64)),
+                SecretKind::Slack,
+            ),
+            (
+                format!("{}.{}-1-{}", "xoxe", "xoxp", fake(160)),
+                SecretKind::Slack,
+            ),
+            (
+                format!("{}.{}-1-{}", "xoxe", "xapp", fake(140)),
+                SecretKind::Slack,
+            ),
+            (format!("{}-1-{}", "xoxe", fake(140)), SecretKind::Slack),
+            (format!("{}_{}", "hf", fake(34)), SecretKind::HuggingFace),
+            (format!("{}_{}", "npm", fake(36)), SecretKind::Npm),
+            (format!("{}-{}", "glpat", fake(20)), SecretKind::GitLab),
+            (
+                format!("{}-{}.01.0r1ajj2i3", "glpat", fake(27)),
+                SecretKind::GitLab,
+            ),
             (format!("{}{}", "AIza", fake(35)), SecretKind::GoogleApi),
             (
                 format!("{}_live_{}", "sk", fake(24)),
@@ -295,6 +336,11 @@ mod tests {
             "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
             "a PEM file starts with -----BEGIN PRIVATE KEY----- and ends with its END line",
             "eyJhbGciOiJ is the start of most tokens",
+            "call hf_hub_download(repo_id, filename) and set HF_TOKEN, not hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "npm reads npm_config_cache and npm_package_name; npm_lifecycle_event is set by npm run",
+            "the xapp-token for socket mode, an xoxe-refresh-token-from-the-rotation-flow, and xoxe.xoxp-...",
+            "GitLab tokens start with glpat-... ; glpat-tokens-are-personal-access-tokens-in-gitlab",
+            "huggingface_hub.hf_api.HfApi and npm_modules_cache_directory_for_the_monorepo_build",
         ];
         let stripe_slack = format!(
             "{}_live_{} and {}-{}-{}",
@@ -326,6 +372,7 @@ mod tests {
         let jwt = fake_jwt();
         let gh = format!("{}_{}", "ghp", fake(36));
         let aws = format!("{}{}", "AKIA", "Z7Q2".repeat(4));
+        let npm = format!("{}_{}", "npm", fake(36));
         let body = "Qx9+".repeat(16);
         let pem = format!(
             "-----BEGIN {}PRIVATE KEY-----\nMIIE{body}\n{body}\n{body}==\n-----END {}PRIVATE KEY-----",
@@ -333,7 +380,7 @@ mod tests {
         );
         let text = format!(
             "test auth ... ok\nAuthorization: Bearer {jwt}\nGITHUB={gh} and again {gh}\n\
-             id {aws}\n{pem}\ntest result: ok. 3 passed"
+             id {aws} //registry/:_authToken={npm}\n{pem}\ntest result: ok. 3 passed"
         );
         let out = redact(&text);
         assert_eq!(secret_like(&out), None, "{out}");
@@ -341,6 +388,7 @@ mod tests {
             (&jwt, "a JSON web token"),
             (&gh, "a GitHub token"),
             (&aws, "an AWS access key id"),
+            (&npm, "an npm access token"),
         ] {
             assert!(!out.contains(&secret[secret.len() - 12..]), "{out}");
             assert!(

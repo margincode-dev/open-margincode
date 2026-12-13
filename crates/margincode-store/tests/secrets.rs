@@ -1,4 +1,4 @@
-use margincode_core::routing::{DEFAULT_RESERVE_SECS, NewBacklogItem};
+use margincode_core::routing::{DEFAULT_RESERVE_SECS, NewBacklogItem, NewTarget};
 use margincode_core::*;
 use margincode_store::PgStore;
 use margincode_testutil::TestDb;
@@ -96,6 +96,30 @@ async fn a_task_or_backlog_item_holding_a_key_is_refused() {
     };
     refused_without_the_text(s.post_backlog(item).await.unwrap_err());
     assert!(s.list_backlog(None, None).await.unwrap().is_empty());
+}
+
+fn target(title: &str, detail: &str) -> NewTarget {
+    NewTarget {
+        repo: "demo".into(),
+        title: title.into(),
+        detail: detail.into(),
+        due: None,
+        created_by: "me".into(),
+    }
+}
+
+#[tokio::test]
+async fn a_target_holding_a_key_in_its_title_or_detail_is_refused() {
+    let db = TestDb::new().await;
+    let s = PgStore::connect(&db.url).await.unwrap();
+    let key = format!("use {} to push", fake_token());
+    refused_without_the_text(s.add_target(target(&key, "")).await.unwrap_err());
+    refused_without_the_text(s.add_target(target("Ship v1", &key)).await.unwrap_err());
+    assert!(s.list_targets(None, None).await.unwrap().is_empty());
+
+    let off = s.clone().with_record_secret_check(false);
+    let t = off.add_target(target("Ship v1", &key)).await.unwrap();
+    assert_eq!(t.detail, key);
 }
 
 #[tokio::test]

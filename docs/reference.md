@@ -2316,11 +2316,25 @@ JSON web token (three dot-separated parts, the first two starting `eyJ`). A pref
 placeholder (`xxxx...`, one case of letters only) or by an ellipsis is not a key. There is no
 entropy guess and no `password=` matching.
 
+Program output is blanked, not refused: nobody wrote it, and a test that prints a fixture token
+must not block approval at that head. A validation's `output_tail` and each of its convention
+checks' `output_tail` (`av validate`, the MCP `validate` tool), and a post-merge check's
+`output_tail` (`av runner`, `POST /v1/repos/{name}/checks`), are stored with each key-shaped
+string replaced by a marker that names its kind and holds no part of it, such as
+`[removed: looks like a JSON web token]`; a private key block goes whole, up to its END line. The
+validation is stored and counts as any other. What the reporter wrote stays under the refusal:
+the validation's command (its summary) and a check's command.
+
+A backlog item posted before this check, whose title or goal holds a key, would be refused each
+time `next` started it and offered again. `next` drops it instead (state `dropped`, as
+`av backlog drop` does; its text is not copied anywhere), goes on to the next item, and answers
+the refusal, with the item's id, only when nothing else could be started.
+
 It checks new records only: records already stored, and those of an older daemon, are not
 scanned. A commit message that holds a key is not mined into a note ([Cold start from git
 history](#cold-start-from-git-history)). `AV_RECORD_SECRET_CHECK=off` turns the check off for the
-whole daemon, for a repository whose subject is key formats; there is no per-request switch, so
-an agent cannot turn it off for itself.
+whole daemon, for a repository whose subject is key formats (nothing is blanked either); there
+is no per-request switch, so an agent cannot turn it off for itself.
 
 ## Post-merge checks
 

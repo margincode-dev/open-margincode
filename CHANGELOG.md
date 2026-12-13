@@ -13,7 +13,12 @@
   token. The answer names the kind and never repeats the text; nothing is written, and a submit or
   review with one such record writes none. A commit message holding a key is not mined into a note.
   Only new writes are checked. `AV_RECORD_SECRET_CHECK=off` turns it off (for a repository about key
-  formats). See "Keys in records" in `docs/reference.md`.
+  formats). Program output is blanked instead of refused: a validation's output (and its
+  convention checks' output) and a post-merge check's output are stored with each key replaced by
+  a marker such as `[removed: looks like a JSON web token]`, so a test that prints a fixture token
+  does not block approval; the command stays checked. A backlog item posted before the upgrade
+  whose title or goal holds a key is dropped the first time `next` reaches it, so it is not offered
+  again on every call. See "Keys in records" in `docs/reference.md`.
 - **`av init --for cursor` installs av's hooks for Cursor.** Besides the MCP server, it merges
   three hooks into `~/.cursor/hooks.json` (`version: 1`, other keys and hooks kept): the start
   pack on `sessionStart` (as `additional_context`), a checkpoint on `postToolUse` for `Write` and

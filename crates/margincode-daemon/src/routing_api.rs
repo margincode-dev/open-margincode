@@ -1228,6 +1228,22 @@ async fn start_from_backlog(
     agent: &str,
     b: &NextBody,
 ) -> Result<Value> {
+    // an item posted before the check would be refused at every start and offered again each
+    // time: it is dropped for good, and its text goes nowhere new
+    if let Err(AvError::Invalid(why)) = st.pg.refuse_secret(
+        "this backlog item's title or goal",
+        margincode_core::secretscan::first_secret([item.title.as_str(), item.goal.as_str()]),
+    ) {
+        if let Err(e @ AvError::Store(_)) = st.store.drop_backlog(item.id).await {
+            return Err(e);
+        }
+        st.work_changed();
+        tracing::warn!(backlog_id = %item.id, "dropped a backlog item that looks like it holds a key");
+        return Err(AvError::Invalid(format!(
+            "{why} Backlog item {} was dropped: it cannot be started.",
+            item.id
+        )));
+    }
     let turn = st
         .starts
         .clone()

@@ -3,6 +3,7 @@
 //! shapes are matched, never entropy or `password=`: a false refusal costs an agent a retry, and
 //! a scanner that cries wolf gets switched off.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -135,6 +136,69 @@ pub fn secret_like(text: &str) -> Option<SecretKind> {
     })
 }
 
+/// The rest of a private key block after the part `SHAPES` matched: its other key lines and its
+/// END line, so a block in program output goes whole, not only its first line.
+static PEM_REST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)\A[A-Za-z0-9+/=]*(?:\r?\n[A-Za-z0-9+/=]+\r?$)*(?:\r?\n-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----)?",
+    )
+    .unwrap()
+});
+
+/// The byte ranges `secret_like` would find, each with its kind.
+fn matches(text: &str) -> Vec<(usize, usize, SecretKind)> {
+    let mut found = vec![];
+    for (kind, re, tail) in SHAPES.iter() {
+        for c in re.captures_iter(text) {
+            let t = c
+                .name("t")
+                .or_else(|| c.name("u"))
+                .map_or("", |m| m.as_str());
+            if !tail_fits(*tail, t) {
+                continue;
+            }
+            let m = c.get(0).unwrap();
+            let mut end = m.end();
+            if *kind == SecretKind::PrivateKey {
+                end += PEM_REST.find(&text[end..]).map_or(0, |r| r.end());
+            }
+            found.push((m.start(), end, *kind));
+        }
+    }
+    found.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    found
+}
+
+/// `text` with each credential-shaped string `secret_like` finds replaced by
+/// `[removed: looks like <kind>]`, for program output that is stored as it came (a validation's
+/// output): nobody wrote it, so it is blanked rather than refused. Overlapping matches go as one,
+/// named by the first. Borrowed when nothing matched.
+pub fn redact(text: &str) -> Cow<'_, str> {
+    let mut out = Cow::Borrowed(text);
+    // a removal can bring a header and key data together; a few passes settle any such case
+    for _ in 0..4 {
+        let found = matches(&out);
+        if found.is_empty() {
+            break;
+        }
+        let mut next = String::with_capacity(out.len());
+        let mut at = 0;
+        for (start, end, kind) in found {
+            if end <= at {
+                continue;
+            }
+            if start >= at {
+                next.push_str(&out[at..start]);
+                next.push_str(&format!("[removed: looks like {}]", kind.label()));
+            }
+            at = end;
+        }
+        next.push_str(&out[at..]);
+        out = Cow::Owned(next);
+    }
+    out
+}
+
 /// `secret_like` over several texts: the first kind found.
 pub fn first_secret<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<SecretKind> {
     texts.into_iter().find_map(secret_like)
@@ -164,14 +228,7 @@ mod tests {
             "RSA ",
             "MIIE".to_owned() + &"Qx9+".repeat(16)
         );
-        let jwt = format!(
-            "{}{}.{}{}.{}",
-            "ey",
-            "JhbGciOiJIUzI1NiJ9",
-            "ey",
-            "JzdWIiOiIxIn0",
-            fake(43)
-        );
+        let jwt = fake_jwt();
         let cases = [
             (
                 format!("{}-ant-api03-{}", "sk", fake(40)),
@@ -251,6 +308,84 @@ mod tests {
             assert_eq!(secret_like(text), None, "{text}");
         }
         assert_eq!(secret_like(""), None);
+    }
+
+    fn fake_jwt() -> String {
+        format!(
+            "{}{}.{}{}.{}",
+            "ey",
+            "JhbGciOiJIUzI1NiJ9",
+            "ey",
+            "JzdWIiOiIxIn0",
+            fake(43)
+        )
+    }
+
+    #[test]
+    fn redact_blanks_every_match_of_every_kind() {
+        let jwt = fake_jwt();
+        let gh = format!("{}_{}", "ghp", fake(36));
+        let aws = format!("{}{}", "AKIA", "Z7Q2".repeat(4));
+        let body = "Qx9+".repeat(16);
+        let pem = format!(
+            "-----BEGIN {}PRIVATE KEY-----\nMIIE{body}\n{body}\n{body}==\n-----END {}PRIVATE KEY-----",
+            "RSA ", "RSA "
+        );
+        let text = format!(
+            "test auth ... ok\nAuthorization: Bearer {jwt}\nGITHUB={gh} and again {gh}\n\
+             id {aws}\n{pem}\ntest result: ok. 3 passed"
+        );
+        let out = redact(&text);
+        assert_eq!(secret_like(&out), None, "{out}");
+        for (secret, label) in [
+            (&jwt, "a JSON web token"),
+            (&gh, "a GitHub token"),
+            (&aws, "an AWS access key id"),
+        ] {
+            assert!(!out.contains(&secret[secret.len() - 12..]), "{out}");
+            assert!(
+                out.contains(&format!("[removed: looks like {label}]")),
+                "{out}"
+            );
+        }
+        assert_eq!(
+            out.matches("[removed: looks like a GitHub token]").count(),
+            2
+        );
+        // the whole block goes, not only its first line
+        assert!(!out.contains("Qx9+"), "{out}");
+        assert!(!out.contains("PRIVATE KEY"), "{out}");
+        assert!(
+            out.contains("[removed: looks like a private key block]"),
+            "{out}"
+        );
+        assert!(out.starts_with("test auth ... ok\nAuthorization: Bearer [removed"));
+        assert!(out.ends_with("\ntest result: ok. 3 passed"), "{out}");
+    }
+
+    #[test]
+    fn a_truncated_private_key_block_is_blanked_to_its_last_key_line() {
+        let body = "Qx9+".repeat(16);
+        let text = format!(
+            "-----BEGIN {}PRIVATE KEY-----\n{body}\n{body}\nnext test",
+            "OPENSSH "
+        );
+        let out = redact(&text);
+        assert_eq!(out, "[removed: looks like a private key block]\nnext test");
+    }
+
+    #[test]
+    fn redact_leaves_text_without_a_match_borrowed() {
+        for text in [
+            "",
+            "test result: ok. 12 passed; 0 failed",
+            "Anthropic keys start with sk-ant-... never paste one",
+        ] {
+            assert!(
+                matches!(redact(text), Cow::Borrowed(t) if t == text),
+                "{text}"
+            );
+        }
     }
 
     #[test]

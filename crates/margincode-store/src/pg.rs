@@ -577,6 +577,16 @@ impl PgStore {
         }
     }
 
+    /// Program output with its key-shaped strings blanked (`secretscan::redact`), unless the
+    /// check is off: nobody wrote that text, so it is stored blanked rather than refused.
+    pub fn blank_secrets<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.refuse_secrets {
+            secretscan::redact(text)
+        } else {
+            std::borrow::Cow::Borrowed(text)
+        }
+    }
+
     /// `refuse_secret` over a record's free text (`NewRecord::secret_like`).
     pub fn check_record(&self, r: &NewRecord) -> Result<()> {
         self.refuse_secret("this record", r.secret_like())
@@ -784,7 +794,8 @@ impl IntentStore for PgStore {
         .bind(&c.change)
         .bind(&c.command)
         .bind(c.exit_code)
-        .bind(&c.output_tail)
+        // a runner's captured output: blanked, never refused (`blank_secrets`)
+        .bind(self.blank_secrets(&c.output_tail).as_ref())
         .bind(&c.runner)
         .execute(&self.pool)
         .await

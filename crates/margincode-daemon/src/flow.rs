@@ -406,8 +406,14 @@ pub(crate) async fn validate(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    Json(b): Json<ValidateBody>,
+    Json(mut b): Json<ValidateBody>,
 ) -> ApiResult<Value> {
+    // the command's output is the program's, not the agent's: blanked, not refused; the
+    // command itself (in the summary) stays under the store's refusal
+    b.output_tail = st.pg.blank_secrets(&b.output_tail).into_owned();
+    for c in &mut b.checks {
+        c.output_tail = st.pg.blank_secrets(&c.output_tail).into_owned();
+    }
     let _guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     fence(&st, &task, &headers).await?;

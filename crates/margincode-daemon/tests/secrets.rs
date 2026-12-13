@@ -205,3 +205,159 @@ async fn mcp(e: &Env, session: Option<&str>, msg: Value) -> (Option<String>, Val
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
 }
+
+/// A fake JSON web token made at run time.
+fn fake_jwt() -> String {
+    format!(
+        "{}{}.{}{}.{}",
+        "ey",
+        "JhbGciOiJIUzI1NiJ9",
+        "ey",
+        "JzdWIiOiIxIn0",
+        "aB3".repeat(15)
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_validation_whose_output_holds_keys_is_stored_blanked_and_approval_goes_on() {
+    let e = env().await;
+    let t = start_task(&e, "Token parsing").await;
+    edit_greeter(&e, &t);
+    record_decision(&e, &t).await;
+    let (status, body) = submit(&e, &t).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (jwt, gh) = (fake_jwt(), format!("{}_{}", "ghp", "aB3".repeat(12)));
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/validate", id(&t)),
+        Some(
+            json!({"agent": "claude", "command": "pytest", "exit_code": 0,
+                    "output_tail": format!("test_parse ... ok\ntoken={jwt}\nagain {jwt}\n1 passed"),
+                    "checks": [{"convention_id": 1, "exit_code": 0,
+                                "output_tail": format!("fixture {gh}")}]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["passed"], true, "{body}");
+
+    let stored = records(&e, &t).await;
+    let v = stored
+        .iter()
+        .find(|r| r["kind"] == "validation")
+        .expect("the validation is stored");
+    let said = v.to_string();
+    for slice in [&jwt[5..25], &jwt[jwt.len() - 20..], &gh[4..24]] {
+        assert!(!said.contains(slice), "{said}");
+    }
+    let body: Value = serde_json::from_str(v["body"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        body["output_tail"],
+        "test_parse ... ok\ntoken=[removed: looks like a JSON web token]\n\
+         again [removed: looks like a JSON web token]\n1 passed"
+    );
+    assert_eq!(
+        body["checks"][0]["output_tail"],
+        "fixture [removed: looks like a GitHub token]"
+    );
+    let ev = events(&e).await;
+    assert!(
+        !ev.contains(&jwt[5..25]) && !ev.contains(&gh[4..24]),
+        "{ev}"
+    );
+
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/review", id(&t)),
+        Some(json!({"reviewer": "reviewer", "verdict": "approve"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_validation_command_holding_a_key_is_still_refused() {
+    let e = env().await;
+    let t = start_task(&e, "Command").await;
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/validate", id(&t)),
+        Some(
+            json!({"agent": "claude", "command": format!("deploy --key {}", fake_key()),
+                    "exit_code": 0}),
+        ),
+    )
+    .await;
+    refused(status, &body);
+}
+
+async fn next(e: &Env, agent: &str) -> (StatusCode, Value) {
+    call(
+        &e.app,
+        "POST",
+        "/v1/backlog/next",
+        Some(json!({"agent": agent, "session": format!("s-{agent}")})),
+    )
+    .await
+}
+
+fn item(title: &str, goal: &str, priority: i32) -> margincode_core::routing::NewBacklogItem {
+    margincode_core::routing::NewBacklogItem {
+        repo: "demo".into(),
+        title: title.into(),
+        goal: goal.into(),
+        needs: vec![],
+        prefer: None,
+        priority,
+        reserve_secs: 0,
+        posted_by: "me".into(),
+        after: vec![],
+        target: None,
+        propose: false,
+        why: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_backlog_item_holding_a_key_is_dropped_and_cannot_wedge_next() {
+    use margincode_core::IntentStore as _;
+    let e = env().await;
+    // posted before the check existed: written by a store with the check off
+    let old = (*e.store).clone().with_record_secret_check(false);
+    let key = fake_key();
+    let bad = old
+        .post_backlog(item("Deploy", &format!("deploy with {key}"), 9))
+        .await
+        .unwrap();
+    old.post_backlog(item("Louder hello", "Make hello louder", 0))
+        .await
+        .unwrap();
+
+    let (status, first) = next(&e, "claude").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["task"]["title"], "Louder hello", "{first}");
+
+    old.post_backlog(item("Quieter hello", "Make hello quieter", 0))
+        .await
+        .unwrap();
+    let (status, second) = next(&e, "codex").await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["task"]["title"], "Quieter hello", "{second}");
+
+    // nothing good is left: the old item is not offered again, and nothing errs
+    let (status, third) = next(&e, "grok").await;
+    assert_eq!(status, StatusCode::OK, "{third}");
+    assert_eq!(third, json!({"task": null, "queued": 0}));
+
+    assert_eq!(
+        e.store.get_backlog(bad.item.id).await.unwrap().state,
+        margincode_core::routing::BacklogState::Dropped
+    );
+    for said in [&first, &second, &third] {
+        assert!(!said.to_string().contains(&key[10..30]), "{said}");
+    }
+    assert!(!events(&e).await.contains(&key[10..30]));
+}

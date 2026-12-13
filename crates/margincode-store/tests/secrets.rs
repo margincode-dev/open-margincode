@@ -110,3 +110,44 @@ async fn with_the_check_off_a_key_shaped_record_is_stored() {
     let r = s.add_record(note(t.id, &goal)).await.unwrap();
     assert_eq!(r.body, goal);
 }
+
+fn check(output: &str) -> CheckRow {
+    CheckRow {
+        change: "c1".into(),
+        command: "cargo test".into(),
+        exit_code: 1,
+        output_tail: output.into(),
+        runner: "runner".into(),
+        at: chrono::Utc::now(),
+    }
+}
+
+#[tokio::test]
+async fn a_check_output_is_blanked_not_refused_and_kept_with_the_check_off() {
+    let db = TestDb::new().await;
+    let on = PgStore::connect(&db.url).await.unwrap();
+    let off = on.clone().with_record_secret_check(false);
+    let output = format!("ok 1\nleaked {} in a fixture\nFAILED", fake_token());
+
+    assert_eq!(
+        on.blank_secrets(&output),
+        "ok 1\nleaked [removed: looks like a GitHub token] in a fixture\nFAILED"
+    );
+    assert_eq!(off.blank_secrets(&output), output);
+
+    on.add_check("demo", &check(&output)).await.unwrap();
+    let stored = on.checks_for("demo", &["c1".into()]).await.unwrap();
+    assert!(
+        !stored[0].output_tail.contains(&fake_token()[4..]),
+        "{stored:?}"
+    );
+    assert!(
+        stored[0]
+            .output_tail
+            .contains("[removed: looks like a GitHub token]")
+    );
+
+    off.add_check("demo", &check(&output)).await.unwrap();
+    let stored = off.checks_for("demo", &["c1".into()]).await.unwrap();
+    assert_eq!(stored[0].output_tail, output);
+}

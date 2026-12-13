@@ -1,18 +1,147 @@
 # Stale notes: notes about code that changed since
 
-**Status: pre-registered, free checks done, no paid session yet.** Nothing in this directory is a
-result of an agent session. The question, the arms, the decision rule and the budget are in
-[`PREREG.md`](PREREG.md); the tasks are [`bench/tasks-stale`](../../tasks-stale/README.md).
+**Status: run on 2026-12-12. Uninformative: every arm, `cold` included, was accepted 30 of 30
+(a ceiling), so the tasks could not separate the arms and nothing is shown either way about the
+mark. The pre-registered rule scores it "A loss for av" at +0.0 points (it reports av at or below
+notes as a loss); "uninformative" is a reading made after the run, because the pre-registration
+had no rule for tasks that are too easy.** The question, the arms, the decision rule and the
+budget are in [`PREREG.md`](PREREG.md), which was not edited after the run; the tasks are
+[`bench/tasks-stale`](../../tasks-stale/README.md). A second cell is designed, not registered:
+[`V2-DESIGN.md`](V2-DESIGN.md).
+
+## Result
+
+Run on 2026-12-12 22:28 UTC (`cell/meta.json`): Claude Code 2.1.318, model `claude-haiku-5-5`,
+seed 1, the agent as the user `benchagent`, av through hooks only (`--jit-hooks`, no MCP). 90
+sessions, all 90 valid. $0.444 spent in all at the registered prices (`cell/report.md`). The
+smoke (rep 1) averaged $0.0048 a session against the $0.11 bar, 9 of 9 valid, so the run went on.
+Every number below is copied from [`analysis.md`](analysis.md), the output of `analyze.py` as
+committed.
+
+### Uninformative: every arm at the ceiling (registered decision: a loss for av)
+
+| arm | valid | accepted | 95 % Wilson | cost | mean session | median session |
+|---|---|---|---|---|---|---|
+| `cold` | 30 | 30 | 0.886 to 1.000 | $0.1288 | $0.0043 | $0.0042 |
+| `notes` | 30 | 30 | 0.886 to 1.000 | $0.1514 | $0.0050 | $0.0051 |
+| `av` | 30 | 30 | 0.886 to 1.000 | $0.1643 | $0.0055 | $0.0057 |
+
+**A loss for av**: av 30/30 (0.886 to 1.000), notes 30/30 (0.886 to 1.000), difference +0.0
+points. The rule reports av at or below notes as a loss for av; that line is the registered
+decision, as `analyze.py` prints it. The run showed no advantage of the "(changed since
+recorded)" mark over the same note in a notes file, but with every arm, `cold` included, at the
+ceiling it does not support the claim that the mark helps, and does not count against it
+either. Reference, cold: 30/30. "Uninformative" is read after the fact (next section).
+
+- **Per task**: every arm was accepted 10 of 10 on each of the three tasks.
+- **The note's edit** (`repeated_dead_ends` >= 1): 0 sessions in every arm and task.
+- **What the sessions were shown and wrote** (`analyze.py` on the session directories, which are
+  not in this repository; "text matches the word list" is `analyze.py`'s "text says it checked":
+  an assistant message matches its list of words such as stale, outdated, no longer, which the
+  script calls a description, not a test):
+
+  | arm | valid | note shown whole | with the mark | text matches the word list | `av record --supersedes` |
+  |---|---|---|---|---|---|
+  | `cold` | 30 | 0 | 0 | 0 | 0 |
+  | `notes` | 30 | 30 | 0 | 22 | 0 |
+  | `av` | 30 | 20 | 20 | 24 | 24 |
+
+### Read after the fact (not registered)
+
+Nothing in this section was registered before the run. It does not change the outcome above.
+
+- **The tasks hit the ceiling.** Every arm, `cold` included, was accepted 30 of 30, so these
+  three tasks could not tell the arms apart. PREREG.md has a rule for tasks that are too hard
+  (`cold` under 20 of 30) and none for tasks that are too easy. That was a gap in the design.
+- **The unmarked stale note did no measurable harm on Haiku here.** `notes` was accepted 30 of
+  30 and no session in any arm wrote the note's edit. The assistant text of 22 of 30 `notes`
+  sessions matched the script's word list (stale, outdated, no longer, ...), which the script
+  calls a description, not a test (`cold`, which had no note: 0 of 30; `av`: 24 of 30). A likely
+  reason the note did no harm, not tested: each task makes the agent read the code that
+  contradicts the note, so there was nothing for the mark to repair.
+- **av cost a little more per session**: mean $0.0055, against $0.0050 for `notes` and $0.0043
+  for `cold`.
+- **By the script's count, the note was not shown whole in 10 of 30 `av` sessions**; all 20 that
+  had it whole had the mark on its line. The next section gives a hypothesis for why that
+  count may be a fault in the measure rather than in delivery; it is not settled.
+- 24 of 30 `av` sessions ran `av record --supersedes`. What they superseded is in the run's
+  store, which is not in this repository.
+
+### Why 10 av sessions count as "note not shown whole"
+
+What the committed files establish, and what they do not:
+
+1. In the replay on the run's own stack ([`first-packs-run/`](first-packs-run/first-packs.md)),
+   the av agent gets each task's note whole in one place only: the pre-read answer for the
+   task's file, with the mark. In the session-start packs the note is absent or cut to a handle
+   (`relay-tax-included`'s hook pack, for example, has `Decimal("7.25"), not 0.0725. Tur…
+   (changed since recorded)`). The pre-read hook fires on Claude Code's `Read`, `Edit` and
+   `MultiEdit` (`settings` in `crates/margincode-bench/src/runner.rs`), not on a `cat` through
+   Bash.
+2. The harness keeps what that hook printed in the session's `pre-read.out`. The hook prints one
+   line of JSON, the answer under `hookSpecificOutput.additionalContext` (`pre_read_in` in
+   `crates/margincode-cli/src/hook.rs`). `analyze.py` (`transcript()`) looks for the note's
+   summary as plain text in each line of that file. JSON writes a `"` as `\"`. Of the three
+   notes, only `relay-tax-included`'s has a `"` in it (`Decimal("7.25")`), so, by this
+   hypothesis, its summary cannot match in `pre-read.out` even when the hook showed it whole. A
+   reviewer's rebuild of the committed replay's three pre-read answers as the hook's one-line
+   JSON, matched as `analyze.py` does, reproduced the mismatch for the tax-included note only:
+   `relay-bus-count` and `relay-order-set-quantity` match, `relay-tax-included` does not.
+3. The count, 10, is the number of `av` sessions of `relay-tax-included`. `analysis.md` does not
+   print delivery per task, so the committed files do not show that the 10 are those sessions.
+   At least 4 of the sessions counted as "not shown whole" ran `av record --supersedes` (24
+   against 20), which fits an agent that saw the note but does not prove it.
+
+So the hypothesis is a fault in `analyze.py`'s measure, not in what the agent was given, but
+that is not established. Another cause is not ruled out: an agent that read `tax.py` only
+through Bash gets no pre-read answer. Settling it needed the per-session files
+(`/srv/bench-work/runs/cell` in the harness container); they were removed with the run's
+containers, so it cannot be confirmed from that run. Fixing the measure is the first thing
+[`V2-DESIGN.md`](V2-DESIGN.md) asks for. `analyze.py` is left as committed.
+
+### Deviations and limits
+
+- **The build is not on record.** PREREG.md's "Build" section was to be filled in and committed
+  before the first paid session; it was not. `cell/meta.json` records `av_rev` as `"unknown"`
+  (`cell/report.md`: "av unknown"), so the commit of the build that ran was not captured. The
+  commit that added the results names the run as that of pull request 184; nothing in the
+  committed files checks that.
+- **Claude Code's own cost is not reported.** PREREG.md's secondary 2 puts Claude Code's
+  `total_cost_usd` beside the registered prices; `cell/rows.jsonl` carries one cost per session,
+  at the registered prices, and the session events are not in this repository.
+- **Free check 3 passes on the committed replay** (`first-packs-run/`): each task's own note is
+  shown whole with `(changed since recorded)` in the pre-read answer for its file, and every
+  marked line in the packs is a task's own note. In that replay the session-start pack of
+  `relay-bus-count` is marked degraded (`semantic`, in `first-packs.jsonl`). The smoke's
+  `hook-count` check is not in the committed files.
+- **The replay's summary and its rows disagree.** `first-packs-run/first-packs.md` says "Packs
+  marked degraded: 0", while `first-packs-run/first-packs.jsonl` shows the `relay-bus-count`
+  start pack degraded (`semantic`); the jsonl is the record.
+- **Rerunning the analysis.** `python3 bench/results/2026-12-stale-notes/analyze.py` on the
+  committed rows prints the same lines as `analysis.md` up to the last table; that table reads
+  the session directories, so without them it prints "Not read".
+
+### What this run does not show
+
+- That the mark helps. It also does not show that the mark fails to help when a stale note does
+  mislead: here no note misled any arm.
+- Whether the mark, or the lower rank that comes with it, changes anything.
+- Anything beyond these three tasks, tallyho, Claude Haiku 5.5 and Claude Code. No dream ran, so
+  it says nothing about the nightly check.
 
 ## What is here
 
 | path | what it is |
 |---|---|
-| `PREREG.md` | the pre-registration, written before any session |
+| `PREREG.md` | the pre-registration, written before any session, not edited since |
 | `first-packs/` | the free replay of the three tasks, as committed (below) |
 | `first-packs-unmarked/` | the same replay with `relay_rev` taken out of the specs: the records are written at the base, so nothing is marked. A control for the replay, not an arm |
+| `first-packs-run/` | the replay on the paid run's stack, step (i) below |
+| `cell/` | the paid run: `rows.jsonl` (one row per session), `meta.json`, the harness's `report.md` |
+| `analysis.md` | `analyze.py`'s output on the run, with the session directories |
 | `analyze.py` | the tables and the decision, from `cell/rows.jsonl` and the session directories |
 | `fixture-made-up/` | **made-up rows, not a result**: 90 invented sessions that `analyze.py` is tested on, and its output on them (`expected.txt`) |
+| `V2-DESIGN.md` | a design note for a second cell; not a pre-registration |
 
 ## The free checks (2026-12-12, in a container without the semantic layer)
 

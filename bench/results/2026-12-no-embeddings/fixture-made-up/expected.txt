@@ -1,0 +1,19 @@
+# No embeddings: does the task's own lesson reach its pack? (K = no semantic layer, E = embeddinggemma-2)
+
+From `.`. Shown in full = the hook pack at the summary or full tier, or a pre-read answer; out of 10 tasks.
+Outcome by PREREG.md: E at least 2 more than K = embeddings matter for notes; within 1 = no difference; K at least 2 more = K better by 2+.
+
+| goal | lesson | noise | K in full | E in full | E - K | outcome | K start / hook | E start / hook | K files named | E files named | K pack ms (median) | E pack ms (median) | E embedding wait ms (median) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| original | anchored | 0 | 9 | 10 | +1 | no difference | 2 / 6 | 2 / 6 | 10/10 | 10/10 | 68.0 | 83.0 | 45.0 |
+| original | anchored | 500 | 4 | 7 | +3 | embeddings matter for notes | 2 / 3 | 2 / 5 | 10/10 | 10/10 | 268.0 | 283.0 | 45.0 |
+| original | unanchored | 0 | 0 | 2 | +2 | embeddings matter for notes | 2 / 1 | 2 / 2 | 10/10 | 10/10 | 68.0 | 83.0 | 45.0 |
+| original | unanchored | 500 | 0 | - | - | no outcome (E: 9 tasks, not the same 10 as the other cells) | 2 / 1 | - | 10/10 | - | 268.0 | - | - |
+| reworded | anchored | 0 | 6 | 4 | -2 | K better by 2+ | 2 / 4 | 2 / 3 | 10/10 | 10/10 | 68.0 | 83.0 | 45.0 |
+| reworded | anchored | 500 | 3 | 2 | -1 | no difference | 2 / 3 | 2 / 2 | 10/10 | 10/10 | 268.0 | 283.0 | 45.0 |
+| reworded | unanchored | 0 | 0 | - | - | no outcome (E: semantic layer off, expected on) | 2 / 1 | - | 10/10 | - | 68.0 | - | - |
+| reworded | unanchored | 500 | 0 | - | - | no outcome (E: not run) | 2 / 1 | - | 10/10 | - | 268.0 | - | - |
+
+Cells by outcome: K better by 2+: 1; embeddings matter for notes: 2; no difference: 2; no outcome (E: 9 tasks, not the same 10 as the other cells): 1; no outcome (E: not run): 1; no outcome (E: semantic layer off, expected on): 1.
+Daemon K: hook pack latency, median of the 8 cells' medians 268.0 ms, slowest request 275.0 ms. No pass or fail (PREREG.md).
+Daemon E: hook pack latency, median of the 5 cells' medians 83.0 ms, slowest request 290.0 ms. No pass or fail (PREREG.md).

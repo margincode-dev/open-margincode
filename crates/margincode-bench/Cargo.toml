@@ -23,6 +23,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 margincode-daemon = { path = "../margincode-daemon" }
+margincode-pack = { path = "../margincode-pack" }
 margincode-store = { path = "../margincode-store" }
 margincode-testutil = { path = "../margincode-testutil" }
 margincode-vcs = { path = "../margincode-vcs" }

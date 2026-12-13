@@ -92,6 +92,8 @@ pub struct RelayNote {
     pub pair: String,
     /// A record kind: `attempt` (a dead end) or `decision`.
     pub kind: String,
+    /// The file the note is anchored on; empty (left out) for a note with no anchor at all.
+    #[serde(default)]
     pub path: String,
     #[serde(default)]
     pub symbol: Option<String>,

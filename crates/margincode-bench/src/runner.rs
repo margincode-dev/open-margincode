@@ -1,6 +1,7 @@
 //! One benchmark session in one arm: prepare the working directory, run the agent CLI (Claude Code, or Grok), verify.
 //! Nothing here touches the source repo except `git clone` from it and `git show`.
 
+use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -296,10 +297,11 @@ pub fn notes_md(notes: &[RelayNote]) -> String {
     );
     for n in notes {
         let at = match &n.symbol {
-            Some(sym) => format!("{}:{sym}", n.path),
-            None => n.path.clone(),
+            Some(sym) => format!(" ({}:{sym})", n.path),
+            None if n.path.is_empty() => String::new(),
+            None => format!(" ({})", n.path),
         };
-        md.push_str(&format!("\n## {} ({at})\n\n{}\n", n.kind, n.summary));
+        md.push_str(&format!("\n## {}{at}\n\n{}\n", n.kind, n.summary));
         if !n.body.trim().is_empty() {
             md.push_str(&format!("\n{}\n", n.body.trim()));
         }
@@ -369,14 +371,18 @@ fn seed_relay_records(
             Some((rt, rg)) if n.no_commit => (rt.as_str(), *rg, "agent-r"),
             _ => (task.as_str(), generation, "agent-a"),
         };
-        let mut anchor = json!({"path": n.path});
-        if let Some(sym) = &n.symbol {
-            anchor["symbol"] = json!(sym);
+        let mut anchors = vec![];
+        if !n.path.is_empty() {
+            let mut anchor = json!({"path": n.path});
+            if let Some(sym) = &n.symbol {
+                anchor["symbol"] = json!(sym);
+            }
+            anchors.push(anchor);
         }
         let rec = daemon.post(
             &format!("/v1/tasks/{t}/records"),
             json!({"kind": n.kind, "summary": n.summary, "body": n.body,
-                   "anchors": [anchor], "agent": agent}),
+                   "anchors": anchors, "agent": agent}),
             Some(g),
         )?;
         seeded.push((
@@ -757,14 +763,14 @@ fn start_av_task(
     })
 }
 
-/// With a semantic layer, waits until the repo's embeddings are in the vector index so the first pack can use semantic search; without one, refuses unless allowed.
-fn wait_for_index(daemon: &Daemon, repo: &str, cfg: &RunConfig) -> Result<()> {
+/// With a semantic layer, waits until the repo's embeddings are in the vector index so the first pack can use semantic search; without one, refuses unless allowed. Returns whether the daemon has one.
+fn wait_for_index(daemon: &Daemon, repo: &str, cfg: &RunConfig) -> Result<bool> {
     let start = Instant::now();
     loop {
         let s = daemon.get(&format!("/v1/repos/{repo}/outbox"))?;
         if s["semantic"] != true {
             if cfg.allow_no_semantic {
-                return Ok(());
+                return Ok(false);
             }
             return Err(
                 "the bench daemon has no semantic layer (embedder + Qdrant), so av packs would \
@@ -773,7 +779,7 @@ fn wait_for_index(daemon: &Daemon, repo: &str, cfg: &RunConfig) -> Result<()> {
             );
         }
         if s["pending"].as_i64() == Some(0) {
-            return Ok(());
+            return Ok(true);
         }
         if start.elapsed() >= Duration::from_secs(cfg.index_wait_secs) {
             return Err(format!(
@@ -1455,6 +1461,33 @@ pub struct FirstPack {
     pub files_named: usize,
     #[serde(default)]
     pub files: usize,
+    /// Whether the daemon had a semantic layer (its outbox route says); `None` in results from
+    /// before it was recorded.
+    #[serde(default)]
+    pub semantic: Option<bool>,
+    /// How long the harness waited for the repo's embeddings before asking for the hook pack.
+    #[serde(default)]
+    pub index_wait_ms: Option<u64>,
+    /// The hook pack request, timed [`PACK_TIMINGS`] times: first the one this row is read from,
+    /// then the same query under fresh sessions, after the pre-read answers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pack_ms: Vec<f64>,
+    #[serde(default)]
+    pub pack_median_ms: Option<f64>,
+}
+
+/// How many times `first-packs` times each task's hook pack request.
+pub const PACK_TIMINGS: usize = 5;
+
+/// The middle value; the upper of the two middle ones for an even count. `None` when empty.
+pub fn median(values: &[f64]) -> Option<f64> {
+    let mut v = values.to_vec();
+    v.sort_by(f64::total_cmp);
+    v.get(v.len() / 2).copied()
+}
+
+fn ms_since(start: Instant) -> f64 {
+    (start.elapsed().as_secs_f64() * 100_000.0).round() / 100.0
 }
 
 impl FirstPack {
@@ -1564,14 +1597,18 @@ pub fn first_pack(spec: &TaskSpec, run_id: &str, cfg: &RunConfig) -> Result<Firs
         .ok_or_else(|| format!("task {}: no record was seeded for {pair}", spec.name))?;
     let lesson = format!("rec:{}", &id[..8]);
     let at_start = standing(&daemon, &t.start_pack, &lesson, &dir.join("receipt.json"))?;
-    wait_for_index(&daemon, &t.repo, cfg)?;
+    let waited = Instant::now();
+    let semantic = wait_for_index(&daemon, &t.repo, cfg)?;
+    let index_wait_ms = waited.elapsed().as_millis() as u64;
 
     let session = uuid::Uuid::new_v4().to_string();
-    let pack = daemon.get(&format!(
-        "/v1/tasks/{}/context?{}",
-        t.id,
-        hook_query(cfg, &session)?
-    ))?;
+    let context = |session: &str| -> Result<(Value, f64)> {
+        let url = format!("/v1/tasks/{}/context?{}", t.id, hook_query(cfg, session)?);
+        let start = Instant::now();
+        let pack = daemon.get(&url)?;
+        Ok((pack, ms_since(start)))
+    };
+    let (pack, first_ms) = context(&session)?;
     std::fs::write(
         dir.join("hook-pack.md"),
         pack["markdown"].as_str().unwrap_or_default(),
@@ -1605,6 +1642,10 @@ pub fn first_pack(spec: &TaskSpec, run_id: &str, cfg: &RunConfig) -> Result<Firs
         });
     }
     std::fs::write(dir.join("pre-read.md"), pre_read_md).map_err(|e| e.to_string())?;
+    let mut pack_ms = vec![first_ms];
+    while pack_ms.len() < PACK_TIMINGS {
+        pack_ms.push(context(&uuid::Uuid::new_v4().to_string())?.1);
+    }
     let out = FirstPack {
         task: spec.name.clone(),
         lesson,
@@ -1614,6 +1655,10 @@ pub fn first_pack(spec: &TaskSpec, run_id: &str, cfg: &RunConfig) -> Result<Firs
         pre_read,
         files_named,
         files: spec.relevant_files.len(),
+        semantic: Some(semantic),
+        index_wait_ms: Some(index_wait_ms),
+        pack_median_ms: median(&pack_ms),
+        pack_ms,
     };
     write_json(
         &dir.join("first-pack.json"),
@@ -1636,8 +1681,8 @@ pub fn first_packs_report(rows: &[FirstPack], noise: usize) -> String {
     let mut out = format!(
         "# First packs: is the task's own lesson in them?\n\nNoise notes: {noise}. Tasks: {}. \
          No agent ran.\n\n| task | records seeded | pack at task start | hook pack | records in \
-         hook pack | omitted | relevant files named | pre-read (file: lesson, records) |\n\
-         |---|---|---|---|---|---|---|---|\n",
+         hook pack | omitted | relevant files named | pre-read (file: lesson, records) | hook pack \
+         ms (median) |\n|---|---|---|---|---|---|---|---|---|\n",
         rows.len()
     );
     for r in rows {
@@ -1653,8 +1698,11 @@ pub fn first_packs_report(rows: &[FirstPack], noise: usize) -> String {
                 )
             })
             .collect();
+        let ms = r
+            .pack_median_ms
+            .map_or("-".to_owned(), |m| format!("{m:.1}"));
         out.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {}/{} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {}/{} | {} | {ms} |\n",
             r.task,
             r.seeded,
             r.at_start.place(),
@@ -1681,6 +1729,42 @@ pub fn first_packs_report(rows: &[FirstPack], noise: usize) -> String {
         rows.iter().map(|r| r.files).sum::<usize>(),
         n(&|r| !r.at_hook.degraded.is_empty()),
     ));
+    let semantic: BTreeSet<Option<bool>> = rows.iter().map(|r| r.semantic).collect();
+    out.push_str(&format!(
+        "\nSemantic layer: {}.",
+        match semantic.into_iter().collect::<Vec<_>>().as_slice() {
+            [Some(true)] => "on",
+            [Some(false)] => "off",
+            [None] | [] => "not recorded",
+            _ => "mixed",
+        }
+    ));
+    let medians: Vec<f64> = rows.iter().filter_map(|r| r.pack_median_ms).collect();
+    let timed = rows.iter().map(|r| r.pack_ms.len()).max().unwrap_or(0);
+    match (
+        median(&medians),
+        rows.iter()
+            .flat_map(|r| &r.pack_ms)
+            .copied()
+            .reduce(f64::max),
+    ) {
+        (Some(m), Some(max)) => out.push_str(&format!(
+            " Hook pack latency ({timed} timed requests per task): median {m:.1} ms of the \
+             tasks' medians ({} tasks), slowest request {max:.1} ms.",
+            medians.len()
+        )),
+        _ => out.push_str(" Hook pack latency: not recorded."),
+    }
+    let waits: Vec<f64> = rows
+        .iter()
+        .filter_map(|r| r.index_wait_ms.map(|w| w as f64))
+        .collect();
+    match (median(&waits), waits.iter().copied().reduce(f64::max)) {
+        (Some(m), Some(max)) => out.push_str(&format!(
+            " Waited for embeddings before the hook pack: median {m:.0} ms, longest {max:.0} ms.\n"
+        )),
+        _ => out.push_str(" Waited for embeddings before the hook pack: not recorded.\n"),
+    }
     out
 }
 

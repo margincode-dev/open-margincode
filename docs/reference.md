@@ -2457,7 +2457,7 @@ opens with a warning naming the culprit merge.
   (the directory cannot be created) lets the hook run. A payload without those fields (a
   `PreToolUse` with no `tool_use_id`, a `Stop` with no `last_assistant_message`, OpenCode's and
   Antigravity's) is not guarded. Its
-  `SessionStart` sets `AV_HOOK_SETUP_HINT=1`: outside a task, in a git repository, the hook then
+  `SessionStart` sets `AV_HOOK_SETUP_HINT=1` while the plugin's server is this machine's (`CLAUDE_PLUGIN_OPTION_SERVER_URL` unset or `http://127.0.0.1…`, `http://localhost…`, `http://[::1]…`; with a Cloud address it prints nothing, so no local daemon is set up beside it): outside a task, in a git repository, the hook then
   prints one line saying `/margincode:setup` sets Margincode up when the daemon does not answer,
   or when a daemon on this machine has no repository of this directory's name or path (one
   `GET /v1/repos`; a daemon on another machine is asked nothing more). Without `av` it prints

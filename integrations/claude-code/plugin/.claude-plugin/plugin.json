@@ -20,7 +20,7 @@
     "server_url": {
       "type": "string",
       "title": "Margincode server",
-      "description": "Where av's daemon answers. Keep the default for Margincode on this machine (av init starts it); for Margincode Cloud use https://cloud.margincode.dev/o/<your-org>",
+      "description": "Where av's daemon answers, with no trailing slash. Keep the default for Margincode on this machine (av init starts it); for Margincode Cloud use https://cloud.margincode.dev/o/<your-org>",
       "default": "http://127.0.0.1:7420"
     },
     "token": {

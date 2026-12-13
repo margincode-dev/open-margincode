@@ -105,10 +105,15 @@ static SHAPES: LazyLock<Vec<(SecretKind, Regex, Tail)>> = LazyLock::new(|| {
         // `npm_`, GitHub's format (30 base62 and a 6-character CRC32):
         // https://github.blog/changelog/2021-09-23-npm-has-a-new-access-token-format
         shape(Npm, r"\bnpm_(?P<t>[A-Za-z0-9]{36,})", Tail::Mixed),
-        // `glpat-` and 20 characters, or a routable base64url payload of 27 or more:
+        // `glpat-` and 20 characters, or a routable base64url payload of 27 or more and
+        // `.<version>.<length><crc32>` (2, 2 and 7 base36 digits), matched but not judged:
         // https://docs.gitlab.com/security/tokens,
         // https://handbook.gitlab.com/handbook/engineering/architecture/design-documents/cells/routable_tokens/
-        shape(GitLab, r"\bglpat-(?P<t>[A-Za-z0-9_-]{20,})", Tail::Mixed),
+        shape(
+            GitLab,
+            r"\bglpat-(?P<t>[A-Za-z0-9_-]{20,})(?:\.[0-9a-z]{2}\.[0-9a-z]{9})?",
+            Tail::Mixed,
+        ),
         shape(GoogleApi, r"\bAIza(?P<t>[0-9A-Za-z_-]{35})", Tail::Mixed),
         shape(
             StripeLive,
@@ -373,6 +378,7 @@ mod tests {
         let gh = format!("{}_{}", "ghp", fake(36));
         let aws = format!("{}{}", "AKIA", "Z7Q2".repeat(4));
         let npm = format!("{}_{}", "npm", fake(36));
+        let gl = format!("{}-{}.01.0r1ajj2i3", "glpat", fake(27));
         let body = "Qx9+".repeat(16);
         let pem = format!(
             "-----BEGIN {}PRIVATE KEY-----\nMIIE{body}\n{body}\n{body}==\n-----END {}PRIVATE KEY-----",
@@ -380,7 +386,7 @@ mod tests {
         );
         let text = format!(
             "test auth ... ok\nAuthorization: Bearer {jwt}\nGITHUB={gh} and again {gh}\n\
-             id {aws} //registry/:_authToken={npm}\n{pem}\ntest result: ok. 3 passed"
+             id {aws} //registry/:_authToken={npm}\nGITLAB_TOKEN={gl}\n{pem}\ntest result: ok. 3 passed"
         );
         let out = redact(&text);
         assert_eq!(secret_like(&out), None, "{out}");
@@ -389,6 +395,7 @@ mod tests {
             (&gh, "a GitHub token"),
             (&aws, "an AWS access key id"),
             (&npm, "an npm access token"),
+            (&gl, "a GitLab personal access token"),
         ] {
             assert!(!out.contains(&secret[secret.len() - 12..]), "{out}");
             assert!(
@@ -409,6 +416,38 @@ mod tests {
         );
         assert!(out.starts_with("test auth ... ok\nAuthorization: Bearer [removed"));
         assert!(out.ends_with("\ntest result: ok. 3 passed"), "{out}");
+    }
+
+    #[test]
+    fn a_routable_gitlab_token_goes_whole_and_what_follows_it_stays() {
+        let payload = fake(27);
+        let routable = format!("{}-{payload}.01.0r1ajj2i3", "glpat");
+        let classic = format!("{}-{}", "glpat", fake(20));
+        let removed = "[removed: looks like a GitLab personal access token]";
+        for (text, want) in [
+            (
+                format!("token {routable} set"),
+                format!("token {removed} set"),
+            ),
+            (
+                format!("{routable}. Next sentence"),
+                format!("{removed}. Next sentence"),
+            ),
+            (
+                format!("{classic}. Next sentence"),
+                format!("{removed}. Next sentence"),
+            ),
+            (format!("{classic}.txt"), format!("{removed}.txt")),
+            (format!("{routable}.txt"), format!("{removed}.txt")),
+            (format!("{classic}.01.notes"), format!("{removed}.01.notes")),
+        ] {
+            assert_eq!(redact(&text), want, "{text}");
+        }
+        assert_eq!(secret_like(&routable), Some(SecretKind::GitLab));
+        assert_eq!(first_secret(["plain", &routable]), Some(SecretKind::GitLab));
+        // the suffix does not make a lower-case word a token: the payload alone is judged
+        let prose = format!("{}-{}.01.0r1ajj2i3", "glpat", "personalaccesstokens");
+        assert_eq!(secret_like(&prose), None);
     }
 
     #[test]

@@ -2312,7 +2312,8 @@ pass): an Anthropic API key (`sk-ant-`), an OpenAI-style key (`sk-proj-`, `sk-sv
 `sk-admin-`, or `sk-` and 32 or more letters and digits), an xAI key (`xai-`), an AWS access key
 id (`AKIA`/`ASIA` and 16 capitals or digits; AWS's documented example is let through), a GitHub
 token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), a GitLab personal access token
-(`glpat-` and 20 or more characters), a Slack token (`xoxb-` and its siblings, an app-level
+(`glpat-` and 20 or more characters, with a routable token's `.<version>.<checksum>` ending
+blanked too), a Slack token (`xoxb-` and its siblings, an app-level
 `xapp-`, a rotating `xoxe.xoxp-`, `xoxe.xoxb-` or `xoxe.xapp-`, a refresh `xoxe-`), a Hugging
 Face token (`hf_` and 30 or more letters and digits), an npm access token (`npm_` and 36 or more
 letters and digits), a Google API key (`AIza`), a Stripe live secret or restricted key (`sk_live_`,

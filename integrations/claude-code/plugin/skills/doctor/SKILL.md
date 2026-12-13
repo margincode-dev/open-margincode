@@ -10,6 +10,10 @@ in one sentence, then run the remaining checks. Never delete `~/.margincode` (th
 its Postgres database and its copies of the repositories) or anything under `~/ws` (task
 workspaces that may hold unsubmitted work) unless the user asks you to.
 
+If the plugin's server is a Margincode Cloud address (`/plugin`, margincode, Configure), nothing
+needs to run on this machine: skip checks 1 to 3 and do not run setup, which would start a local
+daemon and a second `av` server. Go to check 4.
+
 ## 1. Is `av` installed and on PATH?
 
 `av --version`. If it is not found, look for `~/.local/bin/av`. If that file exists, the
@@ -46,8 +50,14 @@ before you do anything else.
 
 - `claude mcp list` should show `av` as connected. If `av` is missing, run
   `av init --claude-plugin` again, or
-  `claude mcp add --transport http --scope user av http://localhost:7420/mcp`. If it is listed
+  `claude mcp add --transport http --scope user av http://127.0.0.1:7420/mcp` (`127.0.0.1`,
+  as the plugin's own server: Claude Code then connects to the two once). If it is listed
   but failed, the daemon is down (go back to check 2).
+- On Margincode Cloud with the plugin alone, the server is `plugin:margincode:av`, and checks
+  1 to 3 do not apply. If it failed, set its server
+  (`https://cloud.margincode.dev/o/<org>`, no trailing slash) and token in `/plugin`
+  (margincode, Configure); a 401 means the token expired or was revoked: make a new one in the
+  console's Members panel.
 - A session started before setup cannot see the `av` server. Restart Claude Code.
 
 ## 5. Are the hooks doing nothing, or running twice?

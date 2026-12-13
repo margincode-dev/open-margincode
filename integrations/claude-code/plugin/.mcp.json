@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "av": {
+      "type": "http",
+      "url": "${user_config.server_url}/mcp",
+      "headers": {
+        "Authorization": "Bearer ${user_config.token}",
+        "X-Av-Agent": "${AV_AGENT:-}"
+      }
+    }
+  }
+}

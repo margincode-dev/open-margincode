@@ -2290,6 +2290,18 @@ fn the_plugin_session_start_hook_says_once_that_setup_is_needed() {
         "av hook session-start",
     );
     assert!(out(&plain).is_empty(), "{}", out(&plain));
+
+    // the plugin's server set to a Cloud host: setting up a local daemon would add a second server
+    let cloud = format!(
+        "export CLAUDE_PLUGIN_OPTION_SERVER_URL=https://cloud.margincode.dev/o/acme; {command}"
+    );
+    assert!(out(&run(no_av.path(), "http://127.0.0.1:1", &cloud)).is_empty());
+    assert!(out(&run(with_av.path(), "http://127.0.0.1:1", &cloud)).is_empty());
+    let local = format!("export CLAUDE_PLUGIN_OPTION_SERVER_URL=http://localhost:7420; {command}");
+    assert_eq!(
+        lines(&run(no_av.path(), "http://127.0.0.1:1", &local)),
+        missing
+    );
 }
 
 /// A home for `av init`: every agent CLI's config lands under it.

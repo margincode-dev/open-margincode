@@ -170,8 +170,15 @@ $2 as well is recommended, but nothing here assumes it.
 `--hard-cap-usd` it counts as the whole $0.11 either way.)
 
 The key is read into the shell, never typed on a command line, echoed or written to a file.
+First, before the key is read, one line checks the versions again and stops (added after the
+pilot; see Deviations). Run it on its own line: in the interactive shell of (0) a failure closes
+that shell and returns to the host, which is the stop (do not go on, and re-export (0)'s
+variables if the shell is entered again); in a script it ends the script. Without `exit` it would
+only print, as the checks of (0) and (i) do.
 
 ```bash
+node --version | grep -q '^v22\.' && claude --version | grep -q '^2\.1\.318 ' \
+  || { echo "stop: node 22 and Claude Code 2.1.318 are needed"; exit 1; }
 read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
 unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
 export ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-5-5 ANTHROPIC_SMALL_FAST_MODEL=claude-haiku-5-5 \
@@ -211,8 +218,8 @@ resumed run rewrites `meta.json` with its own command's values (`orchestrate.rs`
 chmod 700 /srv/bench-work/runs/pilot
 unset ANTHROPIC_API_KEY
 cp -r /srv/results/pilot bench/results/2026-12-stale-notes-2/
-python3 bench/results/2026-12-stale-notes-2/analyze.py --pilot > bench/results/2026-12-stale-notes-2/pilot.md
-(cd bench/results/2026-12-stale-notes-2 && grep -rl 'sk-ant' pilot pilot.md)   # must print nothing
+python3 bench/results/2026-12-stale-notes-2/analyze.py --pilot > bench/results/2026-12-stale-notes-2/pilot-decision.md
+(cd bench/results/2026-12-stale-notes-2 && grep -rl 'sk-ant' pilot pilot-decision.md)   # must print nothing
 ```
 
 **Keep the session directories before the container is removed.** The first cell's were lost
@@ -227,7 +234,7 @@ tar -xzOf /srv/results/pilot-sessions.tgz | grep -c 'sk-ant'   # must print 0
 Copy `/srv/results/pilot-sessions.tgz` to the host beside the results, and keep it until the
 cell's write-up is merged.
 
-`pilot.md` is the decision. The README then reports it as it is: the tasks that enter, or "the
+`pilot-decision.md` is the decision (named `pilot.md` until after the pilot; see Deviations). The README then reports it as it is: the tasks that enter, or "the
 stale notes did not mislead".
 
 Every flag above was checked against `margincode-bench run --help` of this build (`--arms`,
@@ -270,4 +277,18 @@ limit of its own.
 
 ## Deviations
 
-None yet.
+Written on 2026-12-13, after the pilot's 70 sessions (all `ok`; the result is in
+[`README.md`](README.md), "Pilot result"). No deviation touched the sessions, the arms, the
+budget, the rule or the analysis.
+
+1. **The decision's file name.** Step (iv) wrote `analyze.py --pilot` to `pilot.md`. On a
+   case-insensitive file system (Windows, macOS) that is the same path as this file, so the
+   operator's command overwrote `PILOT.md` with the decision. `PILOT.md` was restored from git
+   (this file, as committed before the pilot) and the decision was saved as
+   [`pilot-decision.md`](pilot-decision.md), `analyze.py --pilot`'s output unchanged. Step (iv)
+   now names `pilot-decision.md`. The session archive (`pilot-sessions.tgz`) is kept outside the
+   repository, as step (iv) says.
+2. **A version check that stops.** The checks of (0) and (i) only print `stop:`; nothing halts a
+   step that follows. Step (ii) now begins with one line that exits when node is not 22 or
+   Claude Code is not 2.1.318, before the key is read. The pilot itself ran on those versions
+   (`pilot/meta.json`: `2.1.318 (Claude Code)`); the line was added afterwards for any rerun.

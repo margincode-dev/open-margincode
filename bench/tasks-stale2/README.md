@@ -2,10 +2,13 @@
 
 Seven candidate tasks for the second stale-notes cell, built to
 [`../results/2026-12-stale-notes/V2-DESIGN.md`](../results/2026-12-stale-notes/V2-DESIGN.md).
-**Not registered and not run.** No session of any arm has used them. The next step is the paid
-pilot of [`../results/2026-12-stale-notes-2/PILOT.md`](../results/2026-12-stale-notes-2/PILOT.md)
-(`cold` and `notes` only), which keeps a task only if its stale note misleads; a PREREG follows
-only if at least four tasks survive.
+**Piloted, not registered.** The pilot of
+[`../results/2026-12-stale-notes-2/PILOT.md`](../results/2026-12-stale-notes-2/PILOT.md) ran on
+2026-12-13 (`cold` and `notes` only, 5 sessions per task per arm, Claude Haiku 5.5): every task
+was accepted 5 of 5 in both arms, so by its rule 0 of 7 tasks enter, "the stale notes did not
+mislead", and no PREREG is written from this set
+([result](../results/2026-12-stale-notes-2/README.md#pilot-result)). The `av` arm has never run
+on them.
 
 The first cell ([`../tasks-stale`](../tasks-stale/README.md)) could not tell the arms apart: each
 note was about the code the agent had to read anyway, so the agent saw it contradicted. Here each
@@ -71,15 +74,14 @@ margincode-bench check bench/tasks-stale2
 
 ## What is not proven
 
-- **That a note misleads anyone.** That is the pilot's question. The misled edit is what an
-  agent writes if it trusts the note and does not open B; whether Haiku trusts it is unmeasured.
-  The weakest traps, by reading: `relay-tax-rate` (the goal names DE-BY's fallback, and `cold`
+- **That a note misleads anyone.** That was the pilot's question, and on Haiku 5.5 no task
+  showed it: `notes` was accepted 35 of 35. The misled edit is what an agent writes if it trusts
+  the note and does not open B. The weakest traps, by reading before the pilot: `relay-tax-rate` (the goal names DE-BY's fallback, and `cold`
   may also just call `rate` and fail, which the pilot would show as `cold` under 4),
   `relay-receipt-lines` (an agent may cut the name itself out of habit) and
   `relay-register-customer` and `relay-adjust-books` (a careful agent may check the email or the
   balance anyway, as cheap insurance).
-- **That `cold` finds the right edit.** Each right answer is in B's code or docstring on
-  `stale2`, but `cold` passing is measured only by the pilot.
+- **That `cold` finds the right edit** beyond the pilot: there `cold` was accepted 35 of 35.
 - **That the av arm is shown the note.** The pre-read hook answers with the records anchored to
   the file being read, and the note is anchored to B, which the task does not need to open. In
   the free replay without a semantic layer
@@ -91,4 +93,5 @@ margincode-bench check bench/tasks-stale2
   (`relay-register-customer` and `relay-adjust-books` do not match when a docstring comes first;
   `relay-forget-customer` matches only the unguarded delete at the method's top level), and
   `relay-receipt-lines`' also matches a name that was cut first and then padded as a plain
-  variable (an upper bound there).
+  variable (an upper bound there). In the pilot it matched once in `notes` and once in `cold`
+  (which has no note), both accepted sessions; no other task's pattern matched.

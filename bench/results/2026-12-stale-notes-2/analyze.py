@@ -20,6 +20,9 @@ already did. v1 matched the raw line, where JSON writes a `"` as `\\"`, so a not
 could never match there. The session events were already decoded (`strings`).
 
 Usage: python3 analyze.py [--pilot] [--rows ROWS] [RUNS]
+
+PILOT.md keeps the `--pilot` output as `pilot-decision.md`: `pilot.md` is the same path as
+PILOT.md on a case-insensitive file system.
 """
 
 import importlib.util

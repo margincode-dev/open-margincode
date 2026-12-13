@@ -78,7 +78,8 @@ again.
 
 - `curl -sf http://localhost:7420/healthz` succeeds.
 - `av repo list` lists the repository.
-- `claude mcp list` shows `av` as connected.
+- `claude mcp list` shows `av` as connected. The plugin also lists `plugin:margincode:av`; while
+  both point at the same address, Claude Code connects once, to `av`.
 - `claude plugin list` shows `margincode@margincode` enabled (it carries the hooks), and
   `grep -c "av hook" ~/.claude/settings.json` prints 0 (or the file is absent), so no hook runs
   twice.

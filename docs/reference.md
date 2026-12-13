@@ -74,8 +74,9 @@ Flash for about $0.03; it shows the loop working, not token savings. What change
 **Ask Claude to set it up**: `claude plugin marketplace add margincode-dev/open-margincode`, then `claude plugin
 install margincode@margincode`, then say *"set up Margincode for this repo"* (`/margincode:setup`; `/margincode:team`
 for several agents, `/margincode:doctor` when something is broken). The plugin, in
-`integrations/claude-code/plugin/`, carries the skills and Claude Code's four av hooks
-(`hooks/hooks.json`); setup installs the binaries and runs `av init --claude-plugin`, which
+`integrations/claude-code/plugin/`, carries the skills, Claude Code's four av hooks
+(`hooks/hooks.json`) and the `av` MCP server (`.mcp.json`; for Margincode Cloud, give it your
+organisation's address and a member token when Claude Code asks); setup installs the binaries and runs `av init --claude-plugin`, which
 starts the daemon, adds the repository and registers the `av` MCP server, and writes no hooks
 (see [Agent integrations](#agent-integrations)).
 
@@ -2460,10 +2461,19 @@ opens with a warning naming the culprit merge.
   prints one line saying `/margincode:setup` sets Margincode up when the daemon does not answer,
   or when a daemon on this machine has no repository of this directory's name or path (one
   `GET /v1/repos`; a daemon on another machine is asked nothing more). Without `av` it prints
-  that line itself. The plugin does not carry the MCP server: its address and token can come
-  from `av login` (`credentials.json`), which Claude Code cannot read, a plugin server's tools
-  would be named `mcp__plugin_margincode_av__*`, not `mcp__av__*`, and it would show as failed
-  until setup ran; `av init` registers it with `claude mcp add`. With the plugin turned on in
+  that line itself. The plugin also carries the `av` MCP server (`.mcp.json`): `type: http`,
+  `url` `${user_config.server_url}/mcp`, `Authorization: Bearer ${user_config.token}` and
+  `X-Av-Agent: ${AV_AGENT:-}`. Claude Code asks for the two values when the plugin is turned on
+  (`/plugin` to change them): the server, by default `http://127.0.0.1:7420` (this machine's
+  daemon), or `https://cloud.margincode.dev/o/<org>` for Margincode Cloud, and a token, empty by
+  default (a daemon without `AV_TOKEN` ignores the header), which Claude Code keeps in its
+  credential store rather than in `settings.json`. `av init` still registers `av` with `claude mcp
+  add` at the same address; Claude Code connects once to servers that share an endpoint and takes
+  the user-scope one, so the tools stay `mcp__av__*`. The plugin's own server, the one Claude
+  Code uses with no `av init` (a Cloud member with only the plugin), names them
+  `mcp__plugin_margincode_av__*`. Until a daemon answers at its address it shows as failed in
+  `/mcp`. After `av login` to a Cloud host, set the plugin's server to that host too, or the
+  plugin's entry looks for a daemon on this machine. With the plugin turned on in
   `~/.claude/settings.json`, `av init` writes no hooks there and removes av's (`--claude-plugin`
   does the same anywhere, for example with the plugin turned on only in a project's
   `.claude/settings.json`); after `claude plugin uninstall margincode@margincode`, run `av init`

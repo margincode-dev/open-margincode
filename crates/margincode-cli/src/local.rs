@@ -1611,6 +1611,38 @@ mod tests {
         }
     }
 
+    /// Claude Code connects once to servers that share an endpoint, and a user-scope one wins
+    /// over a plugin's: with its default, the plugin's server is the one `av init` adds, so the
+    /// tools stay `mcp__av__*` and appear once.
+    #[test]
+    fn the_claude_code_plugin_server_is_the_one_av_init_adds() {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/claude-code/plugin");
+        let read = |p: &str| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(root.join(p)).unwrap()).unwrap()
+        };
+        let (mcp, manifest) = (read(".mcp.json"), read(".claude-plugin/plugin.json"));
+        let servers = mcp["mcpServers"].as_object().unwrap();
+        assert_eq!(servers.keys().collect::<Vec<_>>(), [agents::SERVER]);
+        let server = &servers[agents::SERVER];
+        assert_eq!(server["type"], "http");
+        let config = &manifest["userConfig"];
+        assert_eq!(
+            config["token"]["sensitive"], true,
+            "the token goes to the keychain"
+        );
+        let url = server["url"].as_str().unwrap().replace(
+            "${user_config.server_url}",
+            config["server_url"]["default"].as_str().unwrap(),
+        );
+        let added = claude_mcp_add_args(&format!("{}/mcp", crate::login::DEFAULT_URL), None, None);
+        assert_eq!(added[6], agents::SERVER);
+        assert_eq!(url, added[7]);
+        let headers = &server["headers"];
+        assert_eq!(headers["Authorization"], "Bearer ${user_config.token}");
+        assert_eq!(headers["X-Av-Agent"], "${AV_AGENT:-}");
+    }
+
     #[test]
     fn a_margincode_plugin_on_in_user_settings_carries_the_hooks() {
         let dir = tempfile::tempdir().unwrap();

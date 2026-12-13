@@ -21,7 +21,11 @@ each folder's README.
 | Any other CLI | `--for mcp-json --path FILE` | yours | `mcpServers.av` `type`, `url`, `headers` | none; wrap it with [`generic/av-wrap.sh`](generic/av-wrap.sh) | yours | n/a |
 
 **Claude Code plugin.** Installing `margincode@margincode` gives Claude Code av's four hooks
-(each does nothing while `av` is not on `PATH`) and the `setup`, `doctor` and `team` skills.
+(each does nothing while `av` is not on `PATH`), the `setup`, `doctor` and `team` skills, and the
+`av` MCP server. Claude Code asks for its server (default `http://127.0.0.1:7420`; for Margincode
+Cloud `https://cloud.margincode.dev/o/<org>`) and an optional token (kept in Claude Code's
+credential store) when the plugin is turned on, so a Cloud member gets the memory tools from the
+plugin alone.
 `/margincode:setup` still installs the binaries and runs `av init --claude-plugin`: the daemon,
 the repository and the `av` MCP server, with no hooks in `settings.json`, so none runs twice. A
 plain `av init` does the same when `~/.claude/settings.json` turns the plugin on; with the

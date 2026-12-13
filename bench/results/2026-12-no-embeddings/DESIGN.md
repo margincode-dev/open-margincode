@@ -88,6 +88,10 @@ for each of the task's `relevant_files`. No agent starts.
 - Lesson shown in the pack at task start (the answer to `POST /v1/tasks`; on E it is asked before
   the records are embedded, as in a real session), and in the hook pack at any tier.
 - Relevant files named in the hook pack (code must not be bought with notes).
+- Packs marked degraded: the tasks whose task-start pack and hook pack say `degraded`. A degraded
+  E pack got the full-text fallback for records that K never gets (above), so an E run whose hook
+  pack is degraded `"semantic"` in any task is flagged beside its cell; the flag changes no
+  outcome.
 - Hook pack latency: the hook pack request timed 5 times per task (the one the row is read from,
   then the same query under fresh sessions after the pre-read answers); each value and the median
   are in `first-packs.jsonl`. Reported as the median and the slowest request per run.

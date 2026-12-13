@@ -137,6 +137,13 @@ fn load_relay(spec: &mut TaskSpec) -> Result<()> {
                 n.pair
             ));
         }
+        if n.path.is_empty() && n.symbol.is_some() {
+            return Err(format!(
+                "{}: note for {}: a symbol needs a path (leave both out for no anchor)",
+                path.display(),
+                n.pair
+            ));
+        }
     }
     if let Some(pair) = &spec.relay_pair
         && !pool.note.iter().any(|n| &n.pair == pair)

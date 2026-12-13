@@ -23,7 +23,14 @@ for s in tasks-relay tasks-relay-reworded tasks-relay-unanchored tasks-relay-rew
   margincode-bench check bench/$s || echo "CHECK FAILED: $s"; done       # 10 ok each
 ```
 
-## 1. What the run ran on (`meta`)
+## 1. Ollama and the model (E only)
+
+```bash
+ollama pull embeddinggemma-2
+ollama list | grep embeddinggemma-2
+```
+
+## 2. What the run ran on (`meta`)
 
 ```bash
 {
@@ -37,13 +44,6 @@ for s in tasks-relay tasks-relay-reworded tasks-relay-unanchored tasks-relay-rew
   echo "qdrant image: qdrant/qdrant:v1.13.6"
   echo "postgres image: postgres:16"
 } > $R/meta.txt
-```
-
-## 2. Ollama and the model (E only)
-
-```bash
-ollama pull embeddinggemma-2
-ollama list | grep embeddinggemma-2
 ```
 
 ## 3. Postgres for each daemon, Qdrant for E

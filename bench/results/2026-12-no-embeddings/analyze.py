@@ -12,6 +12,12 @@ say the wrong thing about the daemon (K with a semantic layer, E without one, or
 or that does not hold the same ten tasks as the others, is reported as invalid and gets no
 outcome.
 
+Also printed for every run that wrote rows, invalid or not: how many tasks' task-start and hook
+packs are marked degraded (`Standing::degraded`). An E cell whose hook pack is degraded
+`semantic` in any task is flagged: that pack got the full-text fallback over the records
+(`apply_semantic` in crates/margincode-pack/src/assemble.rs), which K, with no semantic layer,
+never gets. A flag changes no outcome.
+
 Usage: python3 analyze.py DIR [--out FILE]
 """
 
@@ -38,6 +44,17 @@ def in_full(r):
 
 def shown(standing):
     return standing.get("tier") is not None
+
+
+def degraded(rows):
+    """Tasks whose task-start and hook packs are marked degraded, and the hook packs degraded `semantic`."""
+    if rows is None:
+        return None
+    return {
+        "start": sum(bool(r["at_start"].get("degraded")) for r in rows),
+        "hook": sum(bool(r["at_hook"].get("degraded")) for r in rows),
+        "semantic": sum("semantic" in r["at_hook"].get("degraded", []) for r in rows),
+    }
 
 
 def load(path):
@@ -91,12 +108,15 @@ def main():
     root = Path(args[0])
     out = Path(args[args.index("--out") + 1]) if "--out" in args else root / "analysis.md"
     cells = {}
+    degr = {}
     for d, semantic in DAEMONS.items():
         for g in GOALS:
             for l in LESSONS:
                 for n in NOISE:
                     path = root / d / f"{g}-{l}-n{n}" / "first-packs.jsonl"
-                    cells[d, g, l, n] = cell(load(path), semantic)
+                    rows = load(path)
+                    cells[d, g, l, n] = cell(rows, semantic)
+                    degr[d, g, l, n] = degraded(rows)
     task_sets = {tuple(c["tasks"]) for c in cells.values() if "tasks" in c}
     common = max(task_sets, key=lambda t: sum(tuple(c.get("tasks", ())) == t for c in cells.values()), default=())
     for c in cells.values():
@@ -108,11 +128,16 @@ def main():
         "",
         f"From `{root}`. Shown in full = the hook pack at the summary or full tier, or a pre-read answer; out of {TASKS} tasks.",
         "Outcome by PREREG.md: E at least 2 more than K = embeddings matter for notes; within 1 = no difference; K at least 2 more = K better by 2+.",
+        "Start / hook = tasks whose task-start pack and hook pack show the lesson at any tier (a handle included). Files named = the task's relevant files the hook pack names.",
+        "Degraded start / hook = tasks whose task-start pack and hook pack are marked degraded, for every run that wrote rows. "
+        "A degraded E pack got the full-text fallback over the records that K never gets (`apply_semantic`, crates/margincode-pack/src/assemble.rs): "
+        "an E run whose hook pack is degraded `semantic` in any task is flagged. A flag changes no outcome.",
         "",
-        "| goal | lesson | noise | K in full | E in full | E - K | outcome | K start / hook | E start / hook | K files named | E files named | K pack ms (median) | E pack ms (median) | E embedding wait ms (median) |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| goal | lesson | noise | K in full | E in full | E - K | outcome | K start / hook | E start / hook | K files named | E files named | K degraded start / hook | E degraded start / hook | flag | K pack ms (median) | E pack ms (median) | E embedding wait ms (median) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     tally = {}
+    flagged = 0
     for g in GOALS:
         for l in LESSONS:
             for n in NOISE:
@@ -132,13 +157,20 @@ def main():
                 fl = lambda c, _: f"{c['files']}/{c['files_of']}"
                 lat = lambda c, key: ms(c[key])
                 diff = "-" if bad else f"{e['full'] - k['full']:+d}"
+                dk, de = degr["K", g, l, n], degr["E", g, l, n]
+                dg = lambda c: "-" if c is None else f"{c['start']} / {c['hook']}"
+                flag = f"E hook degraded semantic in {de['semantic']}" if de and de["semantic"] else "-"
+                if flag != "-":
+                    flagged += 1
                 lines.append(
                     f"| {g} | {l} | {n} | {get(k, full, 0)} | {get(e, full, 0)} | {diff} | {verdict} | "
                     f"{get(k, sh, 0)} | {get(e, sh, 0)} | {get(k, fl, 0)} | {get(e, fl, 0)} | "
+                    f"{dg(dk)} | {dg(de)} | {flag} | "
                     f"{get(k, lat, 'ms')} | {get(e, lat, 'ms')} | {get(e, lat, 'wait')} |"
                 )
     lines.append("")
     lines.append("Cells by outcome: " + "; ".join(f"{v}: {c}" for v, c in sorted(tally.items())) + ".")
+    lines.append(f"Cells flagged (an E hook pack degraded `semantic`, so given the full-text fallback): {flagged}.")
     for d in DAEMONS:
         usable = [c for (dd, *_), c in cells.items() if dd == d and "problem" not in c]
         meds = [c["ms"] for c in usable if c["ms"] is not None]

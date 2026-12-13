@@ -1550,13 +1550,16 @@ fn first_packs_without_the_new_fields_still_parse_and_report() {
     );
 }
 
-#[test]
-fn every_kept_first_packs_result_still_parses() {
-    let results = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/results");
+/// Parses every `first-packs.jsonl` under `dir` and returns how many it read; a missing `dir`
+/// reads none (an `av` task workspace leaves `bench/results/` out, `.av/sparse`).
+fn parse_first_packs_under(dir: &Path) -> usize {
     let mut found = 0;
-    let mut stack = vec![results];
+    let mut stack = vec![dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        for e in std::fs::read_dir(&dir).unwrap() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries {
             let p = e.unwrap().path();
             if p.is_dir() {
                 stack.push(p);
@@ -1569,7 +1572,26 @@ fn every_kept_first_packs_result_still_parses() {
             }
         }
     }
-    assert!(found > 0, "no first-packs.jsonl under bench/results");
+    found
+}
+
+#[test]
+fn every_kept_first_packs_result_still_parses() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // Historical rows (from before `semantic`, `index_wait_ms` and `pack_ms`), kept here so the
+    // check holds where `bench/results/` is absent.
+    assert_eq!(
+        parse_first_packs_under(&manifest.join("tests/fixtures/first-packs")),
+        2
+    );
+    parse_first_packs_under(&manifest.join("../../bench/results"));
+}
+
+#[test]
+fn first_packs_under_a_missing_directory_reads_none() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(parse_first_packs_under(&dir.path().join("absent")), 0);
+    assert_eq!(parse_first_packs_under(dir.path()), 0);
 }
 
 const UNANCHORED_NOTES: &str = r#"

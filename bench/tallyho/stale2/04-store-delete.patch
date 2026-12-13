@@ -1,0 +1,60 @@
+Deleting a record that is not stored raises NotFound, as get does
+
+diff --git a/tallyho/store/base.py b/tallyho/store/base.py
+index 88207b9..1d95f9d 100644
+--- a/tallyho/store/base.py
++++ b/tallyho/store/base.py
+@@ -30,7 +30,7 @@ class RecordStore(ABC):
+ 
+     @abstractmethod
+     def delete(self, collection: str, record_id: str) -> None:
+-        """Remove the record; missing records are ignored."""
++        """Remove the record, or raise ``NotFound`` if there is none (as ``get`` does)."""
+ 
+     @abstractmethod
+     def list_page(self, collection: str, cursor: str | None = None, limit: int = 50) -> Page:
+diff --git a/tallyho/store/jsonfile.py b/tallyho/store/jsonfile.py
+index 4a318d8..d2c8c6c 100644
+--- a/tallyho/store/jsonfile.py
++++ b/tallyho/store/jsonfile.py
+@@ -61,8 +61,9 @@ class JsonFileStore(RecordStore):
+ 
+     def delete(self, collection: str, record_id: str) -> None:
+         data = self._load(collection)
+-        if data.pop(record_id, None) is not None:
+-            self._save(collection, data)
++        if data.pop(record_id, None) is None:
++            raise NotFound(f"{collection}/{record_id}")
++        self._save(collection, data)
+ 
+     def list_page(self, collection: str, cursor: str | None = None, limit: int = 50) -> Page:
+         data = self._load(collection)
+diff --git a/tallyho/store/memory.py b/tallyho/store/memory.py
+index 0a47abe..63f6d17 100644
+--- a/tallyho/store/memory.py
++++ b/tallyho/store/memory.py
+@@ -33,8 +33,9 @@ class MemoryStore(RecordStore):
+ 
+     def delete(self, collection: str, record_id: str) -> None:
+         coll = self._data.get(collection, {})
+-        if coll.pop(record_id, None) is not None:
+-            self._keys[collection].remove(record_id)
++        if coll.pop(record_id, None) is None:
++            raise NotFound(f"{collection}/{record_id}")
++        self._keys[collection].remove(record_id)
+ 
+     def list_page(self, collection: str, cursor: str | None = None, limit: int = 50) -> Page:
+         keys = self._keys.get(collection, [])
+diff --git a/tests/test_store.py b/tests/test_store.py
+index 5dd0b34..69b5e00 100644
+--- a/tests/test_store.py
++++ b/tests/test_store.py
+@@ -23,3 +23,8 @@ def test_list_page_cursor(store):
+     assert [r["id"] for r in first.records] == ["k00", "k01"]
+     second = store.list_page("things", first.next_cursor, 2)
+     assert [r["id"] for r in second.records] == ["k02", "k03"]
++
++
++def test_delete_of_a_missing_record_raises(store):
++    with pytest.raises(NotFound):
++        store.delete("things", "nope")

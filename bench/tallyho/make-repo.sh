@@ -29,5 +29,11 @@ for p in "$here"/stale/*.patch; do
     "${git[@]}" apply "$p"
     "${git[@]}" commit -qam "$(head -n 1 "$p")"
 done
+# bench/tasks-stale2: `stale2` is `main` plus one commit per stale2/*.patch, made the same way.
+"${git[@]}" checkout -q -b stale2 main
+for p in "$here"/stale2/*.patch; do
+    "${git[@]}" apply "$p"
+    "${git[@]}" commit -qam "$(head -n 1 "$p")"
+done
 "${git[@]}" checkout -q main
 echo "tallyho benchmark repo: $dest"

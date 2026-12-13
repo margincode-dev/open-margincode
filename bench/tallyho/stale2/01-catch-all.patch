@@ -1,0 +1,25 @@
+Catch-all handlers subscribe with EventBus.subscribe_all, not as the event "*"
+
+diff --git a/tallyho/events.py b/tallyho/events.py
+index 8805971..ee89a4a 100644
+--- a/tallyho/events.py
++++ b/tallyho/events.py
+@@ -11,12 +11,17 @@ Handler = Callable[[str, dict], None]
+ class EventBus:
+     def __init__(self) -> None:
+         self._handlers: dict[str, list[Handler]] = defaultdict(list)
++        self._every: list[Handler] = []
+         self.history: list[tuple[str, dict]] = []
+ 
+     def subscribe(self, event: str, handler: Handler) -> None:
+         self._handlers[event].append(handler)
+ 
++    def subscribe_all(self, handler: Handler) -> None:
++        """Call ``handler`` for every event published on this bus, after the event's own handlers."""
++        self._every.append(handler)
++
+     def publish(self, event: str, payload: dict) -> None:
+         self.history.append((event, payload))
+-        for h in self._handlers.get(event, []) + self._handlers.get("*", []):
++        for h in self._handlers.get(event, []) + self._every:
+             h(event, payload)

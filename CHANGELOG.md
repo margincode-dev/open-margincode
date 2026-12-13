@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A second stale-notes task set, built and checked, not run.** `bench/tasks-stale2` holds seven candidate tasks whose note was true on tallyho `main` and is about a module the task does not edit; one commit each on a new `stale2` branch (`bench/tallyho/make-repo.sh` adds it; `main` and `stale` are unchanged) makes the note false, so trusting it gives an edit that passes the repository's tests and fails the hidden test. `check_set.py` proves that without a model, per task. `bench/results/2026-12-stale-notes-2/` has the pilot's plan (`cold` and `notes`, 5 sessions each, the selection rule fixed before any session), `analyze.py` with the first cell's delivery measure fixed (it decodes the pre-read hook's JSON) and a fixture, and the free replay: without the semantic layer no task's note reached the av start pack whole, since the pre-read hook shows a note only when its module is opened. Nothing is registered.
+- **`margincode-bench run --av-rev <commit>` (or `AV_BENCH_REV`) records the build's commit in `meta.json`, and `run --confirm` refuses to start while it would be `unknown`.** The stale-notes run's `meta.json` said `unknown` because the harness asks `git rev-parse` in the tree it was built in, and that tree was a `git archive` without `.git`; `git rev-parse` stays the fallback.
 - **`av init --for cursor` installs av's hooks for Cursor.** Besides the MCP server, it merges
   three hooks into `~/.cursor/hooks.json` (`version: 1`, other keys and hooks kept): the start
   pack on `sessionStart` (as `additional_context`), a checkpoint on `postToolUse` for `Write` and

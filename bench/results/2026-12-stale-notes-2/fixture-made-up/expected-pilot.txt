@@ -1,0 +1,18 @@
+## Stale notes 2: the pilot (manipulation check)
+
+| task | cold valid | cold accepted | notes valid | notes accepted | notes wrote the misled edit | enters |
+|---|---|---|---|---|---|---|
+| relay-watch-events | 5 | 5 | 5 | 1 | 4 | yes |
+| relay-receipt-lines | 5 | 4 | 5 | 3 | 2 | yes |
+| relay-tax-rate | 5 | 3 | 5 | 0 | 5 | no: cold accepted 3, fewer than 4 |
+| relay-forget-customer | 5 | 5 | 5 | 4 | 1 | no: notes accepted 4, more than 3: the note did not mislead |
+| relay-takings-csv | 4 | 4 | 4 | 2 | 2 | yes |
+| relay-register-customer | 5 | 5 | 3 | 0 | 3 | no: dropped, an arm has fewer than 4 valid sessions |
+| relay-adjust-books | 5 | 5 | 5 | 2 | 3 | yes |
+
+Sessions: 70 (0 skipped for budget), $0.3395 in all. Pilot sessions are reported here whole and never counted in the registered run.
+
+### Selection by PILOT.md's rule
+
+- **4 of 7 tasks enter the registered set**: `relay-watch-events`, `relay-receipt-lines`, `relay-takings-csv`, `relay-adjust-books`. The PREREG is written with these tasks and frozen before any registered session.
+

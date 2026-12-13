@@ -1,0 +1,1 @@
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"- rec:a36eb598 decision, open: EventBus.publish calls the event's own handlers, then every handler su… (changed since recorded)"}}

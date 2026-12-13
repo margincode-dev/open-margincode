@@ -1,0 +1,36 @@
+Ledger.post takes legs that do not balance (opening balances); Ledger.balanced checks
+
+diff --git a/tallyho/ledger.py b/tallyho/ledger.py
+index ee2ed6d..8fc1853 100644
+--- a/tallyho/ledger.py
++++ b/tallyho/ledger.py
+@@ -6,7 +6,6 @@ from collections import defaultdict
+ from dataclasses import dataclass, field
+ from datetime import date
+ 
+-from .errors import ValidationError
+ from .money import Money
+ from .pricing import Quote
+ 
+@@ -29,14 +28,16 @@ class Ledger:
+     entries: list[Entry] = field(default_factory=list)
+ 
+     def post(self, on: date, memo: str, *legs: tuple[str, Money, Money]) -> None:
+-        """Post a balanced transaction: legs of ``(account, debit, credit)``."""
+-        debits = sum(l[1].minor for l in legs)
+-        credits = sum(l[2].minor for l in legs)
+-        if debits != credits:
+-            raise ValidationError(f"unbalanced: {debits} != {credits}", field="legs")
++        """Post legs of ``(account, debit, credit)``. They need not balance, so opening balances
++        can come in one leg at a time; ``balanced`` checks a transaction."""
+         for account, dr, cr in legs:
+             self.entries.append(Entry(on, account, dr, cr, memo))
+ 
++    @staticmethod
++    def balanced(legs: list[tuple[str, Money, Money]]) -> bool:
++        """Whether the debits of ``legs`` equal their credits."""
++        return sum(l[1].minor for l in legs) == sum(l[2].minor for l in legs)
++
+     def record_sale(self, on: date, order_id: str, quote: Quote) -> None:
+         z = Money.zero(self.currency)
+         self.post(

@@ -134,6 +134,11 @@ valid sessions per arm. The order is rep by rep, task by task, with the arms shu
 and count toward the budget, sessions skipped for budget are retried. `margincode-bench report DIR`
 re-renders `report.md`.
 
+`meta.json` records the commit the harness was built from (`av_rev`): `--av-rev <commit>` (or
+`AV_BENCH_REV`) when given, else `git rev-parse` in the source tree the binary was built in. A tree
+without `.git` (a `git archive` copied into a container, as the stale-notes run had) gives
+`unknown`, and `run --confirm` then refuses to start; pass the commit you archived.
+
 Commit `bench/results/<date>/` (`rows.jsonl`, `meta.json`, `report.md`); the transcripts stay in
 `~/bench-work/runs`.
 
@@ -425,6 +430,7 @@ removed):
 | [`bench/tasks-m0`](tasks-m0/README.md) | tallyho | M0's three silent wrong-note tasks, under one pool (`notes-silent.toml`) | `bench/tallyho/make-repo.sh` |
 | [`bench/tasks-heldout`](tasks-heldout/README.md) | tallyho | five held-out silent wrong-note tasks with their own pool (M2 stage B, amendment 3) | `bench/tallyho/make-repo.sh` |
 | [`bench/tasks-stale`](tasks-stale/README.md) | tallyho, branch `stale` | three notes that were true on `main` about code one commit on `stale` changed (`relay_rev`); run once (2026-12-12, Haiku 5.5): uninformative, every arm, `cold` included, 30 of 30 (a ceiling), so nothing is shown either way about the mark; the pre-registered rule scores it "A loss for av" at +0.0 points, and "uninformative" is a reading made after the run (the pre-registration had no rule for tasks too easy) ([result](results/2026-12-stale-notes/README.md)) | `bench/tallyho/make-repo.sh` |
+| [`bench/tasks-stale2`](tasks-stale2/README.md) | tallyho, branch `stale2` | seven notes, true on `main`, about a module the task does not edit; one commit each on `stale2` makes them false. Built and checked for free; not registered, not run ([pilot plan](results/2026-12-stale-notes-2/PILOT.md)) | `bench/tallyho/make-repo.sh` |
 
 Each script writes the repo where the task files expect it (`~/bench-repos/…`). The committed
 runs under `bench/results/` name Claude Code 2.1.311 to 2.1.325 (in their `meta.json`, reports and

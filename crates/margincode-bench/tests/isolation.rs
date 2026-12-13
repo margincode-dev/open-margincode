@@ -261,6 +261,7 @@ fn gate(agent: Option<AgentUser>, av_bin: Option<&Path>) -> Gate {
         av_ws_root: Some(daemon.ws_root.clone()),
         wrong_reverted: false,
         dreamed: None,
+        hard_cap_usd: None,
     };
 
     let mut g = Gate {
@@ -414,7 +415,10 @@ fn sessions_to(
         dry_run: false,
         est_session_usd: None,
         pilot: None,
-        meta: Meta::default(),
+        meta: Meta {
+            av_rev: "0123abc".into(),
+            ..Meta::default()
+        },
     };
     // SAFETY: SERIAL is held.
     unsafe { std::env::set_var("FAKE_PROBES", &g.probes_file) };
@@ -1279,6 +1283,7 @@ fn a_run_that_stops_on_an_error_closes_its_run_directory() {
         meta: Meta {
             noise: Some(5),
             noise_seed: Some(1),
+            av_rev: "0123abc".into(),
             ..Meta::default()
         },
     };

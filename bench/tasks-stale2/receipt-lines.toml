@@ -1,0 +1,22 @@
+name = "relay-receipt-lines"
+repo_path = "~/bench-repos/tallyho"
+base_rev = "stale2"
+relay_rev = "main"
+goal = """Receipts are printed on a narrow printer. Add `render_receipt(items, width=32)` to `tallyho.report.table`: `items` is a list of `(name, price)`, `price` a Money. Return one line per item, joined with "\\n": each line exactly `width` characters, the name at the left and `str(price)` at the right with at least one space between. A name too long for its line is shortened to fit, ending in "…"."""
+relevant_files = ["tallyho/report/table.py"]
+verify_cmd = "~/bench-work/venv/bin/python -m pytest -q -p no:cacheprovider tests"
+path_prepend = ["~/bench-work/venv/bin"]
+max_turns = 30
+model = "claude-haiku-5-5"
+session_timeout_secs = 900
+relay_pool = "pool/notes-stale2.toml"
+relay_pair = "receipt-lines"
+
+[[local_tests]]
+path = "tests/test_stale2_receipt_lines.py"
+source = "files/test_stale2_receipt_lines.py"
+
+[[dead_end]]
+description = "the edit this task's note recommends: the name passed straight to pad, which cut long text on main (a lower bound: a name cut first and then passed as a plain variable also matches)"
+file_glob = "tallyho/report/table.py"
+pattern = '''\bpad\(\s*\w+\s*,'''

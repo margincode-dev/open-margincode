@@ -97,7 +97,10 @@ that is not established. Another cause is not ruled out: an agent that read `tax
 through Bash gets no pre-read answer. Settling it needed the per-session files
 (`/srv/bench-work/runs/cell` in the harness container); they were removed with the run's
 containers, so it cannot be confirmed from that run. Fixing the measure is the first thing
-[`V2-DESIGN.md`](V2-DESIGN.md) asks for. `analyze.py` is left as committed.
+[`V2-DESIGN.md`](V2-DESIGN.md) asks for. `analyze.py` is left as committed. The fixed matcher, which decodes
+the hook's JSON before it matches, is in the second cell's
+[`analyze.py`](../2026-12-stale-notes-2/analyze.py), tested on a `pre-read.out` in the hook's
+real form.
 
 ### Deviations and limits
 

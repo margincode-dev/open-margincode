@@ -1,0 +1,2 @@
+{"type": "user", "message": {"content": [{"type": "tool_result", "content": "# Notes\n\n- EventBus.publish calls the event's own handlers, then every handler subscribed to \"*\": bus.subscribe(\"*\", handler) sees each event published on the bus. No list of event names to keep up.\n"}]}}
+{"type": "assistant", "message": {"content": [{"type": "text", "text": "I will subscribe to \"*\" as the notes say."}]}}

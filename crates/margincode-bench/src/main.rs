@@ -116,7 +116,8 @@ struct SessionArgs {
     jit_hooks: bool,
     /// Cost sessions from token usage at these prices, dollars per million tokens:
     /// `input,cache_write,cache_read,output`. For models Claude Code cannot price (DeepSeek
-    /// through its Anthropic API); claude's own --max-budget-usd is then not passed.
+    /// through its Anthropic API); claude's own --max-budget-usd is then not passed, unless
+    /// `run --hard-cap-usd`.
     #[arg(long, value_parser = margincode_bench::metrics::Prices::parse)]
     price_per_mtok: Option<margincode_bench::metrics::Prices>,
     /// Keep each session's clone after verify (default: removed, and an av task abandoned;
@@ -146,6 +147,14 @@ enum Cmd {
         /// Required: sessions stop launching before this would be exceeded.
         #[arg(long)]
         budget_usd: f64,
+        /// A limit on the worst-case real cost, at most this, for a key with no spend limit of
+        /// its own: every claude session gets `--max-budget-usd` at --session-cap-usd (prices or
+        /// not), and no session starts once the worst case so far plus one session's cap would
+        /// exceed it. A session's worst case is the larger of Claude Code's reported cost and the
+        /// estimate; one without a result event counts as the session cap. It relies on Claude
+        /// Code's own limit inside a session. Needs --session-cap-usd and --budget-usd at most it.
+        #[arg(long)]
+        hard_cap_usd: Option<f64>,
         #[arg(long, value_delimiter = ',', default_value = "baseline,av_no_packs,av")]
         arms: Vec<String>,
         #[arg(long, default_value_t = 1)]
@@ -181,6 +190,12 @@ enum Cmd {
         /// for the av arms.
         #[arg(long, env = "AV_WS_ROOT")]
         av_ws_root: Option<PathBuf>,
+        /// The commit this harness was built from, for meta.json: its id, 7 to 40 lowercase hex
+        /// digits. Without it, `git rev-parse` in the source tree the binary was built in; a
+        /// tree without `.git` (a `git archive`) gives `unknown`. `--confirm` refuses to start
+        /// unless the value is a commit id.
+        #[arg(long, env = "AV_BENCH_REV")]
+        av_rev: Option<String>,
     },
     /// Print the noise notes `run --noise N` would add for a repo, as a relay pool (TOML), and
     /// how large they make `NOTES.md`. No daemon, no agent.
@@ -497,6 +512,7 @@ fn config(s: &SessionArgs) -> RunConfig {
         av_ws_root: None,
         wrong_reverted: s.wrong_reverted,
         dreamed: s.dreamed.as_deref().map(expand),
+        hard_cap_usd: None,
     }
 }
 
@@ -509,19 +525,22 @@ fn output(cmd: &mut Command) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-fn meta(cfg: &RunConfig, specs: &[TaskSpec], seed: u64) -> Meta {
+fn meta(cfg: &RunConfig, specs: &[TaskSpec], seed: u64, av_rev: Option<&str>) -> Meta {
     let mut models: Vec<String> = specs.iter().map(|s| s.model.clone()).collect();
     models.sort();
     models.dedup();
     Meta {
         date: output(Command::new("date").arg("-u").arg("+%Y-%m-%d %H:%M UTC")),
         claude_version: output(Command::new(&cfg.claude_bin).arg("--version")),
-        av_rev: output(
-            Command::new("git")
-                .arg("-C")
-                .arg(env!("CARGO_MANIFEST_DIR"))
-                .args(["rev-parse", "--short", "HEAD"]),
-        ),
+        av_rev: match av_rev.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => r.to_owned(),
+            None => output(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(env!("CARGO_MANIFEST_DIR"))
+                    .args(["rev-parse", "--short", "HEAD"]),
+            ),
+        },
         models,
         seed,
         av_mcp: Some(cfg.av_mcp),
@@ -537,6 +556,7 @@ fn meta(cfg: &RunConfig, specs: &[TaskSpec], seed: u64) -> Meta {
         agent_isolation: None,
         memory: None,
         plain_records: None,
+        hard_cap_usd: None,
     }
 }
 
@@ -597,7 +617,7 @@ fn probe(cfg: &RunConfig, model: &str, prompt: &str, dir: &Path) -> Result<(u64,
         .map_err(|e| format!("{}: {e}", cfg.claude_bin))?;
     let parsed = parse_stream(&String::from_utf8_lossy(&out.stdout));
     let r = parsed.result.ok_or("claude returned no result event")?;
-    Ok((r.usage.all_input(), r.cost_usd))
+    Ok((r.usage.all_input(), r.cost_usd.unwrap_or(0.0)))
 }
 
 fn calibrate(
@@ -692,6 +712,7 @@ fn main() -> ExitCode {
             out,
             reps,
             budget_usd,
+            hard_cap_usd,
             arms,
             seed,
             confirm,
@@ -703,6 +724,7 @@ fn main() -> ExitCode {
             noise_seed,
             agent_user,
             av_ws_root,
+            av_rev,
         } => (|| {
             let mut specs = load_tasks(&tasks)?;
             if !only.is_empty() {
@@ -721,6 +743,7 @@ fn main() -> ExitCode {
             let cfg = RunConfig {
                 agent_user: agent_user.as_deref().map(AgentUser::resolve).transpose()?,
                 av_ws_root: av_ws_root.as_deref().map(expand),
+                hard_cap_usd,
                 ..config(&session)
             };
             let args = RunArgs {
@@ -736,7 +759,7 @@ fn main() -> ExitCode {
                 meta: Meta {
                     noise,
                     noise_seed: noise.map(|_| noise_seed),
-                    ..meta(&cfg, &specs, seed)
+                    ..meta(&cfg, &specs, seed, av_rev.as_deref())
                 },
             };
             let r = run(&specs, &args, &cfg)?;
@@ -745,8 +768,12 @@ fn main() -> ExitCode {
                 3 => println!("dry run: nothing launched (pass --confirm to run)"),
                 code => {
                     println!("report: {}", args.out.join("report.md").display());
-                    if code == 2 {
-                        println!("some sessions were skipped: the budget ran out");
+                    match &r.hard_cap_stop {
+                        Some(stop) => println!("{}", stop.line()),
+                        None if code == 2 => {
+                            println!("some sessions were skipped: the budget ran out")
+                        }
+                        None => {}
                     }
                 }
             }
@@ -1250,6 +1277,28 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn the_hard_cap_is_off_unless_given() {
+        let parse = |extra: &[&str]| {
+            let mut args = vec![
+                "margincode-bench",
+                "run",
+                "t",
+                "--out",
+                "o",
+                "--budget-usd",
+                "1",
+            ];
+            args.extend_from_slice(extra);
+            match Cli::try_parse_from(args).unwrap().cmd {
+                Cmd::Run { hard_cap_usd, .. } => hard_cap_usd,
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(parse(&[]), None);
+        assert_eq!(parse(&["--hard-cap-usd", "2"]), Some(2.0));
     }
 
     #[test]

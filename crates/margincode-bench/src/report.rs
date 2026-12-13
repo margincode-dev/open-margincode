@@ -39,12 +39,20 @@ pub struct Row {
     /// cl100k tokens handed over before the agent starts: `NOTES.md` in `notes`, the start pack (`pack.md`) in the av arms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_tokens: Option<u64>,
+    /// Claude Code's own `total_cost_usd` from the session's result event (at Claude's prices,
+    /// whatever the model). `None` when the stream had no result event, and in rows written
+    /// before it was kept; `run --hard-cap-usd` counts both as the session cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_cost_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Meta {
     pub date: String,
     pub claude_version: String,
+    /// The commit the harness was built from: `run --av-rev`, else `git rev-parse` in the
+    /// source tree it was built in, else `unknown`; `run --confirm` refuses to start unless it
+    /// is a commit id (`rev_known`).
     pub av_rev: String,
     pub models: Vec<String>,
     pub seed: u64,
@@ -69,9 +77,23 @@ pub struct Meta {
     /// origin standing. `None` when no av arm ran, and in older results; both read as off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_records: Option<bool>,
+    /// `run --hard-cap-usd`: the run launched no session that could take its worst-case cost
+    /// above this. `None` when not given, and in older results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hard_cap_usd: Option<f64>,
 }
 
 impl Meta {
+    /// Whether `av_rev` is a commit id (7 to 40 lowercase hex digits, as `git rev-parse`
+    /// prints): a paid run does not start without one.
+    pub fn rev_known(&self) -> bool {
+        (7..=40).contains(&self.av_rev.len())
+            && self
+                .av_rev
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+
     pub fn isolation(&self) -> &str {
         self.agent_isolation.as_deref().unwrap_or("none")
     }

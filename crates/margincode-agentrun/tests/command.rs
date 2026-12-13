@@ -43,7 +43,7 @@ exit 4
         "an empty result usage falls back to the sum over the two messages"
     );
     assert!(!r.session.truncated());
-    assert_eq!(r.session.result.as_ref().unwrap().cost_usd, 0.25);
+    assert_eq!(r.session.result.as_ref().unwrap().cost_usd, Some(0.25));
     assert!(r.wall > Duration::ZERO);
 }
 

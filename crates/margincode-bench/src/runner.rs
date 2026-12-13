@@ -128,8 +128,11 @@ pub struct RunConfig {
     /// Also install the just-in-time hooks in the av arms: `PreToolUse` on reads and edits
     /// (`av hook pre-read`: other tasks' records about the file) and `Stop` (`av hook stop`).
     pub jit_hooks: bool,
-    /// Cost sessions from token usage at these prices, not Claude Code's `total_cost_usd`, and do not pass `--max-budget-usd` (it is in Claude prices).
+    /// Cost sessions from token usage at these prices, not Claude Code's `total_cost_usd`, and do not pass `--max-budget-usd` (it is in Claude prices) unless `hard_cap_usd` is set.
     pub prices: Option<crate::metrics::Prices>,
+    /// `run --hard-cap-usd`: every claude session gets `--max-budget-usd session_cap_usd`, prices
+    /// or not, and `orchestrate` launches no session that could take the worst-case cost above it.
+    pub hard_cap_usd: Option<f64>,
     /// Keep each session's clone after verify. Off: a valid session's clone is removed (the
     /// git arms' `ws`, the av arms' import copy) and an av task is abandoned, so the bench
     /// daemon reclaims its workspace; logs, events, `pack.md` and `outcome.json` stay. An
@@ -1322,7 +1325,7 @@ fn claude_command(
         .timeout(Duration::from_secs(spec.session_timeout_secs))
         .events_path(paths.events)
         .stderr_path(paths.stderr);
-    if cfg.prices.is_none() {
+    if cfg.prices.is_none() || cfg.hard_cap_usd.is_some() {
         cmd = cmd.max_budget_usd(Some(cfg.session_cap_usd));
     }
     bench_env(cmd, cfg, AGENT)
@@ -1370,7 +1373,7 @@ pub fn parse_grok(text: &str) -> ParsedSession {
     }
     let u = &v["usage"];
     s.result = Some(ResultEvent {
-        cost_usd: v["total_cost_usd"].as_f64().unwrap_or(0.0),
+        cost_usd: v["total_cost_usd"].as_f64(),
         num_turns: v["num_turns"].as_u64().map(|n| n as u32),
         is_error: v["is_error"].as_bool().unwrap_or(false),
         usage: Usage {
@@ -1711,7 +1714,7 @@ mod tests {
         );
         let r = s.result.as_ref().unwrap();
         assert_eq!(r.num_turns, Some(3));
-        assert!((r.cost_usd - 0.031).abs() < 1e-12);
+        assert!((r.cost_usd.unwrap() - 0.031).abs() < 1e-12);
         // 1115 is not added into any Usage field.
         let u = s.total_usage();
         assert_eq!(

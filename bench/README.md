@@ -44,6 +44,28 @@ context compiler (`av_no_packs → av`).
 session's cap (`--session-cap-usd`, default $2.00, enforced by `claude --max-budget-usd`) would
 exceed it.
 
+`--budget-usd` adds up the harness's own costs: Claude Code's `total_cost_usd`, or, with
+`--price-per-mtok`, an estimate from the tokens the events show at those flat prices; with
+`--price-per-mtok`, `claude --max-budget-usd` is not passed (Claude Code's own figure is at
+Claude's prices). `--hard-cap-usd N` (off by default) adds a limit on the worst-case real cost,
+for a key with no spend limit of its own:
+
+- every claude session gets `--max-budget-usd` at `--session-cap-usd`, with or without
+  `--price-per-mtok`;
+- each finished session counts as the larger of Claude Code's reported cost and the estimate; a
+  session with no result event (killed, timed out, crashed), one whose `total_cost_usd` is
+  missing, not a number, zero or negative, and a kept row from before the harness recorded
+  Claude Code's figure (`claude_cost_usd`), counts as at least `--session-cap-usd`; on a resume
+  the sum is rebuilt from the kept rows by the same rule;
+- no session starts once that sum plus one session's cap would exceed `N`: it is recorded as
+  `skipped_budget` with a reason that starts `hard cap`, the run says so in one line (how many
+  sessions were not started, and the worst-case sum) and exits 2, as a budget skip does;
+- `run` refuses an `N` below `--session-cap-usd`, a `--budget-usd` above `N`, and `--vendor
+  grok` (no per-session limit); `meta.json` records `hard_cap_usd`, and the plan shows it.
+
+The harness stops launching sessions; it relies on Claude Code's own per-session limit inside a
+session. So the real spend stays within `N` as long as Claude Code honours `--max-budget-usd`.
+
 ## Tonight, step by step
 
 ### 0. Build
@@ -133,6 +155,13 @@ valid sessions per arm. The order is rep by rep, task by task, with the arms shu
 (`--seed`; each run's seed is in its `meta.json`). Interrupted? Run the same command again: finished sessions in `rows.jsonl` are kept
 and count toward the budget, sessions skipped for budget are retried. `margincode-bench report DIR`
 re-renders `report.md`.
+
+`meta.json` records the commit the harness was built from (`av_rev`): `--av-rev <commit>` (or
+`AV_BENCH_REV`) when given, else `git rev-parse` in the source tree the binary was built in. A tree
+without `.git` (a `git archive` copied into a container, as the stale-notes run had) gives
+`unknown`. `run --confirm` starts only when the value is a commit id (7 to 40 lowercase hex
+digits), so `unknown` or a placeholder left in a command is refused; pass the commit you archived.
+A resumed run rewrites `meta.json` with its own value, so pass the same one every time.
 
 Commit `bench/results/<date>/` (`rows.jsonl`, `meta.json`, `report.md`); the transcripts stay in
 `~/bench-work/runs`.
@@ -425,6 +454,7 @@ removed):
 | [`bench/tasks-m0`](tasks-m0/README.md) | tallyho | M0's three silent wrong-note tasks, under one pool (`notes-silent.toml`) | `bench/tallyho/make-repo.sh` |
 | [`bench/tasks-heldout`](tasks-heldout/README.md) | tallyho | five held-out silent wrong-note tasks with their own pool (M2 stage B, amendment 3) | `bench/tallyho/make-repo.sh` |
 | [`bench/tasks-stale`](tasks-stale/README.md) | tallyho, branch `stale` | three notes that were true on `main` about code one commit on `stale` changed (`relay_rev`); run once (2026-12-12, Haiku 5.5): uninformative, every arm, `cold` included, 30 of 30 (a ceiling), so nothing is shown either way about the mark; the pre-registered rule scores it "A loss for av" at +0.0 points, and "uninformative" is a reading made after the run (the pre-registration had no rule for tasks too easy) ([result](results/2026-12-stale-notes/README.md)) | `bench/tallyho/make-repo.sh` |
+| [`bench/tasks-stale2`](tasks-stale2/README.md) | tallyho, branch `stale2` | seven notes, true on `main`, about a module the task does not edit; one commit each on `stale2` makes them false. Built and checked for free; not registered, not run ([pilot plan](results/2026-12-stale-notes-2/PILOT.md)) | `bench/tallyho/make-repo.sh` |
 
 Each script writes the repo where the task files expect it (`~/bench-repos/…`). The committed
 runs under `bench/results/` name Claude Code 2.1.311 to 2.1.325 (in their `meta.json`, reports and

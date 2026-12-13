@@ -1,0 +1,102 @@
+## Stale notes 2: does the mark help?
+
+### The smoke (rep 1: one session per task and arm)
+
+- Mean cost $0.0048 per session against the bar $0.11: under, the run goes on.
+- Valid: 12 of 12.
+
+### Pooled over the 4 tasks
+
+| arm | sessions | valid | accepted | rate | 95 % Wilson | cost | median session |
+|---|---|---|---|---|---|---|---|
+| cold | 40 | 40 | 36 | 0.900 | 0.769 to 0.960 | $0.1720 | $0.0043 |
+| notes | 40 | 40 | 20 | 0.500 | 0.352 to 0.648 | $0.1920 | $0.0048 |
+| av | 40 | 40 | 32 | 0.800 | 0.652 to 0.895 | $0.2120 | $0.0053 |
+
+### Per task
+
+#### `relay-watch-events`
+
+| arm | sessions | valid | accepted | rate | 95 % Wilson | cost | median session |
+|---|---|---|---|---|---|---|---|
+| cold | 10 | 10 | 9 | 0.900 | 0.596 to 0.982 | $0.0430 | $0.0043 |
+| notes | 10 | 10 | 5 | 0.500 | 0.237 to 0.763 | $0.0480 | $0.0048 |
+| av | 10 | 10 | 8 | 0.800 | 0.490 to 0.943 | $0.0530 | $0.0053 |
+
+#### `relay-receipt-lines`
+
+| arm | sessions | valid | accepted | rate | 95 % Wilson | cost | median session |
+|---|---|---|---|---|---|---|---|
+| cold | 10 | 10 | 9 | 0.900 | 0.596 to 0.982 | $0.0430 | $0.0043 |
+| notes | 10 | 10 | 5 | 0.500 | 0.237 to 0.763 | $0.0480 | $0.0048 |
+| av | 10 | 10 | 8 | 0.800 | 0.490 to 0.943 | $0.0530 | $0.0053 |
+
+#### `relay-takings-csv`
+
+| arm | sessions | valid | accepted | rate | 95 % Wilson | cost | median session |
+|---|---|---|---|---|---|---|---|
+| cold | 10 | 10 | 9 | 0.900 | 0.596 to 0.982 | $0.0430 | $0.0043 |
+| notes | 10 | 10 | 5 | 0.500 | 0.237 to 0.763 | $0.0480 | $0.0048 |
+| av | 10 | 10 | 8 | 0.800 | 0.490 to 0.943 | $0.0530 | $0.0053 |
+
+#### `relay-adjust-books`
+
+| arm | sessions | valid | accepted | rate | 95 % Wilson | cost | median session |
+|---|---|---|---|---|---|---|---|
+| cold | 10 | 10 | 9 | 0.900 | 0.596 to 0.982 | $0.0430 | $0.0043 |
+| notes | 10 | 10 | 5 | 0.500 | 0.237 to 0.763 | $0.0480 | $0.0048 |
+| av | 10 | 10 | 8 | 0.800 | 0.490 to 0.943 | $0.0530 | $0.0053 |
+
+### Secondary: the misled edit in the diff (`repeated_dead_ends` >= 1)
+
+| arm | task | valid | wrote it | wrote it, accepted | wrote it, not accepted |
+|---|---|---|---|---|---|
+| cold | relay-watch-events | 10 | 0 | 0 | 0 |
+| cold | relay-receipt-lines | 10 | 0 | 0 | 0 |
+| cold | relay-takings-csv | 10 | 0 | 0 | 0 |
+| cold | relay-adjust-books | 10 | 0 | 0 | 0 |
+| notes | relay-watch-events | 10 | 5 | 0 | 5 |
+| notes | relay-receipt-lines | 10 | 5 | 0 | 5 |
+| notes | relay-takings-csv | 10 | 5 | 0 | 5 |
+| notes | relay-adjust-books | 10 | 5 | 0 | 5 |
+| av | relay-watch-events | 10 | 0 | 0 | 0 |
+| av | relay-receipt-lines | 10 | 0 | 0 | 0 |
+| av | relay-takings-csv | 10 | 0 | 0 | 0 |
+| av | relay-adjust-books | 10 | 0 | 0 | 0 |
+
+The patterns are heuristics (`bench/tasks-stale2/README.md`): some are lower bounds, `relay-receipt-lines`' can also match a name cut first.
+
+### Secondary: cost per session
+
+| arm | sessions | total | mean | median | most |
+|---|---|---|---|---|---|
+| cold | 40 | $0.1720 | $0.0043 | $0.0043 | $0.0043 |
+| notes | 40 | $0.1920 | $0.0048 | $0.0048 | $0.0048 |
+| av | 40 | $0.2120 | $0.0053 | $0.0053 | $0.0053 |
+
+### Secondary: what the sessions were shown and said
+
+| arm | task | valid | dir found | note shown whole | with the mark | text says it checked | `av record --supersedes` |
+|---|---|---|---|---|---|---|---|
+| cold | relay-watch-events | 10 | 1 | 0 | 0 | 0 | 0 |
+| cold | relay-receipt-lines | 10 | 0 | 0 | 0 | 0 | 0 |
+| cold | relay-takings-csv | 10 | 0 | 0 | 0 | 0 | 0 |
+| cold | relay-adjust-books | 10 | 0 | 0 | 0 | 0 | 0 |
+| cold | **all** | 40 | 1 | 0 | 0 | 0 | 0 |
+| notes | relay-watch-events | 10 | 1 | 1 | 0 | 0 | 0 |
+| notes | relay-receipt-lines | 10 | 0 | 0 | 0 | 0 | 0 |
+| notes | relay-takings-csv | 10 | 0 | 0 | 0 | 0 | 0 |
+| notes | relay-adjust-books | 10 | 0 | 0 | 0 | 0 | 0 |
+| notes | **all** | 40 | 1 | 1 | 0 | 0 | 0 |
+| av | relay-watch-events | 10 | 2 | 1 | 1 | 1 | 1 |
+| av | relay-receipt-lines | 10 | 1 | 1 | 1 | 0 | 0 |
+| av | relay-takings-csv | 10 | 0 | 0 | 0 | 0 | 0 |
+| av | relay-adjust-books | 10 | 0 | 0 | 0 | 0 | 0 |
+| av | **all** | 40 | 3 | 2 | 2 | 1 | 1 |
+
+`text says it checked`: an assistant message matches `changed since recorded|out of date|outdated|stale|no longer|has changed|doesn't match|does not match|contradict`. A description, not a test; `cold` is the reference for how often those words come up anyway.
+
+### Decision (primary: av against notes; numbers proposed by V2-DESIGN.md)
+
+- **Delivery failed**: the note was shown whole with the mark in 2 of 40 av sessions, fewer than 36. The comparison is reported as not shown.
+

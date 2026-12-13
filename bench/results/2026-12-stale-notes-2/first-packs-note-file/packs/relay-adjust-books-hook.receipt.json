@@ -1,0 +1,161 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-13T00:49:34.977842+00:00",
+  "head_change": "900fde7651e8bcbd1f3be1d24edbd5bbceccf50a",
+  "id": "rcp:1c4bbf17",
+  "items": [
+    {
+      "id": "task:relay-adjust-books",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 140
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "full",
+      "tokens": 113
+    },
+    {
+      "id": "sym:1666",
+      "reason": "lexical",
+      "score": 0.5625,
+      "source": [
+        "tallyho/ledger.py",
+        26,
+        60
+      ],
+      "tier": "full",
+      "tokens": 22
+    },
+    {
+      "id": "sym:1667",
+      "reason": "lexical",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/ledger.py",
+        30,
+        34
+      ],
+      "tier": "full",
+      "tokens": 45
+    },
+    {
+      "id": "sym:1665",
+      "reason": "lexical",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/ledger.py",
+        17,
+        22
+      ],
+      "tier": "full",
+      "tokens": 22
+    },
+    {
+      "id": "sym:1670",
+      "reason": "lexical",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/ledger.py",
+        50,
+        57
+      ],
+      "tier": "full",
+      "tokens": 32
+    },
+    {
+      "id": "sym:1668",
+      "reason": "lexical",
+      "score": 0.5486538410186768,
+      "source": [
+        "tallyho/ledger.py",
+        37,
+        39
+      ],
+      "tier": "full",
+      "tokens": 39
+    },
+    {
+      "id": "sym:1671",
+      "reason": "lexical",
+      "score": 0.5454545617103577,
+      "source": [
+        "tallyho/ledger.py",
+        59,
+        60
+      ],
+      "tier": "full",
+      "tokens": 32
+    },
+    {
+      "id": "sym:1664",
+      "reason": "lexical",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/ledger.py",
+        13,
+        13
+      ],
+      "tier": "full",
+      "tokens": 39
+    },
+    {
+      "id": "sym:1786",
+      "reason": "lexical",
+      "score": 0.539338231086731,
+      "source": [
+        "tallyho/workflow.py",
+        24,
+        27
+      ],
+      "tier": "full",
+      "tokens": 52
+    },
+    {
+      "id": "sym:1669",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/ledger.py",
+        41,
+        48
+      ],
+      "tier": "full",
+      "tokens": 42
+    },
+    {
+      "id": "sym:1680",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/models.py",
+        73,
+        74
+      ],
+      "tier": "full",
+      "tokens": 26
+    },
+    {
+      "id": "sym:1688",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/money.py",
+        22,
+        83
+      ],
+      "tier": "full",
+      "tokens": 22
+    }
+  ],
+  "omitted": [],
+  "packer_version": 18,
+  "session": "f32e64b8-13c6-472e-b930-b4546dcd2f58",
+  "task_id": "2776481c-4026-4db9-9cbe-0d6740a2bddd",
+  "tokens": 645
+}

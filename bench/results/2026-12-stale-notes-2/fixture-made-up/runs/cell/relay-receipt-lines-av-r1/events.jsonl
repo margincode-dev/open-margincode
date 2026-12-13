@@ -1,0 +1,1 @@
+{"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "output": "## Records\n- rec:1 decision, open: text.pad(text, width) always returns exactly width characters: short text is padded, long text is cut to fit and ends in \"\u2026\". Fixed-width columns need no cutting of their own. (changed since recorded)\n"}

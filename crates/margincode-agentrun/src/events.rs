@@ -64,7 +64,8 @@ pub struct Message {
 
 #[derive(Debug, Clone)]
 pub struct ResultEvent {
-    pub cost_usd: f64,
+    /// `total_cost_usd`; `None` when it is missing or not a JSON number.
+    pub cost_usd: Option<f64>,
     pub num_turns: Option<u32>,
     pub is_error: bool,
     pub usage: Usage,
@@ -153,7 +154,7 @@ pub fn parse_stream(jsonl: &str) -> ParsedSession {
             }
             Some("result") => {
                 s.result = Some(ResultEvent {
-                    cost_usd: e["total_cost_usd"].as_f64().unwrap_or(0.0),
+                    cost_usd: e["total_cost_usd"].as_f64(),
                     num_turns: e["num_turns"].as_u64().map(|n| n as u32),
                     is_error: e["is_error"].as_bool().unwrap_or(false),
                     usage: Usage::from_json(&e["usage"]),

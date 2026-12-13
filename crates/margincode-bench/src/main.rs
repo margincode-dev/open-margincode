@@ -617,7 +617,7 @@ fn probe(cfg: &RunConfig, model: &str, prompt: &str, dir: &Path) -> Result<(u64,
         .map_err(|e| format!("{}: {e}", cfg.claude_bin))?;
     let parsed = parse_stream(&String::from_utf8_lossy(&out.stdout));
     let r = parsed.result.ok_or("claude returned no result event")?;
-    Ok((r.usage.all_input(), r.cost_usd))
+    Ok((r.usage.all_input(), r.cost_usd.unwrap_or(0.0)))
 }
 
 fn calibrate(

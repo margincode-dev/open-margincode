@@ -195,6 +195,7 @@ echo run >> "$FAKE_MARKER"
 printf 'def add(a, b):\n    return a + b\n' > calc.py
 echo "{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"$PWD\"}"
 [ -n "$FAKE_RUN_NO_RESULT" ] && exit 1
+[ -n "$FAKE_RUN_NO_COST" ] && echo '{"type":"result","subtype":"success","num_turns":1,"usage":{"input_tokens":1,"output_tokens":1}}' && exit 0
 echo "{\"type\":\"result\",\"subtype\":\"success\",\"num_turns\":1,\"total_cost_usd\":${FAKE_RUN_COST:-0.4},\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}"
 "#;
 
@@ -209,7 +210,12 @@ struct Setup {
 fn setup() -> Setup {
     // SAFETY: every caller holds SERIAL; a test that panicked must not leave its fake's mode behind.
     unsafe {
-        for v in ["FAKE_RUN_ARGS", "FAKE_RUN_NO_RESULT", "FAKE_RUN_COST"] {
+        for v in [
+            "FAKE_RUN_ARGS",
+            "FAKE_RUN_NO_RESULT",
+            "FAKE_RUN_COST",
+            "FAKE_RUN_NO_COST",
+        ] {
             std::env::remove_var(v);
         }
     }
@@ -782,6 +788,73 @@ fn a_session_without_a_result_counts_as_the_session_cap_toward_the_hard_cap() {
     );
     assert_eq!(hard_capped(&rows), 2);
     assert!((r.hard_cap_stop.unwrap().worst_case_usd - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_result_without_a_usable_cost_counts_as_the_session_cap_toward_the_hard_cap() {
+    let _g = serial();
+    // (the fake's cost field, what the row keeps)
+    let cases: [(Option<&str>, Option<f64>); 4] = [
+        (None, None),
+        (Some(r#""0.4""#), None),
+        (Some("0"), Some(0.0)),
+        (Some("-0.3"), Some(-0.3)),
+    ];
+    for (cost, kept) in cases {
+        let s = setup();
+        // SAFETY: SERIAL is held.
+        unsafe {
+            std::env::set_var("FAKE_MARKER", &s.marker);
+            match cost {
+                None => std::env::set_var("FAKE_RUN_NO_COST", "1"),
+                Some(c) => std::env::set_var("FAKE_RUN_COST", c),
+            }
+        }
+        // each session counts as its $0.50 cap, not the ~$0 estimate: .5 + .5 fits in $1.20,
+        // 1.0 + .5 does not
+        let cfg = priced(&s, Some(1.2));
+        let r = run(&s.specs, &args(&s, 1.2, true), &cfg).unwrap();
+        assert_eq!(launched(&s), 2, "{cost:?}");
+        let rows = read_rows(&s.out.join("rows.jsonl")).unwrap();
+        assert!(
+            rows.iter()
+                .filter(|r| r.status != Status::SkippedBudget)
+                .all(|r| r.claude_cost_usd == kept),
+            "{cost:?}: {rows:?}"
+        );
+        assert_eq!(hard_capped(&rows), 2, "{cost:?}");
+        let stop = r.hard_cap_stop.expect("the hard cap stopped it");
+        assert!(
+            (stop.worst_case_usd - 1.0).abs() < 1e-9,
+            "{cost:?}: {stop:?}"
+        );
+
+        // resumed: the kept rows count the same, nothing more launches
+        let r = run(&s.specs, &args(&s, 1.2, true), &cfg).unwrap();
+        assert_eq!(launched(&s), 2, "{cost:?}");
+        assert!((r.hard_cap_stop.unwrap().worst_case_usd - 1.0).abs() < 1e-9);
+        unsafe {
+            std::env::remove_var("FAKE_RUN_NO_COST");
+            std::env::remove_var("FAKE_RUN_COST");
+        }
+    }
+}
+
+#[test]
+fn the_hard_cap_counts_the_estimate_when_above_claudes_reported_cost() {
+    let _g = serial();
+    let s = setup();
+    // SAFETY: SERIAL is held.
+    unsafe { std::env::set_var("FAKE_MARKER", &s.marker) };
+    std::fs::create_dir_all(&s.out).unwrap();
+    // a kept row estimated at $0.30 that Claude Code reported at $0.10: it counts $0.30
+    let kept = r#"{"task":"calc-add","arm":"baseline","rep":1,"status":"ok","success":true,"wall_secs":1.0,"cost_usd":0.3,"claude_cost_usd":0.1}"#;
+    std::fs::write(s.out.join("rows.jsonl"), format!("{kept}\n")).unwrap();
+    // .3 + .5 fits in $1.00; then .7 + .5 does not (.1 would have let a second one in)
+    let r = run(&s.specs, &args(&s, 1.0, true), &priced(&s, Some(1.0))).unwrap();
+    assert_eq!(launched(&s), 1);
+    let stop = r.hard_cap_stop.unwrap();
+    assert!((stop.worst_case_usd - 0.7).abs() < 1e-9, "{stop:?}");
 }
 
 #[test]

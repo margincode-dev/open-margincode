@@ -53,9 +53,10 @@ for a key with no spend limit of its own:
 - every claude session gets `--max-budget-usd` at `--session-cap-usd`, with or without
   `--price-per-mtok`;
 - each finished session counts as the larger of Claude Code's reported cost and the estimate; a
-  session with no result event (killed, timed out, crashed), and a kept row from before the
-  harness recorded Claude Code's figure (`claude_cost_usd`), counts as at least
-  `--session-cap-usd`; on a resume the sum is rebuilt from the kept rows;
+  session with no result event (killed, timed out, crashed), one whose `total_cost_usd` is
+  missing, not a number, zero or negative, and a kept row from before the harness recorded
+  Claude Code's figure (`claude_cost_usd`), counts as at least `--session-cap-usd`; on a resume
+  the sum is rebuilt from the kept rows by the same rule;
 - no session starts once that sum plus one session's cap would exceed `N`: it is recorded as
   `skipped_budget` with a reason that starts `hard cap`, the run says so in one line (how many
   sessions were not started, and the worst-case sum) and exits 2, as a budget skip does;

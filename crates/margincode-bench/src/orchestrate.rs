@@ -71,13 +71,15 @@ impl HardCapStop {
 }
 
 /// What a row's session may have cost at most: the larger of Claude Code's reported cost and
-/// the harness's estimate. Without Claude Code's figure (no result event: killed, timed out,
-/// crashed; or a row from before it was kept) it is at least the session cap.
+/// the harness's estimate. Without a usable figure from Claude Code (no result event: killed,
+/// timed out, crashed; a cost missing, not a number, zero, negative or not finite; or a row
+/// from before it was kept) it is at least the session cap.
 fn worst_case_usd(r: &Row, session_cap_usd: f64) -> f64 {
     if r.status == Status::SkippedBudget {
         return 0.0;
     }
-    r.cost_usd.max(r.claude_cost_usd.unwrap_or(session_cap_usd))
+    let reported = r.claude_cost_usd.filter(|c| c.is_finite() && *c > 0.0);
+    r.cost_usd.max(reported.unwrap_or(session_cap_usd))
 }
 
 /// `--hard-cap-usd` is only a bound if no one session and no budget can go past it, and if the
@@ -537,7 +539,7 @@ fn run_sessions(
                 metrics: Some(m),
                 wall_secs: o.wall_secs,
                 memory_tokens: o.memory_tokens,
-                claude_cost_usd: parsed.result.as_ref().map(|r| r.cost_usd),
+                claude_cost_usd: parsed.result.as_ref().and_then(|r| r.cost_usd),
             }
         };
         worst += worst_case_usd(&row, cfg.session_cap_usd);
@@ -562,4 +564,30 @@ fn run_sessions(
                 worst_case_usd: worst,
             }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reported_cost_that_is_not_finite_counts_as_the_session_cap() {
+        let row = |reported: Option<f64>| Row {
+            task: "t".into(),
+            arm: "baseline".into(),
+            rep: 1,
+            status: Status::Ok,
+            reason: None,
+            success: true,
+            metrics: None,
+            wall_secs: 1.0,
+            cost_usd: 0.01,
+            memory_tokens: None,
+            claude_cost_usd: reported,
+        };
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(worst_case_usd(&row(Some(bad)), 0.11), 0.11, "{bad}");
+        }
+        assert_eq!(worst_case_usd(&row(Some(0.05)), 0.11), 0.05);
+    }
 }

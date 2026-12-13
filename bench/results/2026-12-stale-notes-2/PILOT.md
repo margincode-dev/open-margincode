@@ -88,8 +88,12 @@ in the harness at the commit this file was written in:
   repository with its `stale2` branch (`make-repo.sh`), the venv the task files name, `jq` for the
   checks below, and the agent user `benchagent` with the modes the preflight checks (it refuses a
   run while that user can enter the bench tree, the task repository or the results).
-- **Kept without a check here**: node 22 and Python 3.13, the first cell's versions in the same
-  `rust:1.97.1` image, and the pytest pins, which are the free replay's.
+- **Checked, installed by the operator**: node 22 and npm. The `rust:1.97.1` image has neither,
+  and Debian's `nodejs` package may not be 22; this repository records how an earlier cell got
+  node (a nodejs.org tarball, checksum checked: `../2026-11-13-standing-and-dreams/AMENDMENT-1-stage-b.md`)
+  but no command, so the install method is the operator's. Step (0) ends with the check.
+- **Kept without a check here**: Python 3.13, the first cell's version in the same `rust:1.97.1`
+  image, and the pytest pins, which are the free replay's.
 
 ### (0) The container
 
@@ -104,9 +108,12 @@ echo "$REV" | docker exec -i stale2-pilot sh -c 'umask 077 && cat > /srv/REV'
 docker exec -it stale2-pilot bash          # every step below runs in here
 ```
 
-Inside, with node 22 and npm installed as in the first cell's container (not pinned here):
+Inside, install node 22 and npm (the method is the operator's; see above), then the steps below.
+A line that prints `stop:` here or in (i) ends the pilot before (ii): `node --version` must print
+`v22.` and `claude --version` `2.1.318`.
 
 ```bash
+node --version | grep -q '^v22\.' && npm --version || echo "stop: node 22 and npm are needed"
 apt-get update && apt-get install -y python3-venv jq
 useradd -M -d /nonexistent -s /usr/sbin/nologin benchagent
 mkdir -p /srv/bench-work /srv/bench-repos /srv/results
@@ -122,7 +129,9 @@ cd /srv/open-margincode                # a `git archive` of $REV: no .git, so --
 cargo build --release --locked -p margincode-bench
 install -d -m 755 /srv/bin && cp target/release/margincode-bench /srv/bin/
 export PATH=/srv/bin:$PATH
-npm install -g @anthropic-ai/claude-code@2.1.318 && claude --version   # 2.1.318 (Claude Code)
+npm install -g @anthropic-ai/claude-code@2.1.318
+node --version | grep -q '^v22\.' || echo "stop: node is not 22"
+claude --version | grep -q '^2\.1\.318 ' || echo "stop: Claude Code is not 2.1.318"   # 2.1.318 (Claude Code)
 rm -rf /srv/bench-repos/tallyho && bench/tallyho/make-repo.sh /srv/bench-repos/tallyho
 python3 -m venv /srv/bench-work/venv && /srv/bench-work/venv/bin/pip install \
   pytest==9.1.1 pluggy==1.6.0 iniconfig==2.3.0 packaging==26.3 Pygments==2.21.0
@@ -136,8 +145,9 @@ bench/results/2026-12-stale-notes-2/fixture-made-up/check.sh                    
 The key has no spend limit at the provider, so the pilot's hard cap is the harness's
 **`--hard-cap-usd 2`** (in `$PILOT`). It bounds the worst-case real cost of the sessions the
 harness starts: no session starts once the sum so far, each session counted as the larger of
-Claude Code's reported cost and the harness's estimate (a session with no result event as the
-whole $0.11), plus $0.11 would pass $2. Inside a session it relies on Claude Code: every session
+Claude Code's reported cost and the harness's estimate (a session with no result event, or one
+whose reported cost is missing, not a number, zero or negative, as the whole $0.11), plus $0.11
+would pass $2. Inside a session it relies on Claude Code: every session
 is given `--max-budget-usd 0.11`, and the harness stops nothing that is already running, so the
 real spend stays within $2 only as long as Claude Code honours that limit. `--budget-usd 1` stays
 the operating limit; if the provider's console lets a spend limit be set on the key, setting it to

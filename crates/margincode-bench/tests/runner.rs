@@ -1312,7 +1312,7 @@ fn grok_session_parses_usage_and_does_not_pass_a_budget_flag() {
     assert_eq!(u.cache_creation, 0);
     let result = parsed.result.unwrap();
     assert_eq!(result.num_turns, Some(4));
-    assert!((result.cost_usd - 0.031).abs() < 1e-12);
+    assert!((result.cost_usd.unwrap() - 0.031).abs() < 1e-12);
     assert_eq!(u.input + u.cache_read + u.output, 12855 + 8832 + 1975);
 }
 

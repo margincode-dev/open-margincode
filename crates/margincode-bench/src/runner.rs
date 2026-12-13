@@ -1373,7 +1373,7 @@ pub fn parse_grok(text: &str) -> ParsedSession {
     }
     let u = &v["usage"];
     s.result = Some(ResultEvent {
-        cost_usd: v["total_cost_usd"].as_f64().unwrap_or(0.0),
+        cost_usd: v["total_cost_usd"].as_f64(),
         num_turns: v["num_turns"].as_u64().map(|n| n as u32),
         is_error: v["is_error"].as_bool().unwrap_or(false),
         usage: Usage {
@@ -1714,7 +1714,7 @@ mod tests {
         );
         let r = s.result.as_ref().unwrap();
         assert_eq!(r.num_turns, Some(3));
-        assert!((r.cost_usd - 0.031).abs() < 1e-12);
+        assert!((r.cost_usd.unwrap() - 0.031).abs() < 1e-12);
         // 1115 is not added into any Usage field.
         let u = s.total_usage();
         assert_eq!(

@@ -21,7 +21,10 @@ fn one_message_is_merged_over_its_events() {
     assert_eq!(m.tool_uses[0].name, "Read");
     assert_eq!(s.bad_lines, 1);
     let r = s.result.as_ref().unwrap();
-    assert_eq!((r.cost_usd, r.num_turns, r.is_error), (0.5, Some(2), false));
+    assert_eq!(
+        (r.cost_usd, r.num_turns, r.is_error),
+        (Some(0.5), Some(2), false)
+    );
     assert_eq!(r.duration_ms, Some(1234));
     assert_eq!(
         r.usage,
@@ -41,4 +44,17 @@ fn a_killed_session_has_no_result_and_a_cut_last_line_is_counted_not_fatal() {
     assert!(s.truncated());
     assert_eq!(s.bad_lines, 1);
     assert_eq!(s.messages.len(), 1);
+}
+
+#[test]
+fn a_result_whose_cost_is_missing_or_not_a_number_has_no_cost() {
+    let cost = |line: &str| parse_stream(line).result.expect("a result").cost_usd;
+    assert_eq!(cost(r#"{"type":"result","num_turns":1}"#), None);
+    assert_eq!(cost(r#"{"type":"result","total_cost_usd":"0.4"}"#), None);
+    assert_eq!(cost(r#"{"type":"result","total_cost_usd":null}"#), None);
+    assert_eq!(cost(r#"{"type":"result","total_cost_usd":0}"#), Some(0.0));
+    assert_eq!(
+        cost(r#"{"type":"result","total_cost_usd":0.25}"#),
+        Some(0.25)
+    );
 }

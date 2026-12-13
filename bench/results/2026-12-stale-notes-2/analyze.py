@@ -21,8 +21,9 @@ could never match there. The session events were already decoded (`strings`).
 
 Usage: python3 analyze.py [--pilot] [--rows ROWS] [RUNS]
 
-PILOT.md keeps the `--pilot` output as `pilot-decision.md`: `pilot.md` is the same path as
-PILOT.md on a case-insensitive file system.
+The `--pilot` output is kept as `pilot-decision.md`, not the `pilot.md` of PILOT.md's step (iv),
+whose text is unchanged: `pilot.md` is the same path as PILOT.md on a case-insensitive file
+system (PILOT.md, "Deviations").
 """
 
 import importlib.util

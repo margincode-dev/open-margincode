@@ -53,8 +53,9 @@ accepted 5, but `notes` accepted 5, more than 3, so no task enters. 0 of 7 is fe
 - **Deviations** ([`PILOT.md`](PILOT.md), "Deviations"). The operator ran step (iv) as written,
   `analyze.py --pilot > …/pilot.md`; on a case-insensitive file system that name is `PILOT.md`,
   which it overwrote. `PILOT.md` was restored from git and the decision saved as
-  `pilot-decision.md`; step (iv) now names that file. The session archive (the transcripts) is
-  kept outside the repository, as PILOT.md says. After the pilot, step (ii) also gained a line
+  `pilot-decision.md`. The session archive (the transcripts) is kept outside the repository, as
+  PILOT.md says. PILOT.md's plan text is unchanged; its Deviations record that step (iv) is read
+  as writing `pilot-decision.md`, and propose, for any rerun, a line at the start of step (ii)
   that stops on the wrong node or Claude Code version before the key is read. Neither touched a
   session, the rule or the analysis.
 
@@ -67,8 +68,9 @@ Nothing in this section was written before the pilot, and it does not change the
   recounted from its `cell/rows.jsonl`; 35 here): an unmarked stale note in a notes file led to
   a failed task in none. The misled-edit pattern matched in one of them, an accepted session on a
   task whose pattern is an upper bound. On small tasks in a small repository, where the code that
-  settles the question is one or two files away, this model appears to check the code before it
-  relies on a note.
+  settles the question is one or two files away. Why is a hypothesis, not verified: perhaps this
+  model checks the code before it relies on a note, but the pilot's transcripts are not in the
+  repository and were not read for this.
 - **So this design cannot show whether the mark helps**: there is no harm for it to repair. That
   is a fact about these tasks and this model, not proof that stale notes are harmless elsewhere.
 - **What the notes cost here.** In both cells a `notes` session cost more than a `cold` one: in

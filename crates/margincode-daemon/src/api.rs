@@ -159,6 +159,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v1/repos/{name}/checks", post(crate::checks::post_check))
         .route("/v1/repos/{name}/health", get(crate::checks::health))
         .route("/v1/repos/{name}/why", get(crate::derived::why))
+        .route("/v1/repos/{name}/memory", get(crate::memory_graph::graph))
         .route(
             "/v1/repos/{name}/settings",
             get(get_settings).put(put_settings),

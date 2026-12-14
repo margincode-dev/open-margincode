@@ -12,6 +12,7 @@ mod embedded_pg;
 mod history;
 mod hosts;
 mod mcp;
+mod memory_graph;
 mod office;
 mod outcomes;
 mod questions;

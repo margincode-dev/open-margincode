@@ -695,6 +695,33 @@ impl PgStore {
         }
         Ok(out)
     }
+
+    /// The memory graph's records: the newest `cap` decisions, dead ends and notes of `repo`,
+    /// superseded ones included, newest first, each with its task's slug; and whether more exist.
+    pub async fn memory_records(
+        &self,
+        repo: &str,
+        cap: usize,
+    ) -> Result<(Vec<(Record, String)>, bool)> {
+        let rows = sqlx::query(&format!(
+            "SELECT {RECORD_COLS}, t.slug FROM records r JOIN tasks t ON t.id = r.task_id
+             WHERE t.repo = $1 AND r.kind IN ('decision', 'attempt', 'note')
+             ORDER BY r.created_at DESC, r.id DESC LIMIT $2"
+        ))
+        .bind(repo)
+        .bind(cap as i64 + 1)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        let truncated = rows.len() > cap;
+        let rows: Vec<PgRow> = rows.into_iter().take(cap).collect();
+        let slugs = rows
+            .iter()
+            .map(|r| r.try_get::<String, _>("slug").map_err(serr))
+            .collect::<Result<Vec<_>>>()?;
+        let recs = self.hydrate_records(rows).await?;
+        Ok((recs.into_iter().zip(slugs).collect(), truncated))
+    }
 }
 
 pub(crate) const RECORD_COLS: &str = "r.id, r.task_id, r.kind, r.summary, r.body, r.change_id, r.supersedes, r.author_agent, r.created_at,

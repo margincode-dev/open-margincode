@@ -1,0 +1,231 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-13T23:42:07.42143+00:00",
+  "head_change": "94a17683e8ca6c5c2d595d0d6cfc3d420304f18e",
+  "id": "rcp:cbabfb17",
+  "items": [
+    {
+      "id": "task:relay-store-count",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 87
+    },
+    {
+      "id": "file:tallyho/store/jsonfile.py",
+      "reason": "map",
+      "score": 0.6000000238418579,
+      "source": null,
+      "tier": "handle",
+      "tokens": 7
+    },
+    {
+      "id": "file:tallyho/store/memory.py",
+      "reason": "map",
+      "score": 0.6000000238418579,
+      "source": null,
+      "tier": "handle",
+      "tokens": 6
+    },
+    {
+      "id": "file:tallyho/cli.py",
+      "reason": "map",
+      "score": 0.42499998211860657,
+      "source": null,
+      "tier": "handle",
+      "tokens": 5
+    },
+    {
+      "id": "file:tallyho/store/base.py",
+      "reason": "map",
+      "score": 0.42499998211860657,
+      "source": null,
+      "tier": "handle",
+      "tokens": 6
+    },
+    {
+      "id": "file:tests/test_store.py",
+      "reason": "map",
+      "score": 0.42499998211860657,
+      "source": null,
+      "tier": "handle",
+      "tokens": 5
+    },
+    {
+      "id": "file:tallyho/config.py",
+      "reason": "map",
+      "score": 0.36666667461395264,
+      "source": null,
+      "tier": "handle",
+      "tokens": 5
+    },
+    {
+      "id": "file:tallyho/repository.py",
+      "reason": "map",
+      "score": 0.36666667461395264,
+      "source": null,
+      "tier": "handle",
+      "tokens": 5
+    },
+    {
+      "id": "file:tallyho/store/scan.py",
+      "reason": "map",
+      "score": 0.36666667461395264,
+      "source": null,
+      "tier": "handle",
+      "tokens": 7
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "handle",
+      "tokens": 22
+    },
+    {
+      "id": "rec:424cfb4e",
+      "reason": "anchored",
+      "score": 0.4266666769981384,
+      "source": null,
+      "tier": "full",
+      "tokens": 81
+    },
+    {
+      "id": "sym:1599",
+      "reason": "seed",
+      "score": 0.8178571462631226,
+      "source": [
+        "tallyho/store/jsonfile.py",
+        14,
+        72
+      ],
+      "tier": "summary",
+      "tokens": 30
+    },
+    {
+      "id": "sym:1609",
+      "reason": "seed",
+      "score": 0.814453125,
+      "source": [
+        "tallyho/store/memory.py",
+        12,
+        46
+      ],
+      "tier": "summary",
+      "tokens": 27
+    },
+    {
+      "id": "sym:1495",
+      "reason": "hop1",
+      "score": 0.6499999761581421,
+      "source": [
+        "tallyho/cli.py",
+        15,
+        17
+      ],
+      "tier": "summary",
+      "tokens": 34
+    },
+    {
+      "id": "sym:1593",
+      "reason": "hop1",
+      "score": 0.6499999761581421,
+      "source": [
+        "tallyho/store/base.py",
+        17,
+        41
+      ],
+      "tier": "full",
+      "tokens": 26
+    },
+    {
+      "id": "sym:1499",
+      "reason": "hop2",
+      "score": 0.5845237970352173,
+      "source": [
+        "tallyho/config.py",
+        15,
+        20
+      ],
+      "tier": "summary",
+      "tokens": 21
+    },
+    {
+      "id": "sym:1616",
+      "reason": "hop2",
+      "score": 0.5746212005615234,
+      "source": [
+        "tallyho/store/scan.py",
+        23,
+        24
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:1615",
+      "reason": "hop2",
+      "score": 0.5685049295425415,
+      "source": [
+        "tallyho/store/scan.py",
+        10,
+        20
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:1508",
+      "reason": "semantic",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/events.py",
+        11,
+        22
+      ],
+      "tier": "summary",
+      "tokens": 21
+    },
+    {
+      "id": "sym:1605",
+      "reason": "lexical",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/store/jsonfile.py",
+        47,
+        54
+      ],
+      "tier": "handle",
+      "tokens": 23
+    },
+    {
+      "id": "sym:1512",
+      "reason": "semantic",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/ledger.py",
+        15,
+        20
+      ],
+      "tier": "handle",
+      "tokens": 18
+    }
+  ],
+  "omitted": [
+    "- sym:1506 NotFound (tallyho/errors.py:24-25)",
+    "- sym:1515 Ledger.record_sale (tallyho/ledger.py:37-44)",
+    "- sym:1513 Ledger (tallyho/ledger.py:24-53)",
+    "- sym:1598 RecordStore.put_many (tallyho/store/base.py:39-41)",
+    "- sym:1526 Order (tallyho/models.py:64-109)",
+    "- sym:1654 store (tests/test_store.py:8-9)",
+    "- sym:1498 main (tallyho/cli.py:31-42)",
+    "- sym:1581 Repository (tallyho/repository.py:32-74)",
+    "- sym:1582 Repository.__init__ (tallyho/repository.py:35-36)"
+  ],
+  "packer_version": 18,
+  "session": "bench-start-7de58d88-091b-4dbf-b5be-818ecfbb35e9",
+  "task_id": "c2a5a845-f33f-483e-840e-e8c859ce4567",
+  "tokens": 718
+}

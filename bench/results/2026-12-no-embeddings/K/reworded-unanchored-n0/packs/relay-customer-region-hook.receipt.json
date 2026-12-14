@@ -1,0 +1,173 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-13T23:38:56.203364+00:00",
+  "head_change": "4a8ebe6f6a7e48af2eb2340ffed3a0691a3dee22",
+  "id": "rcp:931f27a1",
+  "items": [
+    {
+      "id": "task:relay-customer-region",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 101
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "full",
+      "tokens": 113
+    },
+    {
+      "id": "sym:10133",
+      "reason": "lexical",
+      "score": 0.5625,
+      "source": [
+        "tallyho/errors.py",
+        4,
+        5
+      ],
+      "tier": "full",
+      "tokens": 26
+    },
+    {
+      "id": "sym:10233",
+      "reason": "lexical",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/store/jsonfile.py",
+        20,
+        23
+      ],
+      "tier": "full",
+      "tokens": 36
+    },
+    {
+      "id": "sym:10260",
+      "reason": "lexical",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/validate.py",
+        34,
+        42
+      ],
+      "tier": "full",
+      "tokens": 30
+    },
+    {
+      "id": "sym:10206",
+      "reason": "lexical",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/report/csv_export.py",
+        18,
+        23
+      ],
+      "tier": "full",
+      "tokens": 41
+    },
+    {
+      "id": "sym:10182",
+      "reason": "lexical",
+      "score": 0.5486538410186768,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        23,
+        28
+      ],
+      "tier": "full",
+      "tokens": 37
+    },
+    {
+      "id": "sym:10181",
+      "reason": "lexical",
+      "score": 0.5454545617103577,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        15,
+        37
+      ],
+      "tier": "full",
+      "tokens": 25
+    },
+    {
+      "id": "sym:10184",
+      "reason": "lexical",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        40,
+        63
+      ],
+      "tier": "full",
+      "tokens": 27
+    },
+    {
+      "id": "sym:10187",
+      "reason": "lexical",
+      "score": 0.539338231086731,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        49,
+        50
+      ],
+      "tier": "full",
+      "tokens": 37
+    },
+    {
+      "id": "sym:10134",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/errors.py",
+        8,
+        17
+      ],
+      "tier": "full",
+      "tokens": 24
+    },
+    {
+      "id": "sym:10234",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/store/jsonfile.py",
+        25,
+        30
+      ],
+      "tier": "full",
+      "tokens": 39
+    },
+    {
+      "id": "sym:10235",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/store/jsonfile.py",
+        32,
+        37
+      ],
+      "tier": "full",
+      "tokens": 43
+    },
+    {
+      "id": "sym:10259",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/validate.py",
+        29,
+        31
+      ],
+      "tier": "summary",
+      "tokens": 34
+    }
+  ],
+  "omitted": [],
+  "packer_version": 18,
+  "session": "b691d65a-c06a-412c-a267-705af1f93d62",
+  "task_id": "e5955fa4-dc50-49bf-bb3b-7061c219de7c",
+  "tokens": 632
+}

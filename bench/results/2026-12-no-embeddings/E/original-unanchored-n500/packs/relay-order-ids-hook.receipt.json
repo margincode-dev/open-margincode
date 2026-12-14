@@ -1,0 +1,200 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-13T23:54:09.721915+00:00",
+  "head_change": "9f3d7268485856d34560db7fddd5a3cd78af3ef3",
+  "id": "rcp:4cf0e625",
+  "items": [
+    {
+      "id": "task:relay-order-ids",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 71
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "rec:5d3dc15b",
+      "reason": "goal-lead",
+      "score": 2.031280517578125,
+      "source": null,
+      "tier": "summary",
+      "tokens": 48
+    },
+    {
+      "id": "rec:f63d8690",
+      "reason": "goal-lead",
+      "score": 2.0311288833618164,
+      "source": null,
+      "tier": "summary",
+      "tokens": 47
+    },
+    {
+      "id": "rec:45ccf4c6",
+      "reason": "semantic",
+      "score": 0.6814855337142944,
+      "source": null,
+      "tier": "handle",
+      "tokens": 28
+    },
+    {
+      "id": "rec:e943a262",
+      "reason": "semantic",
+      "score": 0.6751392483711243,
+      "source": null,
+      "tier": "handle",
+      "tokens": 29
+    },
+    {
+      "id": "sym:5905",
+      "reason": "lexical",
+      "score": 0.7875000238418579,
+      "source": [
+        "tallyho/repository.py",
+        57,
+        59
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:5904",
+      "reason": "lexical",
+      "score": 0.776728093624115,
+      "source": [
+        "tallyho/repository.py",
+        54,
+        55
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:5906",
+      "reason": "lexical",
+      "score": 0.7668255567550659,
+      "source": [
+        "tallyho/repository.py",
+        61,
+        70
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:5907",
+      "reason": "lexical",
+      "score": 0.7664062976837158,
+      "source": [
+        "tallyho/repository.py",
+        72,
+        74
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:5897",
+      "reason": "lexical",
+      "score": 0.7598077058792114,
+      "source": [
+        "tallyho/repository.py",
+        32,
+        74
+      ],
+      "tier": "full",
+      "tokens": 21
+    },
+    {
+      "id": "sym:5908",
+      "reason": "lexical",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/store/base.py",
+        10,
+        14
+      ],
+      "tier": "summary",
+      "tokens": 22
+    },
+    {
+      "id": "sym:5813",
+      "reason": "semantic",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/cli.py",
+        26,
+        28
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:5880",
+      "reason": "lexical",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/pricing/discounts.py",
+        46,
+        67
+      ],
+      "tier": "handle",
+      "tokens": 22
+    },
+    {
+      "id": "sym:5951",
+      "reason": "semantic",
+      "score": 0.539338231086731,
+      "source": [
+        "tallyho/workflow.py",
+        46,
+        47
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:5842",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/models.py",
+        64,
+        109
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:5848",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/models.py",
+        98,
+        109
+      ],
+      "tier": "handle",
+      "tokens": 19
+    }
+  ],
+  "omitted": [
+    "- rec:fca9a426 attempt, open: Tried calling `Repository.order` twice to force a refresh; the second…",
+    "- rec:d9e01912 attempt, open: Adding type: ignore comments around `Repository._order_from_record` to…",
+    "- rec:fe39d279 attempt, open: Replacing the loop in `OrderLine.__post_init__` with a comprehension m…",
+    "- rec:2cf42f13 attempt, open: Caching what `Order` returns in a module-level dict broke tests that e…",
+    "- rec:143c468c attempt, open: Replacing the loop in `Order.item_count` with a comprehension made it…",
+    "- rec:ffeab35e attempt, open: Moving the imports inside `Repository.save_order` to speed up start-up…"
+  ],
+  "packer_version": 18,
+  "session": "eeab2e09-0c50-426d-89ff-f6af865ffbd6",
+  "task_id": "6feedc36-0108-4719-9388-86521626592b",
+  "tokens": 710
+}

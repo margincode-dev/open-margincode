@@ -37,6 +37,7 @@ page.
 | 2026-10-31 | The same, on a rebuilt bench image | DeepSeek Flash | cold, notes, av; 30 each | cold 16/30, notes 30/30, av 30/30. av against notes: 2.5 % less cost per accepted task | yes | [report](../bench/results/2026-10-31-relay-image/report.md), [prereg](../bench/results/2026-10-31-relay-image/PREREG.md) |
 | 2026-11-10 | With 0, 50 and 500 irrelevant notes, does either memory lose solved tasks or get dearer? | DeepSeek Flash | notes, av at N = 0, 50, 500; 30 each; cold 30 | Every notes and av cell 30/30 (0.886 to 1.000); cold 18/30. Cost per accepted task, N = 0 to 500: notes $0.0126 to $0.0237 (+87.7 %), av $0.0125 to $0.0143 (+14.0 %). Median session cost: notes $0.010 ($0.010 to $0.013) to $0.021 ($0.018 to $0.025); av $0.011 ($0.009 to $0.013) to $0.011 ($0.010 to $0.016). In the run's words: "the thesis holds on cost. It does not hold on solved tasks" (both arms solved every task, so a loss could not show) | yes | [README](../bench/results/2026-11-e4-scale/README.md) |
 | 2026-11-10 and 11 | Free replay, no model: did each task's own lesson reach its agent in that sweep? | none | 10 tasks per noise level | At N = 500 the lesson was shown in full by either hook for 1 of 10 tasks; after two pack changes, 10 of 10 (8 of 10 in the session-start pack alone). At N = 0 and 50: 9 of 10 before, 10 of 10 after | the diagnosis no; the two changes yes | [README](../bench/results/2026-11-first-pack/README.md) |
+| 2026-12-13 | Free replay: does the task's own note reach its hooks without embeddings (no semantic layer, K) as with them (Ollama `embeddinggemma-2`, E), when the goal shares no search word with the note, the note has no anchor, or both, with 0 and 500 noise notes? | none (no agent) | 16 `first-packs` runs: 8 cells × K and E, 10 tasks each | Lesson shown in full, K against E, of 10. Anchored, original goal: 10 and 10 at N = 0 and 500, "no difference". Unanchored, original goal: 0 against 10 and 0 against 8, "embeddings matter for notes": without embeddings a note with no anchor never reaches the pack. Reworded and anchored: 9 and 9 at N = 0 ("no difference"); at N = 500, 0 against 3, "embeddings matter for notes", though the note is lost in 7 of 10 tasks even with them. Reworded and unanchored: 0 against 1 at both N, "no difference": the embedder did not rescue it. 3 cells "embeddings matter for notes", 5 "no difference". Hook pack median of the cells' medians 138.3 ms (K) and 174.3 ms (E), with Ollama on a GPU | yes | [README](../bench/results/2026-12-no-embeddings/README.md#result), [prereg](../bench/results/2026-12-no-embeddings/PREREG.md) |
 
 ### A wrong note, and correcting it
 
@@ -94,6 +95,10 @@ page.
 - A dream with the revised text helped on the three tasks it was fitted on (90 of 90 against 47
   of 90) and, by a thin margin from one task, on five held-out tasks (100 of 100 against 91 of
   100).
+- In a free replay with no agent, a note anchored to the task's code whose goal shares words with
+  it reached the hooks without embeddings as often as with them (10 of 10 on both, at 0 and 500
+  noise notes), on ten tasks. A note with no anchor never did without embeddings (0 of 10), and
+  did with them (10 of 10, and 8 of 10 with 500 noise notes).
 
 ## What they do not support
 
@@ -120,6 +125,11 @@ page.
   stale note that misled (`notes` 35 of 35), so no second cell was registered.
 - That distrust is free. No run has a task that depends on a true record the agent might now
   doubt.
+- That embeddings rescue a note in general. In the no-embeddings replay the embedder did not
+  bring in a note with no anchor whose goal shares no word with it (1 of 10 at both noise
+  levels), and with a reworded goal and 500 noise notes the anchored note was lost in 10 of 10
+  tasks without embeddings and 7 of 10 with them. That replay measured delivery only, on ten
+  tasks, one run per cell.
 - Anything about notes from real work: every note in these runs was written for the benchmark.
 
 ## How to repeat a run
@@ -134,7 +144,7 @@ jq -r '[.arm, (.success|tostring)] | @tsv' bench/results/2026-11-wrong-lesson-3/
 `margincode-bench check <task set>` validates the task specs against their repository, and
 `bench/tasks-relay/reference/check.py` shows, for each relay task, that the wrong approach fails
 the hidden test and the lesson's approach passes. `margincode-bench first-packs <task set>` builds what the hooks would hand an agent, with no
-agent and no model (the M1 Part 1 and first-pack rows above are exactly this). The analysis
+agent and no model (the M1 Part 1, first-pack and no-embeddings rows above are exactly this). The analysis
 scripts sit beside each run. Some read only the committed rows; others read session transcripts,
 which are not committed, so those parts cannot be rerun from this repository. The frozen dreams
 (`dreamed.json`) are committed, so `run --dreamed` replays the same verdicts without paying for a
@@ -172,12 +182,13 @@ this page used them.
   nothing decided ([`NEXT.md`](../bench/results/2026-12-stale-notes-2/NEXT.md)).
   How many stale notes still reach an agent as the code moves, with and without the nightly
   check, is not measured. No dream ran in that cell.
-- **Notes without embeddings.** Whether the task's own note reaches the start pack and the
-  pre-read hook with no semantic layer, against Ollama `embeddinggemma-2`, when the goal shares
-  no word with the note or the note has no anchor: a free cell is designed and pre-registered,
-  not run ([design](../bench/results/2026-12-no-embeddings/DESIGN.md),
-  [prereg](../bench/results/2026-12-no-embeddings/PREREG.md)). It measures delivery, not
-  accepted tasks.
+- **Notes without embeddings, beyond delivery.** The free cell ran (above) and measured only
+  whether the note reached the hooks. Whether the agent's accepted tasks change with and without
+  embeddings is not measured (a paid run would be registered separately, PREREG.md says). Pack
+  latency and the embedding wait on a CPU-only host such as the Cloud's launch host are not
+  measured either: that run's Ollama used a GPU. Whether a keyword lookup of records without
+  embeddings would recover unanchored notes whose goal shares their words is a hypothesis in the
+  run's README, not tested.
 - **Notes written by one vendor's agent and read by another's.** Every agent session and every
   dream above ran in Claude Code (the runs name versions 2.1.312 to 2.1.325), on DeepSeek Flash,
   Claude Haiku 5.5 or Claude Sonnet 5.5; the dreams on Sonnet 5.5. The notes were written for the

@@ -1,0 +1,187 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-13T23:41:26.684357+00:00",
+  "head_change": "7f408999bb9277564b968ccdf6d93017b322f4a3",
+  "id": "rcp:58e48720",
+  "items": [
+    {
+      "id": "task:relay-money-plain",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 92
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "rec:631f7a3b",
+      "reason": "goal-lead",
+      "score": 2.032522439956665,
+      "source": null,
+      "tier": "summary",
+      "tokens": 66
+    },
+    {
+      "id": "rec:ecccc8ff",
+      "reason": "goal-lead",
+      "score": 2.032522439956665,
+      "source": null,
+      "tier": "handle",
+      "tokens": 31
+    },
+    {
+      "id": "rec:fe58ad3d",
+      "reason": "semantic",
+      "score": 0.6510281562805176,
+      "source": null,
+      "tier": "handle",
+      "tokens": 33
+    },
+    {
+      "id": "rec:6a042a41",
+      "reason": "semantic",
+      "score": 0.22897548973560333,
+      "source": null,
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:716",
+      "reason": "lexical",
+      "score": 0.7875000238418579,
+      "source": [
+        "tallyho/money.py",
+        77,
+        80
+      ],
+      "tier": "full",
+      "tokens": 26
+    },
+    {
+      "id": "sym:706",
+      "reason": "lexical",
+      "score": 0.7698102593421936,
+      "source": [
+        "tallyho/money.py",
+        29,
+        33
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:718",
+      "reason": "lexical",
+      "score": 0.7668255567550659,
+      "source": [
+        "tallyho/money.py",
+        86,
+        91
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:705",
+      "reason": "lexical",
+      "score": 0.7665110230445862,
+      "source": [
+        "tallyho/money.py",
+        22,
+        83
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:741",
+      "reason": "semantic",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/pricing/tax.py",
+        29,
+        39
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:703",
+      "reason": "semantic",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/money.py",
+        11,
+        11
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:720",
+      "reason": "lexical",
+      "score": 0.5454545617103577,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        23,
+        28
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:719",
+      "reason": "lexical",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        15,
+        37
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:738",
+      "reason": "semantic",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/pricing/tax.py",
+        12,
+        26
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:734",
+      "reason": "lexical",
+      "score": 0.539338231086731,
+      "source": [
+        "tallyho/pricing/discounts.py",
+        46,
+        67
+      ],
+      "tier": "handle",
+      "tokens": 21
+    }
+  ],
+  "omitted": [
+    "- rec:65f1f179 attempt, open: Taxing each line separately (taxes.tax per line) and rounding per line…",
+    "- rec:3e0cd2e3 attempt, open: CouponBook stores codes as code.upper() and get() looks them up with c…",
+    "- rec:e6a46912 attempt, open: list_page never returns more than max_page_size (100) records, whateve…",
+    "- rec:66f42d7e decision, open: Errors about customer data must not echo the rejected value: they are…",
+    "- rec:b7bd1a10 decision, open: A refund is booked as the exact reverse of the sale: the same three ac…"
+  ],
+  "packer_version": 18,
+  "session": "1f504fd1-2aaf-4905-ae5f-383c1ce5327e",
+  "task_id": "a8472b21-a746-46cd-b9b3-f252de9d978b",
+  "tokens": 694
+}

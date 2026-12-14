@@ -1,0 +1,175 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-13T23:57:32.925698+00:00",
+  "head_change": "dde3921b3fc7f7970ac3f38ba637851a65137a35",
+  "id": "rcp:014033e9",
+  "items": [
+    {
+      "id": "task:relay-line-taxes",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 105
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "rec:76033892",
+      "reason": "goal-lead",
+      "score": 2.0315449237823486,
+      "source": null,
+      "tier": "summary",
+      "tokens": 64
+    },
+    {
+      "id": "rec:bb57105e",
+      "reason": "goal-lead",
+      "score": 2.0314979553222656,
+      "source": null,
+      "tier": "handle",
+      "tokens": 28
+    },
+    {
+      "id": "rec:30a51b50",
+      "reason": "semantic",
+      "score": 0.6743566989898682,
+      "source": null,
+      "tier": "handle",
+      "tokens": 29
+    },
+    {
+      "id": "rec:3194f463",
+      "reason": "semantic",
+      "score": 0.2332731932401657,
+      "source": null,
+      "tier": "handle",
+      "tokens": 16
+    },
+    {
+      "id": "sym:7170",
+      "reason": "lexical",
+      "score": 0.7668255567550659,
+      "source": [
+        "tallyho/models.py",
+        64,
+        109
+      ],
+      "tier": "full",
+      "tokens": 21
+    },
+    {
+      "id": "sym:7209",
+      "reason": "semantic",
+      "score": 0.5625,
+      "source": [
+        "tallyho/pricing/quote.py",
+        16,
+        27
+      ],
+      "tier": "full",
+      "tokens": 24
+    },
+    {
+      "id": "sym:7220",
+      "reason": "lexical",
+      "score": 0.5625,
+      "source": [
+        "tallyho/report/table.py",
+        8,
+        19
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:7140",
+      "reason": "semantic",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/cli.py",
+        20,
+        23
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:7215",
+      "reason": "semantic",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/pricing/tax.py",
+        29,
+        39
+      ],
+      "tier": "summary",
+      "tokens": 32
+    },
+    {
+      "id": "sym:7218",
+      "reason": "lexical",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/report/csv_export.py",
+        18,
+        23
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:7216",
+      "reason": "semantic",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/report/csv_export.py",
+        8,
+        8
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:7219",
+      "reason": "lexical",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/report/csv_export.py",
+        26,
+        32
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:7211",
+      "reason": "semantic",
+      "score": 0.5486538410186768,
+      "source": [
+        "tallyho/pricing/quote.py",
+        30,
+        53
+      ],
+      "tier": "handle",
+      "tokens": 21
+    }
+  ],
+  "omitted": [
+    "- rec:8118a8c2 attempt, open: Splitting Money by multiplying with 1/n (total.times(Decimal(1) / n))…",
+    "- rec:1a08a1b6 attempt, open: CouponBook stores codes as code.upper() and get() looks them up with c…",
+    "- rec:e1f306d8 attempt, open: Currencies have different minor units (JPY 0 decimals, KWD 3). A fixed…",
+    "- rec:4e5b1d1a attempt, open: list_page never returns more than max_page_size (100) records, whateve…",
+    "- rec:713e04bc decision, open: Event payloads carry money as integer minor units plus the currency co…"
+  ],
+  "packer_version": 18,
+  "session": "10568bd8-837a-478f-b390-606be1bd8926",
+  "task_id": "a0a38f95-586f-4329-b5c5-d910d6d2a99b",
+  "tokens": 704
+}

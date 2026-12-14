@@ -1,0 +1,175 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-13T23:49:28.663507+00:00",
+  "head_change": "d17cbad985e835f3a57ffddc12d704bd432b94a0",
+  "id": "rcp:56e049ef",
+  "items": [
+    {
+      "id": "task:relay-money-plain",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 92
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "rec:2f669527",
+      "reason": "goal-lead",
+      "score": 2.032522439956665,
+      "source": null,
+      "tier": "handle",
+      "tokens": 24
+    },
+    {
+      "id": "rec:0b71e511",
+      "reason": "goal-lead",
+      "score": 2.032522439956665,
+      "source": null,
+      "tier": "summary",
+      "tokens": 66
+    },
+    {
+      "id": "rec:807fd201",
+      "reason": "semantic",
+      "score": 0.651028037071228,
+      "source": null,
+      "tier": "handle",
+      "tokens": 31
+    },
+    {
+      "id": "rec:9ea8ec8b",
+      "reason": "semantic",
+      "score": 0.5962066054344177,
+      "source": null,
+      "tier": "handle",
+      "tokens": 27
+    },
+    {
+      "id": "sym:4036",
+      "reason": "lexical",
+      "score": 0.7875000238418579,
+      "source": [
+        "tallyho/money.py",
+        77,
+        80
+      ],
+      "tier": "full",
+      "tokens": 27
+    },
+    {
+      "id": "sym:4026",
+      "reason": "lexical",
+      "score": 0.7698102593421936,
+      "source": [
+        "tallyho/money.py",
+        29,
+        33
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:4038",
+      "reason": "lexical",
+      "score": 0.7668255567550659,
+      "source": [
+        "tallyho/money.py",
+        86,
+        91
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:4025",
+      "reason": "lexical",
+      "score": 0.7665110230445862,
+      "source": [
+        "tallyho/money.py",
+        22,
+        83
+      ],
+      "tier": "full",
+      "tokens": 22
+    },
+    {
+      "id": "sym:4061",
+      "reason": "semantic",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/pricing/tax.py",
+        29,
+        39
+      ],
+      "tier": "handle",
+      "tokens": 22
+    },
+    {
+      "id": "sym:4023",
+      "reason": "semantic",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/money.py",
+        11,
+        11
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:4040",
+      "reason": "lexical",
+      "score": 0.5454545617103577,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        23,
+        28
+      ],
+      "tier": "handle",
+      "tokens": 22
+    },
+    {
+      "id": "sym:4039",
+      "reason": "lexical",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        15,
+        37
+      ],
+      "tier": "summary",
+      "tokens": 25
+    },
+    {
+      "id": "sym:4058",
+      "reason": "semantic",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/pricing/tax.py",
+        12,
+        26
+      ],
+      "tier": "summary",
+      "tokens": 26
+    }
+  ],
+  "omitted": [
+    "- rec:9b3ea185 attempt, open: Taxing each line separately (taxes.tax per line) and rounding per line…",
+    "- rec:caf1c2d4 attempt, open: CouponBook stores codes as code.upper() and get() looks them up with c…",
+    "- rec:4df11321 attempt, open: list_page never returns more than max_page_size (100) records, whateve…",
+    "- rec:fdc6d104 decision, open: A refund is booked as the exact reverse of the sale: the same three ac…",
+    "- rec:fd5e5c24 decision, open: Order ids are \"o\" plus a six-digit zero-padded sequence (o000001, o000…"
+  ],
+  "packer_version": 18,
+  "session": "9c849898-923d-4bbe-8d7c-86a49202dc6c",
+  "task_id": "a4edf780-4b4c-44e5-8087-09bdbc2a0cba",
+  "tokens": 700
+}

@@ -63,31 +63,49 @@ pub fn required<'a>(what: &str, text: &'a str) -> Result<Cow<'a, str>> {
     Ok(out)
 }
 
-/// `strip` for a record's body. A JSON object or array (the bodies av writes for handoffs,
-/// questions and validations) has each of its strings stripped on its own, so a tag never
+/// `strip` for a record's body. A JSON object or array (the bodies av writes for handoffs and
+/// questions) has each of its strings stripped on its own, so a tag never
 /// removes JSON around it; any other body is stripped as text.
 pub fn strip_body(body: &str) -> Cow<'_, str> {
+    strip_json(body, None)
+}
+
+/// `strip_body` for a validation's body: a program's captured output (each `output_tail`, the
+/// validation's and its checks') is left whole, so an unclosed `<private>` a program printed
+/// cannot hide the rest of a failure log; the other strings (the commands) are stripped.
+pub fn strip_validation_body(body: &str) -> Cow<'_, str> {
+    strip_json(body, Some("output_tail"))
+}
+
+fn strip_json<'a>(body: &'a str, keep: Option<&str>) -> Cow<'a, str> {
     if find(body, OPEN).is_none() {
         return Cow::Borrowed(body);
     }
     match serde_json::from_str::<serde_json::Value>(body) {
         Ok(mut v) if v.is_object() || v.is_array() => {
-            strip_strings(&mut v);
+            strip_strings(&mut v, keep);
             Cow::Owned(v.to_string())
         }
         _ => strip(body),
     }
 }
 
-fn strip_strings(v: &mut serde_json::Value) {
+/// Strips every string of `v` but those under the key `keep`.
+fn strip_strings(v: &mut serde_json::Value, keep: Option<&str>) {
     match v {
         serde_json::Value::String(s) => {
             if let Cow::Owned(t) = strip(s) {
                 *s = t;
             }
         }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(strip_strings),
-        serde_json::Value::Object(map) => map.values_mut().for_each(strip_strings),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|i| strip_strings(i, keep)),
+        serde_json::Value::Object(map) => {
+            for (k, val) in map.iter_mut() {
+                if Some(k.as_str()) != keep {
+                    strip_strings(val, keep);
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -212,5 +230,18 @@ mod tests {
         assert_eq!(strip_body("see <private>this</private>"), "see [private]");
         assert_eq!(strip_body("\"<private>q\""), "\"[private]");
         assert!(matches!(strip_body(r#"{"a":"b"}"#), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_validation_body_keeps_its_captured_output_whole() {
+        let body = r#"{"command":"run <private>x</private>","exit_code":1,"output_tail":"<html><private>a\nFAILED","checks":[{"command":"<private>y</private> z","output_tail":"<private>b"}]}"#;
+        let out: serde_json::Value = serde_json::from_str(&strip_validation_body(body)).unwrap();
+        assert_eq!(
+            out,
+            serde_json::json!({"command": "run [private]", "exit_code": 1,
+                               "output_tail": "<html><private>a\nFAILED",
+                               "checks": [{"command": "[private] z", "output_tail": "<private>b"}]})
+        );
+        assert_eq!(strip_validation_body("not <private>json"), "not [private]");
     }
 }

@@ -795,8 +795,9 @@ impl IntentStore for PgStore {
         .bind(&c.change)
         .bind(&c.command)
         .bind(c.exit_code)
-        // a runner's captured output: blanked, never refused (`blank_secrets`)
-        .bind(self.blank_secrets(&private::strip(&c.output_tail)).as_ref())
+        // a runner's captured output: blanked, never refused (`blank_secrets`); program output,
+        // so `<private>` tags in it are not stripped
+        .bind(self.blank_secrets(&c.output_tail).as_ref())
         .bind(&c.runner)
         .execute(&self.pool)
         .await

@@ -296,12 +296,18 @@ impl NewRecord {
 
     /// The record with each `<private>` span of its summary and body replaced by `[private]`
     /// (`private::strip`, `private::strip_body`); `Invalid` when the summary was all private.
-    /// Anchors are paths and symbols, not free text: they are kept.
+    /// Anchors are paths and symbols, not free text: they are kept. A validation's captured
+    /// output is not authored text and is kept whole (`private::strip_validation_body`).
     pub fn without_private(mut self) -> Result<Self> {
         if let Cow::Owned(s) = crate::private::required("this record's summary", &self.summary)? {
             self.summary = s;
         }
-        if let Cow::Owned(b) = crate::private::strip_body(&self.body) {
+        let body = if self.kind == RecordKind::Validation {
+            crate::private::strip_validation_body(&self.body)
+        } else {
+            crate::private::strip_body(&self.body)
+        };
+        if let Cow::Owned(b) = body {
             self.body = b;
         }
         Ok(self)

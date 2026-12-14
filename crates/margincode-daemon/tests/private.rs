@@ -259,3 +259,39 @@ async fn the_mcp_record_tool_stores_none_of_the_private_text() {
     assert!(!reply.to_string().contains(HIDDEN), "{reply}");
     assert_eq!(records(&e, &t).await.len(), before);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_validation_strips_its_command_but_keeps_the_programs_output_whole() {
+    let e = env().await;
+    let t = start_task(&e, "Login page").await;
+    // a program printed an unclosed tag: the rest of the log must still be stored
+    let output = format!("<html><private>\nleaked {}\nFAILED test_login", fake_key());
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/validate", id(&t)),
+        Some(json!({"agent": "claude", "exit_code": 1,
+                    "command": format!("pytest {}", private(HIDDEN)),
+                    "output_tail": output,
+                    "checks": [{"convention_id": 1, "exit_code": 1,
+                                "command": format!("lint {}", private(HIDDEN)),
+                                "output_tail": "<private>fixture"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let all = records(&e, &t).await;
+    let v = all
+        .iter()
+        .find(|r| r["kind"] == "validation")
+        .expect("the validation is stored");
+    assert_eq!(v["summary"], "`pytest [private]` exit 1");
+    let body: Value = serde_json::from_str(v["body"].as_str().unwrap()).unwrap();
+    assert_eq!(body["command"], "pytest [private]");
+    assert_eq!(
+        body["output_tail"],
+        "<html><private>\nleaked [removed: looks like an Anthropic API key]\nFAILED test_login"
+    );
+    assert_eq!(body["checks"][0]["command"], "lint [private]");
+    assert_eq!(body["checks"][0]["output_tail"], "<private>fixture");
+    assert_not_stored(&e).await;
+}

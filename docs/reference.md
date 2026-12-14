@@ -2365,8 +2365,8 @@ av record --kind decision --summary "retry the login for <private>Initech's SSO<
 - It works in a record's summary and body (`av record`, `av submit --record`, `av review
   --finding`, the MCP `record` tool, a question and a person's answer), a task's title and goal, a
   backlog item's title, goal and `why`, a target's title and detail, a revert's reason (also in
-  main's commit message), a dream verdict's reason and proposed rule, the output of a validation
-  and of a post-merge check, and a commit message mined into a note.
+  main's commit message), a dream verdict's reason and proposed rule, a validation's command (in
+  its summary and body, and each check's command), and a commit message mined into a note.
 - The tag names ignore case (`<PRIVATE>`), a span may cover several lines, and the first
   `</private>` closes it (spans do not nest). An opening tag with no closing tag hides everything
   after it. A `</private>` on its own is kept as it is. `<private >` with a space is not a tag.
@@ -2376,8 +2376,15 @@ av record --kind decision --summary "retry the login for <private>Initech's SSO<
   with `400`: something outside the tags must say what it is.
 - In a handoff, question or validation (a JSON body), each field is stripped on its own: a span
   opened in one field ends at that field's end.
-- Not covered: anchors (paths and symbols), constitution amendments and conventions, a check
-  command, agent names, the code in the repository's files (a tag in a source file is code like
+- Stripping happens in the daemon, so the text does travel from `av` or the agent's MCP client to
+  the daemon before it is dropped. With a daemon on another machine it crosses the network (inside
+  TLS when the address is `https`); it is never written to the database, an event or the search
+  index.
+- Not covered: program output (a validation's and its checks' output, a post-merge check's):
+  it is not authored text, and an unclosed `<private>` a program printed (HTML, XML, a test's
+  fixture) would hide the rest of a failure log; keys in it are still
+  [blanked](#keys-in-records). Also anchors (paths and symbols), constitution amendments and
+  conventions, a post-merge check's command, agent names, the code in the repository's files (a tag in a source file is code like
   any other, and packs show it), and what a client keeps on its own side. Records are append-only
   and nothing already stored is rewritten: text stored before this existed, or by an older
   daemon, stays as it was.

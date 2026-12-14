@@ -181,7 +181,7 @@ async fn a_target_keeps_no_private_text() {
 }
 
 #[tokio::test]
-async fn a_verdict_reason_and_a_check_output_keep_no_private_text() {
+async fn a_verdict_reason_keeps_no_private_text() {
     let db = TestDb::new().await;
     let s = PgStore::connect(&db.url).await.unwrap();
     let t = s.create_task(new_task("Auth", "goal")).await.unwrap();
@@ -202,18 +202,34 @@ async fn a_verdict_reason_and_a_check_output_keep_no_private_text() {
     })
     .await
     .unwrap();
+    assert_nowhere(&s, &["record_verdicts"], HIDDEN).await;
+}
+
+#[tokio::test]
+async fn a_check_output_is_program_output_and_is_stored_whole_but_its_keys() {
+    let db = TestDb::new().await;
+    let s = PgStore::connect(&db.url).await.unwrap();
+    // an unclosed tag a program printed (HTML, a fixture) must not hide the rest of the log
+    let output = format!(
+        "<html><private>\nleaked {}\nFAILED test_login",
+        fake_token()
+    );
     s.add_check(
         "demo",
         &CheckRow {
             change: "c1".into(),
             command: "cargo test".into(),
             exit_code: 1,
-            output_tail: format!("failed: {}", private(HIDDEN)),
+            output_tail: output.clone(),
             runner: "runner".into(),
             at: chrono::Utc::now(),
         },
     )
     .await
     .unwrap();
-    assert_nowhere(&s, &["record_verdicts", "checks"], HIDDEN).await;
+    let stored = s.checks_for("demo", &["c1".into()]).await.unwrap();
+    assert_eq!(
+        stored[0].output_tail,
+        "<html><private>\nleaked [removed: looks like a GitHub token]\nFAILED test_login"
+    );
 }

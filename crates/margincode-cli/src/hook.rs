@@ -5,7 +5,7 @@ use std::io::{IsTerminal, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use margincode_core::MAX_SUMMARY_CHARS;
+use margincode_core::{MAX_SUMMARY_CHARS, fit_summary};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -1181,10 +1181,12 @@ fn stop_body(client: &Client, agent: &str, input: &Value, host: Host) -> bool {
             return true;
         }
         return false;
+    } else if tf.nudged_session.as_deref() == Some(session.as_str()) {
+        draft_note(client, agent, &dir, &mut tf, &session, input);
     } else if input["stop_hook_active"] != true
         && input["continuationActive"] != true
         && input["loop_count"].as_u64().unwrap_or(0) == 0
-        && nudge_to_record(client, agent, &dir, &mut tf, &session, host)
+        && nudge_to_record(client, agent, &dir, &mut tf, &session, host, input)
     {
         return true;
     }
@@ -1206,6 +1208,7 @@ fn nudge_to_record(
     tf: &mut TaskFile,
     session: &str,
     host: Host,
+    input: &Value,
 ) -> bool {
     if tf.nudged_session.as_deref() == Some(session) {
         return false;
@@ -1233,10 +1236,17 @@ fn nudge_to_record(
     if r["status"] != "open" || syms.is_empty() {
         return false;
     }
-    if let Err(e) = taskfile::update(dir, tf, |f| f.nudged_session = Some(session.to_owned())) {
+    let words = last_message(input)
+        .filter(|_| drafts_on())
+        .map(|m| m.chars().take(DRAFT_TEXT_CHARS).collect::<String>());
+    if let Err(e) = taskfile::update(dir, tf, |f| {
+        f.nudged_session = Some(session.to_owned());
+        f.draft_text = words.clone();
+    }) {
         eprintln!("av: hook stop: cannot update {}: {e}", taskfile::NAME);
     }
     tf.nudged_session = Some(session.to_owned());
+    tf.draft_text = words;
     let mut names = syms[..syms.len().min(NUDGE_SYMBOLS)].join(", ");
     if syms.len() > NUDGE_SYMBOLS {
         names.push_str(&format!(" and {} more", syms.len() - NUDGE_SYMBOLS));
@@ -1250,6 +1260,123 @@ fn nudge_to_record(
     );
     print_stop_continue(host, &reason);
     true
+}
+
+/// How much of an agent's closing words a draft keeps.
+const DRAFT_TEXT_CHARS: usize = 4000;
+/// A later stop's own closing words stand in for those saved at the nudge only when they say
+/// at least this much: "Done." explains nothing.
+const DRAFT_MIN_CHARS: usize = 200;
+
+/// `AV_DRAFT_NOTES=0` turns drafted notes off.
+fn drafts_on() -> bool {
+    std::env::var("AV_DRAFT_NOTES").map_or(true, |v| v.trim() != "0")
+}
+
+/// The text of the agent's last message, which Claude Code's `Stop` input carries.
+fn last_message(input: &Value) -> Option<&str> {
+    input["last_assistant_message"]
+        .as_str()
+        .filter(|m| !m.trim().is_empty())
+}
+
+/// The first line of `text` that says something, without markdown's markers: headings, a list
+/// bullet or number, emphasis and code ticks.
+fn plain_first_line(text: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let mut l = line.trim().trim_start_matches('#').trim_start();
+        if let Some(rest) = ["- ", "* ", "+ "].iter().find_map(|b| l.strip_prefix(b)) {
+            l = rest;
+        }
+        let digits = l.chars().take_while(char::is_ascii_digit).count();
+        if let Some(rest) = l[digits..].strip_prefix(". ").filter(|_| digits > 0) {
+            l = rest;
+        }
+        let plain: String = l.chars().filter(|c| !matches!(c, '*' | '`')).collect();
+        let plain = plain.trim();
+        (!plain.is_empty()).then(|| plain.to_owned())
+    })
+}
+
+/// A later stop of a session whose nudge is spent: when its changes are still unexplained, av
+/// writes one note by itself from what the agent said (the words saved at the nudge, else this
+/// stop's own when long enough), marked `draft`, anchored to those symbols. It explains nothing
+/// and is unchecked until a dream or a person confirms it. Once per session; never blocks.
+fn draft_note(
+    client: &Client,
+    agent: &str,
+    dir: &std::path::Path,
+    tf: &mut TaskFile,
+    session: &str,
+    input: &Value,
+) {
+    if !drafts_on() || tf.drafted_session.as_deref() == Some(session) {
+        return;
+    }
+    let text = match (&tf.draft_text, last_message(input)) {
+        (Some(saved), _) => saved.clone(),
+        (None, Some(m)) if m.chars().count() > DRAFT_MIN_CHARS => {
+            m.chars().take(DRAFT_TEXT_CHARS).collect()
+        }
+        _ => return,
+    };
+    let generation = match claim(tf, agent) {
+        taskfile::Claim::Holds(generation) => generation,
+        taskfile::Claim::TakenBy(_) => return,
+    };
+    if let Err(e) = crate::remote::checkpoint_task(client, &tf.task, generation, dir) {
+        eprintln!("av: hook stop: checkpoint failed: {e}");
+        return;
+    }
+    let r = match client.get(&format!("/v1/tasks/{}/unrecorded", tf.task), &[]) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("av: hook stop: {e}");
+            return;
+        }
+    };
+    let unexplained = r["status"] == "open"
+        && r["unrecorded_symbols"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty());
+    // marked before the post, so no later stop of the session writes a second one
+    match taskfile::update(dir, tf, |f| {
+        f.drafted_session = Some(session.to_owned());
+        f.draft_text = None;
+    }) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            eprintln!("av: hook stop: cannot update {}: {e}", taskfile::NAME);
+            return;
+        }
+    }
+    tf.drafted_session = Some(session.to_owned());
+    tf.draft_text = None;
+    let Some(line) = plain_first_line(&text).filter(|_| unexplained) else {
+        return;
+    };
+    let summary = fit_summary(&line, "").map_or(line, |(headline, _)| headline);
+    let anchors: Vec<Value> = r["unrecorded_anchors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(NUDGE_SYMBOLS)
+        .cloned()
+        .collect();
+    let author = match agent_named() || grok_hook() {
+        true => agent,
+        false => tf.owner().unwrap_or(agent),
+    };
+    let draft = json!({"kind": "note", "summary": summary, "body": text, "anchors": anchors,
+                       "agent": author, "draft": true});
+    if let Err(e) = client.post_as(
+        &format!("/v1/tasks/{}/records", tf.task),
+        &draft,
+        generation,
+    ) {
+        eprintln!("av: hook stop: no draft written: {e}");
+    }
 }
 
 fn waiting(would: &Value) -> String {
@@ -1441,6 +1568,27 @@ mod tests {
             v["hookSpecificOutput"]["additionalContext"],
             "av: edit-cli (grok, open) also changes cli.rs\nav: two"
         );
+    }
+
+    #[test]
+    fn a_drafts_summary_is_the_first_line_that_says_something_without_markdown() {
+        assert_eq!(
+            plain_first_line("\n  \n## **Done:** made `hello` loud\nrest").as_deref(),
+            Some("Done: made hello loud")
+        );
+        assert_eq!(
+            plain_first_line("- kept the old *API*").as_deref(),
+            Some("kept the old API")
+        );
+        assert_eq!(
+            plain_first_line("12. retried twice").as_deref(),
+            Some("retried twice")
+        );
+        assert_eq!(
+            plain_first_line("2026 was the year").as_deref(),
+            Some("2026 was the year")
+        );
+        assert_eq!(plain_first_line("#\n``\n"), None);
     }
 
     #[test]

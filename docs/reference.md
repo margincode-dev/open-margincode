@@ -1588,6 +1588,41 @@ accepted; `av convention list` ends a promoted one with `(from vd:…)`.
 - Verdicts apply to what other tasks' agents read. The reading task's own records and records
   mined from git are shown as before.
 
+### Drafted notes
+
+An agent that ends its session without recording why it changed code leaves the next agent
+nothing. When that happens, av drafts a note by itself from what the agent already said. It
+calls no model: the note is the agent's own closing words, copied.
+
+- **When.** The Stop hook asks once per session for records when changed symbols have none
+  (`GET /v1/tasks/{id}/unrecorded`). At that stop it keeps the agent's last message (Claude
+  Code's `last_assistant_message`, at most 4,000 characters) in `.av-task`. At a later stop of
+  the same session, if the symbols are still unrecorded and the task is open, it writes one
+  note: kind `note`, `draft: true`, by the agent, summary the message's first line without
+  markdown markers, body the message, anchored to up to 8 of those symbols. If the agent
+  recorded meanwhile, the kept text is dropped. With no message kept at the nudge, a later
+  stop's own message is used when it is longer than 200 characters. One draft per session at
+  most; it never blocks or delays the stop beyond its one request, and a refused write (a key in
+  the text, a first line that is all private) is one line on stderr.
+- **What it counts for.** Nothing: a draft does not cover a symbol in `unrecorded`, does not
+  satisfy `submit` or `handoff`, and supersedes nothing. A real record may supersede it
+  (`av record --supersedes rec:…`).
+- **How it is shown.** Until a verdict confirms it, a pack line ends with `(draft, unchecked)`,
+  it ranks at half its score, never leads, and comes after agents' records in the pre-read hook
+  (which prints the same mark, as does `av expand rec:…`). `av why`, `av search` and the MCP
+  `why` and `search_history` say `note (draft)`, and the records JSON carries `draft`. A
+  confirmed draft is shown as any note. A disputed one is hidden from packs and the pre-read
+  hook (search still finds it).
+- **Dreams.** A review run looks at drafts first (a draft never judged gets 2 more points on the
+  worklist), and its item's record carries `draft`: av's copy of the agent's last message,
+  unchecked. As for any verdict, one on a draft takes effect only once a second run or a person
+  agrees.
+- **Off.** `AV_DRAFT_NOTES=0` in the hook's environment.
+- **Limits.** Only hosts whose Stop input carries the last message: Claude Code does; for
+  Codex, Cursor and Antigravity av does not know. Only inside a task. The draft is what the agent
+  said at the end, not a checked explanation, and is unchecked until a dream or a person
+  confirms it.
+
 ### Cold start from git history
 
 A newly added repo has no records, so its first agents learn nothing from its past. Mining is

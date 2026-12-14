@@ -209,6 +209,7 @@ pub(crate) async fn why(
                     "kind": r.kind.as_str(),
                     "summary": r.summary,
                     "by": r.author_agent,
+                    "draft": r.draft,
                 });
                 crate::api::attach_verdicts(&mut v, origins.get(&r.id));
                 mark_superseded(&st, &mut v, &r).await;

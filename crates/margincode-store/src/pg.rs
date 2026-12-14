@@ -666,6 +666,7 @@ impl PgStore {
                 author_agent: r.try_get("author_agent").map_err(serr)?,
                 anchors: vec![],
                 anchor_hashes: vec![],
+                draft: r.try_get("draft").map_err(serr)?,
             });
         }
         let ids: Vec<Uuid> = out.iter().map(|r| r.id.0).collect();
@@ -725,7 +726,7 @@ impl PgStore {
     }
 }
 
-pub(crate) const RECORD_COLS: &str = "r.id, r.task_id, r.kind, r.summary, r.body, r.change_id, r.supersedes, r.author_agent, r.created_at,
+pub(crate) const RECORD_COLS: &str = "r.id, r.task_id, r.kind, r.summary, r.body, r.change_id, r.supersedes, r.author_agent, r.created_at, r.draft,
     (SELECT n.id FROM records n WHERE n.supersedes = r.id ORDER BY n.created_at LIMIT 1) AS superseded_by";
 
 #[async_trait]
@@ -2721,10 +2722,10 @@ async fn insert_record(
     };
     sqlx::query(
         "INSERT INTO records (id, task_id, kind, summary, body, change_id, supersedes, author_agent,
-                              receipt_id)
+                              receipt_id, draft)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,
                  (SELECT c.id FROM context_receipts c
-                  WHERE replace(c.id::text, '-', '') LIKE $9 LIMIT 1))",
+                  WHERE replace(c.id::text, '-', '') LIKE $9 LIMIT 1), $10)",
     )
     .bind(id)
     .bind(r.task_id.0)
@@ -2735,6 +2736,7 @@ async fn insert_record(
     .bind(r.supersedes.map(|s| s.0))
     .bind(&r.author_agent)
     .bind(receipt_hex)
+    .bind(r.draft)
     .execute(&mut **tx)
     .await
     .map_err(serr)?;

@@ -64,6 +64,7 @@ impl Env {
                 supersedes,
                 author_agent: "a".into(),
                 anchors: vec![],
+                draft: false,
             })
             .await
             .unwrap()

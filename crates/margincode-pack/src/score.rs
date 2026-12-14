@@ -118,6 +118,9 @@ pub const CHANGED_FACTOR: f32 = 0.7;
 /// Records mined from git history (`margincode_core::history::MINED_AUTHOR`) rank below what agents wrote: a
 /// commit message says what changed more than why, and on import all are brand new, so recency would put them first.
 pub const MINED_FACTOR: f32 = 0.5;
+/// A draft no verdict confirmed (`Record::draft`) ranks as a mined record does: it is the agent's
+/// closing words copied by av, which nobody checked.
+pub const DRAFT_FACTOR: f32 = 0.5;
 /// Another task's intent restates that task's goal, which is often worded like ours, so
 /// semantic search ranks it high; it is rarely what an agent needs, so it ranks lower.
 pub const FOREIGN_INTENT_FACTOR: f32 = 0.4;

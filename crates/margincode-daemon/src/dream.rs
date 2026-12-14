@@ -164,7 +164,11 @@ pub(crate) fn changed_since(
 ///  + 2·[its anchored code changed since it was recorded or last judged]
 ///  + 2·[another live record of its kind shares an anchor with it]
 ///  + min(packs of the last 30 days that showed it, 10) / 5
-///  + 1·[it never had a verdict]`, ties by id.
+///  + 1·[it never had a verdict]
+///  + 2·[it is a draft that never had a verdict]`, ties by id.
+///
+/// A draft is av's copy of an agent's closing words, shown marked and ranked low until a verdict
+/// confirms it, so it is looked at first.
 ///
 /// A record waits behind every record that does not wait, in two cases. Judged: its verdict in
 /// effect is `confirmed` or `disputed`, its anchored code is what that verdict saw (a record
@@ -227,7 +231,8 @@ async fn worklist(
             + 2.0 * f32::from(u8::from(changed))
             + 2.0 * f32::from(u8::from(clustered))
             + seen / 5.0
-            + f32::from(u8::from(!c.had_verdict));
+            + f32::from(u8::from(!c.had_verdict))
+            + 2.0 * f32::from(u8::from(rec.draft && !c.had_verdict));
         let judged = verdict.is_some();
         let waits =
             (judged && !changed && !failed) || c.declined_score.is_some_and(|at| at >= score);
@@ -253,6 +258,10 @@ fn clip(text: String) -> String {
         None => text,
     }
 }
+
+/// A draft's item says so: the agent did not write it and nobody has checked it.
+const DRAFT_NOTE: &str = "written by av from the agent's last message when no record explained its \
+                          changes; unchecked";
 
 /// What a dream is told about one record, word for word from the store and from `main`.
 /// `on_list`: the run's records; another record of the run is named in `others` without its
@@ -324,10 +333,14 @@ async fn bundle_item(
         .iter()
         .map(verdict_json)
         .collect();
+    let mut record = json!({"id": rec_handle(rec.id), "kind": rec.kind, "summary": rec.summary,
+                            "body": rec.body, "anchors": rec.anchors, "author": rec.author_agent,
+                            "created_at": rec.created_at, "standing": stands});
+    if rec.draft {
+        record["draft"] = json!(DRAFT_NOTE);
+    }
     Ok(json!({
-        "record": {"id": rec_handle(rec.id), "kind": rec.kind, "summary": rec.summary,
-                   "body": rec.body, "anchors": rec.anchors, "author": rec.author_agent,
-                   "created_at": rec.created_at, "standing": stands},
+        "record": record,
         "task": {"id": task.id, "slug": task.slug, "title": task.title, "goal": task.goal,
                  "status": task.status, "events": st.pg.task_events(task.id, 50).await?},
         "code": code,
@@ -769,15 +782,13 @@ async fn propose_one(
                     rec_handle(other.id)
                 ));
             }
-            let hidden = st
+            let facts = st
                 .store
                 .record_origins(&[other.id])
                 .await
-                .map_err(|e| e.to_string())?
-                .get(&other.id)
-                .and_then(|f| f.verdict.as_ref())
-                .is_some_and(|v| v.kind.hides());
-            if hidden {
+                .map_err(|e| e.to_string())?;
+            let verdict = facts.get(&other.id).and_then(|f| f.verdict.as_ref());
+            if margincode_core::standing::hides_record(verdict, other.draft) {
                 return Err(format!(
                     "{} is itself hidden by a verdict; name the record that is shown",
                     rec_handle(other.id)

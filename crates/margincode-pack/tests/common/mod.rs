@@ -200,6 +200,7 @@ pub fn record(
         supersedes: None,
         author_agent: "claude".into(),
         anchors,
+        draft: false,
     }
 }
 

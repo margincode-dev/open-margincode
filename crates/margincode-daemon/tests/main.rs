@@ -7,6 +7,7 @@ mod caller;
 mod common;
 mod constitution;
 mod disk;
+mod drafts;
 mod dream;
 mod embedded_pg;
 mod history;

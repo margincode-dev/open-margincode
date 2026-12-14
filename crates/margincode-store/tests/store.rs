@@ -29,6 +29,7 @@ fn rec(task: TaskId, kind: RecordKind, summary: &str, anchors: Vec<Anchor>) -> N
         supersedes: None,
         author_agent: "claude".into(),
         anchors,
+        draft: false,
     }
 }
 
@@ -1220,4 +1221,44 @@ async fn questions_asked_at_once_never_pass_the_limit_together() {
         written += usize::from(ask.await.unwrap());
     }
     assert_eq!(written, 3);
+}
+
+#[tokio::test]
+async fn a_draft_round_trips_and_is_always_a_note() {
+    let (_db, s) = store().await;
+    let t = s.create_task(new_task("Drafts")).await.unwrap();
+    let mut d = rec(
+        t.id,
+        RecordKind::Note,
+        "closing words",
+        vec![anchor("a.rs", Some("f"))],
+    );
+    d.draft = true;
+    let written = s.add_record(d.clone()).await.unwrap();
+    assert!(written.draft);
+    let plain = s
+        .add_record(rec(t.id, RecordKind::Note, "plain", vec![]))
+        .await
+        .unwrap();
+    assert!(!plain.draft);
+    let stored = s.task_records(t.id).await.unwrap();
+    let drafts: Vec<bool> = stored.iter().map(|r| r.draft).collect();
+    assert_eq!(drafts, [true, false]);
+    assert!(s.get_record(written.id).await.unwrap().draft);
+
+    let mut decision = d.clone();
+    decision.kind = RecordKind::Decision;
+    assert!(matches!(
+        s.add_record(decision).await,
+        Err(AvError::Invalid(_))
+    ));
+    let mut correcting = d;
+    correcting.supersedes = Some(plain.id);
+    assert!(matches!(
+        s.add_record(correcting).await,
+        Err(AvError::Invalid(_))
+    ));
+    let mut real = rec(t.id, RecordKind::Decision, "the real reason", vec![]);
+    real.supersedes = Some(written.id);
+    s.add_record(real).await.unwrap();
 }

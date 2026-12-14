@@ -38,6 +38,7 @@ async fn record(s: &PgStore, summary: &str) -> Record {
             path: "app/api/handler.py".into(),
             symbol: None,
         }],
+        draft: false,
     })
     .await
     .unwrap()

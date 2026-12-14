@@ -153,6 +153,10 @@ const FROZEN: &[(&str, &str)] = &[
         "0037_paused.sql",
         "d84d9b317f35fc51701f0d65504e0a6330eb2a69dd25120899c31fc173b6ecda",
     ),
+    (
+        "0038_draft.sql",
+        "2f6fa57ffc55d38d4615c6d7d1b9e9ae0776edd913ce0625f4ed6816be5f3295",
+    ),
 ];
 
 #[test]

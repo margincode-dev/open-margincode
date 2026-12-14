@@ -5,6 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use margincode_core::private;
 use margincode_core::question::{
     Asked, MAX_COMMENT_CHARS, MAX_OPEN_QUESTIONS, Question, QuestionState, Undo, answer_record,
     profile_of, same_agent,
@@ -47,14 +48,22 @@ async fn ask(
     headers: HeaderMap,
     Json(b): Json<AskBody>,
 ) -> ApiResult<Value> {
+    // checked as it will be stored: `<private>` spans gone, so no limit counts them and no
+    // refusal repeats them
+    let strip = |t: &str| private::strip(t).into_owned();
+    let state = b.state.unwrap_or_default();
     let question = Question {
-        question: b.question.unwrap_or_default(),
-        options: b.options.unwrap_or_default(),
-        recommended: b.recommended.unwrap_or_default(),
-        why: b.why.unwrap_or_default(),
-        depends: b.depends.unwrap_or_default(),
+        question: private::required("the question", b.question.as_deref().unwrap_or_default())?
+            .into_owned(),
+        options: b.options.iter().flatten().map(|o| strip(o)).collect(),
+        recommended: strip(b.recommended.as_deref().unwrap_or_default()),
+        why: strip(b.why.as_deref().unwrap_or_default()),
+        depends: strip(b.depends.as_deref().unwrap_or_default()),
         undo: Undo::named(b.undo.as_deref().unwrap_or_default())?,
-        state: b.state.unwrap_or_default(),
+        state: QuestionState {
+            done: strip(&state.done),
+            remaining: strip(&state.remaining),
+        },
     }
     .checked()?;
     let anchors = b.anchors.unwrap_or_default();
@@ -205,7 +214,10 @@ async fn answer(
     if by.is_empty() {
         return Err(AvError::Invalid("by must name who answers".into()).into());
     }
-    let comment = b.comment.trim();
+    // as stored: `<private>` spans gone before the limit, and a refusal never repeats them
+    let comment = private::strip(&b.comment);
+    let comment = comment.trim();
+    let given = private::strip(&b.option);
     if comment.chars().count() > MAX_COMMENT_CHARS {
         return Err(AvError::Invalid(format!(
             "the comment is {} characters; the limit is {MAX_COMMENT_CHARS}",
@@ -292,11 +304,11 @@ async fn answer(
         .collect();
     let option = asked
         .question
-        .option(&b.option)
+        .option(&given)
         .ok_or_else(|| {
             AvError::Invalid(format!(
                 "{:?} is not an option of {shown}; its options: {}",
-                b.option.trim(),
+                given.trim(),
                 numbered.join(", ")
             ))
         })?

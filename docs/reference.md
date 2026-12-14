@@ -2370,12 +2370,19 @@ av record --kind decision --summary "retry the login for <private>Initech's SSO<
 - The tag names ignore case (`<PRIVATE>`), a span may cover several lines, and the first
   `</private>` closes it (spans do not nest). An opening tag with no closing tag hides everything
   after it. A `</private>` on its own is kept as it is. `<private >` with a space is not a tag.
-- The 200-character limit on a summary and the [key check](#keys-in-records) count only what is
-  stored, so a key inside a span is not refused.
+- The 200-character limit on a summary, the other limits on a question, its options and an
+  answer's comment, a handoff's or validation's summary cut, and the [key check](#keys-in-records)
+  count only what is stored, so a key inside a span is not refused. A refusal never repeats text
+  that was inside a span. Two question options that differ only inside the tags are the same
+  option once stored, and refused as given twice.
 - A record summary or a task goal (a backlog item's goal too) that is all private is refused
   with `400`: something outside the tags must say what it is.
-- In a handoff, question or validation (a JSON body), each field is stripped on its own: a span
-  opened in one field ends at that field's end.
+- In a JSON body (a handoff, question or validation, or a record body that is a JSON object or
+  array), each string and each key is stripped on its own, after its escapes are decoded (so
+  `\u003cprivate\u003e` is a tag too): a span must open and close inside one string. In
+  `{"a":"<private>x","b":"y</private>"}` the `x` is hidden (the span runs to the end of `a`) but
+  the `y` is stored. Two keys that become the same keep both values: the later ones get ` (2)`,
+  ` (3)`, ... A JSON body with nothing to strip is stored byte for byte as sent.
 - Stripping happens in the daemon, so the text does travel from `av` or the agent's MCP client to
   the daemon before it is dropped. With a daemon on another machine it crosses the network (inside
   TLS when the address is `https`); it is never written to the database, an event or the search

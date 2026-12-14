@@ -871,7 +871,12 @@ pub(crate) async fn check_record(
     refuse_question(b.kind)?;
     // as the store will see it: `<private>` spans gone (`NewRecord::without_private`)
     let summary = private::required("this record's summary", &b.summary)?;
-    let body = private::strip_body(b.body.as_deref().unwrap_or_default());
+    let body = b.body.as_deref().unwrap_or_default();
+    let body = if b.kind == RecordKind::Validation {
+        private::strip_validation_body(body)
+    } else {
+        private::strip_body(body)
+    };
     let n = summary.chars().count();
     if n > MAX_SUMMARY_CHARS {
         return Err(AvError::SummaryTooLong(n));

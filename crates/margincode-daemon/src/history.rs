@@ -117,7 +117,10 @@ pub(crate) async fn mine(st: &AppState, repo: &str, limit: usize) -> Result<Mine
             out.already += 1;
             continue;
         }
-        let (subject, body) = history::split_message(&c.description);
+        // the whole message, so a span may cross from the subject into the body, and before
+        // the summary is cut
+        let description = margincode_core::private::strip(&c.description);
+        let (subject, body) = history::split_message(&description);
         let Some(text) = history::worth_mining(c.parents.len(), subject, body, MAX_MESSAGE) else {
             continue;
         };
@@ -149,8 +152,8 @@ pub(crate) async fn mine(st: &AppState, repo: &str, limit: usize) -> Result<Mine
                 .map(|path| Anchor { path, symbol: None })
                 .collect(),
         };
-        // a commit message holding a key, or all private, is left in git, not copied into a
-        // record
+        // a commit message holding a key, or whose subject is all private, is left in git, not
+        // copied into a record
         let Ok(note) = note.without_private() else {
             continue;
         };

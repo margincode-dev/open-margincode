@@ -9,8 +9,10 @@
   dream verdicts, a validation's commands, and mined commit messages. Program output (a
   validation's and a post-merge check's) is not stripped, only blanked for keys: an unclosed tag a
   program printed would hide the rest of a failure log. Tag names ignore case,
-  a span may cover lines, an unclosed tag hides the rest of the text, and the summary limit and
-  the key check count only what is stored. A record summary or task goal that is all private is
+  a span may cover lines, an unclosed tag hides the rest of the text, and the summary limit,
+  the question and handoff limits and the key check count only what is stored. In a JSON body
+  each string and key is stripped on its own, `\u` escapes decoded, so a span must open and close
+  inside one string. A record summary or task goal that is all private is
   refused with `400`. The key check's refusal now says a key can be wrapped instead. Anchors are
   not stripped, and rows already stored are not rewritten. Stripping happens in the daemon, so
   the text still travels to it. "Private text" in `docs/reference.md`.

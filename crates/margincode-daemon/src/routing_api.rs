@@ -1228,17 +1228,21 @@ async fn start_from_backlog(
     agent: &str,
     b: &NextBody,
 ) -> Result<Value> {
-    // an item posted before the check would be refused at every start and offered again each
-    // time: it is dropped for good, and its text goes nowhere new
-    if let Err(AvError::Invalid(why)) = st.pg.refuse_secret(
-        "this backlog item's title or goal",
-        margincode_core::secretscan::first_secret([item.title.as_str(), item.goal.as_str()]),
-    ) {
+    // an item posted before these checks (a key, a goal all private) would be refused at every
+    // start and offered again each time: it is dropped for good, and its text goes nowhere new.
+    // Checked as `create_task` will see it: `<private>` spans gone.
+    let refused = private::required("this backlog item's goal", &item.goal).and_then(|goal| {
+        st.pg.refuse_secret(
+            "this backlog item's title or goal",
+            margincode_core::secretscan::first_secret([&*private::strip(&item.title), &*goal]),
+        )
+    });
+    if let Err(AvError::Invalid(why)) = refused {
         if let Err(e @ AvError::Store(_)) = st.store.drop_backlog(item.id).await {
             return Err(e);
         }
         st.work_changed();
-        tracing::warn!(backlog_id = %item.id, "dropped a backlog item that looks like it holds a key");
+        tracing::warn!(backlog_id = %item.id, "dropped a backlog item that cannot be started");
         return Err(AvError::Invalid(format!(
             "{why} Backlog item {} was dropped: it cannot be started.",
             item.id

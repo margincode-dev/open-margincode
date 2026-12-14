@@ -3678,6 +3678,38 @@ async fn merged_task(e: &Env, title: &str, path: &str, text: &str) -> (Value, Va
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_reverts_private_reason_reaches_neither_mains_commit_nor_the_note() {
+    let e = env().await;
+    let (a, _) = merged_task(&e, "Upper names", "app/util.py", UPPER).await;
+    let (status, body) = post(
+        &e,
+        &a,
+        "revert",
+        json!({"agent": "merger",
+               "reason": "broke main for <private>the client Initech</private> at login"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, log) = call(&e.app, "GET", "/v1/repos/demo/log?limit=1", None).await;
+    let msg = log["commits"][0]["description"].as_str().unwrap();
+    assert!(msg.contains("broke main for [private] at login"), "{msg}");
+    assert!(!msg.contains("Initech"), "{msg}");
+    let (_, recs) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/tasks/{}/records", id(&a)),
+        None,
+    )
+    .await;
+    assert!(!recs.to_string().contains("Initech"), "{recs}");
+    assert!(
+        recs.to_string()
+            .contains("broke main for [private] at login"),
+        "{recs}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn revert_undoes_an_older_merge_and_the_task_can_merge_again() {
     let e = env().await;
     let (a, _) = merged_task(&e, "Upper names", "app/util.py", UPPER).await;

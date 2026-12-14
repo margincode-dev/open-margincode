@@ -295,3 +295,283 @@ async fn a_validation_strips_its_command_but_keeps_the_programs_output_whole() {
     assert_eq!(body["checks"][0]["output_tail"], "<private>fixture");
     assert_not_stored(&e).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_json_key_and_an_escaped_tag_in_a_record_body_are_stripped() {
+    let e = env().await;
+    let t = start_task(&e, "Auth client").await;
+    // `<` and `>` spell `<` and `>` in a JSON string, as Go's encoder writes them
+    let (lt, gt) = (format!("{}u003c", '\\'), format!("{}u003e", '\\'));
+    let escaped = format!("{lt}private{gt}{HIDDEN}{lt}/private{gt}");
+    for (body, kept) in [
+        (
+            json!({ private(HIDDEN): "uses OIDC" }).to_string(),
+            json!({"[private]": "uses OIDC"}),
+        ),
+        (
+            format!(r#"{{"note":"{escaped} uses OIDC"}}"#),
+            json!({"note": "[private] uses OIDC"}),
+        ),
+    ] {
+        let (status, said) = call(
+            &e.app,
+            "POST",
+            &format!("/v1/tasks/{}/records", id(&t)),
+            Some(json!({"kind": "note", "agent": "claude", "summary": "login", "body": body})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        let got: Value = serde_json::from_str(said["body"].as_str().unwrap()).unwrap();
+        assert_eq!(got, kept);
+    }
+    assert_not_stored(&e).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_summary_is_cut_after_its_private_spans_are_gone() {
+    let e = env().await;
+    let t = start_task(&e, "Token refresh").await;
+    edit_greeter(&e, &t);
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/records", id(&t)),
+        Some(json!({"kind": "decision", "agent": "claude", "summary": "refresh early"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/handoff", id(&t)),
+        Some(json!({"agent": "claude",
+                    "remaining": format!("{} wire up retry backoff",
+                                         private(&format!("{HIDDEN} {}", "x".repeat(200)))),
+                    "done": "implemented token refresh",
+                    "questions": private(HIDDEN)})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let all = records(&e, &t).await;
+    let h = all
+        .iter()
+        .find(|r| r["kind"] == "handoff")
+        .expect("the handoff is stored");
+    assert_eq!(h["summary"], "[private] wire up retry backoff");
+    assert_not_stored(&e).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_review_finding_retried_at_the_same_head_is_stored_once() {
+    let e = env().await;
+    let t = start_task(&e, "Louder hello").await;
+    edit_greeter(&e, &t);
+    let review = json!({"reviewer": "reviewer", "verdict": "request_changes", "findings": [
+        {"summary": format!("too loud for {}", private(HIDDEN)), "body": private(HIDDEN)},
+    ]});
+    for _ in 0..2 {
+        let (status, body) = call(
+            &e.app,
+            "POST",
+            &format!("/v1/tasks/{}/submit", id(&t)),
+            Some(json!({"agent": "claude", "records": [
+                {"kind": "decision", "summary": "hello shouts"}]})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = call(
+            &e.app,
+            "POST",
+            &format!("/v1/tasks/{}/review", id(&t)),
+            Some(review.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let findings = records(&e, &t)
+        .await
+        .into_iter()
+        .filter(|r| r["kind"] == "review")
+        .count();
+    assert_eq!(findings, 1, "the retried finding is not stored again");
+    assert_not_stored(&e).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_validation_command_is_cut_after_its_private_spans_are_gone() {
+    let e = env().await;
+    let t = start_task(&e, "Login page").await;
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/validate", id(&t)),
+        Some(json!({"agent": "claude", "exit_code": 1,
+                    "command": format!("pytest {} -q", private(&"x".repeat(300)))})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let all = records(&e, &t).await;
+    let v = all.iter().find(|r| r["kind"] == "validation").unwrap();
+    assert_eq!(v["summary"], "`pytest [private] -q` exit 1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inline_validation_is_checked_as_the_store_will_see_it() {
+    let e = env().await;
+    let t = start_task(&e, "Inline").await;
+    edit_greeter(&e, &t);
+    let before = records(&e, &t).await.len();
+    // a program's output keeps its tags, so a key inside them is still a key
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/submit", id(&t)),
+        Some(json!({"agent": "claude", "records": [
+            {"kind": "decision", "summary": "hello shouts"},
+            {"kind": "validation", "summary": "`pytest` exit 1",
+             "body": json!({"command": "pytest", "exit_code": 1,
+                            "output_tail": private(&fake_key())}).to_string()},
+        ]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        records(&e, &t).await.len(),
+        before,
+        "the batch is refused whole"
+    );
+}
+
+async fn ask(e: &Env, t: &Value, body: Value) -> (StatusCode, Value) {
+    call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/questions", id(t)),
+        Some(body),
+    )
+    .await
+}
+
+fn question(options: Value, recommended: &str) -> Value {
+    json!({"question": format!("Which login provider for {}?", private(&"x".repeat(250))),
+           "options": options, "recommended": recommended,
+           "why": format!("the client is {}", private(HIDDEN)),
+           "depends": "the login page", "undo": "workspace",
+           "state": {"done": private(HIDDEN), "remaining": "the callback"},
+           "agent": "claude"})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_and_its_answer_are_checked_as_stored() {
+    let e = env().await;
+    let t = start_task(&e, "Login provider").await;
+    // two options that differ only inside the tags are one option once stored
+    let (status, body) = ask(
+        &e,
+        &t,
+        question(
+            json!([
+                format!("Use {}", private("Okta")),
+                format!("Use {}", private("Auth0"))
+            ]),
+            &format!("Use {}", private("Okta")),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("twice"), "{body}");
+    assert!(!body.to_string().contains("Okta"), "{body}");
+    // a multi-line span is one line once stored, and a long one does not count
+    let (status, asked) = ask(
+        &e,
+        &t,
+        question(
+            json!([
+                format!("OIDC {}", private(&format!("{HIDDEN}\nsecond line"))),
+                "SAML"
+            ]),
+            "SAML",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let q = asked["id"].as_str().unwrap().to_owned();
+    let (status, refused) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/questions/{q}/answer"),
+        Some(json!({"option": private(HIDDEN), "by": "alice"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(!refused.to_string().contains(HIDDEN), "{refused}");
+    let (status, answered) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/questions/{q}/answer"),
+        Some(json!({"option": "1", "by": "alice",
+                    "comment": format!("fine {}", private(&"y".repeat(3000)))})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    let decision = &answered["decision"];
+    assert_eq!(
+        decision["summary"],
+        "Which login provider for [private]? → OIDC [private]"
+    );
+    let body = decision["body"].as_str().unwrap();
+    assert!(body.contains("fine [private]"), "{body}");
+    assert!(body.contains("not the recommended option (SAML)"), "{body}");
+    assert_not_stored(&e).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_backlog_item_whose_goal_is_all_private_is_dropped_and_cannot_wedge_next() {
+    use margincode_core::IntentStore as _;
+    let e = env().await;
+    let item = |title: &str, priority| margincode_core::routing::NewBacklogItem {
+        repo: "demo".into(),
+        title: title.into(),
+        goal: "Make hello louder".into(),
+        needs: vec![],
+        prefer: None,
+        priority,
+        reserve_secs: 0,
+        posted_by: "me".into(),
+        after: vec![],
+        target: None,
+        propose: false,
+        why: None,
+    };
+    // posted before the tags were stripped: its goal is written as it was
+    let old = e.store.post_backlog(item("Deploy", 9)).await.unwrap();
+    sqlx::query("UPDATE backlog SET goal = $1 WHERE id = $2")
+        .bind(private(HIDDEN))
+        .bind(old.item.id)
+        .execute(e.store.pool())
+        .await
+        .unwrap();
+    e.store.post_backlog(item("Louder hello", 0)).await.unwrap();
+    let next = async |agent: &str| {
+        call(
+            &e.app,
+            "POST",
+            "/v1/backlog/next",
+            Some(json!({"agent": agent, "session": format!("s-{agent}")})),
+        )
+        .await
+    };
+    let (status, first) = next("claude").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["task"]["title"], "Louder hello", "{first}");
+    let (status, second) = next("codex").await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second, json!({"task": null, "queued": 0}));
+    assert_eq!(
+        e.store.get_backlog(old.item.id).await.unwrap().state,
+        margincode_core::routing::BacklogState::Dropped
+    );
+    for said in [&first, &second] {
+        assert!(!said.to_string().contains(HIDDEN), "{said}");
+    }
+}

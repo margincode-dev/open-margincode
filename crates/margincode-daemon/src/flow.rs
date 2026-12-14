@@ -412,8 +412,11 @@ pub(crate) async fn validate(
     // the command's output is the program's, not the agent's: blanked, not refused; the
     // command itself (in the summary) stays under the store's refusal
     b.output_tail = st.pg.blank_secrets(&b.output_tail).into_owned();
+    // the commands are the agent's: their `<private>` spans go before the summary is cut
+    b.command = private::strip(&b.command).into_owned();
     for c in &mut b.checks {
         c.output_tail = st.pg.blank_secrets(&c.output_tail).into_owned();
+        c.command = c.command.as_deref().map(|s| private::strip(s).into_owned());
     }
     let _guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
@@ -914,19 +917,33 @@ pub(crate) struct Finding {
     anchors: Vec<Anchor>,
 }
 
+/// The findings as the store will keep them: `<private>` spans gone, so the checks and the
+/// retry's comparison with stored findings see what is stored.
+fn without_private(findings: Vec<Finding>) -> Result<Vec<Finding>> {
+    findings
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let summary = private::required(&format!("findings[{i}]'s summary"), &f.summary)?;
+            Ok(Finding {
+                summary: summary.into_owned(),
+                body: private::strip_body(&f.body).into_owned(),
+                anchors: f.anchors,
+            })
+        })
+        .collect()
+}
+
 /// What the store would refuse in a finding, checked for all of them before any is written: the
 /// store checks each summary only as it writes it. Errors name the finding's index.
 fn check_findings(st: &AppState, findings: &[Finding]) -> Result<()> {
     for (i, f) in findings.iter().enumerate() {
-        // as the store will see it: `<private>` spans gone
-        let summary = private::required(&format!("findings[{i}]'s summary"), &f.summary)?;
-        let body = private::strip_body(&f.body);
         st.pg.refuse_secret(
             &format!("findings[{i}]"),
-            margincode_core::secretscan::in_record(&summary, &body, &f.anchors),
+            margincode_core::secretscan::in_record(&f.summary, &f.body, &f.anchors),
         )?;
-        let n = summary.chars().count();
-        if summary.trim().is_empty() {
+        let n = f.summary.chars().count();
+        if f.summary.trim().is_empty() {
             return Err(AvError::Invalid(format!(
                 "findings[{i}]: the summary is empty; nothing was written"
             )));
@@ -958,8 +975,9 @@ pub(crate) struct ReviewBody {
 pub(crate) async fn review(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(b): Json<ReviewBody>,
+    Json(mut b): Json<ReviewBody>,
 ) -> ApiResult<Value> {
+    b.findings = without_private(b.findings)?;
     // two reviews of one task never interleave: the second sees the first one's verdict
     let _task_guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
@@ -1507,8 +1525,17 @@ pub(crate) async fn handoff(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    Json(b): Json<HandoffBody>,
+    Json(mut b): Json<HandoffBody>,
 ) -> ApiResult<Value> {
+    // as stored, before the summary is picked and cut
+    for text in [
+        &mut b.state.done,
+        &mut b.state.remaining,
+        &mut b.state.broken,
+        &mut b.state.questions,
+    ] {
+        *text = private::strip(text).into_owned();
+    }
     // bad tags are refused before anything changes
     let needs: Vec<String> = b
         .needs
@@ -1550,7 +1577,7 @@ pub(crate) async fn handoff(
     let summary = [&b.state.remaining, &b.state.done]
         .into_iter()
         .map(|s| s.trim())
-        .find(|s| !private::only_private(&private::strip(s)))
+        .find(|s| !private::only_private(s))
         .unwrap_or("handoff")
         .chars()
         .take(200)

@@ -2053,8 +2053,8 @@ async fn a_cold_start_without_seeds_pulls_in_what_the_best_hits_reference() {
 
 /// A function named in plain words is found by full-text search, but only a seed (a changed
 /// symbol, or one the goal names in a code-only shape) brings in the records anchored to it.
-/// The words do, without a semantic layer: a record that shares the goal's words comes in by
-/// them, whatever its anchor.
+/// Without a semantic layer the words do: a record that shares a word with the goal comes in by
+/// it, and one anchored to the same function that shares none stays out.
 #[tokio::test]
 async fn a_function_the_goal_names_only_as_a_plain_word_brings_in_its_records_by_their_words_only()
 {
@@ -2098,8 +2098,7 @@ async fn a_function_the_goal_names_only_as_a_plain_word_brings_in_its_records_by
     );
     assert!(
         !md.contains("the greeting stays on one line"),
-        "no seed, so its anchor brings in nothing; its one word does not get it into the top \
-         matches over the record with three:\n{md}"
+        "it shares no word with the goal, and with no seed its anchor brings in nothing:\n{md}"
     );
 
     let quoted = cold_task(&fx, "Quoted", "Fix `hello` for accented names").await;

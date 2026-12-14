@@ -194,9 +194,11 @@ this page used them.
   whether the note reached the hooks. Whether the agent's accepted tasks change with and without
   embeddings is not measured (a paid run would be registered separately, PREREG.md says). Pack
   latency and the embedding wait on a CPU-only host such as the Cloud's launch host are not
-  measured either: that run's Ollama used a GPU. Whether a keyword lookup of records without
-  embeddings would recover unanchored notes whose goal shares their words is a hypothesis in the
-  run's README, not tested.
+  measured either: that run's Ollama used a GPU. A keyword lookup of records without embeddings
+  was built after the run and replayed without embeddings: the unanchored note in full in 0 to 8
+  of 10 tasks, at 0 and 500 noise notes
+  ([AFTER-FTS.md](../bench/results/2026-12-no-embeddings/AFTER-FTS.md)). That replay is not
+  registered, and no agent ran, so whether it changes agents' accepted tasks is not measured.
 - **Notes written by one vendor's agent and read by another's.** Every agent session and every
   dream above ran in Claude Code (the runs name versions 2.1.312 to 2.1.325), on DeepSeek Flash,
   Claude Haiku 5.5 or Claude Sonnet 5.5; the dreams on Sonnet 5.5. The notes were written for the

@@ -259,6 +259,15 @@ async fn records_with_any_word_match_one_term_rank_more_terms_first_and_skip_own
         .unwrap();
     let ids: Vec<_> = hits.iter().map(|r| r.id).collect();
     assert_eq!(ids, vec![both.id, one.id]);
+    let cut = s
+        .search_records_any_word("demo", own.id, &terms(&["embedder", "backoff"]), 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        cut.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![both.id],
+        "the limit cuts the one with fewer words"
+    );
 
     for none in [terms(&[]), terms(&["the"]), terms(&["zebra"])] {
         assert!(

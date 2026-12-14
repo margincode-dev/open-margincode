@@ -97,8 +97,11 @@ page.
   100).
 - In a free replay with no agent, a note anchored to the task's code whose goal shares words with
   it reached the hooks without embeddings as often as with them (10 of 10 on both, at 0 and 500
-  noise notes), on ten tasks. A note with no anchor never did without embeddings (0 of 10), and
-  did with them (10 of 10, and 8 of 10 with 500 noise notes).
+  noise notes), on ten tasks. A note with no anchor never did without embeddings (0 of 10), even
+  when the goal shares words with the note, and did with them (10 of 10, and 8 of 10 with 500
+  noise notes). A later change (unreleased) looks records up by the goal's words in that case: 0
+  to 8 of 10 at both noise levels in an unregistered replay without embeddings
+  ([AFTER-FTS.md](../bench/results/2026-12-no-embeddings/AFTER-FTS.md)).
 
 ## What they do not support
 
@@ -163,7 +166,12 @@ the wrong-note pools), [`bench/tasks-relay-wrong`](../bench/tasks-relay-wrong/RE
 [`bench/tasks-m0`](../bench/tasks-m0/README.md),
 [`bench/tasks-heldout`](../bench/tasks-heldout/README.md),
 [`bench/tasks-stale`](../bench/tasks-stale/README.md) and
-[`bench/tasks-stale2`](../bench/tasks-stale2/README.md) (the pilot's). The ten tasks of
+[`bench/tasks-stale2`](../bench/tasks-stale2/README.md) (the pilot's), and the no-embeddings
+replay's [`bench/tasks-relay-reworded`](../bench/tasks-relay-reworded/README.md),
+[`bench/tasks-relay-unanchored`](../bench/tasks-relay-unanchored/README.md) and
+[`bench/tasks-relay-reworded-unanchored`](../bench/tasks-relay-reworded-unanchored/README.md),
+made from `bench/tasks-relay` by its generator,
+[`bench/tasks-relay/variants`](../bench/tasks-relay/variants/README.md). The ten tasks of
 `bench/tasks/` come from a private repository and are not in the public repository; no run on
 this page used them.
 

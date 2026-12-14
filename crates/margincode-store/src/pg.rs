@@ -2473,6 +2473,43 @@ impl IntentStore for PgStore {
         .map_err(serr)?;
         self.hydrate_records(rows).await
     }
+
+    async fn search_records_any_word(
+        &self,
+        repo: &str,
+        task: TaskId,
+        terms: &[String],
+        limit: usize,
+    ) -> Result<Vec<Record>> {
+        if terms.is_empty() || limit == 0 {
+            return Ok(vec![]);
+        }
+        // Each term is parsed on its own (so no term can be read as query syntax), its lexemes
+        // joined by OR; a stop word gives an empty query and is left out.
+        let rows = sqlx::query(&format!(
+            "WITH q AS (
+                 SELECT string_agg(p::text, ' | ' ORDER BY t)::tsquery AS q
+                 FROM unnest($3::text[]) AS t, plainto_tsquery('english', t) AS p
+                 WHERE numnode(p) > 0
+             )
+             SELECT {RECORD_COLS} FROM records r
+             JOIN tasks t ON t.id = r.task_id
+             CROSS JOIN q
+             WHERE t.repo = $1 AND r.task_id <> $2
+               AND r.tsv @@ q.q
+               AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id)
+             ORDER BY ts_rank(r.tsv, q.q) DESC, r.created_at DESC, r.summary COLLATE \"C\", r.id
+             LIMIT $4"
+        ))
+        .bind(repo)
+        .bind(task.0)
+        .bind(terms)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        self.hydrate_records(rows).await
+    }
 }
 
 fn verdict_row(r: &PgRow) -> Result<VerdictRow> {

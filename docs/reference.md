@@ -516,7 +516,9 @@ database's locale.
 answers. With no `AV_DATABASE_URL`, the daemon runs its own user-space Postgres 16: release
 builds carry it inside the binary (feature `bundled-postgres`), source builds download it on first
 start. Postgres refuses to run as root. Semantic search is off unless you also set `AV_QDRANT_URL`
-and an embedder (below); packs then rank by structure and Postgres full-text.
+and an embedder (below); packs then rank by structure and Postgres full-text: code by the goal's
+words, and other tasks' records that share any one of the goal's words come in as well as those
+anchored near the task (not marked degraded).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -1614,7 +1616,7 @@ Mined records rank below what agents wrote (`MINED_FACTOR` 0.5 in packs; after a
 `records/at`, so the Claude Code `PreToolUse` hook shows them last), and they say where they come
 from wherever they are printed: `- rec:… note (git 1a2b3c4): <subject>`. They reach agents through
 their anchors (the hook on opening a file, a pack once the task changes that file) and through
-semantic search when it is on. `av why path:line` on imported history prints the mined record of
+semantic search when it is on, or the goal's words in Postgres full-text when it is off. `av why path:line` on imported history prints the mined record of
 the commit it blames. A blame of imported history does not go back commit by commit: it stops at
 the newest imported commit that changed the file and gives it every line, so that record is the
 file's latest commit, not necessarily the commit that wrote that line.

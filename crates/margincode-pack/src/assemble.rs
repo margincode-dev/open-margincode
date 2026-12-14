@@ -598,15 +598,38 @@ pub(crate) async fn gather(
         .into_iter()
         .take(lexical::MAX_TERMS)
         .collect();
+    // With no semantic layer, this is the only way a record anchored away from the task's code
+    // comes in (bench/results/2026-12-no-embeddings). As many as the semantic search would give:
+    // `ts_rank` has no document frequency, so a template note repeating a common goal word ties
+    // with the note that matters; `lead_goal_matches` tells them apart.
+    let record_words = async {
+        if d.semantic.is_some() {
+            return None;
+        }
+        Some(
+            d.store
+                .search_records_any_word(
+                    &task.repo,
+                    task.id,
+                    &terms,
+                    score::record_hit_limit(limit),
+                )
+                .await,
+        )
+    };
     let view = ScopeView::new(&task.repo, &task.slug);
-    let (search_out, lexical_out, structural) = tokio::join!(
+    let (search_out, lexical_out, record_words_out, structural) = tokio::join!(
         tokio::time::timeout(score::SEMANTIC_TIMEOUT, search),
         d.index.search_code_lexical(&view, &terms, limit),
+        record_words,
         gather_structural(d, task, focus, remote_checkout),
     );
     let mut parts = structural?;
     apply_lexical(d, task, lexical_out, limit, &mut parts).await?;
     apply_semantic(d, task, query.as_deref(), search_out, limit, &mut parts).await?;
+    if let Some(found) = record_words_out {
+        apply_record_words(d, task, found, &mut parts).await?;
+    }
     if parts.seed_set.is_empty() {
         expand_best_hits(d, task, limit, &mut parts).await?;
     }
@@ -1478,6 +1501,31 @@ async fn apply_semantic(
             Ok(())
         }
     }
+}
+
+/// Records that share a word with the query, when there is no semantic layer. They come in with
+/// no similarity, as the degraded fallback's do; `lead_goal_matches` ranks them by their words.
+async fn apply_record_words(
+    d: &Deps<'_>,
+    task: &Task,
+    found: Result<Vec<Record>>,
+    parts: &mut Structural,
+) -> Result<()> {
+    let recs = match found {
+        Ok(r) => r,
+        Err(e) => {
+            parts.gathered.degraded.push(format!("record search: {e}"));
+            return Ok(());
+        }
+    };
+    parts
+        .origins
+        .extend(d.store, recs.iter().map(|r| r.id).collect())
+        .await?;
+    for rec in recs {
+        include_record(d, task, parts, &rec, 0.0, "lexical").await?;
+    }
+    Ok(())
 }
 
 async fn merge_hits(

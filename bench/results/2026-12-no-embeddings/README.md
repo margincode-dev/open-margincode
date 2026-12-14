@@ -135,13 +135,14 @@ more often; that is not measured.
 **The "start / hook" columns of `analysis.md` count something else than "in full".** They are the
 tasks whose task-start pack and hook pack show the lesson at any tier, a 70-character `handle`
 included, and they leave out the pre-read answer. "In full" leaves out the handle and adds the
-pre-read answer. So K's anchored cells are 4 / 4 (start / hook) and 10 in full: in 6 tasks K shows
-the lesson only when the agent reads the file it is anchored to. E's hook pack shows it in 10 and 9
-of those tasks (9 at the `summary` tier in each), which is where embeddings bring the lesson
-forward in the pack rather than only at the pre-read. In the other direction, E's reworded
-unanchored cells are 0 / 4 and 0 / 2 but 1 in full: most of those hook-pack appearances are
-handles (3 of 4 and 1 of 2). And E's 9 and 3 in full on the reworded anchored cells all come from
-pre-read answers: its hook pack has the lesson at the `summary` tier in none of those 20 tasks.
+pre-read answer. So K's original-goal anchored cells are 4 / 4 (start / hook) and 10 in full: in
+6 tasks K shows the lesson only when the agent reads the file it is anchored to. E's hook pack
+shows it in 10 and 9 of those tasks (9 at the `summary` tier in each), which is where embeddings
+bring the lesson forward in the pack rather than only at the pre-read. In the other direction, E's
+reworded unanchored cells are 0 / 4 and 0 / 2 but 1 in full: most of those hook-pack appearances
+are handles (3 of 4 and 1 of 2). And E's 9 and 3 in full on the reworded anchored cells all come
+from pre-read answers: its hook pack has the lesson at neither the `summary` nor the `full` tier
+in any of those 20 tasks.
 The start columns are the same on K and E in every cell (4, 4, 0, 0, 2, 0, 0, 0).
 
 **Code: K names 12 of 14 relevant files with the reworded goals, E 14 of 14.** With the original
@@ -160,6 +161,19 @@ keyword lookup of records on K (full text on the goal, as the fallback already d
 the original-goal unanchored cells, where the goal shares words with the note. It cannot help the
 reworded ones, by construction: their goals share no search word with the note. This is a
 hypothesis for a follow-up change to test, not a result of this run.
+
+## After the run: a fix, replayed unregistered
+
+A later change tests that hypothesis: with no semantic layer, a pack now also asks Postgres full
+text for other tasks' records that share any one of the goal's search words
+(`search_records_any_word`). [`AFTER-FTS.md`](AFTER-FTS.md) replays the K side only, before and
+after the change, in a development container, not the registered run's machine; it is not
+registered and not part of the result above, which stays as written. Original-goal unanchored
+notes shown in full went from 0 to 8 of 10 at both N = 0 and N = 500; the other in-full counts
+and the files named did not change. The costs it states: the hook pack's latency, median of the
+cells' medians, went from 150.9 ms to 217.0 ms, and in the reworded anchored N = 0 cell two
+tasks' hook packs lost the anchored lesson to other records that share the goal's words (the
+count held at 9, through the pre-read answer).
 
 ## Limits
 

@@ -222,6 +222,65 @@ async fn fts_finds_repo_record_and_hides_superseded_and_other_repo() {
 }
 
 #[tokio::test]
+async fn records_with_any_word_match_one_term_rank_more_terms_first_and_skip_own_and_superseded() {
+    let (_db, s) = store().await;
+    let own = s.create_task(task("demo", "Words own")).await.unwrap();
+    let demo = s.create_task(task("demo", "Words")).await.unwrap();
+    let other = s.create_task(task("other", "Words other")).await.unwrap();
+    let one = s
+        .add_record(record(demo.id, "the embedder sleeps", "", None))
+        .await
+        .unwrap();
+    let both = s
+        .add_record(record(demo.id, "backoff for the embedder", "", None))
+        .await
+        .unwrap();
+    s.add_record(record(own.id, "our own embedder note", "", None))
+        .await
+        .unwrap();
+    let doomed = s
+        .add_record(record(demo.id, "embedder backoff, old", "", None))
+        .await
+        .unwrap();
+    s.add_record(record(demo.id, "later", "unrelated", Some(doomed.id)))
+        .await
+        .unwrap();
+    s.add_record(record(other.id, "embedder backoff elsewhere", "", None))
+        .await
+        .unwrap();
+    s.add_record(record(demo.id, "nothing in common", "", None))
+        .await
+        .unwrap();
+
+    let terms = |t: &[&str]| t.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let hits = s
+        .search_records_any_word("demo", own.id, &terms(&["embedder", "backoff"]), 10)
+        .await
+        .unwrap();
+    let ids: Vec<_> = hits.iter().map(|r| r.id).collect();
+    assert_eq!(ids, vec![both.id, one.id]);
+    let cut = s
+        .search_records_any_word("demo", own.id, &terms(&["embedder", "backoff"]), 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        cut.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![both.id],
+        "the limit cuts the one with fewer words"
+    );
+
+    for none in [terms(&[]), terms(&["the"]), terms(&["zebra"])] {
+        assert!(
+            s.search_records_any_word("demo", own.id, &none, 10)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{none:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn fts_equal_rank_ties_order_newest_first_then_by_summary() {
     let (_db, s) = store().await;
     let demo = s.create_task(task("demo", "Fts ties")).await.unwrap();

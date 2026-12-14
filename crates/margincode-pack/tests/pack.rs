@@ -1404,6 +1404,68 @@ async fn semantic_failure_reports_semantic_and_uses_fts() {
     );
 }
 
+async fn other_task_notes(fx: &Fx) {
+    let other = fx.store.create_task(new_task("Side quest")).await.unwrap();
+    // Shares "louder" with the goal "Make hello louder", and nothing else: an AND query misses it.
+    for summary in [
+        "louder greetings keep their ascii",
+        "unanchored other task flower",
+    ] {
+        fx.store
+            .add_record(record(other.id, RecordKind::Note, summary, "", vec![]))
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn without_a_semantic_layer_an_unanchored_record_sharing_a_goal_word_is_included() {
+    let fx = fixture().await;
+    other_task_notes(&fx).await;
+    let pack = fx.packer.build(req(&fx.task, 4000, "words")).await.unwrap();
+    let md = &pack.markdown;
+    assert!(pack.degraded.is_empty(), "{:?}", pack.degraded);
+    assert!(md.contains("louder greetings keep their ascii"), "{md}");
+    assert!(!md.contains("unanchored other task flower"), "{md}");
+    let receipt = fx
+        .store
+        .get_receipt(pack.receipt.as_deref().unwrap())
+        .await
+        .unwrap();
+    let reasons: Vec<&str> = receipt["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["reason"].as_str())
+        .collect();
+    assert!(
+        reasons.contains(&"lexical") || reasons.contains(&"goal-lead"),
+        "{receipt}"
+    );
+    assert!(!reasons.contains(&"fts"), "{receipt}");
+}
+
+#[tokio::test]
+async fn a_semantic_layer_that_answers_gets_no_record_word_lookup() {
+    let fx = fixture().await;
+    other_task_notes(&fx).await;
+    let sem = Arc::new(FakeSemantic {
+        hits: vec![],
+        fail: false,
+        delay: Duration::ZERO,
+        calls: AtomicUsize::new(0),
+    });
+    let pack = packer_with(&fx, sem)
+        .build(req(&fx.task, 4000, "sem-words"))
+        .await
+        .unwrap();
+    assert!(
+        !pack.markdown.contains("louder greetings keep their ascii"),
+        "{}",
+        pack.markdown
+    );
+}
+
 #[tokio::test]
 async fn blank_focus_and_blank_goal_does_not_search() {
     let fx = fixture().await;
@@ -1991,8 +2053,11 @@ async fn a_cold_start_without_seeds_pulls_in_what_the_best_hits_reference() {
 
 /// A function named in plain words is found by full-text search, but only a seed (a changed
 /// symbol, or one the goal names in a code-only shape) brings in the records anchored to it.
+/// Without a semantic layer the words do: a record that shares a word with the goal comes in by
+/// it, and one anchored to the same function that shares none stays out.
 #[tokio::test]
-async fn a_function_the_goal_names_only_as_a_plain_word_brings_in_none_of_its_records() {
+async fn a_function_the_goal_names_only_as_a_plain_word_brings_in_its_records_by_their_words_only()
+{
     let fx = fixture().await;
     let earlier = fx
         .store
@@ -2009,6 +2074,16 @@ async fn a_function_the_goal_names_only_as_a_plain_word_brings_in_none_of_its_re
         ))
         .await
         .unwrap();
+    fx.store
+        .add_record(record(
+            earlier.id,
+            RecordKind::Decision,
+            "the greeting stays on one line",
+            "",
+            vec![anchor("app/greeter.py", Some("Greeter.hello"))],
+        ))
+        .await
+        .unwrap();
     let plain = cold_task(&fx, "Plain", "Fix hello for accented names").await;
     let md = fx
         .packer
@@ -2017,7 +2092,14 @@ async fn a_function_the_goal_names_only_as_a_plain_word_brings_in_none_of_its_re
         .unwrap()
         .markdown;
     assert!(md.contains("Greeter.hello"), "the text hit:\n{md}");
-    assert!(!md.contains("## Decisions & dead ends"), "{md}");
+    assert!(
+        md.contains("hello keeps accented names as they are"),
+        "{md}"
+    );
+    assert!(
+        !md.contains("the greeting stays on one line"),
+        "it shares no word with the goal, and with no seed its anchor brings in nothing:\n{md}"
+    );
 
     let quoted = cold_task(&fx, "Quoted", "Fix `hello` for accented names").await;
     let md = fx

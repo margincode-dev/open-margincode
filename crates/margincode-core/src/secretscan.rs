@@ -51,7 +51,8 @@ impl SecretKind {
     pub fn refusal(self, what: &str) -> AvError {
         AvError::Invalid(format!(
             "{what} looks like it holds {}; records are shared with every agent and cannot be \
-             edited or deleted. Take it out and try again.",
+             edited or deleted. Take it out, or wrap it in <private>...</private> (av stores none \
+             of that), and try again.",
             self.label()
         ))
     }

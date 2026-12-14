@@ -6,6 +6,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use margincode_core::private;
 use margincode_core::*;
 use margincode_pack::{CodeDetail, Pack, PackRequest};
 use serde::{Deserialize, Serialize};
@@ -566,7 +567,7 @@ pub(crate) async fn create_started(
         .create_task(NewTask {
             repo,
             title,
-            goal: goal.clone(),
+            goal,
             owner_agent: agent.clone(),
         })
         .await?;
@@ -585,7 +586,11 @@ pub(crate) async fn create_started(
             return Err(e);
         }
     };
-    let summary = clip_chars(goal.lines().next().unwrap_or("").trim(), 200);
+    // the stored goal: its `<private>` spans are gone, and a line that was all private is not
+    // the intent's summary
+    let goal = task.goal.clone();
+    let first = goal.lines().find(|l| !private::only_private(l));
+    let summary = clip_chars(first.unwrap_or("").trim(), 200);
     // the body only carries what the summary does not
     let body = if goal.trim() == summary {
         String::new()
@@ -864,15 +869,18 @@ pub(crate) async fn check_record(
     b: &RecordBody,
 ) -> Result<Option<RecordId>> {
     refuse_question(b.kind)?;
-    let n = b.summary.chars().count();
+    // as the store will see it: `<private>` spans gone (`NewRecord::without_private`)
+    let summary = private::required("this record's summary", &b.summary)?;
+    let body = private::strip_body(b.body.as_deref().unwrap_or_default());
+    let n = summary.chars().count();
     if n > MAX_SUMMARY_CHARS {
         return Err(AvError::SummaryTooLong(n));
     }
     st.pg.refuse_secret(
         "this record",
         margincode_core::secretscan::in_record(
-            &b.summary,
-            b.body.as_deref().unwrap_or_default(),
+            &summary,
+            &body,
             b.anchors.as_deref().unwrap_or_default(),
         ),
     )?;

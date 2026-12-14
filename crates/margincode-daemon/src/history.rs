@@ -149,7 +149,11 @@ pub(crate) async fn mine(st: &AppState, repo: &str, limit: usize) -> Result<Mine
                 .map(|path| Anchor { path, symbol: None })
                 .collect(),
         };
-        // a commit message holding a key is left in git, not copied into a record
+        // a commit message holding a key, or all private, is left in git, not copied into a
+        // record
+        let Ok(note) = note.without_private() else {
+            continue;
+        };
         if st.pg.check_record(&note).is_err() {
             continue;
         }

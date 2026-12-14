@@ -7,6 +7,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use margincode_core::lifecycle::{Event, next};
+use margincode_core::private;
 use margincode_core::{
     AgentFamily, Anchor, AvError, ChangeId, Convention, HandoffState, MergeOutcome, MergeState,
     NewRecord, RecordId, RecordKind, Result, Task, TaskId, TaskStatus, Verdict,
@@ -917,12 +918,15 @@ pub(crate) struct Finding {
 /// store checks each summary only as it writes it. Errors name the finding's index.
 fn check_findings(st: &AppState, findings: &[Finding]) -> Result<()> {
     for (i, f) in findings.iter().enumerate() {
+        // as the store will see it: `<private>` spans gone
+        let summary = private::required(&format!("findings[{i}]'s summary"), &f.summary)?;
+        let body = private::strip_body(&f.body);
         st.pg.refuse_secret(
             &format!("findings[{i}]"),
-            margincode_core::secretscan::in_record(&f.summary, &f.body, &f.anchors),
+            margincode_core::secretscan::in_record(&summary, &body, &f.anchors),
         )?;
-        let n = f.summary.chars().count();
-        if f.summary.trim().is_empty() {
+        let n = summary.chars().count();
+        if summary.trim().is_empty() {
             return Err(AvError::Invalid(format!(
                 "findings[{i}]: the summary is empty; nothing was written"
             )));
@@ -1298,10 +1302,12 @@ pub(crate) async fn revert(
     let _task_guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     next(task.status, Event::Revert)?;
+    // the reason goes into main's commit message too, which the store never sees
+    let reason = private::strip(&b.reason).into_owned();
     // the note is written after main is reverted: refuse its text before anything moves
     st.pg.refuse_secret(
         "this revert's reason",
-        margincode_core::secretscan::secret_like(&b.reason),
+        margincode_core::secretscan::secret_like(&reason),
     )?;
     let state = st.store.merge_state(task.id).await?;
     let Some(merged) = state.merge_commit.clone() else {
@@ -1310,8 +1316,8 @@ pub(crate) async fn revert(
     let message = format!(
         "Revert {}\n\n{}{}\n{} ({})",
         task.title,
-        if b.reason.is_empty() { "" } else { &b.reason },
-        if b.reason.is_empty() { "" } else { "\n" },
+        if reason.is_empty() { "" } else { &reason },
+        if reason.is_empty() { "" } else { "\n" },
         revert_marker(&task),
         task.slug
     );
@@ -1335,10 +1341,10 @@ pub(crate) async fn revert(
         short(&merged.0),
         b.agent,
         short(&main.0),
-        if b.reason.is_empty() {
+        if reason.is_empty() {
             String::new()
         } else {
-            format!(": {}", b.reason)
+            format!(": {reason}")
         }
     )
     .chars()
@@ -1544,7 +1550,7 @@ pub(crate) async fn handoff(
     let summary = [&b.state.remaining, &b.state.done]
         .into_iter()
         .map(|s| s.trim())
-        .find(|s| !s.is_empty())
+        .find(|s| !private::only_private(&private::strip(s)))
         .unwrap_or("handoff")
         .chars()
         .take(200)

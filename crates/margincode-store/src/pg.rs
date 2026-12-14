@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use globset::Glob;
+use margincode_core::private;
 use margincode_core::routing::{self, BacklogEntry, BacklogState};
 use margincode_core::*;
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
@@ -795,7 +796,7 @@ impl IntentStore for PgStore {
         .bind(&c.command)
         .bind(c.exit_code)
         // a runner's captured output: blanked, never refused (`blank_secrets`)
-        .bind(self.blank_secrets(&c.output_tail).as_ref())
+        .bind(self.blank_secrets(&private::strip(&c.output_tail)).as_ref())
         .bind(&c.runner)
         .execute(&self.pool)
         .await
@@ -975,7 +976,9 @@ impl IntentStore for PgStore {
         Ok(())
     }
 
-    async fn create_task(&self, t: NewTask) -> Result<Task> {
+    async fn create_task(&self, mut t: NewTask) -> Result<Task> {
+        t.title = private::strip(&t.title).into_owned();
+        t.goal = private::required("this task's goal", &t.goal)?.into_owned();
         self.refuse_secret(
             "this task's title or goal",
             secretscan::first_secret([t.title.as_str(), t.goal.as_str()]),
@@ -1096,6 +1099,7 @@ impl IntentStore for PgStore {
         event: margincode_core::lifecycle::Event,
         r: NewRecord,
     ) -> Result<(TaskStatus, Record)> {
+        let r = r.without_private()?;
         r.validate()?;
         self.check_record(&r)?;
         let from = self.get_task(id).await?.status;
@@ -1374,12 +1378,13 @@ impl IntentStore for PgStore {
     async fn post_backlog(&self, item: routing::NewBacklogItem) -> Result<BacklogEntry> {
         let (repo, title, goal) = (
             non_blank("repo", &item.repo)?,
-            non_blank("title", &item.title)?,
-            non_blank("goal", &item.goal)?,
+            non_blank("title", &private::strip(&item.title))?,
+            non_blank("goal", &private::required("this item's goal", &item.goal)?)?,
         );
+        let why = item.why.as_deref().map(private::strip);
         self.refuse_secret(
             "this backlog item",
-            secretscan::first_secret([&title, &goal, item.why.as_deref().unwrap_or_default()]),
+            secretscan::first_secret([&title, &goal, why.as_deref().unwrap_or_default()]),
         )?;
         let needs = clean_tags(&item.needs)?;
         let prefer = item
@@ -1401,7 +1406,7 @@ impl IntentStore for PgStore {
             Some(t) if !t.is_empty() => Some(active_target(&self.pool, &repo, t).await?),
             _ => None,
         };
-        let why = item.why.as_deref().map(str::trim).filter(|w| !w.is_empty());
+        let why = why.as_deref().map(str::trim).filter(|w| !w.is_empty());
         if let Some(w) = why
             && w.chars().count() > routing::WHY_MAX
         {
@@ -1591,7 +1596,8 @@ impl IntentStore for PgStore {
 
     async fn add_target(&self, t: routing::NewTarget) -> Result<routing::Target> {
         let repo = non_blank("repo", &t.repo)?;
-        let title = non_blank("title", &t.title)?;
+        let title = non_blank("title", &private::strip(&t.title))?;
+        let detail = private::strip(&t.detail);
         if title.chars().count() > routing::TARGET_TITLE_MAX {
             return Err(AvError::Invalid(format!(
                 "title must be at most {} characters",
@@ -1600,7 +1606,7 @@ impl IntentStore for PgStore {
         }
         self.refuse_secret(
             "this target's title or detail",
-            secretscan::first_secret([title.as_str(), t.detail.as_str()]),
+            secretscan::first_secret([title.as_str(), &detail]),
         )?;
         let created_by = non_blank("created_by", &t.created_by)?;
         let id = Uuid::new_v4();
@@ -1611,7 +1617,7 @@ impl IntentStore for PgStore {
         .bind(id)
         .bind(repo)
         .bind(title)
-        .bind(t.detail.trim())
+        .bind(detail.trim())
         .bind(t.due)
         .bind(created_by)
         .execute(&self.pool)
@@ -1912,6 +1918,7 @@ impl IntentStore for PgStore {
         anchor_hashes: &[Option<String>],
         receipt: Option<&str>,
     ) -> Result<Record> {
+        let r = r.without_private()?;
         r.validate()?;
         self.check_record(&r)?;
         if !anchor_hashes.is_empty() && anchor_hashes.len() != r.anchors.len() {

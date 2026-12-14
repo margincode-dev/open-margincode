@@ -14,6 +14,7 @@ mod hosts;
 mod mcp;
 mod office;
 mod outcomes;
+mod private;
 mod questions;
 mod remote;
 mod routing;

@@ -398,10 +398,11 @@ fn check_sizes(v: &Value) -> Result<(), RpcError> {
         Value::Object(map) => {
             for (key, val) in map {
                 if let Some(s) = val.as_str() {
-                    if key == "summary" && s.chars().count() > margincode_core::MAX_SUMMARY_CHARS {
+                    // counted as stored: without its `<private>` spans
+                    let n = margincode_core::private::strip(s).chars().count();
+                    if key == "summary" && n > margincode_core::MAX_SUMMARY_CHARS {
                         return Err(invalid(format!(
-                            "`summary` has {} characters; at most {}",
-                            s.chars().count(),
+                            "`summary` has {n} characters; at most {}",
                             margincode_core::MAX_SUMMARY_CHARS
                         )));
                     }

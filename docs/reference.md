@@ -2306,7 +2306,7 @@ them (HTTP, MCP, `av record`, `av submit --record`). Nothing is written on a ref
 main as it was. The answer names the kind of key and never repeats the text:
 
 ```
-this record looks like it holds a GitHub token; records are shared with every agent and cannot be edited or deleted. Take it out and try again.
+this record looks like it holds a GitHub token; records are shared with every agent and cannot be edited or deleted. Take it out, or wrap it in <private>...</private> (av stores none of that), and try again.
 ```
 
 What counts (each one only with its documented prefix, so ordinary prose, ids, hashes and paths
@@ -2351,6 +2351,36 @@ scanned. A commit message that holds a key is not mined into a note ([Cold start
 history](#cold-start-from-git-history)). `AV_RECORD_SECRET_CHECK=off` turns the check off for the
 whole daemon, for a repository whose subject is key formats (nothing is blanked either); there
 is no per-request switch, so an agent cannot turn it off for itself.
+
+### Private text
+
+Wrap text in `<private>` and `</private>` and the daemon never stores it: each span is replaced
+by `[private]` before anything is checked or written.
+
+```bash
+av record --kind decision --summary "retry the login for <private>Initech's SSO</private>"
+# stored: retry the login for [private]
+```
+
+- It works in a record's summary and body (`av record`, `av submit --record`, `av review
+  --finding`, the MCP `record` tool, a question and a person's answer), a task's title and goal, a
+  backlog item's title, goal and `why`, a target's title and detail, a revert's reason (also in
+  main's commit message), a dream verdict's reason and proposed rule, the output of a validation
+  and of a post-merge check, and a commit message mined into a note.
+- The tag names ignore case (`<PRIVATE>`), a span may cover several lines, and the first
+  `</private>` closes it (spans do not nest). An opening tag with no closing tag hides everything
+  after it. A `</private>` on its own is kept as it is. `<private >` with a space is not a tag.
+- The 200-character limit on a summary and the [key check](#keys-in-records) count only what is
+  stored, so a key inside a span is not refused.
+- A record summary or a task goal (a backlog item's goal too) that is all private is refused
+  with `400`: something outside the tags must say what it is.
+- In a handoff, question or validation (a JSON body), each field is stripped on its own: a span
+  opened in one field ends at that field's end.
+- Not covered: anchors (paths and symbols), constitution amendments and conventions, a check
+  command, agent names, the code in the repository's files (a tag in a source file is code like
+  any other, and packs show it), and what a client keeps on its own side. Records are append-only
+  and nothing already stored is rewritten: text stored before this existed, or by an older
+  daemon, stays as it was.
 
 ## Post-merge checks
 

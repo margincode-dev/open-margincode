@@ -1452,9 +1452,11 @@ async fn a_decline_before_the_verdict_does_not_keep_a_record_waiting_once_its_co
     // changed since recorded, never judged
     merge_greeter(&e, "Shouting hello", SHOUTING_GREETER).await;
     let d = start_dream(&e, "review", "").await;
+    // 2 changed + 1 never judged + 0.2 for one pack that showed it: with no semantic layer here,
+    // a later task's pack finds it by the goal's word "hello"
     assert_eq!(
         d["dream"]["worklist"]["scores"][a["id"].as_str().unwrap()],
-        json!(3.0),
+        json!(3.2_f32),
         "{d}"
     );
     finish_left_out(
@@ -1471,7 +1473,12 @@ async fn a_decline_before_the_verdict_does_not_keep_a_record_waiting_once_its_co
     )
     .await;
     let wl = next_worklist(&e).await;
-    assert_eq!(wl["scores"][a["id"].as_str().unwrap()], json!(2.0), "{wl}");
+    // + 0.4: two later packs showed it, found by the goal's word "hello"
+    assert_eq!(
+        wl["scores"][a["id"].as_str().unwrap()],
+        json!(2.4_f32),
+        "{wl}"
+    );
     assert!(place(&wl, &a) < place(&wl, &note), "{wl}");
 }
 
@@ -1484,9 +1491,10 @@ async fn a_verdict_keeps_the_code_its_run_saw_not_a_merge_made_while_it_ran() {
     judge_in(&e, &d, &a, "confirmed", Some(true)).await;
     finish_left_out(&e, &d, json!([])).await;
     let wl = next_worklist(&e).await;
+    // + 0.2: a later task's pack showed it, found by the goal's word "hello"
     assert_eq!(
         wl["scores"][a["id"].as_str().unwrap()],
-        json!(4.0),
+        json!(4.2_f32),
         "changed since the verdict, and clustered: {wl}"
     );
     assert!(place(&wl, &a) < place(&wl, &note), "{wl}");
@@ -1515,9 +1523,10 @@ async fn a_verdict_keeps_the_symbol_its_run_saw_not_one_a_merge_removed_while_it
     judge_in(&e, &d, &a, "confirmed", Some(true)).await;
     finish_left_out(&e, &d, json!([])).await;
     let wl = next_worklist(&e).await;
+    // + 0.2: a later task's pack showed it, found by the goal's word "hello"
     assert_eq!(
         wl["scores"][a["id"].as_str().unwrap()],
-        json!(2.0),
+        json!(2.2_f32),
         "its symbol is gone since the verdict: {wl}"
     );
     assert!(place(&wl, &a) < place(&wl, &note), "{wl}");

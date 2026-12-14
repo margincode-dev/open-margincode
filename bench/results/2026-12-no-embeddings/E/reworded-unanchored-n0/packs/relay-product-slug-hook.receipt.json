@@ -1,0 +1,199 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-14T00:06:15.370229+00:00",
+  "head_change": "4f519230997fc7db3b0448727f82736f5c223ddc",
+  "id": "rcp:c82eec07",
+  "items": [
+    {
+      "id": "task:relay-product-slug",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 77
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "rec:4515900c",
+      "reason": "goal-lead",
+      "score": 2.031099319458008,
+      "source": null,
+      "tier": "summary",
+      "tokens": 50
+    },
+    {
+      "id": "rec:1226b38c",
+      "reason": "goal-lead",
+      "score": 2.0163934230804443,
+      "source": null,
+      "tier": "summary",
+      "tokens": 52
+    },
+    {
+      "id": "rec:c0d11391",
+      "reason": "semantic",
+      "score": 0.6353115439414978,
+      "source": null,
+      "tier": "handle",
+      "tokens": 28
+    },
+    {
+      "id": "rec:f0779430",
+      "reason": "semantic",
+      "score": 0.6252283453941345,
+      "source": null,
+      "tier": "handle",
+      "tokens": 31
+    },
+    {
+      "id": "sym:10962",
+      "reason": "lexical",
+      "score": 0.5625,
+      "source": [
+        "tallyho/config.py",
+        23,
+        47
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:10988",
+      "reason": "lexical",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/models.py",
+        64,
+        109
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:10958",
+      "reason": "semantic",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/cli.py",
+        20,
+        23
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:10993",
+      "reason": "lexical",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/models.py",
+        95,
+        96
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:11034",
+      "reason": "lexical",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/report/csv_export.py",
+        8,
+        8
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:11047",
+      "reason": "semantic",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/repository.py",
+        44,
+        46
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:11039",
+      "reason": "semantic",
+      "score": 0.5486538410186768,
+      "source": [
+        "tallyho/repository.py",
+        14,
+        16
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:10985",
+      "reason": "lexical",
+      "score": 0.5454545617103577,
+      "source": [
+        "tallyho/models.py",
+        51,
+        60
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:11040",
+      "reason": "semantic",
+      "score": 0.5454545617103577,
+      "source": [
+        "tallyho/repository.py",
+        19,
+        21
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:10978",
+      "reason": "lexical",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/ledger.py",
+        46,
+        50
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:11043",
+      "reason": "semantic",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/repository.py",
+        32,
+        74
+      ],
+      "tier": "handle",
+      "tokens": 17
+    }
+  ],
+  "omitted": [
+    "- rec:dec40d40 attempt, open: Currencies have different minor units (JPY 0 decimals, KWD 3). A fixed…",
+    "- rec:58ca6fd3 decision, open: Order ids are \"o\" plus a six-digit zero-padded sequence (o000001, o000…",
+    "- rec:f166d200 decision, open: Product slugs are the slugified SKU and name together: MUG-1 \"Blue mug…",
+    "- rec:dc578545 decision, open: Event payloads carry money as integer minor units plus the currency co…",
+    "- rec:f8a94420 decision, open: A refund is booked as the exact reverse of the sale: the same three ac…"
+  ],
+  "packer_version": 18,
+  "session": "61fc06af-5ea2-4cfb-95d2-79f1616da6ae",
+  "task_id": "e753e3ee-ab12-48b3-a496-002b539f18fb",
+  "tokens": 697
+}

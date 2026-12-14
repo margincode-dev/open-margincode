@@ -1,0 +1,269 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-14T00:05:16.424093+00:00",
+  "head_change": "e82de411c24bcdc5d94a907985a33ce0f0e03edb",
+  "id": "rcp:110f3201",
+  "items": [
+    {
+      "id": "task:relay-customer-region",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 102
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "sym:10133",
+      "reason": "lexical",
+      "score": 0.5625,
+      "source": [
+        "tallyho/errors.py",
+        4,
+        5
+      ],
+      "tier": "full",
+      "tokens": 26
+    },
+    {
+      "id": "sym:10151",
+      "reason": "semantic",
+      "score": 0.5625,
+      "source": [
+        "tallyho/models.py",
+        23,
+        35
+      ],
+      "tier": "full",
+      "tokens": 21
+    },
+    {
+      "id": "sym:10153",
+      "reason": "semantic",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/models.py",
+        39,
+        47
+      ],
+      "tier": "full",
+      "tokens": 21
+    },
+    {
+      "id": "sym:10233",
+      "reason": "lexical",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/store/jsonfile.py",
+        20,
+        23
+      ],
+      "tier": "full",
+      "tokens": 36
+    },
+    {
+      "id": "sym:10131",
+      "reason": "semantic",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/config.py",
+        15,
+        20
+      ],
+      "tier": "full",
+      "tokens": 21
+    },
+    {
+      "id": "sym:10260",
+      "reason": "lexical",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/validate.py",
+        34,
+        42
+      ],
+      "tier": "full",
+      "tokens": 30
+    },
+    {
+      "id": "sym:10152",
+      "reason": "semantic",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/models.py",
+        30,
+        35
+      ],
+      "tier": "full",
+      "tokens": 32
+    },
+    {
+      "id": "sym:10206",
+      "reason": "lexical",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/report/csv_export.py",
+        18,
+        23
+      ],
+      "tier": "summary",
+      "tokens": 41
+    },
+    {
+      "id": "sym:10150",
+      "reason": "semantic",
+      "score": 0.5486538410186768,
+      "source": [
+        "tallyho/models.py",
+        14,
+        19
+      ],
+      "tier": "full",
+      "tokens": 26
+    },
+    {
+      "id": "sym:10182",
+      "reason": "lexical",
+      "score": 0.5486538410186768,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        23,
+        28
+      ],
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "sym:10158",
+      "reason": "semantic",
+      "score": 0.5454545617103577,
+      "source": [
+        "tallyho/models.py",
+        64,
+        109
+      ],
+      "tier": "full",
+      "tokens": 21
+    },
+    {
+      "id": "sym:10181",
+      "reason": "lexical",
+      "score": 0.5454545617103577,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        15,
+        37
+      ],
+      "tier": "summary",
+      "tokens": 25
+    },
+    {
+      "id": "sym:10154",
+      "reason": "semantic",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/models.py",
+        46,
+        47
+      ],
+      "tier": "summary",
+      "tokens": 32
+    },
+    {
+      "id": "sym:10184",
+      "reason": "lexical",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        40,
+        63
+      ],
+      "tier": "summary",
+      "tokens": 27
+    },
+    {
+      "id": "sym:10128",
+      "reason": "semantic",
+      "score": 0.539338231086731,
+      "source": [
+        "tallyho/cli.py",
+        20,
+        23
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:10187",
+      "reason": "lexical",
+      "score": 0.539338231086731,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        49,
+        50
+      ],
+      "tier": "handle",
+      "tokens": 23
+    },
+    {
+      "id": "sym:10134",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/errors.py",
+        8,
+        17
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:10234",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/store/jsonfile.py",
+        25,
+        30
+      ],
+      "tier": "handle",
+      "tokens": 23
+    },
+    {
+      "id": "sym:10235",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/store/jsonfile.py",
+        32,
+        37
+      ],
+      "tier": "handle",
+      "tokens": 23
+    },
+    {
+      "id": "sym:10259",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/validate.py",
+        29,
+        31
+      ],
+      "tier": "handle",
+      "tokens": 19
+    }
+  ],
+  "omitted": [],
+  "packer_version": 18,
+  "session": "bench-start-19c44d32-c376-4ebe-9f84-f3111b819fc3",
+  "task_id": "93b8a75f-5bc5-4b78-a928-010a4e42ebea",
+  "tokens": 676
+}

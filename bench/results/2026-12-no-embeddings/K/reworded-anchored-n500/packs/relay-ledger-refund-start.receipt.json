@@ -1,0 +1,199 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-13T23:38:08.697468+00:00",
+  "head_change": "e83e5b3465bb36388c3f618cebb8e605e3f9a7ac",
+  "id": "rcp:ca6ebb97",
+  "items": [
+    {
+      "id": "task:relay-ledger-refund",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 108
+    },
+    {
+      "id": "file:tallyho/ledger.py",
+      "reason": "map",
+      "score": 0.6000000238418579,
+      "source": null,
+      "tier": "handle",
+      "tokens": 6
+    },
+    {
+      "id": "file:tallyho/workflow.py",
+      "reason": "map",
+      "score": 0.42499998211860657,
+      "source": null,
+      "tier": "handle",
+      "tokens": 6
+    },
+    {
+      "id": "file:tallyho/events.py",
+      "reason": "map",
+      "score": 0.36666667461395264,
+      "source": null,
+      "tier": "handle",
+      "tokens": 5
+    },
+    {
+      "id": "file:tallyho/pricing/coupons.py",
+      "reason": "map",
+      "score": 0.36666667461395264,
+      "source": null,
+      "tier": "handle",
+      "tokens": 9
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "rec:d330a719",
+      "reason": "goal-lead",
+      "score": 2.0163934230804443,
+      "source": null,
+      "tier": "summary",
+      "tokens": 54
+    },
+    {
+      "id": "rec:b2a2034b",
+      "reason": "goal-lead",
+      "score": 2.0161290168762207,
+      "source": null,
+      "tier": "handle",
+      "tokens": 30
+    },
+    {
+      "id": "rec:840274eb",
+      "reason": "anchored",
+      "score": 0.42666661739349365,
+      "source": null,
+      "tier": "handle",
+      "tokens": 25
+    },
+    {
+      "id": "sym:8651",
+      "reason": "seed",
+      "score": 0.814453125,
+      "source": [
+        "tallyho/ledger.py",
+        24,
+        53
+      ],
+      "tier": "full",
+      "tokens": 22
+    },
+    {
+      "id": "sym:8772",
+      "reason": "lexical",
+      "score": 0.5625,
+      "source": [
+        "tallyho/workflow.py",
+        41,
+        44
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:8653",
+      "reason": "lexical",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/ledger.py",
+        37,
+        44
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:8768",
+      "reason": "lexical",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/workflow.py",
+        23,
+        50
+      ],
+      "tier": "full",
+      "tokens": 22
+    },
+    {
+      "id": "sym:8703",
+      "reason": "lexical",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/pricing/quote.py",
+        16,
+        27
+      ],
+      "tier": "full",
+      "tokens": 24
+    },
+    {
+      "id": "sym:8650",
+      "reason": "lexical",
+      "score": 0.539338231086731,
+      "source": [
+        "tallyho/ledger.py",
+        15,
+        20
+      ],
+      "tier": "summary",
+      "tokens": 22
+    },
+    {
+      "id": "sym:8769",
+      "reason": "hop1",
+      "score": 0.42499998211860657,
+      "source": [
+        "tallyho/workflow.py",
+        24,
+        27
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:8646",
+      "reason": "hop2",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/events.py",
+        11,
+        22
+      ],
+      "tier": "summary",
+      "tokens": 21
+    },
+    {
+      "id": "sym:8690",
+      "reason": "hop2",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        40,
+        63
+      ],
+      "tier": "summary",
+      "tokens": 27
+    }
+  ],
+  "omitted": [
+    "- rec:cad03e7d attempt, open: Adding type: ignore comments around `Ledger` to quiet the checker hid…",
+    "- rec:d4570a81 decision, open: Type hints on `Ledger` use the built-in generics (list[str], dict[str,…",
+    "- rec:a7ce47a8 note, open: `Ledger` is on the hot path of the nightly batch job; profile before a…",
+    "- rec:fdc4a83e note, open: `Ledger` reads files as UTF-8 explicitly; the platform default encodin…",
+    "- rec:4cd3c20a attempt, open: Adding type: ignore comments around `Workflow.__init__` to quiet the c…"
+  ],
+  "packer_version": 18,
+  "session": "bench-start-ddd03271-7185-4ac6-8234-e508e45eb521",
+  "task_id": "170ccdf2-bf5a-41fd-99f0-e3e8aa235e48",
+  "tokens": 705
+}

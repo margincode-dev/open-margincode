@@ -1,0 +1,167 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-14T00:01:07.411544+00:00",
+  "head_change": "72a5287626eaf0e4fa3e42a32b9fa7a11967e686",
+  "id": "rcp:38698f07",
+  "items": [
+    {
+      "id": "task:relay-line-taxes",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 103
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "rec:1dcf05cb",
+      "reason": "goal-lead",
+      "score": 2.0308995246887207,
+      "source": null,
+      "tier": "summary",
+      "tokens": 46
+    },
+    {
+      "id": "rec:df44043a",
+      "reason": "goal-lead",
+      "score": 2.03045392036438,
+      "source": null,
+      "tier": "summary",
+      "tokens": 46
+    },
+    {
+      "id": "rec:ad34c416",
+      "reason": "semantic",
+      "score": 0.6743558049201965,
+      "source": null,
+      "tier": "handle",
+      "tokens": 28
+    },
+    {
+      "id": "sym:8830",
+      "reason": "lexical",
+      "score": 0.7668255567550659,
+      "source": [
+        "tallyho/models.py",
+        64,
+        109
+      ],
+      "tier": "full",
+      "tokens": 21
+    },
+    {
+      "id": "sym:8869",
+      "reason": "semantic",
+      "score": 0.5625,
+      "source": [
+        "tallyho/pricing/quote.py",
+        16,
+        27
+      ],
+      "tier": "full",
+      "tokens": 24
+    },
+    {
+      "id": "sym:8880",
+      "reason": "lexical",
+      "score": 0.5625,
+      "source": [
+        "tallyho/report/table.py",
+        8,
+        19
+      ],
+      "tier": "summary",
+      "tokens": 47
+    },
+    {
+      "id": "sym:8800",
+      "reason": "semantic",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/cli.py",
+        20,
+        23
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:8875",
+      "reason": "semantic",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/pricing/tax.py",
+        29,
+        39
+      ],
+      "tier": "handle",
+      "tokens": 22
+    },
+    {
+      "id": "sym:8878",
+      "reason": "lexical",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/report/csv_export.py",
+        18,
+        23
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:8876",
+      "reason": "semantic",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/report/csv_export.py",
+        8,
+        8
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:8879",
+      "reason": "lexical",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/report/csv_export.py",
+        26,
+        32
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:8871",
+      "reason": "semantic",
+      "score": 0.5486538410186768,
+      "source": [
+        "tallyho/pricing/quote.py",
+        30,
+        53
+      ],
+      "tier": "handle",
+      "tokens": 21
+    }
+  ],
+  "omitted": [
+    "- rec:72fb07d8 attempt, open: Tried calling `TaxTable.tax` twice to force a refresh; the second call…",
+    "- rec:94618a7a attempt, open: Wrapping `TaxTable` in a bare try/except with a retry loop hid the rea…",
+    "- rec:d00c539f attempt, open: Moving the imports inside `OrderLine.subtotal` to speed up start-up sa…",
+    "- rec:e5bc8998 attempt, open: Tried calling `apply_discounts` twice to force a refresh; the second c…",
+    "- rec:ff4f3262 attempt, open: Wrapping `Discount` in a bare try/except with a retry loop hid the rea…"
+  ],
+  "packer_version": 18,
+  "session": "229d5024-0b34-4b35-84c3-1a53623ff8e2",
+  "task_id": "95ee32d5-e8e4-4e60-85b0-723be742f11f",
+  "tokens": 698
+}

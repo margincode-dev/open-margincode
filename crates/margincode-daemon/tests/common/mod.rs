@@ -307,13 +307,20 @@ pub fn edit_greeter(e: &Env, t: &Value) {
 /// it), and counts them: `read_files` (the indexing path), `calls` (all of them) and `seen` (the
 /// methods, in call order). While `fail_remove` is set, `remove_workspace` fails without calling
 /// `inner`: a workspace the daemon cannot delete, which mode bits cannot make for a root test.
+/// The next `trunk` answers `stale_trunk` once when set: main moved right after that read.
+/// With `pause_trunk` set to `(n, reached, go)`, the `n`-th `trunk` from now (1 is the next)
+/// notifies `reached` and waits for `go`.
 pub struct CountingVcs {
     pub inner: Arc<dyn margincode_core::Vcs>,
     pub read_files: Arc<AtomicUsize>,
     pub calls: Arc<AtomicUsize>,
     pub seen: Arc<Mutex<Vec<&'static str>>>,
     pub fail_remove: Arc<AtomicBool>,
+    pub stale_trunk: Arc<Mutex<Option<ChangeId>>>,
+    pub pause_trunk: Arc<Mutex<Option<TrunkPause>>>,
 }
+
+pub type TrunkPause = (usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 
 impl CountingVcs {
     pub fn new(inner: Arc<dyn margincode_core::Vcs>) -> Self {
@@ -323,6 +330,8 @@ impl CountingVcs {
             calls: Arc::default(),
             seen: Arc::default(),
             fail_remove: Arc::default(),
+            stale_trunk: Arc::default(),
+            pause_trunk: Arc::default(),
         }
     }
 
@@ -379,6 +388,23 @@ impl margincode_core::Vcs for CountingVcs {
     }
     async fn trunk(&self, repo: &str) -> VcsResult<ChangeId> {
         self.note("trunk");
+        let pause = {
+            let mut slot = self.pause_trunk.lock().unwrap();
+            match slot.as_mut() {
+                Some((n, ..)) if *n > 1 => {
+                    *n -= 1;
+                    None
+                }
+                _ => slot.take(),
+            }
+        };
+        if let Some((_, reached, go)) = pause {
+            reached.notify_one();
+            go.notified().await;
+        }
+        if let Some(stale) = self.stale_trunk.lock().unwrap().take() {
+            return Ok(stale);
+        }
         self.inner.trunk(repo).await
     }
     async fn merge_task(
@@ -500,6 +526,39 @@ pub async fn record_decision(e: &Env, t: &Value) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// Starts a task that writes `text` to `path`, and takes it through to merged: main moves.
+pub async fn merge_change(e: &Env, title: &str, path: &str, text: &str) {
+    let t = start_task(e, title).await;
+    std::fs::write(ws_dir(e, &t).join(path), text).unwrap();
+    let step = |op: &'static str, body: Value| {
+        let uri = format!("/v1/tasks/{}/{op}", id(&t));
+        async move {
+            let (status, b) = call(&e.app, "POST", &uri, Some(body)).await;
+            assert_eq!(status, StatusCode::OK, "{op}: {b}");
+            b
+        }
+    };
+    step(
+        "records",
+        json!({"kind": "decision", "summary": format!("{title}: {path}"), "agent": "claude",
+               "anchors": [{"path": path}]}),
+    )
+    .await;
+    step("submit", json!({"agent": "claude"})).await;
+    step(
+        "validate",
+        json!({"agent": "claude", "command": "pytest", "exit_code": 0}),
+    )
+    .await;
+    step(
+        "review",
+        json!({"reviewer": "reviewer", "verdict": "approve"}),
+    )
+    .await;
+    let merged = step("merge", json!({"agent": "merger"})).await;
+    assert_eq!(merged["status"], "merged", "{merged}");
 }
 
 pub async fn handoff(e: &Env, t: &Value, agent: &str) -> (StatusCode, Value) {

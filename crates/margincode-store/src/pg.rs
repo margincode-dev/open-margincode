@@ -2007,6 +2007,23 @@ impl IntentStore for PgStore {
         self.hydrate_records(rows).await
     }
 
+    async fn recent_records(&self, repo: &str, limit: usize) -> Result<Vec<Record>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {RECORD_COLS} FROM records r JOIN tasks t ON t.id = r.task_id
+             WHERE t.repo = $1 AND r.kind IN ('decision', 'attempt', 'note')
+               AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id)
+             ORDER BY (r.draft OR r.author_agent = $3), r.created_at DESC, r.id DESC
+             LIMIT $2"
+        ))
+        .bind(repo)
+        .bind(limit as i64)
+        .bind(margincode_core::history::MINED_AUTHOR)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        self.hydrate_records(rows).await
+    }
+
     async fn record_origins(
         &self,
         ids: &[RecordId],

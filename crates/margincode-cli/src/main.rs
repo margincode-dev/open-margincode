@@ -1364,6 +1364,11 @@ fn read_record_items(src: &str) -> Result<Vec<Value>> {
             "--json expects a list of {{kind, summary, body?, anchors?, supersedes?}}: {e}"
         ))
     })?;
+    if items.is_empty() {
+        return Err(CliError::Local(
+            "--json: the list is empty, so nothing was recorded".into(),
+        ));
+    }
     items
         .into_iter()
         .enumerate()
@@ -1445,6 +1450,65 @@ fn strings(v: &Value) -> Vec<&str> {
 
 fn short(id: &str) -> String {
     id.replace('-', "").chars().take(8).collect()
+}
+
+/// `av record` with no task, in a repository the daemon has: to the repo's memory.
+fn record_to_memory(
+    cli: &Cli,
+    client: &Client,
+    repo: &str,
+    items: Vec<Value>,
+    receipt: &Option<String>,
+) -> Result<()> {
+    let mut memory = String::new();
+    for mut item in items {
+        item["agent"] = json!(cli.agent);
+        if item["receipt"].is_null() {
+            item["receipt"] = json!(receipt);
+        }
+        let r = client.post(&format!("/v1/repos/{}/records", urlencode(repo)), &item)?;
+        println!("{}", recorded_line(&r));
+        memory = s(&r["task"]).to_owned();
+    }
+    println!("(no task here: kept in {memory}, the memory of repo {repo})");
+    Ok(())
+}
+
+/// `av context` with no task, in a repository the daemon has: the repo's memory.
+fn memory_context(
+    cli: &Cli,
+    client: &Client,
+    repo: &str,
+    budget: u32,
+    code: &str,
+    focus: &Option<String>,
+    fresh: bool,
+) -> Result<()> {
+    let budget = budget.to_string();
+    let session = match &cli.session {
+        Some(s) if !fresh => s.clone(),
+        _ => uuid::Uuid::new_v4().to_string(),
+    };
+    let mut query = vec![
+        ("budget", budget.as_str()),
+        ("code", code),
+        ("session", session.as_str()),
+    ];
+    if let Some(f) = focus {
+        query.push(("focus", f.as_str()));
+    }
+    let r = client.get(&format!("/v1/repos/{}/context", urlencode(repo)), &query)?;
+    print!("{}", s(&r["markdown"]));
+    print_notes(&r);
+    print_receipt(&r);
+    Ok(())
+}
+
+/// The repository the current directory is a checkout of, for a command run with no task.
+fn memory_repo(client: &Client) -> Result<String> {
+    local::known_repo(client, &cwd()?)?
+        .map(|(_, repo)| repo)
+        .ok_or(CliError::NoTask)
 }
 
 fn resolve_task(cli: &Cli) -> Result<(String, String)> {
@@ -2437,7 +2501,14 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                     ));
                 }
             };
-            let (task, _) = resolve_task(&cli)?;
+            let task = match resolve_task(&cli) {
+                Err(CliError::NoTask) => {
+                    let repo = memory_repo(&client)?;
+                    fit_summaries("records", &mut items);
+                    return record_to_memory(&cli, &client, &repo, items, receipt);
+                }
+                r => r?.0,
+            };
             // anchors are hashed against the daemon's workspace: send a remote checkout's edits
             remote::push_if_remote(&client, &task, generation_for(&cli, &task)?, &cwd()?)?;
             fit_summaries("records", &mut items);
@@ -2564,7 +2635,13 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             focus,
             fresh,
         } => {
-            let (task, mut session) = resolve_task(&cli)?;
+            let (task, mut session) = match resolve_task(&cli) {
+                Err(CliError::NoTask) => {
+                    let repo = memory_repo(&client)?;
+                    return memory_context(&cli, &client, &repo, *budget, code, focus, *fresh);
+                }
+                r => r?,
+            };
             if *fresh {
                 session = uuid::Uuid::new_v4().to_string();
                 // later calls dedup against this fresh pack, so persist the new session
@@ -4070,9 +4147,18 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             }
         }
         Cmd::Expand { id } => {
-            let (task, session) = resolve_task(&cli)?;
+            let (base, session) = match resolve_task(&cli) {
+                Err(CliError::NoTask) => (
+                    format!("/v1/repos/{}", urlencode(&memory_repo(&client)?)),
+                    cli.session.clone().unwrap_or_default(),
+                ),
+                r => {
+                    let (task, session) = r?;
+                    (format!("/v1/tasks/{task}"), session)
+                }
+            };
             let r = client.get(
-                &format!("/v1/tasks/{task}/items/{id}"),
+                &format!("{base}/items/{id}"),
                 &[("session", session.as_str())],
             )?;
             println!("{}", s(&r["full"]));

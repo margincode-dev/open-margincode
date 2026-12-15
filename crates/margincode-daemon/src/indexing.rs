@@ -138,6 +138,9 @@ pub(crate) async fn overlay_needs_reconcile(
 
 /// Reconcile this task's overlay to `main` before any index read. Caller holds `lock_task`.
 pub(crate) async fn reconcile_task_overlay(state: &AppState, task: &Task) -> Result<()> {
+    if crate::memory::is_memory(task) {
+        return crate::memory::follow_main(state, task).await.map(drop);
+    }
     reconcile_overlay(state, &task.repo, &task.slug, overlay_head(task)).await
 }
 

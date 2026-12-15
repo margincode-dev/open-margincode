@@ -167,6 +167,16 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v1/repos/{name}/health", get(crate::checks::health))
         .route("/v1/repos/{name}/why", get(crate::derived::why))
         .route("/v1/repos/{name}/memory", get(crate::memory_graph::graph))
+        .route("/v1/repos/{name}/records", post(crate::memory::post_record))
+        .route(
+            "/v1/repos/{name}/records/at",
+            get(crate::memory::records_at),
+        )
+        .route("/v1/repos/{name}/context", get(crate::memory::context))
+        .route(
+            "/v1/repos/{name}/items/{item_id}",
+            get(crate::memory::expand),
+        )
         .route(
             "/v1/repos/{name}/settings",
             get(get_settings).put(put_settings),
@@ -532,6 +542,7 @@ pub(crate) fn first_pack_request(
         map: true,
         max_code: None,
         remote_checkout,
+        own_checkout: false,
     }
 }
 
@@ -775,9 +786,9 @@ async fn with_standing(st: &AppState, records: Vec<Record>) -> Result<Vec<Value>
 }
 
 #[derive(Deserialize)]
-struct RecordsAtQuery {
-    path: String,
-    session: Option<String>,
+pub(crate) struct RecordsAtQuery {
+    pub(crate) path: String,
+    pub(crate) session: Option<String>,
 }
 
 /// What other tasks recorded about one file: for a hook to show an agent as it opens the file, so the why
@@ -855,20 +866,20 @@ pub(crate) async fn index_head(
 
 #[derive(Deserialize)]
 pub(crate) struct RecordBody {
-    kind: RecordKind,
+    pub(crate) kind: RecordKind,
     summary: String,
     body: Option<String>,
     anchors: Option<Vec<Anchor>>,
-    agent: String,
+    pub(crate) agent: String,
     change_id: Option<ChangeId>,
     /// The record this one corrects: the `rec:<hex>` handle a pack prints, a prefix of the id
     /// (6 or more hex characters, hyphens optional) or the full id.
-    supersedes: Option<String>,
+    pub(crate) supersedes: Option<String>,
     /// `rcp:…` of the pack the author worked from.
-    receipt: Option<String>,
+    pub(crate) receipt: Option<String>,
     /// av wrote it from the agent's closing words (the Stop hook): a note that explains nothing.
     #[serde(default)]
-    draft: bool,
+    pub(crate) draft: bool,
 }
 
 /// Everything `write_record` could refuse on that does not depend on the write itself, so a batch
@@ -916,7 +927,7 @@ pub(crate) async fn check_record(
 
 /// A question is written by `ask`, which checks it, keeps at most three open and tells the agent
 /// what to do; the plain record route would skip all three.
-fn refuse_question(kind: RecordKind) -> Result<()> {
+pub(crate) fn refuse_question(kind: RecordKind) -> Result<()> {
     if kind == RecordKind::Question {
         return Err(AvError::IllegalState(
             "a question is asked with the MCP tool `ask` or `av ask`, not as a plain record".into(),
@@ -966,7 +977,7 @@ pub(crate) const MAX_SUPERSEDE_CHAIN: usize = 64;
 /// of its task's owner (422); a person's answer to a question, which only `answer` corrects (422); what
 /// `supersede_refusal` refuses (422); a record that is already superseded (409, naming the live
 /// record at the end of the chain when it is short enough to follow).
-async fn superseded_by_task(
+pub(crate) async fn superseded_by_task(
     st: &AppState,
     task: &Task,
     named: &str,
@@ -1271,7 +1282,7 @@ async fn get_receipt(State(st): State<AppState>, Path(id): Path<String>) -> ApiR
 }
 
 #[derive(Deserialize)]
-struct ContextQuery {
+pub(crate) struct ContextQuery {
     budget: Option<u32>,
     focus: Option<String>,
     session: Option<String>,
@@ -1293,28 +1304,30 @@ async fn context(
     Path(id): Path<Uuid>,
     Query(q): Query<ContextQuery>,
 ) -> ApiResult<Pack> {
-    let (_, pack) = pack_for_task(
-        &st,
-        task_id(id),
-        PackRequest {
-            task_id: task_id(id),
-            budget_tokens: q.budget.unwrap_or(DEFAULT_BUDGET),
-            focus: q.focus.filter(|f| !f.trim().is_empty()),
-            session: q.session.filter(|s| !s.trim().is_empty()),
-            family: q.family.unwrap_or_default(),
-            code: q.code.unwrap_or(DEFAULT_CODE),
-            map: q.map.unwrap_or(true),
-            max_code: q.max_code,
-            remote_checkout: q.remote_checkout,
-        },
-    )
-    .await?;
+    let (_, pack) = pack_for_task(&st, task_id(id), q.pack_request(task_id(id))).await?;
     Ok(Json(with_main_health(&st, task_id(id), pack).await))
+}
+
+impl ContextQuery {
+    pub(crate) fn pack_request(self, task_id: TaskId) -> PackRequest {
+        PackRequest {
+            task_id,
+            budget_tokens: self.budget.unwrap_or(DEFAULT_BUDGET),
+            focus: self.focus.filter(|f| !f.trim().is_empty()),
+            session: self.session.filter(|s| !s.trim().is_empty()),
+            family: self.family.unwrap_or_default(),
+            code: self.code.unwrap_or(DEFAULT_CODE),
+            map: self.map.unwrap_or(true),
+            max_code: self.max_code,
+            remote_checkout: self.remote_checkout,
+            own_checkout: false,
+        }
+    }
 }
 
 /// Puts a warning at the top of a pack while main's post-merge check is red, so no agent builds
 /// on a broken main without knowing (a few tokens over budget, only then).
-async fn with_main_health(st: &AppState, task: TaskId, mut pack: Pack) -> Pack {
+pub(crate) async fn with_main_health(st: &AppState, task: TaskId, mut pack: Pack) -> Pack {
     let Ok(t) = st.store.get_task(task).await else {
         return pack;
     };
@@ -1744,12 +1757,12 @@ async fn bundle(
 }
 
 #[derive(Deserialize)]
-struct ExpandQuery {
+pub(crate) struct ExpandQuery {
     session: Option<String>,
 }
 
 /// With `?session=`, the expansion is charged to that session (and capped by `AV_EXPAND_CAP_TOKENS`).
-async fn expand(
+pub(crate) async fn expand(
     State(st): State<AppState>,
     Path((id, item_id)): Path<(Uuid, String)>,
     Query(q): Query<ExpandQuery>,

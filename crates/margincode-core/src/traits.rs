@@ -486,6 +486,10 @@ pub trait IntentStore: Send + Sync {
         paths: &[String],
         symbols: &[String],
     ) -> Result<Vec<Record>>;
+    /// The newest `limit` decisions, dead ends and notes of `repo`, superseded ones left out:
+    /// agents' records first, then drafts and what was mined from git history, so a bulk import
+    /// never pushes them out.
+    async fn recent_records(&self, repo: &str, limit: usize) -> Result<Vec<Record>>;
     /// What became of the task of each of `ids` (`standing::standing` turns it into a record's
     /// origin), in one query. A record it does not answer for has no known origin and is ranked
     /// and shown as before; the default answers for none.

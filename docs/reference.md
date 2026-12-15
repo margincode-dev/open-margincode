@@ -1627,6 +1627,43 @@ calls no model: the note is the agent's own closing words, copied.
   said at the end, not a checked explanation, and is unchecked until a dream or a person
   confirms it.
 
+### Memory without a task
+
+Tasks are not needed to keep memory. In your own git checkout of a repository the daemon has
+(`av repo add`, `av init`), with no `.av-task` around:
+
+- `av record` (one record or `--json`) writes decisions, dead ends (`attempt`) and notes to the
+  repo's memory and says so: `(no task here: kept in demo/memory, the memory of repo demo)`. An
+  intent, a review or a handoff needs a task.
+- `av context` prints the memory pack: what the repository learned, ranked as a task's pack
+  ranks it, its Workspace line `your own checkout`. Without `--focus` its candidates are the
+  repo's newest decisions, dead ends and notes from anywhere (this memory, merged and open tasks,
+  notes mined from git history, imported drafts marked unchecked; as many as a pack's word lookup
+  takes), superseded ones left out and hidden or disputed ones as in a task's pack; `--focus`
+  steers it like a task's. `--fresh` starts a new session, `--session`/`AV_SESSION` or not.
+- `av expand <id>` shows a `rec:` or `sym:` id the memory pack or the `pre-read` hook named.
+- The `session-start` hook prints that pack and one line asking the agent to record what the next
+  agent should know before its final message; the `pre-read` hook shows what was recorded about
+  the file being opened, each record once per conversation. Both send everything again after a
+  compaction or `/clear`. `post-edit` and `stop` do nothing outside a task.
+
+The repository is found from the nearest git root: the one imported from it (`git_source`), else
+the one with the name `av init` gives it; in a directory the daemon lacks, everything behaves as before (`av record` fails with
+"no task", the hooks say nothing). The records live on one task per repo, `<repo>/memory`, owned by
+`memory`, merged from the start, no workspace (it shows in task lists, like `git-history`). They
+are anchored, hashed and read at main, so a record is flagged `changed since recorded` once main
+changes its code, and they reach tasks' packs and the pre-read hook in a task like any record. Main
+moves only through merges, reverts and `av repo backup --advance`, so a memory-only repository's
+main stays at its import, and the memory's code is that main, not your working tree.
+
+Routes: `POST /v1/repos/{name}/records` (the body of `POST /v1/tasks/{id}/records`, `agent`
+required, kinds `decision`, `attempt`, `note`; the guard is asked whether the caller may act as
+that agent; the answer is the record plus `task`), `GET /v1/repos/{name}/context` (the query of a
+task's context route), `GET /v1/repos/{name}/records/at?path=…&session=…` and `GET
+/v1/repos/{name}/items/{id}?session=…` (as a task's `items` route). An unknown repo is 404. When
+the daemon does not answer, `av record`, `av context` and `av expand` say so (the hooks stay
+silent).
+
 ### Cold start from git history
 
 A newly added repo has no records, so its first agents learn nothing from its past. Mining is

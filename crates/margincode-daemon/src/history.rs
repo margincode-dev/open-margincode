@@ -63,7 +63,7 @@ pub(crate) async fn holding_task(
     title: &str,
 ) -> Result<Option<Task>> {
     match st.store.task_by_slug(repo, slug).await {
-        Ok(t) if t.owner_agent == owner => return Ok(Some(t)),
+        Ok(t) if t.owner_agent == owner && is_holding(&t) => return Ok(Some(t)),
         Ok(_) | Err(AvError::NotFound(_)) => {}
         Err(e) => return Err(e),
     }
@@ -75,7 +75,13 @@ pub(crate) async fn holding_task(
     Ok(rows
         .into_iter()
         .map(|r| r.task)
-        .find(|t| t.owner_agent == owner && t.title == title))
+        .find(|t| t.owner_agent == owner && t.title == title && is_holding(t)))
+}
+
+/// Made by `ensure_holding_task`: merged without ever having a workspace, which no agent's task
+/// is.
+pub(crate) fn is_holding(task: &Task) -> bool {
+    task.status == TaskStatus::Merged && task.base_change.0.is_empty()
 }
 
 /// `holding_task`, made (merged at once, no workspace) when there is none.

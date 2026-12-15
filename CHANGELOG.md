@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Memory works without tasks.** In your own git checkout of a repository the daemon has, with
+  no `av task start`, `av record` keeps decisions, dead ends and notes in the repo's memory
+  (`<repo>/memory`, one merged task per repo) and `av context` prints them. The Claude Code,
+  Cursor and Antigravity session-start hook prints that memory and asks for records before the
+  final message, and the pre-read hook shows what was recorded about the file being opened.
+  Records are anchored and read at main. Without a focus the pack brings the repo's newest
+  decisions, dead ends and notes from merged tasks, git history and imports too, and `av expand`
+  works on its ids. New routes `POST /v1/repos/{name}/records`, `GET /v1/repos/{name}/context`,
+  `GET /v1/repos/{name}/records/at` and `GET /v1/repos/{name}/items/{id}`. "Memory without a
+  task" in `docs/reference.md`.
 - **`av import claude-mem` brings claude-mem's notes in as unchecked drafts.** It reads
   claude-mem's SQLite database (`~/.claude-mem/claude-mem.db`, or `--db`) read-only and
   `immutable`, never writing it, and imports one project's observations (`--project`, default

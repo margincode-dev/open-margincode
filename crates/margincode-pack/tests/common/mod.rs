@@ -222,6 +222,7 @@ pub fn req(task: &Task, budget: u32, session: &str) -> PackRequest {
         map: true,
         max_code: None,
         remote_checkout: false,
+        own_checkout: false,
     }
 }
 

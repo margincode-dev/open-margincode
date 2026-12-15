@@ -533,6 +533,33 @@ async fn a_task_titled_memory_by_an_agent_named_memory_is_an_ordinary_task() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_repos_memory_counts_its_records_whatever_slug_it_took() {
+    let e = env().await;
+    let count = async || {
+        let (status, c) = call(&e.app, "GET", "/v1/repos/demo/records", None).await;
+        assert_eq!(status, StatusCode::OK, "{c}");
+        c
+    };
+    assert_eq!(count().await, json!({"task": null, "records": 0}));
+    let (status, t) = call(
+        &e.app,
+        "POST",
+        "/v1/tasks",
+        Some(
+            json!({"repo": "demo", "title": "Memory", "goal": "remember", "agent": "claude",
+                    "session": "n-0"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{t}");
+    assert_eq!(t["task"]["slug"], "memory", "{t}");
+    let (_, r) = remember(&e, decision("names are title case")).await;
+    assert_eq!(count().await, json!({"task": r["task_id"], "records": 1}));
+    let (status, _) = call(&e.app, "GET", "/v1/repos/nope/records", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn memory_reads_its_own_head_again_once_it_holds_the_lock() {
     let pause = Arc::new(std::sync::Mutex::new(None));
     let slot = pause.clone();

@@ -5,9 +5,9 @@
 //! `memory`, merged at once, no workspace). Before every write and every pack the task's head is
 //! set to `main` and its index overlay is kept empty (`follow_main`), so anchors are resolved and
 //! hashed and code is read at `main`, and a record written today is flagged once `main` changes
-//! its code. `POST /v1/repos/{name}/records` takes decisions, dead ends and notes; `GET
-//! /v1/repos/{name}/context` is the pack; `GET /v1/repos/{name}/records/at` what the pre-read
-//! hook shows; `GET /v1/repos/{name}/items/{id}` expands an id either showed.
+//! its code. `POST /v1/repos/{name}/records` takes decisions, dead ends and notes and `GET` counts
+//! them; `GET /v1/repos/{name}/context` is the pack; `GET /v1/repos/{name}/records/at` what the
+//! pre-read hook shows; `GET /v1/repos/{name}/items/{id}` expands an id either showed.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -115,6 +115,23 @@ pub(crate) async fn post_record(
     out["warnings"] = json!(warnings);
     out["task"] = json!(format!("{repo}/{}", task.slug));
     Ok(Json(out))
+}
+
+/// How many records the repo's memory holds, 0 before it has a memory task (none is made):
+/// what the Stop hook compares with the count at session start.
+pub(crate) async fn record_count(
+    State(st): State<AppState>,
+    Path(repo): Path<String>,
+) -> ApiResult<Value> {
+    st.vcs.trunk(&repo).await?;
+    let task = holding_task(&st, &repo, SLUG, OWNER, TITLE).await?;
+    let records = match &task {
+        Some(t) => st.store.task_records(t.id).await?.len(),
+        None => 0,
+    };
+    Ok(Json(
+        json!({"task": task.map(|t| t.id), "records": records}),
+    ))
 }
 
 pub(crate) async fn context(

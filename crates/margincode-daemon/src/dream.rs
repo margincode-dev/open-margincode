@@ -1479,11 +1479,15 @@ async fn show_verdict(State(st): State<AppState>, Path(id): Path<String>) -> Api
     let rec = st.store.get_record(v.record_id).await?;
     let repo = repo_of(&st, &rec).await?;
     let reviews = st.pg.verdict_reviews(v.id).await?;
+    let mut record = json!({"id": rec_handle(rec.id), "kind": rec.kind, "summary": rec.summary,
+                            "body": rec.body, "anchors": rec.anchors, "author": rec.author_agent});
+    if rec.draft {
+        record["draft"] = json!(DRAFT_NOTE);
+    }
     Ok(Json(json!({
         "verdict": verdict_json(&v),
         "repo": repo,
-        "record": {"id": rec_handle(rec.id), "kind": rec.kind, "summary": rec.summary,
-                   "body": rec.body, "anchors": rec.anchors, "author": rec.author_agent},
+        "record": record,
         "reviews": reviews,
     })))
 }

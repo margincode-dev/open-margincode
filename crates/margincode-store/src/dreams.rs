@@ -732,7 +732,7 @@ impl PgStore {
     ) -> Result<Vec<DreamCandidate>> {
         let rows = sqlx::query(&format!(
             "WITH jv AS (
-               SELECT DISTINCT ON (v.record_id) v.record_id, v.created_at
+               SELECT DISTINCT ON (v.record_id) v.record_id, v.created_at, v.verdict
                  FROM record_verdicts v JOIN records r ON r.id = v.record_id
                  JOIN tasks t ON t.id = r.task_id
                 WHERE t.repo = $1 AND v.verdict NOT IN ('promote', 'conflict')
@@ -800,6 +800,9 @@ impl PgStore {
                      AND (({VERDICT_STATE}) = 'proposed'
                           OR (({VERDICT_STATE}) = 'effective'
                               AND v.verdict IN ('duplicate', 'outdated'))))
+                 -- the newest verdict in effect, as `margincode_core::standing::hides_record`
+                 -- (packs) reads it: a dispute hides a draft
+                 AND NOT (r.draft AND COALESCE(jv.verdict = 'disputed', false))
                  AND ($3 = '' OR EXISTS (
                    SELECT 1 FROM anchors a WHERE a.record_id = r.id
                      AND (a.path = $3 OR a.path LIKE replace(replace(replace($3,

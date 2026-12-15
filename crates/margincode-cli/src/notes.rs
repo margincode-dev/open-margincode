@@ -277,10 +277,12 @@ pub fn render(task: &Value, records: &[Value], files: &[FileNotes]) -> String {
         if recs.is_empty() {
             continue;
         }
-        any |= kind != "validation";
         out.push(String::new());
         out.push(format!("**{heading}**"));
         for r in recs {
+            // a draft is av's copy of the agent's closing words: nobody recorded it
+            let draft = r["draft"].as_bool().unwrap_or(false);
+            any |= kind != "validation" && !draft;
             let rid = short_id(s(&r["id"]));
             let text = if kind == "handoff" {
                 let state = handoff_line(s(&r["body"]));
@@ -292,8 +294,13 @@ pub fn render(task: &Value, records: &[Value], files: &[FileNotes]) -> String {
             } else {
                 one_line(s(&r["summary"]))
             };
+            let mark = if draft {
+                margincode_core::standing::DRAFT_MARK
+            } else {
+                ""
+            };
             out.push(format!(
-                "- {text} (`{rid}`, {}){}",
+                "- {text}{mark} (`{rid}`, {}){}",
                 one_line(s(&r["author_agent"])),
                 anchors(r)
             ));
@@ -770,6 +777,20 @@ mod tests {
         let md = render(&task, &[], &[]);
         assert!(md.starts_with(&start_marker(TASK)), "{md}");
         assert!(md.trim_end().ends_with(END), "{md}");
+        assert!(md.contains("No decisions, dead ends or notes"), "{md}");
+    }
+
+    #[test]
+    fn a_draft_is_marked_and_alone_is_no_recorded_note() {
+        let (task, _, _) = fixture();
+        let draft = json!({"id": "b9000000-0000-4000-8000-000000000000", "kind": "note",
+                           "summary": "made save atomic", "body": "", "author_agent": "claude",
+                           "anchors": [], "superseded_by": null, "draft": true});
+        let md = render(&task, &[draft], &[]);
+        assert!(
+            md.contains("- made save atomic (draft, unchecked) ("),
+            "{md}"
+        );
         assert!(md.contains("No decisions, dead ends or notes"), "{md}");
     }
 

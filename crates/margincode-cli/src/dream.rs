@@ -1121,6 +1121,9 @@ pub fn verdict_text(r: &Value) -> String {
         s(&rec["author"]),
         s(&rec["summary"])
     ));
+    if let Some(draft) = rec["draft"].as_str() {
+        out.push_str(&format!("draft: {draft}\n"));
+    }
     let body = s(&rec["body"]);
     if !body.trim().is_empty() {
         for l in body.lines() {
@@ -1332,6 +1335,21 @@ mod tests {
             shown.contains("evidence: art:2: No request body is ever written to a log."),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn a_verdict_on_a_draft_says_so() {
+        let shown = verdict_text(&json!({"verdict": {}, "record": {"id": "rec:1a2b3c4d",
+            "kind": "note", "author": "claude", "summary": "made save atomic",
+            "draft": "written by av from the agent's last message; unchecked"}}));
+        assert!(
+            shown.contains("record rec:1a2b3c4d note by claude: made save atomic\n")
+                && shown
+                    .contains("draft: written by av from the agent's last message; unchecked\n"),
+            "{shown}"
+        );
+        let plain = verdict_text(&json!({"verdict": {}, "record": {"summary": "x"}}));
+        assert!(!plain.contains("draft"), "{plain}");
     }
 
     #[test]

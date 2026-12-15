@@ -11,10 +11,12 @@
   A draft explains nothing: it covers no symbol in `unrecorded`, does not satisfy `submit` or
   `handoff`, supersedes nothing, and a real record may supersede it. Until a verdict confirms
   it, packs print ` (draft, unchecked)` after it, rank it at half its score and never let it
-  lead, and the pre-read hook lists it after agents' records; a disputed draft is hidden from
-  packs and the pre-read hook (search still finds it). A dream review looks at drafts first (2
-  more points on the worklist for one never judged), and its item says it is av's copy of the
-  agent's words, unchecked. Migration
+  lead, and the pre-read hook lists it after agents' records; handoff and PR bundles and
+  `av notes` mark the task's own drafts the same way, and in `av notes` a draft alone is not a
+  recorded note. A disputed draft is hidden from packs and the pre-read hook (search still finds
+  it), and no later dream is handed it. A dream review looks at drafts first (2 more points on
+  the worklist for one never judged), and its item, like `av verdict show`, says it is av's copy
+  of the agent's words, unchecked. Migration
   `0038_draft.sql`; records JSON gains `draft`; `GET /v1/tasks/{id}/unrecorded` gains
   `unrecorded_anchors`. Only for hosts whose Stop input carries the last message, and only
   inside a task. "Drafted notes" in `docs/reference.md`.

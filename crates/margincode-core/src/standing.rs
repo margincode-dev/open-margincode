@@ -111,7 +111,8 @@ impl VerdictKind {
 }
 
 /// `VerdictKind::hides` for a record, `draft` or not (`Record::draft`): a draft is av's copy of
-/// an agent's closing words that nobody stood behind, so a dispute hides it too.
+/// an agent's closing words that nobody stood behind, so a dispute hides it too. A dream's
+/// worklist leaves out the same drafts in SQL (`PgStore::dream_candidates`).
 pub fn hides_record(verdict: Option<&EffectiveVerdict>, draft: bool) -> bool {
     verdict.is_some_and(|v| v.kind.hides() || (draft && v.kind == VerdictKind::Disputed))
 }

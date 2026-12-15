@@ -1609,14 +1609,18 @@ calls no model: the note is the agent's own closing words, copied.
   (`av record --supersedes rec:…`).
 - **How it is shown.** Until a verdict confirms it, a pack line ends with `(draft, unchecked)`,
   it ranks at half its score, never leads, and comes after agents' records in the pre-read hook
-  (which prints the same mark, as does `av expand rec:…`). `av why`, `av search` and the MCP
-  `why` and `search_history` say `note (draft)`, and the records JSON carries `draft`. A
-  confirmed draft is shown as any note. A disputed one is hidden from packs and the pre-read
-  hook (search still finds it).
+  (which prints the same mark, as does `av expand rec:…`). The task's own drafts carry the mark
+  in its handoff and PR bundles (`av bundle`) and in `av notes` too, where a draft alone does
+  not count as a recorded note; verdicts do not apply to a task's own records, so there they
+  stay marked and shown. `av why`, `av search` and the MCP `why` and `search_history` say
+  `note (draft)`, and the records JSON carries `draft`. A confirmed draft is shown as any note.
+  A disputed one is hidden from packs and the pre-read hook (search still finds it).
 - **Dreams.** A review run looks at drafts first (a draft never judged gets 2 more points on the
   worklist), and its item's record carries `draft`: av's copy of the agent's last message,
-  unchecked. As for any verdict, one on a draft takes effect only once a second run or a person
-  agrees.
+  unchecked; so does the record in `GET /v1/verdicts/{id}`, which `av verdict show` prints as a
+  `draft:` line. As for any verdict, one on a draft takes effect only once a second run or a
+  person agrees. Once a dispute of a draft is in effect, no later run is handed the draft, even
+  when its code changes.
 - **Off.** `AV_DRAFT_NOTES=0` in the hook's environment.
 - **Limits.** Only hosts whose Stop input carries the last message: Claude Code does; for
   Codex, Cursor and Antigravity av does not know. Only inside a task. The draft is what the agent

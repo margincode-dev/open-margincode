@@ -74,8 +74,9 @@ async fn start_review(e: &Env) -> Value {
     body
 }
 
-/// Proposes `kind` on `rec` in a review run of its own and has a person agree.
-async fn judged(e: &Env, rec: &Value, kind: &str) {
+/// Proposes `kind` on `rec` in a review run of its own and has a person agree. The verdict's
+/// handle.
+async fn judged(e: &Env, rec: &Value, kind: &str) -> String {
     let d = start_review(e).await;
     let dream = d["dream"]["id"].as_str().unwrap();
     let mut verdict = json!({"record": handle(rec), "verdict": kind,
@@ -102,6 +103,7 @@ async fn judged(e: &Env, rec: &Value, kind: &str) {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["verdict"]["state"], "effective", "{body}");
+    vd
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -256,7 +258,15 @@ async fn a_disputed_draft_leaves_packs_and_the_pre_read_hook_but_search_finds_it
             .contains("hello shouts the name")
     );
 
-    judged(&e, &written, "disputed").await;
+    let vd = judged(&e, &written, "disputed").await;
+    let (status, shown) = call(&e.app, "GET", &format!("/v1/verdicts/{vd}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert!(
+        shown["record"]["draft"]
+            .as_str()
+            .is_some_and(|d| d.contains("unchecked")),
+        "a person reading the verdict is told the record is a draft: {shown}"
+    );
     assert!(
         !pack(&e, &reader, "p2")
             .await
@@ -272,4 +282,41 @@ async fn a_disputed_draft_leaves_packs_and_the_pre_read_hook_but_search_finds_it
         .find(|r| r["id"] == written["id"])
         .unwrap_or_else(|| panic!("{found}"));
     assert_eq!(hit["draft"], true, "{hit}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pre_read_hook_lists_a_draft_after_agents_records() {
+    let e = env().await;
+    let (earlier, reader) = two_tasks(&e).await;
+    // the draft matches the reader's goal ("Louder hello") better and is newer, so only the
+    // draft rule puts it last
+    record_ok(
+        &e,
+        &earlier,
+        json!({"kind": "note", "summary": "names keep their case", "agent": "claude",
+               "anchors": [{"path": "app/greeter.py"}]}),
+    )
+    .await;
+    record_ok(&e, &earlier, draft("hello gets louder")).await;
+    let (status, body) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/tasks/{}/records/at?path=app/greeter.py", id(&reader)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let md = body["markdown"].as_str().unwrap();
+    let at = |needle: &str| {
+        md.find(needle)
+            .unwrap_or_else(|| panic!("{needle:?}:\n{md}"))
+    };
+    assert!(
+        at("names keep their case") < at("hello gets louder"),
+        "{md}"
+    );
+    assert!(
+        line_of(md, "hello gets louder").contains("(draft, unchecked)"),
+        "{md}"
+    );
 }

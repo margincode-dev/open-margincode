@@ -871,3 +871,52 @@ async fn a_second_memory_pack_within_the_interval_starts_no_advance() {
     memory_pack(&e, "i-2").await;
     assert_eq!(seen(&seen_calls, "trunk_branch"), 1, "one start a minute");
 }
+
+/// What `tracing` wrote while the guard is held, on this thread.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// one thread: the subscriber set here sees the handlers' warn lines
+#[tokio::test]
+async fn a_vcs_that_cannot_name_trunks_branch_is_logged_once_per_repo() {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let calls: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let noted = calls.clone();
+    let e = env_with_vcs(
+        move |inner| {
+            Arc::new(CountingVcs {
+                seen: noted,
+                no_trunk_branch: true,
+                ..CountingVcs::new(inner)
+            })
+        },
+        |s| s.with_follow_interval(std::time::Duration::ZERO),
+    )
+    .await;
+    memory_pack(&e, "w-1").await;
+    memory_pack(&e, "w-2").await;
+    assert_eq!(seen(&calls, "trunk_branch"), 1, "not asked again");
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let warned: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("WARN") && l.contains("cannot follow the checkout"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{text}");
+    assert!(warned[0].contains("demo"), "{text}");
+}

@@ -11,9 +11,7 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use margincode_core::{
-    Advance, AvError, RecordKind, RemoteKind, Result, Task, without_credentials,
-};
+use margincode_core::{Advance, AvError, RecordKind, Result, Task, without_credentials};
 use margincode_pack::{Pack, PackRequest};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -37,8 +35,9 @@ const GOAL: &str = "No task: you work in your own checkout. This is what agents 
 /// How often a memory pack may start bringing main up to the checkout (`follow_checkout`).
 pub const FOLLOW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// When each repo last started following its checkout.
-pub(crate) type Followed = std::sync::Arc<std::sync::Mutex<HashMap<String, Instant>>>;
+/// When each repo last started following its checkout; `None` for a repo whose Vcs cannot name
+/// trunk's branch, which is not asked again.
+pub(crate) type Followed = std::sync::Arc<std::sync::Mutex<HashMap<String, Option<Instant>>>>;
 
 /// Two first writes at once would both make a memory task.
 static MAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -190,21 +189,21 @@ pub(crate) async fn expand(
 /// Without tasks main only moves when someone advances it, while the person commits in the
 /// checkout the repo was imported from. So a memory pack starts, at most once per
 /// `follow_interval`, a background fast-forward of trunk from that checkout's trunk branch:
-/// the next pack reads the new main. Only a source on this machine (a path or `file://`):
-/// a repo imported from a network URL keeps its main. The daemon's own advance, as before a
-/// backup push, so the guard is not asked. A diverged checkout or a failure is logged and
-/// otherwise ignored.
+/// the next pack reads the new main. Only a source on this machine (`local_remote`: a path, a
+/// Windows drive or `file://`): a repo imported from a network URL keeps its main. The daemon's
+/// own advance, as before a backup push, so the guard is not asked. A diverged checkout or a
+/// failure is logged and otherwise ignored; a Vcs that cannot name trunk's branch (the trait's
+/// default) is logged once, and that repo is not followed until the daemon restarts.
 async fn follow_checkout(st: &AppState, repo: &str) {
     {
         let mut followed = st.followed.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        if followed
-            .get(repo)
-            .is_some_and(|at| now.duration_since(*at) < st.follow_interval)
-        {
-            return;
+        match followed.get(repo) {
+            Some(None) => return,
+            Some(Some(at)) if now.duration_since(*at) < st.follow_interval => return,
+            _ => {}
         }
-        followed.insert(repo.to_owned(), now);
+        followed.insert(repo.to_owned(), Some(now));
     }
     let Ok(repos) = st.store.list_repos().await else {
         return;
@@ -213,12 +212,18 @@ async fn follow_checkout(st: &AppState, repo: &str) {
         .into_iter()
         .find(|r| r.name == repo)
         .and_then(|r| r.git_source)
-        .filter(|s| margincode_core::check_backup_remote(s).ok() == Some(RemoteKind::Path))
+        .and_then(|s| margincode_core::local_remote(&s).map(str::to_owned))
     else {
         return;
     };
-    let Ok(branch) = st.vcs.trunk_branch(repo).await else {
-        return;
+    let branch = match st.vcs.trunk_branch(repo).await {
+        Ok(branch) => branch,
+        Err(e) => {
+            tracing::warn!(%repo, error = %e, "cannot follow the checkout: trunk's branch is unknown");
+            let mut followed = st.followed.lock().unwrap_or_else(|e| e.into_inner());
+            followed.insert(repo.to_owned(), None);
+            return;
+        }
     };
     let (st, repo) = (st.clone(), repo.to_owned());
     tokio::spawn(async move {

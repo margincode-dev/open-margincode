@@ -628,6 +628,11 @@ pub enum RemoteKind {
 /// character, and every transport that runs a program the URL picks: `<helper>::address` (`ext::`,
 /// `fd::`, any other) and a scheme git hands to a `git-remote-<scheme>` other than http and https.
 pub fn check_backup_remote(url: &str) -> Result<RemoteKind> {
+    remote_kind(url, cfg!(windows))
+}
+
+/// `check_backup_remote` as git on Windows (`windows`) or elsewhere reads `url`.
+fn remote_kind(url: &str, windows: bool) -> Result<RemoteKind> {
     let bad = || {
         Err(AvError::Invalid(without_credentials(&format!(
             "remote {url:?} is not a path or an http, https, ssh, git or file URL git may push to"
@@ -654,11 +659,34 @@ pub fn check_backup_remote(url: &str) -> Result<RemoteKind> {
             _ => bad(),
         };
     }
+    // git on Windows reads a drive (`C:\`, `C:/`) as a path, elsewhere as host `C`
+    if windows && has_drive(url) {
+        return Ok(RemoteKind::Path);
+    }
     // as git tells `host:path` (ssh) from a path: a colon before any slash
     match (url.find(':'), url.find('/')) {
         (Some(colon), slash) if slash.is_none_or(|s| colon < s) => Ok(RemoteKind::Network),
         _ => Ok(RemoteKind::Path),
     }
+}
+
+fn has_drive(url: &str) -> bool {
+    matches!(url.as_bytes(), [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic())
+}
+
+/// `url` as git on this machine reaches it, when it is a repository on this machine (a path or a
+/// `file://` URL): a Windows verbatim path (`\\?\C:\…`, what `canonicalize` gives there) without
+/// its prefix, which git does not read.
+pub fn local_remote(url: &str) -> Option<&str> {
+    local_remote_on(url, cfg!(windows))
+}
+
+fn local_remote_on(url: &str, windows: bool) -> Option<&str> {
+    let url = match url.strip_prefix(r"\\?\") {
+        Some(drive) if windows && has_drive(drive) => drive,
+        _ => url,
+    };
+    (remote_kind(url, windows).ok()? == RemoteKind::Path).then_some(url)
 }
 
 /// Checks a backup branch name: what git accepts as a branch (see `git check-ref-format`), and
@@ -928,6 +956,35 @@ mod tests {
         }
         let err = check_backup_remote("evil://u:s3cr3t@h/r").unwrap_err();
         assert!(!err.to_string().contains("s3cr3t"), "{err}");
+    }
+
+    #[test]
+    fn on_windows_a_drive_path_is_a_local_remote() {
+        use RemoteKind::{Network, Path};
+        for (url, windows, kind) in [
+            (r"C:\Users\me\repo", true, Path),
+            ("d:/src/repo", true, Path),
+            (r"\\server\share\repo", true, Path),
+            (r"C:\Users\me\repo", false, Network),
+            ("c:/src/repo", false, Network),
+            ("h:r.git", true, Network),
+            ("git@github.com:o/r.git", true, Network),
+            ("https://h/r.git", true, Network),
+        ] {
+            assert_eq!(remote_kind(url, windows).unwrap(), kind, "{url} {windows}");
+        }
+        assert!(remote_kind(r"ext::C:\x", true).is_err());
+        for (url, windows, local) in [
+            (r"\\?\C:\Users\me\repo", true, Some(r"C:\Users\me\repo")),
+            (r"C:\Users\me\repo", true, Some(r"C:\Users\me\repo")),
+            ("/srv/repo", false, Some("/srv/repo")),
+            ("file:///srv/repo", false, Some("file:///srv/repo")),
+            (r"C:\Users\me\repo", false, None),
+            ("https://h/r.git", true, None),
+            ("ext::sh", true, None),
+        ] {
+            assert_eq!(local_remote_on(url, windows), local, "{url} {windows}");
+        }
     }
 
     #[test]

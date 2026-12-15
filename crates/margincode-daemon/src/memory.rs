@@ -21,7 +21,7 @@ use crate::api::{
     with_main_health, write_record,
 };
 use crate::error::ApiResult;
-use crate::history::{ensure_holding_task, holding_task};
+use crate::history::{ensure_holding_task, holding_task, is_holding};
 
 pub const SLUG: &str = "memory";
 pub const OWNER: &str = "memory";
@@ -47,14 +47,15 @@ async fn memory_task(st: &AppState, repo: &str) -> Result<Task> {
 }
 
 pub(crate) fn is_memory(task: &Task) -> bool {
-    task.owner_agent == OWNER && task.title == TITLE
+    task.owner_agent == OWNER && task.title == TITLE && is_holding(task)
 }
 
 /// Moves the memory task's head to `main` and keeps its index view `main`'s: an overlay row
 /// with no paths, its `main_at` following `main`, so nothing a task overlay pins is ever kept.
-/// Caller holds `lock_task`.
+/// Caller holds `lock_task`; `task` may have been read before it.
 pub(crate) async fn follow_main(st: &AppState, task: &Task) -> Result<Task> {
     let trunk = st.vcs.trunk(&task.repo).await?;
+    let task = st.store.get_task(task.id).await?;
     st.index
         .ensure_overlay(&task.repo, &task.slug, &trunk)
         .await?;
@@ -64,9 +65,10 @@ pub(crate) async fn follow_main(st: &AppState, task: &Task) -> Result<Task> {
             .set_overlay_main_at(&task.repo, &task.slug, &t)
             .await?;
     }
-    if task.head_change != trunk {
-        st.store.set_head(task.id, &trunk, &[]).await?;
+    if task.head_change == trunk {
+        return Ok(task);
     }
+    st.store.set_head(task.id, &trunk, &[]).await?;
     st.store.get_task(task.id).await
 }
 
@@ -147,6 +149,10 @@ pub(crate) async fn expand(
     q: Query<ExpandQuery>,
 ) -> ApiResult<Value> {
     let task = memory_task(&st, &repo).await?;
+    {
+        let _guard = st.lock_task(task.id).await;
+        follow_main(&st, &task).await?;
+    }
     crate::api::expand(State(st), Path((task.id.0, item_id)), q).await
 }
 

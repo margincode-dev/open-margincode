@@ -388,3 +388,198 @@ async fn memory_expands_the_ids_its_packs_show() {
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_expands_a_symbol_at_main_before_any_other_memory_call() {
+    let e = env().await;
+    let t = start_task(&e, "Look").await;
+    let (_, pack) = call(
+        &e.app,
+        "GET",
+        &format!(
+            "/v1/tasks/{}/context?budget=3000&focus=format_name&session=e-1",
+            id(&t)
+        ),
+        None,
+    )
+    .await;
+    let md = pack["markdown"].as_str().unwrap();
+    let sym = md
+        .split(|c: char| c.is_whitespace() || c == '`' || c == '(' || c == ')')
+        .find(|w| w.starts_with("sym:"))
+        .unwrap_or_else(|| panic!("{md}"));
+    let (status, x) = call(&e.app, "GET", &format!("/v1/repos/demo/items/{sym}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{x}");
+    assert!(
+        x["full"].as_str().unwrap().contains("return n.title()"),
+        "main's body, not only the signature: {x}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imported_and_mined_notes_never_crowd_agents_records_out_of_the_memory_pack() {
+    let e = env().await;
+    merge_change(&e, "Upper names", "app/util.py", UPPER).await;
+    let t = start_task(&e, "Cache").await;
+    let (status, r) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/records", id(&t)),
+        Some(
+            json!({"kind": "attempt", "summary": "caching greetings per request broke tests",
+                    "agent": "claude", "anchors": [{"path": "app/greeter.py"}]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let items: Vec<Value> = (1..=100)
+        .map(|i| {
+            json!({"key": format!("claude-mem:demo:{i}"), "kind_hint": "discovery",
+                   "summary": format!("observation number {i}"), "body": "",
+                   "paths": ["app/util.py"], "created_at": "2026-11-02T10:00:00.000Z"})
+        })
+        .collect();
+    let (status, r) = call(
+        &e.app,
+        "POST",
+        "/v1/repos/demo/import/notes",
+        Some(json!({"source": "claude-mem", "items": items})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let mined = e
+        .store
+        .create_task(margincode_core::NewTask {
+            repo: "demo".into(),
+            title: "Git history".into(),
+            goal: "mined".into(),
+            owner_agent: margincode_core::history::MINED_AUTHOR.into(),
+        })
+        .await
+        .unwrap();
+    for i in 1..=40 {
+        e.store
+            .add_record(margincode_core::NewRecord {
+                task_id: mined.id,
+                kind: margincode_core::RecordKind::Note,
+                summary: format!("commit number {i}"),
+                body: String::new(),
+                change_id: None,
+                supersedes: None,
+                author_agent: margincode_core::history::MINED_AUTHOR.into(),
+                anchors: vec![],
+                draft: false,
+            })
+            .await
+            .unwrap();
+    }
+
+    let pack = memory_pack(&e, "c-1").await;
+    assert!(pack.contains("Upper names: app/util.py"), "{pack}");
+    assert!(
+        pack.contains("caching greetings per request broke tests"),
+        "{pack}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_titled_memory_by_an_agent_named_memory_is_an_ordinary_task() {
+    let e = env().await;
+    let (status, t) = call(
+        &e.app,
+        "POST",
+        "/v1/tasks",
+        Some(
+            json!({"repo": "demo", "title": "Memory", "goal": "remember",
+                    "agent": "memory", "session": "m-0"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{t}");
+    std::fs::write(ws_dir(&e, &t).join("app/util.py"), UPPER).unwrap();
+    let (status, c) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/checkpoint", id(&t)),
+        Some(json!({"agent": "memory"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{c}");
+    let before = e
+        .store
+        .get_task(margincode_core::TaskId(id(&t).parse().unwrap()))
+        .await
+        .unwrap();
+    let (status, pack) = call(
+        &e.app,
+        "GET",
+        &format!(
+            "/v1/tasks/{}/context?budget=3000&focus=format_name&session=m-1",
+            id(&t)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pack}");
+    assert!(
+        pack["markdown"].as_str().unwrap().contains("Changed (1)"),
+        "its own edit: {pack}"
+    );
+    let after = e.store.get_task(before.id).await.unwrap();
+    assert_eq!(after.head_change, before.head_change, "not moved to main");
+    let (_, r) = remember(&e, decision("names are title case")).await;
+    assert_ne!(r["task_id"], json!(before.id.0), "{r}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_reads_its_own_head_again_once_it_holds_the_lock() {
+    let pause = Arc::new(std::sync::Mutex::new(None));
+    let slot = pause.clone();
+    let e = env_with_vcs(
+        move |inner| {
+            Arc::new(CountingVcs {
+                pause_trunk: slot,
+                ..CountingVcs::new(inner)
+            })
+        },
+        |s| s,
+    )
+    .await;
+    remember(&e, decision("names are title case")).await;
+    let old = e.store.task_by_slug("demo", "memory").await.unwrap();
+    merge_change(&e, "Upper names", "app/util.py", UPPER).await;
+    memory_pack(&e, "h-1").await;
+    let main = e.store.task_by_slug("demo", "memory").await.unwrap();
+    assert_ne!(main.head_change, old.head_change);
+
+    let (reached, go) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    // the first trunk is before the task is read, the second under the lock
+    *pause.lock().unwrap() = Some((2, reached.clone(), go.clone()));
+    let app = e.app.clone();
+    let read = tokio::spawn(async move {
+        call(
+            &app,
+            "GET",
+            "/v1/repos/demo/records/at?path=app/util.py",
+            None,
+        )
+        .await
+    });
+    reached.notified().await;
+    // what another request left after following a main that was then undone
+    e.store
+        .set_head(old.id, &old.head_change, &[])
+        .await
+        .unwrap();
+    go.notify_one();
+    let (status, r) = read.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let after = e.store.task_by_slug("demo", "memory").await.unwrap();
+    assert_eq!(
+        after.head_change, main.head_change,
+        "main's, not the row it found"
+    );
+}

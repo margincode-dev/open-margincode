@@ -7,6 +7,20 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-15: `swarm::a_slow_checkpoint_never_overwrites_a_newer_head` failed once under load
+
+- **Where.** `cargo test --workspace --no-fail-fast` on PR 202's branch at d61fb8d
+  (`crates/margincode-daemon/tests/swarm.rs`, the assertion at line 346 then).
+- **Seen.** One failure in one full run, while the disk was nearly full and other builds shared
+  the 4 CPUs; the rest of the run was green. Rerun alone five times after the next commit: five
+  passes, about 1.7 s each.
+- **Ruled out.** Not reproduced alone. PR 202 does not change the checkpoint path; it only sends
+  the memory task (merged, no workspace) to its own reconcile.
+- **Guess.** Timing: the test's second checkpoint starts 150 ms after the first, which is stalled
+  600 ms in `changed_paths`; on a loaded machine the first may not have snapshotted yet, so the
+  order the test needs is not the order that ran.
+- **Status.** Open.
+
 ## 2026-12-12: `av why` and `av expand task:` list superseded records with no mark
 
 - **Where.** `av why path:line` (`derived::why`, the MCP `why` tool) and `av expand task:<slug>`

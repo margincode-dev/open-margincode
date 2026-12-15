@@ -308,6 +308,8 @@ pub fn edit_greeter(e: &Env, t: &Value) {
 /// methods, in call order). While `fail_remove` is set, `remove_workspace` fails without calling
 /// `inner`: a workspace the daemon cannot delete, which mode bits cannot make for a root test.
 /// The next `trunk` answers `stale_trunk` once when set: main moved right after that read.
+/// With `pause_trunk` set to `(n, reached, go)`, the `n`-th `trunk` from now (1 is the next)
+/// notifies `reached` and waits for `go`.
 pub struct CountingVcs {
     pub inner: Arc<dyn margincode_core::Vcs>,
     pub read_files: Arc<AtomicUsize>,
@@ -315,7 +317,10 @@ pub struct CountingVcs {
     pub seen: Arc<Mutex<Vec<&'static str>>>,
     pub fail_remove: Arc<AtomicBool>,
     pub stale_trunk: Arc<Mutex<Option<ChangeId>>>,
+    pub pause_trunk: Arc<Mutex<Option<TrunkPause>>>,
 }
+
+pub type TrunkPause = (usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 
 impl CountingVcs {
     pub fn new(inner: Arc<dyn margincode_core::Vcs>) -> Self {
@@ -326,6 +331,7 @@ impl CountingVcs {
             seen: Arc::default(),
             fail_remove: Arc::default(),
             stale_trunk: Arc::default(),
+            pause_trunk: Arc::default(),
         }
     }
 
@@ -382,6 +388,20 @@ impl margincode_core::Vcs for CountingVcs {
     }
     async fn trunk(&self, repo: &str) -> VcsResult<ChangeId> {
         self.note("trunk");
+        let pause = {
+            let mut slot = self.pause_trunk.lock().unwrap();
+            match slot.as_mut() {
+                Some((n, ..)) if *n > 1 => {
+                    *n -= 1;
+                    None
+                }
+                _ => slot.take(),
+            }
+        };
+        if let Some((_, reached, go)) = pause {
+            reached.notify_one();
+            go.notified().await;
+        }
         if let Some(stale) = self.stale_trunk.lock().unwrap().take() {
             return Ok(stale);
         }

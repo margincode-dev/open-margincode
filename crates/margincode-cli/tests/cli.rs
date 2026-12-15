@@ -13309,3 +13309,62 @@ fn hook_session_start_prunes_week_old_session_files() {
     left.sort();
     assert_eq!(left, ["new.ledger"]);
 }
+
+#[test]
+fn init_seeds_memory_from_rule_files_and_context_outside_a_task_shows_it() {
+    let d = start_daemon();
+    std::fs::write(
+        d.src.join("CLAUDE.md"),
+        "# Demo\n\n## Greeter\n\nThe greeter in `app/greeter.py` returns names as given.\n",
+    )
+    .unwrap();
+    git(&d.src, &["add", "-A"]);
+    git(&d.src, &["commit", "-q", "-m", "Rule file for agents"]);
+    let (_home, env) = init_home();
+    let first = ok(init_as(
+        &d.url,
+        &d.src,
+        &env,
+        &["init", "--name", "demo", "--for", "codex"],
+    ));
+    let line = first
+        .lines()
+        .find(|l| l.starts_with("Memory: "))
+        .unwrap_or_else(|| panic!("{first}"));
+    assert!(line.contains("1 note from CLAUDE.md"), "{line}");
+    assert!(line.contains("from git history"), "{line}");
+    assert!(
+        line.contains("unchecked until a dream checks them"),
+        "{line}"
+    );
+    let pack = ok(av(&d, &d.src, &["context", "--budget", "3000"]));
+    let shown = pack
+        .lines()
+        .find(|l| l.contains("Greeter (CLAUDE.md)"))
+        .unwrap_or_else(|| panic!("{pack}"));
+    assert!(shown.contains("(draft, unchecked)"), "{pack}");
+
+    let again = ok(av(&d, &d.src, &["repo", "seed", "--mine", "0"]));
+    assert!(again.contains("Memory: 0 notes"), "{again}");
+    assert!(again.contains("1 already there"), "{again}");
+    assert!(
+        !again.contains("git history"),
+        "--mine 0 mines nothing: {again}"
+    );
+    let skipped = ok(init_as(
+        &d.url,
+        &d.src,
+        &env,
+        &[
+            "init",
+            "--name",
+            "demo",
+            "--for",
+            "codex",
+            "--no-seed",
+            "--mine-history",
+            "0",
+        ],
+    ));
+    assert!(!skipped.contains("Memory:"), "{skipped}");
+}

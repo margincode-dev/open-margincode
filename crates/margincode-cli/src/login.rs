@@ -411,6 +411,9 @@ pub struct LoginArgs<'a> {
     pub agents: &'a [Agent],
     pub no_browser: bool,
     pub agent_name: &'a str,
+    /// Load the rule files into the memory, as `av init` does.
+    pub seed: bool,
+    pub mine_history: usize,
 }
 
 pub fn login(args: LoginArgs) -> Result<()> {
@@ -495,7 +498,7 @@ pub fn login(args: LoginArgs) -> Result<()> {
     {
         eprintln!("av: {e}");
     }
-    local::init(
+    let repo = local::init(
         &client,
         &url,
         Some(&login.token),
@@ -509,6 +512,9 @@ pub fn login(args: LoginArgs) -> Result<()> {
         false,
         false,
     )?;
+    if let Some(repo) = repo {
+        local::seed_memory_or_warn(&client, &repo, args.seed, args.mine_history);
+    }
     let from_env: Vec<&str> = args
         .agents
         .iter()

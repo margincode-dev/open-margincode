@@ -50,8 +50,20 @@ pub struct Mined {
 }
 
 pub(crate) async fn history_task(st: &AppState, repo: &str) -> Result<Option<Task>> {
-    match st.store.task_by_slug(repo, HISTORY_SLUG).await {
-        Ok(t) if t.owner_agent == MINED_AUTHOR => return Ok(Some(t)),
+    holding_task(st, repo, HISTORY_SLUG, MINED_AUTHOR, HISTORY_TITLE).await
+}
+
+/// The merged task `owner` keeps imported records on: at `slug`, or, when an agent's task took
+/// that slug first, the one of `owner` with `title`.
+pub(crate) async fn holding_task(
+    st: &AppState,
+    repo: &str,
+    slug: &str,
+    owner: &str,
+    title: &str,
+) -> Result<Option<Task>> {
+    match st.store.task_by_slug(repo, slug).await {
+        Ok(t) if t.owner_agent == owner => return Ok(Some(t)),
         Ok(_) | Err(AvError::NotFound(_)) => {}
         Err(e) => return Err(e),
     }
@@ -63,22 +75,28 @@ pub(crate) async fn history_task(st: &AppState, repo: &str) -> Result<Option<Tas
     Ok(rows
         .into_iter()
         .map(|r| r.task)
-        .find(|t| t.owner_agent == MINED_AUTHOR && t.title == HISTORY_TITLE))
+        .find(|t| t.owner_agent == owner && t.title == title))
 }
 
-async fn ensure_history_task(st: &AppState, repo: &str) -> Result<Task> {
-    if let Some(t) = history_task(st, repo).await? {
+/// `holding_task`, made (merged at once, no workspace) when there is none.
+pub(crate) async fn ensure_holding_task(
+    st: &AppState,
+    repo: &str,
+    slug: &str,
+    owner: &str,
+    title: &str,
+    goal: &str,
+) -> Result<Task> {
+    if let Some(t) = holding_task(st, repo, slug, owner, title).await? {
         return Ok(t);
     }
     let t = st
         .store
         .create_task(NewTask {
             repo: repo.to_owned(),
-            title: HISTORY_TITLE.to_owned(),
-            goal: "Records mined from the repository's git history: one note per commit worth \
-                   keeping, anchored to the files it touched."
-                .to_owned(),
-            owner_agent: MINED_AUTHOR.to_owned(),
+            title: title.to_owned(),
+            goal: goal.to_owned(),
+            owner_agent: owner.to_owned(),
         })
         .await?;
     // never open: nothing may claim, route or resume it
@@ -93,7 +111,16 @@ pub(crate) async fn mine(st: &AppState, repo: &str, limit: usize) -> Result<Mine
         return Ok(Mined::default());
     }
     let _one = MINING.lock().await;
-    let task = ensure_history_task(st, repo).await?;
+    let task = ensure_holding_task(
+        st,
+        repo,
+        HISTORY_SLUG,
+        MINED_AUTHOR,
+        HISTORY_TITLE,
+        "Records mined from the repository's git history: one note per commit worth keeping, \
+         anchored to the files it touched.",
+    )
+    .await?;
     let done: HashSet<String> = st
         .store
         .task_records(task.id)

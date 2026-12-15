@@ -115,6 +115,10 @@ pub(crate) fn routes() -> Router<AppState> {
             "/v1/repos/{name}/history",
             post(crate::history::post_history),
         )
+        .route(
+            "/v1/repos/{name}/import/notes",
+            post(crate::import_notes::post_import),
+        )
         .route("/v1/reindex", post(crate::reindex::reindex))
         .route("/v1/tasks", post(start_task).get(list_tasks))
         .route("/v1/tasks/{id}", get(get_task))

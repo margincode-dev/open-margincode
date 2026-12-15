@@ -11,6 +11,10 @@ use margincode_vcs::JjVcs;
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 
+// under tests/cli/, so cargo does not build it as a test binary of its own
+#[path = "cli/import_claude_mem.rs"]
+mod import_claude_mem;
+
 /// The one bound on any wait in a test: past it, the test hung.
 const HANG: std::time::Duration = std::time::Duration::from_secs(120);
 

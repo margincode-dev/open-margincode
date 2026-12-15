@@ -157,6 +157,9 @@ cd your-repo && av init                       # starts Margincode, adds this rep
 av init --for codex --for gemini --for cursor # the same for other agents (also grok, antigravity, opencode)
 ```
 
+Used claude-mem? `av import claude-mem` brings its notes into the repo as unchecked drafts
+([how](docs/reference.md#import-from-claude-mem)).
+
 To see it work first, with no model and no API key: [`examples/relay`](examples/relay) hands a task
 from one agent to another, and [`examples/wrong-note`](examples/wrong-note) corrects a wrong record.
 

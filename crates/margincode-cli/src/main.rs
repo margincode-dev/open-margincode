@@ -1,5 +1,6 @@
 mod agents;
 mod attention;
+mod claude_mem;
 mod client;
 mod containers;
 mod crates_scope;
@@ -158,6 +159,11 @@ enum Cmd {
     Repo {
         #[command(subcommand)]
         cmd: RepoCmd,
+    },
+    /// Bring notes another memory tool kept into av, as unchecked drafts.
+    Import {
+        #[command(subcommand)]
+        cmd: ImportCmd,
     },
     /// Task lifecycle.
     Task {
@@ -1003,6 +1009,30 @@ enum ConstitutionCmd {
     History {
         #[arg(long)]
         repo: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ImportCmd {
+    /// Read claude-mem's SQLite database (never written) and import its observations of one
+    /// project as draft notes by `claude-mem`, newest first, anchored to the files they name
+    /// that main has. Notes imported before are skipped.
+    ClaudeMem {
+        /// The database (default: ~/.claude-mem/claude-mem.db).
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// claude-mem's project name (default: the repo's name).
+        #[arg(long)]
+        project: Option<String>,
+        /// The repo to import into (default: this task's, else this checkout's directory name).
+        #[arg(long)]
+        repo: Option<String>,
+        /// Most notes to read (at most 5000).
+        #[arg(long, default_value_t = claude_mem::DEFAULT_LIMIT)]
+        limit: usize,
+        /// Read and list what would be imported; send nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -2756,6 +2786,39 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             } else {
                 print!("{}", disk::render_gc(&r));
             }
+        }
+        Cmd::Import {
+            cmd:
+                ImportCmd::ClaudeMem {
+                    db,
+                    project,
+                    repo,
+                    limit,
+                    dry_run,
+                },
+        } => {
+            let cwd = std::env::current_dir().map_err(|e| CliError::Local(e.to_string()))?;
+            let roots = claude_mem::roots(&cwd);
+            let repo = match repo_for(&cli, &client, repo) {
+                Err(CliError::NoTask) => local::repo_name(&roots[0]),
+                r => r?,
+            };
+            let db = match db {
+                Some(p) => p.clone(),
+                None => claude_mem::default_db()
+                    .ok_or_else(|| CliError::Local("no home directory: pass --db PATH".into()))?,
+            };
+            claude_mem::run(
+                &client,
+                claude_mem::Run {
+                    db: &db,
+                    project: project.as_deref().unwrap_or(&repo),
+                    repo: &repo,
+                    limit: *limit,
+                    dry_run: *dry_run,
+                    roots,
+                },
+            )?;
         }
         Cmd::Reindex { repo } => {
             let r = client.post("/v1/reindex", &json!({ "repo": repo }))?;

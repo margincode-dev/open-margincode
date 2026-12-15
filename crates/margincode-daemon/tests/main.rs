@@ -12,6 +12,7 @@ mod dream;
 mod embedded_pg;
 mod history;
 mod hosts;
+mod import_notes;
 mod mcp;
 mod memory_graph;
 mod office;

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **`av import claude-mem` brings claude-mem's notes in as unchecked drafts.** It reads
+  claude-mem's SQLite database (`~/.claude-mem/claude-mem.db`, or `--db`) read-only and
+  `immutable`, never writing it, and imports one project's observations (`--project`, default
+  the repo's name; with no match it lists the projects found and exits non-zero), newest first,
+  at most `--limit` (500, at most 5,000). Each becomes a `note` with `draft: true` by
+  `claude-mem` on the merged task `<repo>/claude-mem-import`, anchored to up to 8 of the files it
+  names that main has; packs mark it `(draft, unchecked)` until a dream or a person confirms it.
+  Running it again skips what it imported; `--dry-run` sends nothing. Session summaries, prompts
+  and tool output are not imported. The database layout was read from claude-mem 17.3.7; other
+  versions are read defensively. New route `POST /v1/repos/{name}/import/notes`. The CLI gains
+  the `rusqlite` crate (0.32, with SQLite bundled). "Import from claude-mem" in
+  `docs/reference.md`.
 - **A session that explains nothing leaves a drafted note (packer version 20).** When an agent
   ends a session with changed symbols no record explains, and it was asked once and still wrote
   nothing, the Stop hook writes one note by itself from the agent's last message (Claude Code's

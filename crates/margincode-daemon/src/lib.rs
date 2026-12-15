@@ -17,6 +17,7 @@ mod error;
 mod ext;
 mod flow;
 mod history;
+mod import_notes;
 mod indexing;
 mod mcp;
 mod memory_graph;

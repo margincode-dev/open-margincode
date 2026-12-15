@@ -249,6 +249,8 @@ pub fn clone(client: &Client, task: &str, dir: &Path, session: &str) -> Result<V
         aliases,
         last_checkpoint_ms: None,
         nudged_session: None,
+        draft_text: None,
+        drafted_session: None,
         told_session: None,
         continue_session: None,
         continues: 0,

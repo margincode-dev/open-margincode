@@ -174,8 +174,10 @@ fn state_items(state: &HandoffState) -> Vec<Item> {
 }
 
 /// Records other than the intent (shown as the goal) and handoffs (shown as the state), without
-/// superseded ones. Decisions and dead ends rank first, newer before older.
-fn record_items(records: &[Record]) -> Vec<Item> {
+/// superseded ones. Decisions and dead ends rank first, newer before older. They are all
+/// `task`'s own, so no verdict applies to them, as in the task's own packs: a draft is unchecked.
+fn record_items(task: &Task, records: &[Record]) -> Vec<Item> {
+    let origins = crate::assemble::Origins::default();
     let shown: Vec<&Record> = records
         .iter()
         .filter(|r| !matches!(r.kind, RecordKind::Intent | RecordKind::Handoff))
@@ -191,7 +193,7 @@ fn record_items(records: &[Record]) -> Vec<Item> {
                 RecordKind::Review => 1.5,
                 _ => 1.0,
             };
-            let (id, tiers) = record_texts(r, false, false, crate::assemble::Whence::default());
+            let (id, tiers) = record_texts(r, false, false, origins.whence(r, task.id));
             item(id, "records", kind_score + i as f32 / n * 0.5, tiers)
         })
         .collect()
@@ -473,7 +475,7 @@ pub(crate) async fn build(
     let state = latest_handoff(inp.records).unwrap_or_default();
     let mut items = vec![goal_item(inp.task, req.remote_checkout)];
     items.extend(state_items(&state));
-    items.extend(record_items(inp.records));
+    items.extend(record_items(inp.task, inp.records));
     items.extend(change_items(vcs, inp.task, inp.changed, inp.symbols).await);
     items.extend(questions_item(&state));
     let layout = match &inp.review {

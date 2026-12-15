@@ -89,7 +89,7 @@ const RECORDS_AT_HINT: &str =
 const RECORDS_AT_HINT_ID: &str = "hint:supersedes";
 
 /// Bumped by any change to ranking or rendering; recorded in every receipt.
-pub const PACKER_VERSION: u32 = 19;
+pub const PACKER_VERSION: u32 = 20;
 
 pub struct Packer {
     vcs: Arc<dyn Vcs>,
@@ -522,14 +522,18 @@ impl Packer {
         let origins =
             crate::assemble::Origins::load(&*self.store, recs.iter(), self.plain_records).await?;
         recs.retain(|r| !origins.hidden(r, task.id));
-        // agents' records first, then what was mined from git history; within each, what matches
-        // the reading task's goal best, then the stronger kind, then the newer record
+        // agents' records first, then what was mined from git history and unchecked drafts;
+        // within each, what matches the reading task's goal best, then the stronger kind, then
+        // the newer record
         let relevance = self.goal_relevance(&task, &recs).await;
+        let second = |r: &margincode_core::Record| {
+            history::is_mined(&r.author_agent) || origins.unchecked_draft(r, task.id)
+        };
         let mut order: Vec<usize> = (0..recs.len()).collect();
         order.sort_by(|&i, &j| {
             let (a, b) = (&recs[i], &recs[j]);
-            history::is_mined(&a.author_agent)
-                .cmp(&history::is_mined(&b.author_agent))
+            second(a)
+                .cmp(&second(b))
                 .then_with(|| relevance[j].total_cmp(&relevance[i]))
                 .then_with(|| {
                     crate::score::kind_priority(b.kind)

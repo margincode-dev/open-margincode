@@ -2690,6 +2690,7 @@ fn av_stdin_env(url: &str, cwd: &Path, env: &[(&str, &str)], args: &[&str], stdi
         .env("AV_HOOK_WAIT_SECS", "0")
         .envs(ROOMY_BUDGETS)
         .env_remove("AV_HOOK_MAX_CONTINUES")
+        .env_remove("AV_DRAFT_NOTES")
         .env("AV_FOOTPRINT", "off")
         .env_remove("CLAUDE_ENV_FILE")
         .env_remove("AV_FOOTPRINT_ROOTS")
@@ -3080,6 +3081,188 @@ fn hook_stop_asks_once_per_session_to_record_unexplained_changes() {
         )),
         ""
     );
+}
+
+fn stop_said(ws: &Path, session: &str, active: bool, message: &str) -> String {
+    serde_json::json!({
+        "hook_event_name": "Stop", "session_id": session, "stop_hook_active": active, "cwd": ws,
+        "last_assistant_message": message,
+    })
+    .to_string()
+}
+
+fn task_file(ws: &Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(ws.join(".av-task")).unwrap()).unwrap()
+}
+
+fn get_json(d: &Daemon, path: &str) -> serde_json::Value {
+    ureq::get(&format!("{}{path}", d.url))
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap()
+}
+
+fn drafts_of(d: &Daemon, ws: &Path) -> Vec<serde_json::Value> {
+    let task = task_file(ws)["task"].as_str().unwrap().to_owned();
+    get_json(d, &format!("/v1/tasks/{task}/records"))["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["draft"] == true)
+        .cloned()
+        .collect()
+}
+
+fn shout(ws: &Path) {
+    std::fs::write(
+        ws.join("app/greeter.py"),
+        "class Greeter:\n    def hello(self, name):\n        return name.upper()\n",
+    )
+    .unwrap();
+}
+
+const CLOSING: &str = "## Made `hello` **shout**\n\nThe greeter upper-cases the name now; \
+                       lower-casing first broke the tests.";
+
+#[test]
+fn a_session_that_explains_nothing_leaves_one_drafted_note() {
+    let (d, ws, _scratch) = started();
+    shout(&ws);
+    let o = ok(av_stdin(
+        &d,
+        &ws,
+        &["hook", "stop"],
+        &stop_said(&ws, "dr-1", false, CLOSING),
+    ));
+    assert!(o.contains("\"block\""), "the nudge comes first: {o}");
+    assert_eq!(task_file(&ws)["draft_text"], CLOSING, "saved at the nudge");
+    assert!(
+        drafts_of(&d, &ws).is_empty(),
+        "no draft before the agent had its chance"
+    );
+
+    let o = ok(av_stdin(
+        &d,
+        &ws,
+        &["hook", "stop"],
+        &stop_said(&ws, "dr-1", true, "Nothing."),
+    ));
+    assert_eq!(o, "", "a draft never blocks");
+    let drafts = drafts_of(&d, &ws);
+    assert_eq!(drafts.len(), 1, "{drafts:?}");
+    let draft = &drafts[0];
+    assert_eq!(draft["kind"], "note");
+    assert_eq!(draft["summary"], "Made hello shout");
+    assert_eq!(draft["body"], CLOSING);
+    assert_eq!(
+        draft["anchors"],
+        serde_json::json!([{"path": "app/greeter.py", "symbol": "Greeter"},
+                           {"path": "app/greeter.py", "symbol": "Greeter.hello"}])
+    );
+    assert!(task_file(&ws).get("draft_text").is_none());
+    assert_eq!(task_file(&ws)["drafted_session"], "dr-1");
+
+    // a draft covers nothing, and the session gets no second one
+    let task = task_file(&ws)["task"].as_str().unwrap().to_owned();
+    let unrecorded = get_json(&d, &format!("/v1/tasks/{task}/unrecorded"));
+    assert_eq!(
+        unrecorded["unrecorded_symbols"],
+        serde_json::json!(["Greeter", "Greeter.hello"])
+    );
+    let again = format!("{CLOSING}\n{}", "more ".repeat(60));
+    let o = ok(av_stdin(
+        &d,
+        &ws,
+        &["hook", "stop"],
+        &stop_said(&ws, "dr-1", false, &again),
+    ));
+    assert_eq!(o, "");
+    assert_eq!(drafts_of(&d, &ws).len(), 1);
+}
+
+#[test]
+fn an_agent_that_records_after_the_nudge_gets_no_draft() {
+    let (d, ws, _scratch) = started();
+    shout(&ws);
+    ok(av_stdin(
+        &d,
+        &ws,
+        &["hook", "stop"],
+        &stop_said(&ws, "dr-2", false, CLOSING),
+    ));
+    ok(av(
+        &d,
+        &ws,
+        &[
+            "record",
+            "--kind",
+            "decision",
+            "--summary",
+            "shout the name",
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+    let o = ok(av_stdin(
+        &d,
+        &ws,
+        &["hook", "stop"],
+        &stop_said(&ws, "dr-2", true, CLOSING),
+    ));
+    assert_eq!(o, "");
+    assert!(drafts_of(&d, &ws).is_empty());
+    assert!(
+        task_file(&ws).get("draft_text").is_none(),
+        "the saved words are dropped"
+    );
+
+    // a session first seen on a stop that a block continued is not nudged, so nothing is saved
+    std::fs::write(
+        ws.join("app/greeter.py"),
+        "class Greeter:\n    def bye(self):\n        return 1\n",
+    )
+    .unwrap();
+    let o = ok(av_stdin(
+        &d,
+        &ws,
+        &["hook", "stop"],
+        &stop_said(&ws, "dr-3", true, CLOSING),
+    ));
+    assert_eq!(o, "");
+    assert!(task_file(&ws).get("draft_text").is_none());
+    assert!(drafts_of(&d, &ws).is_empty());
+}
+
+#[test]
+fn drafted_notes_need_the_agents_words_and_can_be_turned_off() {
+    let (d, ws, _scratch) = started();
+    shout(&ws);
+    let off = [("AV_DRAFT_NOTES", "0")];
+    let stop = |env: &[(&str, &str)], input: String| {
+        ok(av_stdin_env(&d.url, &ws, env, &["hook", "stop"], &input))
+    };
+    assert!(stop(&off, stop_said(&ws, "dr-4", false, CLOSING)).contains("\"block\""));
+    assert!(
+        task_file(&ws).get("draft_text").is_none(),
+        "off: nothing saved"
+    );
+    stop(&off, stop_said(&ws, "dr-4", true, &CLOSING.repeat(3)));
+    assert!(drafts_of(&d, &ws).is_empty());
+
+    // no words at the nudge, and a later stop saying little: nothing
+    stop(&[], stop_input(&ws, "dr-5", false));
+    stop(&[], stop_said(&ws, "dr-5", true, "Done."));
+    stop(&[], stop_input(&ws, "dr-5", true));
+    assert!(drafts_of(&d, &ws).is_empty());
+
+    // no words at the nudge, and a later stop that says enough: that stop's words
+    let long = format!("Kept the old greeting for callers.\n{}", "why ".repeat(60));
+    stop(&[], stop_input(&ws, "dr-6", false));
+    stop(&[], stop_said(&ws, "dr-6", true, &long));
+    let drafts = drafts_of(&d, &ws);
+    assert_eq!(drafts.len(), 1, "{drafts:?}");
+    assert_eq!(drafts[0]["summary"], "Kept the old greeting for callers.");
 }
 
 /// A temp `HOME`, temp folder (`TMPDIR`, `TMP`, `TEMP`) and `AV_HOME` with a `PATH` of one empty dir (`bin`), so a test's fake `docker` goes there and the host's real one is never seen.

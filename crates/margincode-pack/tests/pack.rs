@@ -2110,7 +2110,11 @@ async fn a_function_the_goal_names_only_as_a_plain_word_brings_in_its_records_by
         .markdown;
     assert!(
         md.contains("hello keeps accented names as they are"),
-        "a named seed brings in its records:\n{md}"
+        "{md}"
+    );
+    assert!(
+        md.contains("the greeting stays on one line"),
+        "it shares no word with the goal: only the named seed's anchor brings it in:\n{md}"
     );
 }
 
@@ -4041,6 +4045,7 @@ async fn records_at_shows_changed_and_stale_flags_matching_the_pack() {
             }],
             change_id: None,
             supersedes: None,
+            draft: false,
         })
         .await
         .unwrap();
@@ -4061,6 +4066,7 @@ async fn records_at_shows_changed_and_stale_flags_matching_the_pack() {
             }],
             change_id: None,
             supersedes: None,
+            draft: false,
         })
         .await
         .unwrap();
@@ -4078,6 +4084,7 @@ async fn records_at_shows_changed_and_stale_flags_matching_the_pack() {
             }],
             change_id: None,
             supersedes: None,
+            draft: false,
         })
         .await
         .unwrap();

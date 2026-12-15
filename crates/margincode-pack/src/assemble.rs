@@ -4,8 +4,8 @@ use std::sync::Arc;
 use chrono::Utc;
 use futures::future::join_all;
 use margincode_core::standing::{
-    EffectiveVerdict, Origin, OriginFacts, Overruling, Standing, VerdictKind, standing,
-    without_origin,
+    DRAFT_MARK, EffectiveVerdict, Origin, OriginFacts, Overruling, Standing, VerdictKind,
+    hides_record, standing, unchecked_draft, without_origin,
 };
 use margincode_core::*;
 use margincode_index::{AnchorResolution, CodeIndex, IndexedSymbol, ScopeView};
@@ -82,7 +82,12 @@ impl Origins {
     }
 
     pub(crate) fn hidden(&self, rec: &Record, reader: TaskId) -> bool {
-        self.verdict(rec, reader).is_some_and(|v| v.kind.hides())
+        hides_record(self.verdict(rec, reader), rec.draft)
+    }
+
+    /// A draft no `confirmed` verdict checked; the reader's own drafts are always unchecked.
+    pub(crate) fn unchecked_draft(&self, rec: &Record, reader: TaskId) -> bool {
+        unchecked_draft(self.verdict(rec, reader), rec.draft)
     }
 
     /// `rec` as its anchors are judged: under a `confirmed` verdict, "changed since recorded"
@@ -113,6 +118,7 @@ impl Origins {
                 .verdict(rec, reader)
                 .filter(|v| v.kind == VerdictKind::Disputed),
             overruled: self.overruled(rec, reader),
+            draft: self.unchecked_draft(rec, reader),
         }
     }
 
@@ -127,12 +133,14 @@ impl Origins {
 }
 
 /// What a record's line says beyond the record: what became of its task, a `disputed` verdict in
-/// effect on it, and the rules an agreed `conflict` says overrule it (organisation first).
+/// effect on it, the rules an agreed `conflict` says overrule it (organisation first), and
+/// whether it is an unchecked draft.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Whence<'a> {
     pub origin: Option<Origin>,
     pub disputed: Option<&'a EffectiveVerdict>,
     pub overruled: &'a [Overruling],
+    pub draft: bool,
 }
 
 pub(crate) struct Gathered {
@@ -163,7 +171,8 @@ struct Structural {
 struct RecordFacts {
     /// Summary and body, matched against the goal's words.
     text: String,
-    /// Mined records and other tasks' intents never lead (see `lead_goal_matches`).
+    /// Mined records, unchecked drafts and other tasks' intents never lead (see
+    /// `lead_goal_matches`).
     may_lead: bool,
     /// Its `record_factor`, applied to a lead's score too.
     factor: f32,
@@ -171,12 +180,12 @@ struct RecordFacts {
 }
 
 impl RecordFacts {
-    fn of(rec: &Record, task: &Task, changed: bool, origin: Option<Standing>) -> Self {
+    fn of(rec: &Record, task: &Task, changed: bool, origin: Option<Standing>, draft: bool) -> Self {
         let foreign_intent = rec.kind == RecordKind::Intent && rec.task_id != task.id;
         RecordFacts {
             text: format!("{} {}", rec.summary, rec.body),
-            may_lead: !history::is_mined(&rec.author_agent) && !foreign_intent,
-            factor: record_factor(rec, task, changed, origin),
+            may_lead: !history::is_mined(&rec.author_agent) && !foreign_intent && !draft,
+            factor: record_factor(rec, task, changed, origin, draft),
             foreign: rec.task_id != task.id
                 && supersede_refusal(rec.kind, RecordKind::Note, false).is_none(),
         }
@@ -409,8 +418,12 @@ pub(crate) fn record_texts(
         },
     };
     let (short, long) = margincode_core::standing::verdict_marks(whence.disputed, whence.overruled);
-    let handle = format!("- {id} {kind}: {}{flag}{short}", clip(&rec.summary, 70));
-    let mut summary = format!("- {id} {kind}: {}{flag}{long}", rec.summary);
+    let draft = if whence.draft { DRAFT_MARK } else { "" };
+    let handle = format!(
+        "- {id} {kind}: {}{flag}{draft}{short}",
+        clip(&rec.summary, 70)
+    );
+    let mut summary = format!("- {id} {kind}: {}{flag}{draft}{long}", rec.summary);
     if !rec.anchors.is_empty() {
         let anchors: Vec<String> = rec
             .anchors
@@ -1203,8 +1216,9 @@ async fn gather_structural(
         let (hops, stale, on_seed, changed) =
             anchors.standing(&origins.judged(rec, task.id)).await?;
         let origin = origins.of(rec, task.id);
+        let draft = origins.unchecked_draft(rec, task.id);
         let (id, texts) = record_texts(rec, stale, changed, origins.whence(rec, task.id));
-        let factor = record_factor(rec, task, changed, origin);
+        let factor = record_factor(rec, task, changed, origin, draft);
         if rec.kind == RecordKind::Intent && rec.task_id == task.id {
             items.push(rec_item(rec, id, Section::Task, 0.9, texts).because("task"));
         } else if rec.kind == RecordKind::Review && rec.task_id == task.id && owner_at_work {
@@ -1231,7 +1245,10 @@ async fn gather_structural(
             } else {
                 "anchored"
             };
-            facts.insert(id.clone(), RecordFacts::of(rec, task, changed, origin));
+            facts.insert(
+                id.clone(),
+                RecordFacts::of(rec, task, changed, origin, draft),
+            );
             items.push(
                 rec_item(
                     rec,
@@ -1732,12 +1749,14 @@ async fn include_record(
     }
     let id = short_id("rec", &rec.id.0);
     let origin = parts.origins.of(rec, task.id);
+    let draft = parts.origins.unchecked_draft(rec, task.id);
     if let Some(item) = parts.gathered.items.iter_mut().find(|i| i.id == id) {
         if item.reason == "answer" {
             return Ok(());
         }
-        item.score +=
-            score::W_SEM * score::clamp_sim(semantic) * record_factor(rec, task, false, origin);
+        item.score += score::W_SEM
+            * score::clamp_sim(semantic)
+            * record_factor(rec, task, false, origin, draft);
         return Ok(());
     }
     let (hops, stale, on_seed, changed) = if rec.anchors.is_empty() {
@@ -1758,7 +1777,7 @@ async fn include_record(
         .await?
     };
     let (id, texts) = record_texts(rec, stale, changed, parts.origins.whence(rec, task.id));
-    let factor = record_factor(rec, task, changed, origin);
+    let factor = record_factor(rec, task, changed, origin, draft);
     if rec.kind == RecordKind::Intent && rec.task_id == task.id {
         parts.gathered.items.push(
             rec_item(
@@ -1772,9 +1791,10 @@ async fn include_record(
         );
     } else {
         let age_days = (Utc::now() - rec.created_at).num_seconds() as f64 / 86_400.0;
-        parts
-            .records
-            .insert(id.clone(), RecordFacts::of(rec, task, changed, origin));
+        parts.records.insert(
+            id.clone(),
+            RecordFacts::of(rec, task, changed, origin, draft),
+        );
         parts.gathered.items.push(
             rec_item(
                 rec,
@@ -2019,15 +2039,24 @@ pub(crate) async fn anchored_text(
 }
 
 /// Multiplier on a History record's score: changed anchors, other tasks' intents, what was mined
-/// from git and claims of work that was reverted, abandoned or is not merged yet rank lower
-/// (`origin`, see `margincode_core::standing`).
-fn record_factor(rec: &Record, task: &Task, changed: bool, origin: Option<Standing>) -> f32 {
+/// from git, unchecked drafts (`draft`) and claims of work that was reverted, abandoned or is not
+/// merged yet rank lower (`origin`, see `margincode_core::standing`).
+fn record_factor(
+    rec: &Record,
+    task: &Task,
+    changed: bool,
+    origin: Option<Standing>,
+    draft: bool,
+) -> f32 {
     let mut f = if changed { score::CHANGED_FACTOR } else { 1.0 };
     if rec.kind == RecordKind::Intent && rec.task_id != task.id {
         f *= score::FOREIGN_INTENT_FACTOR;
     }
     if history::is_mined(&rec.author_agent) {
         f *= score::MINED_FACTOR;
+    }
+    if draft {
+        f *= score::DRAFT_FACTOR;
     }
     if let Some(origin) = origin {
         f *= origin.factor;
@@ -2132,6 +2161,7 @@ mod tests {
             author_agent: author.into(),
             anchors: vec![],
             anchor_hashes: vec![],
+            draft: false,
         }
     }
 
@@ -2152,8 +2182,8 @@ mod tests {
             lease_expires: None,
             pack_mode: PackMode::Full,
         };
-        let mined = super::record_factor(&rec(history::MINED_AUTHOR), &task, false, None);
-        let agent = super::record_factor(&rec("claude"), &task, false, None);
+        let mined = super::record_factor(&rec(history::MINED_AUTHOR), &task, false, None, false);
+        let agent = super::record_factor(&rec("claude"), &task, false, None, false);
         assert_eq!(agent, 1.0);
         assert_eq!(mined, crate::score::MINED_FACTOR);
         let (_, texts) = super::record_texts(
@@ -2177,6 +2207,54 @@ mod tests {
     }
 
     #[test]
+    fn an_unchecked_draft_is_marked_ranked_as_mined_and_never_leads() {
+        let task = Task {
+            id: TaskId(uuid::Uuid::from_u128(1)),
+            repo: "r".into(),
+            slug: "s".into(),
+            title: "t".into(),
+            goal: "g".into(),
+            status: TaskStatus::Open,
+            owner_agent: "claude".into(),
+            base_change: ChangeId(String::new()),
+            head_change: ChangeId(String::new()),
+            workspace_path: Default::default(),
+            generation: 0,
+            lease_expires: None,
+            pack_mode: PackMode::Full,
+        };
+        let draft = Record {
+            draft: true,
+            change_id: None,
+            ..rec("claude")
+        };
+        let factor = super::record_factor(&draft, &task, false, None, true);
+        assert_eq!(factor, crate::score::DRAFT_FACTOR);
+        assert!(!super::RecordFacts::of(&draft, &task, false, None, true).may_lead);
+        assert!(super::RecordFacts::of(&draft, &task, false, None, false).may_lead);
+        let whence = super::Whence {
+            draft: true,
+            ..super::Whence::default()
+        };
+        let (_, [handle, summary, full]) = super::record_texts(&draft, false, false, whence);
+        for text in [&handle, &summary, &full] {
+            assert!(
+                text.starts_with(
+                    "- rec:00000000 note: Parse config files as TOML (draft, unchecked)"
+                ),
+                "{text}"
+            );
+        }
+        // the reader's own draft: no verdict counts on it, so it stays unchecked
+        let own = Record {
+            task_id: task.id,
+            ..draft.clone()
+        };
+        assert!(super::Origins::default().unchecked_draft(&own, task.id));
+        assert!(!super::Origins::default().hidden(&own, task.id));
+    }
+
+    #[test]
     fn a_disputed_records_handle_says_disputed_and_its_longer_tiers_say_why() {
         let verdict = standing::EffectiveVerdict {
             id: uuid::Uuid::from_u128(0xabcdef12 << 96),
@@ -2194,6 +2272,7 @@ mod tests {
             origin: None,
             disputed: Some(&verdict),
             overruled: &[],
+            draft: false,
         };
         let (_, [handle, summary, full]) = super::record_texts(&disputed, false, false, whence);
         assert_eq!(
@@ -2235,6 +2314,7 @@ mod tests {
                 origin: None,
                 disputed,
                 overruled,
+                draft: false,
             };
             super::record_texts(&record, false, false, whence).1
         };

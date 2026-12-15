@@ -1286,6 +1286,37 @@ async fn a_judged_record_leads_again_once_its_code_changes_after_the_verdict() {
     }
 }
 
+/// A dispute in effect hides a draft from packs (`standing::hides_record`), so no run is handed
+/// it again, even once its code changes; a disputed note comes back as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agreed_dispute_keeps_a_draft_off_the_worklist_after_its_code_changes() {
+    let e = env().await;
+    let t = start_task(&e, "Earlier work").await;
+    let note = record_on(&e, &t, "note", "hello never shouts", "app/greeter.py").await;
+    let (status, draft) = post_json(
+        &e,
+        &format!("/v1/tasks/{}/records", id(&t)),
+        json!({"kind": "note", "summary": "hello keeps the name as given", "agent": "claude",
+               "draft": true, "body": "The agent's closing words.",
+               "anchors": [{"path": "app/greeter.py"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    merge_greeter(&e, "Shouting hello", SHOUTING_GREETER).await;
+    judge(&e, &note, "disputed", Some(true)).await;
+    judge(&e, &draft, "disputed", Some(true)).await;
+    merge_greeter(
+        &e,
+        "Shouting hello twice",
+        &SHOUTING_GREETER.replace("+ \"!\"", "+ \"!!\""),
+    )
+    .await;
+    let wl = next_worklist(&e).await;
+    let records = wl["records"].as_array().unwrap();
+    assert!(!records.contains(&draft["id"]), "{wl}");
+    assert!(records.contains(&note["id"]), "{wl}");
+}
+
 /// A guard: the rule that keeps such a record off the list predates waiting.
 #[tokio::test(flavor = "multi_thread")]
 async fn guard_a_record_whose_verdict_waits_for_its_review_is_not_handed() {

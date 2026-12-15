@@ -608,6 +608,7 @@ pub(crate) async fn create_started(
             supersedes: None,
             author_agent: agent,
             anchors: vec![],
+            draft: false,
         })
         .await?;
     st.store
@@ -859,6 +860,9 @@ pub(crate) struct RecordBody {
     supersedes: Option<String>,
     /// `rcp:…` of the pack the author worked from.
     receipt: Option<String>,
+    /// av wrote it from the agent's closing words (the Stop hook): a note that explains nothing.
+    #[serde(default)]
+    draft: bool,
 }
 
 /// Everything `write_record` could refuse on that does not depend on the write itself, so a batch
@@ -870,6 +874,7 @@ pub(crate) async fn check_record(
     b: &RecordBody,
 ) -> Result<Option<RecordId>> {
     refuse_question(b.kind)?;
+    margincode_core::check_draft(b.draft, b.kind, b.supersedes.is_some())?;
     // as the store will see it: `<private>` spans gone (`NewRecord::without_private`)
     let summary = private::required("this record's summary", &b.summary)?;
     let body = b.body.as_deref().unwrap_or_default();
@@ -1062,6 +1067,7 @@ pub(crate) async fn write_record(
                 supersedes: old.as_ref().map(|o| o.id),
                 author_agent: b.agent,
                 anchors,
+                draft: b.draft,
             },
             &hashes,
             b.receipt.as_deref(),
@@ -1133,6 +1139,7 @@ async fn add_record(
     Json(b): Json<RecordBody>,
 ) -> ApiResult<Value> {
     refuse_question(b.kind)?;
+    margincode_core::check_draft(b.draft, b.kind, b.supersedes.is_some())?;
     let _guard = st.lock_task(task_id(id)).await;
     let task = st.store.get_task(task_id(id)).await?;
     fence(&st, &task, &headers).await?;

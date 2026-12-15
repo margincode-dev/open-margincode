@@ -305,6 +305,37 @@ async fn pr_bundle_lists_conventions_checklist_and_risks() {
     );
 }
 
+/// The task's own drafts are unchecked to whoever works on it, as in its own packs.
+#[tokio::test]
+async fn handoff_and_pr_bundles_mark_a_draft_unchecked() {
+    let fx = handed_off().await;
+    let mut draft = record(
+        fx.task.id,
+        RecordKind::Note,
+        "hello shouts because the agent said so",
+        "The agent's closing words.",
+        vec![anchor("app/greeter.py", Some("Greeter.hello"))],
+    );
+    draft.draft = true;
+    fx.store.add_record(draft).await.unwrap();
+    for b in [
+        fx.packer
+            .handoff_bundle(breq(&fx.task, 8000))
+            .await
+            .unwrap(),
+        fx.packer.pr_bundle(breq(&fx.task, 8000)).await.unwrap(),
+    ] {
+        let md = &b.markdown;
+        let line = md
+            .lines()
+            .find(|l| l.contains("hello shouts because"))
+            .unwrap_or_else(|| panic!("{md}"));
+        assert!(line.contains("(draft, unchecked)"), "{md}");
+        let other = md.lines().find(|l| l.contains("greeting style")).unwrap();
+        assert!(!other.contains("draft"), "{md}");
+    }
+}
+
 #[tokio::test]
 async fn pr_bundle_reports_test_status_at_the_current_head() {
     let fx = handed_off().await;

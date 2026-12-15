@@ -28,6 +28,7 @@ fn record(task: TaskId, summary: &str, body: &str, supersedes: Option<RecordId>)
         supersedes,
         author_agent: "claude".into(),
         anchors: vec![],
+        draft: false,
     }
 }
 

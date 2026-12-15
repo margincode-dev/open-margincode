@@ -289,6 +289,10 @@ pub struct NewRecord {
     pub supersedes: Option<RecordId>,
     pub author_agent: String,
     pub anchors: Vec<Anchor>,
+    /// Written by av from the agent's own closing words, not by the agent (the Stop hook):
+    /// unchecked until a verdict confirms it. Always a `note`; it explains nothing.
+    #[serde(default)]
+    pub draft: bool,
 }
 
 impl NewRecord {
@@ -297,7 +301,7 @@ impl NewRecord {
         if n > MAX_SUMMARY_CHARS {
             return Err(AvError::SummaryTooLong(n));
         }
-        Ok(())
+        check_draft(self.draft, self.kind, self.supersedes.is_some())
     }
 
     /// The record with each `<private>` span of its summary and body replaced by `[private]`
@@ -323,6 +327,20 @@ impl NewRecord {
     pub fn secret_like(&self) -> Option<crate::secretscan::SecretKind> {
         crate::secretscan::in_record(&self.summary, &self.body, &self.anchors)
     }
+}
+
+/// A draft (`NewRecord::draft`) is a `note` and supersedes nothing: `Invalid` otherwise.
+pub fn check_draft(draft: bool, kind: RecordKind, supersedes: bool) -> Result<()> {
+    if draft && kind != RecordKind::Note {
+        return Err(AvError::Invalid(format!(
+            "a draft is a note, not a {}",
+            kind.as_str()
+        )));
+    }
+    if draft && supersedes {
+        return Err(AvError::Invalid("a draft supersedes nothing".into()));
+    }
+    Ok(())
 }
 
 /// What the handing-off agent says about the task; stored as the JSON body of a `handoff` record.
@@ -354,6 +372,9 @@ pub struct Record {
     /// Per anchor (same order): SHA-256 of the anchored code when the record was written, if known.
     #[serde(default)]
     pub anchor_hashes: Vec<Option<String>>,
+    /// See `NewRecord::draft`.
+    #[serde(default)]
+    pub draft: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -847,7 +868,27 @@ mod tests {
             supersedes: None,
             author_agent: "test".into(),
             anchors: vec![],
+            draft: false,
         }
+    }
+
+    #[test]
+    fn a_draft_is_a_note_that_supersedes_nothing() {
+        let mut draft = new_record("closing words".into());
+        draft.draft = true;
+        assert!(draft.validate().is_ok());
+        let mut decision = draft.clone();
+        decision.kind = RecordKind::Decision;
+        assert!(matches!(decision.validate(), Err(AvError::Invalid(_))));
+        let mut correcting = draft.clone();
+        correcting.supersedes = Some(RecordId(uuid::Uuid::nil()));
+        assert!(matches!(correcting.validate(), Err(AvError::Invalid(_))));
+        let old: NewRecord =
+            serde_json::from_value(serde_json::json!({"task_id": uuid::Uuid::nil(),
+                "kind": "note", "summary": "s", "body": "", "change_id": null,
+                "supersedes": null, "author_agent": "a", "anchors": []}))
+            .unwrap();
+        assert!(!old.draft, "an older client sends no draft field");
     }
 
     #[test]

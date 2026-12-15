@@ -46,6 +46,15 @@ pub struct TaskFile {
     /// The agent session `av hook stop` last asked to record its changes; it asks once per session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nudged_session: Option<String>,
+    /// The closing words of `nudged_session` at its nudge (Claude Code's `last_assistant_message`,
+    /// clipped), kept for the draft a later stop of that session writes if the agent records
+    /// nothing; any later answer clears them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_text: Option<String>,
+    /// The agent session `av hook stop` last wrote a draft for (or chose not to, when the agent
+    /// had recorded meanwhile): one draft per session at most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drafted_session: Option<String>,
     /// The agent session `av hook stop` last told that its claim was taken over; it tells
     /// once per session. Not `nudged_session`: a previous owner's mark must not stop the new
     /// owner's record nudge.
@@ -74,6 +83,8 @@ impl TaskFile {
             aliases: Vec::new(),
             last_checkpoint_ms: None,
             nudged_session: None,
+            draft_text: None,
+            drafted_session: None,
             told_session: None,
             continue_session: None,
             continues: 0,

@@ -59,9 +59,11 @@ pub(crate) async fn fence(st: &AppState, task: &Task, headers: &HeaderMap) -> Re
 
 /// Whether the task explains itself (besides its intent, at least one decision, attempt, note or
 /// handoff record with a summary), and its changed symbols that no record of the task anchors to
-/// (by symbol or by file), sorted.
-pub(crate) async fn coverage(st: &AppState, task: &Task) -> Result<(bool, Vec<String>)> {
-    let records = st.store.task_records(task.id).await?;
+/// (by symbol or by file), as anchors sorted by symbol, then path. A draft explains nothing and
+/// covers nothing: it is av's copy of what the agent said, not a record the agent wrote.
+pub(crate) async fn coverage(st: &AppState, task: &Task) -> Result<(bool, Vec<Anchor>)> {
+    let mut records = st.store.task_records(task.id).await?;
+    records.retain(|r| !r.draft);
     let explained = records.iter().any(|r| {
         matches!(
             r.kind,
@@ -101,22 +103,38 @@ pub(crate) async fn coverage(st: &AppState, task: &Task) -> Result<(bool, Vec<St
             changed.push(s);
         }
     }
-    let unrecorded: Vec<String> = changed
+    let unrecorded: Vec<Anchor> = changed
         .into_iter()
         .filter(|s| {
             !anchored_syms.contains(&s.symbol.qname) && !anchored_paths.contains(&s.symbol.path)
         })
-        .map(|s| s.symbol.qname)
+        .map(|s| (s.symbol.qname, s.symbol.path))
         .collect::<BTreeSet<_>>()
         .into_iter()
+        .map(|(qname, path)| Anchor {
+            path,
+            symbol: Some(qname),
+        })
         .collect();
     Ok((explained, unrecorded))
+}
+
+/// The symbols of `anchors` (as `coverage` answers them), each once, in order.
+fn names(anchors: &[Anchor]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for name in anchors.iter().filter_map(|a| a.symbol.clone()) {
+        if out.last() != Some(&name) {
+            out.push(name);
+        }
+    }
+    out
 }
 
 /// The submit and handoff gate: the task must explain itself (`coverage`). Returns the changed
 /// symbols that no record of the task anchors to; the refusal lists them too.
 async fn gate(st: &AppState, task: &Task, action: &str) -> Result<Vec<String>> {
     let (explained, unrecorded) = coverage(st, task).await?;
+    let unrecorded = names(&unrecorded);
     if !explained {
         let how = if action == "submitting" {
             "av record ..., or in one call av submit --record \"decision: ... @ path:Symbol\""
@@ -149,7 +167,8 @@ pub(crate) async fn unrecorded(
     Ok(Json(serde_json::json!({
         "status": task.status.as_str(),
         "explained": explained,
-        "unrecorded_symbols": unrecorded,
+        "unrecorded_symbols": names(&unrecorded),
+        "unrecorded_anchors": unrecorded,
     })))
 }
 
@@ -448,6 +467,7 @@ pub(crate) async fn validate(
             supersedes: None,
             author_agent: b.agent,
             anchors: vec![],
+            draft: false,
         })
         .await?;
     let task = st.store.get_task(task.id).await?;
@@ -757,6 +777,7 @@ pub(crate) async fn carry_approval(st: &AppState, task: &Task) -> Result<Option<
                 supersedes: None,
                 author_agent: CARRIER.into(),
                 anchors: vec![],
+                draft: false,
             },
         )
         .await?;
@@ -1087,6 +1108,7 @@ pub(crate) async fn review(
                 supersedes: None,
                 author_agent: b.reviewer.clone(),
                 anchors,
+                draft: false,
             })
             .await?;
     }
@@ -1382,6 +1404,7 @@ pub(crate) async fn revert(
                 supersedes: None,
                 author_agent: b.agent,
                 anchors: vec![],
+                draft: false,
             },
         )
         .await?;
@@ -1441,6 +1464,7 @@ pub(crate) async fn undo(
             supersedes: None,
             author_agent: b.agent,
             anchors: vec![],
+            draft: false,
         })
         .await?;
     Ok(Json(
@@ -1596,6 +1620,7 @@ pub(crate) async fn handoff(
                 supersedes: None,
                 author_agent: b.agent,
                 anchors: vec![],
+                draft: false,
             },
         )
         .await?;

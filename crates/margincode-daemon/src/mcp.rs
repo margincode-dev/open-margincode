@@ -848,7 +848,7 @@ async fn run_tool(
                             format!(
                                 "- rec:{} {}: {}{}",
                                 &h["id"].as_str().unwrap_or_default().replace('-', "")[..8],
-                                h["kind"].as_str().unwrap_or_default(),
+                                margincode_core::standing::kind_from_json(h),
                                 h["summary"].as_str().unwrap_or_default(),
                                 margincode_core::standing::verdict_mark_from_json(h),
                             )
@@ -953,7 +953,7 @@ async fn run_tool(
                             out.push_str(&format!(
                                 "\n- {} {}: {}{}{}",
                                 rec["id"].as_str().unwrap_or_default(),
-                                rec["kind"].as_str().unwrap_or_default(),
+                                margincode_core::standing::kind_from_json(rec),
                                 rec["summary"].as_str().unwrap_or_default(),
                                 margincode_core::standing::verdict_mark_from_json(rec),
                                 margincode_core::superseded_mark_from_json(rec),

@@ -110,6 +110,21 @@ impl VerdictKind {
     }
 }
 
+/// `VerdictKind::hides` for a record, `draft` or not (`Record::draft`): a draft is av's copy of
+/// an agent's closing words that nobody stood behind, so a dispute hides it too. A dream's
+/// worklist leaves out the same drafts in SQL (`PgStore::dream_candidates`).
+pub fn hides_record(verdict: Option<&EffectiveVerdict>, draft: bool) -> bool {
+    verdict.is_some_and(|v| v.kind.hides() || (draft && v.kind == VerdictKind::Disputed))
+}
+
+/// A draft no `confirmed` verdict has checked: ranked lower, never leading, and marked.
+pub fn unchecked_draft(verdict: Option<&EffectiveVerdict>, draft: bool) -> bool {
+    draft && !verdict.is_some_and(|v| v.kind == VerdictKind::Confirmed)
+}
+
+/// What an unchecked draft's line says after its summary.
+pub const DRAFT_MARK: &str = " (draft, unchecked)";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectiveVerdict {
     pub id: uuid::Uuid,
@@ -182,6 +197,15 @@ pub fn verdict_mark_from_json(rec: &serde_json::Value) -> String {
     let overruled: Vec<Overruling> =
         serde_json::from_value(rec["overruled"].clone()).unwrap_or_default();
     verdict_marks(verdict.as_ref(), &overruled).1
+}
+
+/// A record JSON object's `kind` as a line prints it: `note (draft)` for a draft.
+pub fn kind_from_json(rec: &serde_json::Value) -> String {
+    let kind = rec["kind"].as_str().unwrap_or_default();
+    match rec["draft"] == true {
+        true => format!("{kind} (draft)"),
+        false => kind.to_owned(),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -401,6 +425,33 @@ mod tests {
         }
         assert!(VerdictKind::Duplicate.hides() && VerdictKind::Outdated.hides());
         assert!(!VerdictKind::Disputed.hides() && !VerdictKind::Confirmed.hides());
+    }
+
+    #[test]
+    fn a_draft_says_so_where_its_kind_is_printed() {
+        let draft = serde_json::json!({"kind": "note", "draft": true});
+        assert_eq!(kind_from_json(&draft), "note (draft)");
+        assert_eq!(kind_from_json(&serde_json::json!({"kind": "note"})), "note");
+    }
+
+    #[test]
+    fn a_dispute_hides_a_draft_and_a_confirmation_checks_it() {
+        let verdict = |kind| EffectiveVerdict {
+            id: uuid::Uuid::nil(),
+            kind,
+            reason: String::new(),
+            anchor_hashes: vec![],
+        };
+        let (confirmed, disputed) = (
+            verdict(VerdictKind::Confirmed),
+            verdict(VerdictKind::Disputed),
+        );
+        assert!(hides_record(Some(&disputed), true));
+        assert!(!hides_record(Some(&disputed), false));
+        assert!(hides_record(Some(&verdict(VerdictKind::Outdated)), false));
+        assert!(!hides_record(None, true) && !hides_record(Some(&confirmed), true));
+        assert!(unchecked_draft(None, true) && unchecked_draft(Some(&disputed), true));
+        assert!(!unchecked_draft(Some(&confirmed), true) && !unchecked_draft(None, false));
     }
 
     #[test]

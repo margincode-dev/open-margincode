@@ -13398,3 +13398,10 @@ fn init_seeds_memory_from_rule_files_and_context_outside_a_task_shows_it() {
     ));
     assert!(!skipped.contains("Memory:"), "{skipped}");
 }
+
+#[test]
+fn repo_seed_with_no_name_in_a_task_workspace_seeds_the_tasks_repo() {
+    let (d, ws, _scratch) = started();
+    let out = ok(av(&d, &ws, &["repo", "seed", "--mine", "0"]));
+    assert!(out.contains("Memory: 0 notes"), "{out}");
+}

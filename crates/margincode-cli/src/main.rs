@@ -2305,9 +2305,9 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
         Cmd::Repo {
             cmd: RepoCmd::Seed { name, mine },
         } => {
-            let repo = match name {
-                Some(n) => n.clone(),
-                None => memory_repo(&client)?,
+            let repo = match repo_for(&cli, &client, name) {
+                Err(CliError::NoTask) => memory_repo(&client)?,
+                r => r?,
             };
             if let Some(line) = local::seed_memory(&client, &repo, true, *mine)? {
                 println!("{line}");

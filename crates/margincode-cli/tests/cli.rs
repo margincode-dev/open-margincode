@@ -13162,13 +13162,30 @@ fn hook_stop_outside_a_task_asks_once_for_records_when_the_checkout_changed() {
         out(&o)
     };
     let stop = |input: &serde_json::Value| stop_env(input, &[]);
-    for s in ["a", "rec", "off", "down"] {
+    for s in ["a", "rec", "off", "down", "nogit"] {
         start(claude(s));
     }
     start(cursor.clone());
     assert_eq!(stop(&claude("a")), "", "nothing changed yet");
+    assert_eq!(
+        stop_env(&claude("nogit"), &[("PATH", "/nonexistent")]),
+        "",
+        "git does not answer"
+    );
 
     std::fs::write(d.src.join("app/greeter.py"), "print('hello')\n").unwrap();
+    for continued in [
+        serde_json::json!({"stop_hook_active": true}),
+        serde_json::json!({"continuationActive": true}),
+        serde_json::json!({"loop_count": 1}),
+    ] {
+        let mut input = claude("a");
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(continued.as_object().unwrap().clone());
+        assert_eq!(stop(&input), "", "another hook blocked this stop: {input}");
+    }
     let asked: serde_json::Value = serde_json::from_str(&stop(&claude("a"))).unwrap();
     assert_eq!(asked["decision"], "block", "{asked}");
     let reason = asked["reason"].as_str().unwrap();
@@ -13222,6 +13239,44 @@ fn hook_stop_outside_a_task_asks_once_for_records_when_the_checkout_changed() {
     git(&d.src, &["commit", "-qam", "hi"]);
     let asked: serde_json::Value = serde_json::from_str(&stop(&claude("commit"))).unwrap();
     assert_eq!(asked["decision"], "block", "{asked}");
+}
+
+#[test]
+fn hook_stop_outside_a_task_counts_the_memory_when_a_task_took_its_slug() {
+    let (d, scratch) = memory_only();
+    ok(av_as(
+        &d,
+        scratch.path(),
+        "dev",
+        &[
+            "task", "start", "--repo", "demo", "--title", "Memory", "--goal", "g",
+        ],
+    ));
+    let session = format!("slug-{}", uuid::Uuid::new_v4().simple());
+    let input = serde_json::json!({"session_id": session, "cwd": d.src, "source": "startup"});
+    ok(av_stdin(
+        &d,
+        &d.src,
+        &["hook", "session-start"],
+        &input.to_string(),
+    ));
+    std::fs::write(d.src.join("app/greeter.py"), "print('hello')\n").unwrap();
+    ok(av(
+        &d,
+        &d.src,
+        &[
+            "record",
+            "--kind",
+            "note",
+            "--summary",
+            "hello prints now",
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+    let o = av_stdin(&d, &d.src, &["hook", "stop"], &input.to_string());
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(out(&o), "", "the session recorded");
 }
 
 #[test]

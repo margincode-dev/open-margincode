@@ -603,19 +603,11 @@ fn remember_memory_start(
     }
 }
 
-/// How many records the memory task of `repo` holds (0 before it has one); `None` when the
-/// daemon does not answer. A repo with no tasks lists only a few.
+/// How many records the memory of `repo` holds (0 before it has any); `None` when the daemon
+/// does not answer.
 fn memory_records(client: &Client, repo: &str) -> Option<u64> {
-    let query = [("repo", repo), ("status", "merged"), ("limit", "500")];
-    let tasks = client.get("/v1/tasks", &query).ok()?;
-    Some(
-        tasks["tasks"]
-            .as_array()?
-            .iter()
-            .find(|t| t["slug"] == "memory" && t["owner_agent"] == "memory")
-            .and_then(|t| t["record_count"].as_u64())
-            .unwrap_or(0),
-    )
+    let route = format!("/v1/repos/{}/records", crate::urlencode(repo));
+    client.get(&route, &[]).ok()?["records"].as_u64()
 }
 
 /// `git <args>` in `dir`, its first line; `None` when git fails.
@@ -662,8 +654,10 @@ fn memory_nudge(client: &Client, input: &Value, host: Host) -> bool {
         return false;
     };
     let began = Instant::now();
+    // git that does not answer changed nothing: any failure allows the stop
     let changed = git_line(&root, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty())
-        || git_line(&root, &["rev-parse", "HEAD"]).as_deref() != start["head"].as_str();
+        || git_line(&root, &["rev-parse", "HEAD"])
+            .is_some_and(|h| start["head"].as_str() != Some(h.as_str()));
     client.charge_budget(began.elapsed());
     if !changed {
         return false;
@@ -1412,7 +1406,7 @@ fn stop_body(client: &Client, agent: &str, input: &Value, host: Host) -> bool {
         return true;
     }
     let Some((dir, mut tf)) = found else {
-        return memory_nudge(client, input, host);
+        return !continued(input) && memory_nudge(client, input, host);
     };
     let session = session.unwrap_or_else(|| tf.session.clone());
     // a named agent whose claim was taken over is told once per session, in place of the record
@@ -1433,9 +1427,7 @@ fn stop_body(client: &Client, agent: &str, input: &Value, host: Host) -> bool {
         return false;
     } else if tf.nudged_session.as_deref() == Some(session.as_str()) {
         draft_note(client, agent, &dir, &mut tf, &session, input);
-    } else if input["stop_hook_active"] != true
-        && input["continuationActive"] != true
-        && input["loop_count"].as_u64().unwrap_or(0) == 0
+    } else if !continued(input)
         && nudge_to_record(client, agent, &dir, &mut tf, &session, host, input)
     {
         return true;
@@ -1449,6 +1441,14 @@ fn stop_body(client: &Client, agent: &str, input: &Value, host: Host) -> bool {
         &session,
         host,
     )
+}
+
+/// The host continues a stop another Stop hook blocked (Claude Code's `stop_hook_active`, the
+/// others' equivalents).
+fn continued(input: &Value) -> bool {
+    input["stop_hook_active"] == true
+        || input["continuationActive"] == true
+        || input["loop_count"].as_u64().unwrap_or(0) > 0
 }
 
 fn nudge_to_record(

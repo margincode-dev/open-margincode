@@ -13379,7 +13379,7 @@ fn init_seeds_memory_from_rule_files_and_context_outside_a_task_shows_it() {
     assert!(again.contains("Memory: 0 draft notes"), "{again}");
     assert!(again.contains("1 already there"), "{again}");
     assert!(
-        !again.contains("git history"),
+        !again.contains("commit messages"),
         "--mine 0 mines nothing: {again}"
     );
     let skipped = ok(init_as(

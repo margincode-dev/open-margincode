@@ -27,7 +27,13 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.8:** `av login URL` and `av logout` (a sign-in at a shared daemon's address; the
+**New in 0.0.9:** memory without a task (`POST /v1/repos/{name}/records`, `GET
+/v1/repos/{name}/context`, `av record`, `av context`, `av search` and the hooks in your own
+checkout), day-one memory (`av init` seeds from rule files and mines 200 commits; `av repo seed`),
+`av import claude-mem`, `av init --for codex` and `--for cursor` hooks, the Claude Code plugin's
+hooks and MCP server, drafted notes at a session's end, `<private>` text never stored, key-shaped
+records refused, keyword packs without a semantic layer, and the dashboard's memory map.
+**In 0.0.8:** `av login URL` and `av logout` (a sign-in at a shared daemon's address; the
 protocol is below), `av agent set NAME --paused`, Antigravity's hooks (`av init --for
 antigravity`), changed and stale flags in the pre-read hook, verdict marks in `why`, `search`,
 `search_history` and `expand task:`, overlong summaries fitted by the MCP tools, `AV_TIMEOUT_SECS`,

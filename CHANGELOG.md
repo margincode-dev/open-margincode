@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 0.0.9 (2026-12-15)
+
+Memory works without tasks. In your own checkout of a repository the daemon has, `av record`,
+`av context`, `av search` and every agent's session-start hook read and write the repository's
+memory, with no task and no workspace. `av init` fills it on day one: each section of
+`CLAUDE.md`, `AGENTS.md`, Cursor's rules and the other rule files becomes a draft note that a
+dream checks against the code, and up to 200 commits that explain themselves become notes from
+their messages. `av import claude-mem` brings claude-mem's notes in as unchecked drafts, and
+`npx margincode@latest install` installs in one line. Agents' hooks come to Cursor and Codex
+(`av init --for cursor`, `--for codex`), and the Claude Code plugin carries av's hooks and its MCP
+server; a hook installed twice does its work once. A session that explains nothing leaves a
+drafted note, text inside `<private>` is never stored, and a record that looks like it holds a
+key is refused. Without a semantic layer, packs find other tasks' records by their words. The
+dashboard draws the memory as a map. One migration (0038); packer version 21.
+
 - **Day-one memory: `av init` loads the repository's rule files.** After the repo is added,
   `av init` (and `av login`) reads `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`,
   `.windsurfrules`, `.github/copilot-instructions.md`, Cursor's `.cursor/rules/` and nested

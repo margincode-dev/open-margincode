@@ -2946,3 +2946,23 @@ async fn with_no_task_record_and_get_context_use_the_named_repos_memory() {
     let r = tool(&e, &s, "record", elsewhere).await;
     assert!(r["result"]["isError"] == true, "{r}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_task_expand_reads_a_record_before_its_repo_has_a_memory() {
+    let e = env().await;
+    merge_change(&e, "Upper names", "app/util.py", "def f():\n    return 1\n").await;
+    let merged = margincode_core::IntentStore::task_by_slug(&*e.store, "demo", "upper-names")
+        .await
+        .unwrap();
+    let recs = margincode_core::IntentStore::task_records(&*e.store, merged.id)
+        .await
+        .unwrap();
+    let rec = recs
+        .iter()
+        .find(|r| r.summary.starts_with("Upper names"))
+        .unwrap();
+    let handle = format!("rec:{}", &rec.id.0.simple().to_string()[..8]);
+    let s = named(&e, "claude").await;
+    let full = text(&tool(&e, &s, "expand", json!({"item_id": handle})).await);
+    assert!(full.contains("Upper names: app/util.py"), "{full}");
+}

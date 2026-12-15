@@ -806,20 +806,10 @@ async fn memory_call(
     })
 }
 
-/// The repo the record `prefix` names belongs to, if that repo has a memory task.
+/// The repo of the record `prefix` names; its memory route makes the memory task if need be.
 async fn memory_repo_of(st: &AppState, prefix: &str) -> Option<String> {
     let rec = st.store.find_record(prefix).await.ok()?;
-    let repo = st.store.get_task(rec.task_id).await.ok()?.repo;
-    crate::history::holding_task(
-        st,
-        &repo,
-        crate::memory::SLUG,
-        crate::memory::OWNER,
-        crate::memory::TITLE,
-    )
-    .await
-    .ok()??;
-    Some(repo)
+    Some(st.store.get_task(rec.task_id).await.ok()?.repo)
 }
 
 fn pretty(v: &Value) -> String {

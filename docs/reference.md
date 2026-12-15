@@ -1648,7 +1648,8 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   compaction or `/clear`. The `stop` hook asks once per session, with one line, for the session's
   decisions and dead ends when the checkout has uncommitted changes or a commit since the session
   started and the repo's memory gained no record since then (another session's counts too); never
-  twice, never when the daemon is down, off with `AV_HOOK_MEMORY_NUDGE=0`. `post-edit` does
+  twice, never when the daemon is down or git does not answer, never on a stop another Stop hook
+  blocked (`stop_hook_active`), off with `AV_HOOK_MEMORY_NUDGE=0`. `post-edit` does
   nothing outside a task.
 - MCP: `record` and `get_context` take `repo` when the session has no task (with no `task_id`,
   and the agent owning no open task); `expand` of a `rec:` id needs no task.
@@ -1662,16 +1663,23 @@ changes its code, and they reach tasks' packs and the pre-read hook in a task li
 dream's verdict acts on them as on another task's record (a disputed one is marked, a disputed
 draft hidden). Main follows your checkout: each memory pack starts, at most once a minute per
 repo, a fast-forward of main from the branch the repo was imported from (the source's `HEAD`
-then), when the repo's `git_source` is a path on the daemon's machine. It runs in the
+then), when the repo's `git_source` is a path on the daemon's machine (on Windows a drive path
+such as `C:\src\app` too). It runs in the
 background, so the pack answers with main as it was and the next pack reads the new main; a
 diverged checkout (main has merges the checkout lacks) or a failure is logged and leaves main as
-it is; a repository imported from a URL keeps its main. The memory's code is that main, not your
+it is; a repository imported from a URL keeps its main, and so does every repository of a daemon
+whose version control cannot name the branch it imported (logged once per repo). A memory pack,
+`av expand` and the MCP `expand` judge the memory's own records as another task's: a dispute, an
+overruling and a dream's confirmation of a draft show, and the line inviting `--supersedes` is
+printed. The memory's code is that main, not your
 uncommitted working tree.
 
 Routes: `POST /v1/repos/{name}/records` (the body of `POST /v1/tasks/{id}/records`, `agent`
 required, kinds `decision`, `attempt`, `note`; the guard is asked whether the caller may act as
 that agent; the answer is the record plus `task`), `GET /v1/repos/{name}/context` (the query of a
-task's context route), `GET /v1/repos/{name}/records/at?path=…&session=…` and `GET
+task's context route), `GET /v1/repos/{name}/records` (`{"task", "records"}`: the memory task's
+id, or null before it has one, and how many records it holds; it makes no task),
+`GET /v1/repos/{name}/records/at?path=…&session=…` and `GET
 /v1/repos/{name}/items/{id}?session=…` (as a task's `items` route). An unknown repo is 404. When
 the daemon does not answer, `av record`, `av context` and `av expand` say so (the hooks stay
 silent).

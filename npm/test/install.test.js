@@ -11,11 +11,15 @@ import {
   archiveName,
   defaultInstallDir,
   main,
+  onPath,
   releaseTag,
+  tarCommand,
   targetFor,
 } from "../lib/install.js";
 
 const ownTarget = targetFor(process.platform, process.arch);
+// The release job sets the package version to the tag's before it runs these tests.
+const TAG = `release/${JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version}`;
 
 test("targets are the four release.yml builds", () => {
   assert.deepEqual(targetFor("linux", "x64"), { triple: "x86_64-unknown-linux-gnu", windows: false });
@@ -50,10 +54,37 @@ test("the install dir is --dir, then MARGINCODE_INSTALL_DIR, then the platform d
   );
 });
 
+test("Windows uses its own tar.exe, which reads C:\\ paths and zips; GNU tar from Git Bash does not", () => {
+  const seen = [];
+  const exists = (want) => (file) => {
+    seen.push(file);
+    return file === want;
+  };
+  const sys = "D:\\Win\\System32\\tar.exe";
+  assert.equal(tarCommand("win32", { SystemRoot: "D:\\Win" }, exists(sys)), sys);
+  assert.equal(tarCommand("win32", { windir: "D:\\Win" }, exists(sys)), sys);
+  assert.equal(tarCommand("win32", {}, exists("C:\\Windows\\System32\\tar.exe")), "C:\\Windows\\System32\\tar.exe");
+  assert.equal(tarCommand("win32", { SystemRoot: "D:\\Win" }, exists("nothing")), "tar");
+  seen.length = 0;
+  assert.equal(tarCommand("linux", { SystemRoot: "D:\\Win" }, exists(sys)), "tar");
+  assert.equal(tarCommand("darwin", {}, exists(sys)), "tar");
+  assert.deepEqual(seen, []);
+});
+
+test("PATH is matched case-insensitively on Windows, with or without a trailing separator", () => {
+  const dir = "C:\\Users\\Alice\\AppData\\Local\\margincode\\bin";
+  assert.ok(onPath(dir, { Path: "C:\\Windows;c:\\users\\alice\\appdata\\local\\margincode\\bin\\" }, "win32"));
+  assert.ok(onPath(dir, { PATH: `C:\\Windows;${dir}` }, "win32"));
+  assert.ok(onPath(dir, { PATH: `"${dir}"` }, "win32"));
+  assert.ok(!onPath(dir, { PATH: "C:\\Windows;C:\\Users\\Alice\\bin" }, "win32"));
+  assert.ok(onPath("/home/u/.local/bin", { PATH: "/usr/bin:/home/u/.local/bin/" }, "linux"));
+  assert.ok(!onPath("/home/u/.local/bin", { PATH: "/usr/bin:/HOME/u/.local/bin" }, "linux"));
+});
+
 // A fake release: a tar.gz holding shell scripts named like the binaries. The fake `av` appends
 // its arguments to $AV_LOG.
 function fakeRelease(root, { omit = [], badSum = false } = {}) {
-  const tag = "release/0.0.8";
+  const tag = TAG;
   const name = archiveName(tag, ownTarget);
   const stem = name.replace(/\.tar\.gz$/, "");
   const build = path.join(root, "build");
@@ -91,10 +122,15 @@ async function serve(dir, tag) {
   return { base: `http://127.0.0.1:${server.address().port}`, requests, close: () => server.close() };
 }
 
+// release: options for fakeRelease, or null to serve nothing (for tests that download nothing,
+// so they run on any host).
 async function setup(t, release = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "mc-npm-test-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const { tag, served } = fakeRelease(root, release);
+  let tag = TAG;
+  let served = path.join(root, "served");
+  if (release) ({ tag, served } = fakeRelease(root, release));
+  else fs.mkdirSync(served);
   const server = await serve(served, tag);
   t.after(server.close);
   const home = path.join(root, "home");
@@ -136,8 +172,8 @@ test("installs the three binaries, runs av init in a git repository and cleans u
   assert.ok(s.stderr.some((l) => l.includes("is not on PATH")));
   assert.ok(s.stderr.at(-1).includes("https://github.com/margincode-dev/open-margincode"));
   assert.deepEqual(s.server.requests, [
-    `/release/0.0.8/${archiveName("release/0.0.8", ownTarget)}`,
-    `/release/0.0.8/${archiveName("release/0.0.8", ownTarget)}.sha256`,
+    `/${TAG}/${archiveName(TAG, ownTarget)}`,
+    `/${TAG}/${archiveName(TAG, ownTarget)}.sha256`,
   ]);
 });
 
@@ -179,7 +215,7 @@ test("an archive without one of the binaries installs nothing", async (t) => {
 });
 
 test("an unsupported platform fails with the build-from-source line", async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, null);
   const ctx = { ...s.ctx(s.repo), platform: "darwin", arch: "x64" };
   assert.equal(await main(["install"], ctx), 1);
   assert.ok(s.stderr.some((l) => l.includes("cargo build --release -p margincode-cli")));
@@ -187,9 +223,9 @@ test("an unsupported platform fails with the build-from-source line", async (t) 
 });
 
 test("anything but install prints the usage", async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, null);
   assert.equal(await main(["--help"], s.ctx(s.repo)), 0);
-  assert.ok(s.stderr.join("\n").includes("npx margincode install"));
+  assert.ok(s.stderr.join("\n").includes("npx margincode@latest install"));
   assert.equal(await main(["frobnicate"], s.ctx(s.repo)), 1);
   assert.deepEqual(s.server.requests, []);
 });

@@ -112,9 +112,9 @@ jobs:
           fi
 
   npm:
-    # `npx margincode install` (npm/): publishes the package at the tag's version once the release
-    # assets it downloads exist. Needs the repository secret NPM_TOKEN; without it the job skips
-    # with a notice and stays green.
+    # `npx margincode@latest install` (npm/): publishes the package at the tag's version once the
+    # release assets it downloads exist, for release/X.Y.Z tags only. Needs the repository secret
+    # NPM_TOKEN; without it, or for another tag, the job skips with a notice and stays green.
     needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -147,12 +147,13 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          # release/0.0.9 -> 0.0.9; the package installs release/<its version>
-          ver="${TAG#release/}"; ver="${ver#v}"
-          if ! printf '%s\n' "$ver" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::tag $TAG is not a plain version (release/X.Y.Z or vX.Y.Z)"
-            exit 1
+          # The package downloads release/<its version>, so only a release/X.Y.Z tag can be
+          # published; any other tag's GitHub release stands, without an npm package.
+          if ! printf '%s\n' "$TAG" | grep -Eq '^release/[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::notice title=npm publish skipped::The margincode npm package is published only from release/X.Y.Z tags, not $TAG."
+            exit 0
           fi
+          ver="${TAG#release/}"
           if [ "$(npm view "margincode@$ver" version 2>/dev/null)" = "$ver" ]; then
             echo "::notice title=npm publish skipped::margincode@$ver is already on npm."
             exit 0

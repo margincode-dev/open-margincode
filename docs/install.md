@@ -8,11 +8,11 @@ The Linux binaries are built on Ubuntu 24.04 and need glibc 2.39 or newer. On an
 (Ubuntu 22.04 has 2.35) they install and then stop with ``version `GLIBC_2.39' not found``;
 build from source there (`cargo build --release -p margincode-cli -p margincode-daemon`).
 
-## npm (`npx margincode install`)
+## npm (`npx margincode@latest install`)
 
 ```bash
-cd your-repo && npx margincode install            # Claude Code
-npx margincode install --for cursor --for codex   # other agents (passed to av init)
+cd your-repo && npx margincode@latest install            # Claude Code
+npx margincode@latest install --for cursor --for codex   # other agents (passed to av init)
 ```
 
 **Not published yet.** Until the package `margincode` is on npm under this project's account, do
@@ -21,7 +21,13 @@ published.
 
 The npm package `margincode` (`npm/` in this repository, published by the release workflow) does
 what the install script does, without piping a script into `sh`. It needs Node 18.17 or newer and
-`tar` (Windows 10 and later have it), and has no dependencies and no install script.
+`tar`, and has no dependencies and no install script. On Windows it runs Windows' own
+`%SystemRoot%\System32\tar.exe` (Windows 10 and later), so it works from Git Bash too, whose GNU
+`tar` cannot read a zip or a `C:\` path.
+
+Keep `@latest`: npx runs an executable named `margincode` that it finds first (in a
+`node_modules/.bin`, or npm's global bin, such as `~/.local/bin` with `prefix=~/.local`), which
+after an install can be Margincode's own CLI rather than this package.
 
 - It downloads the release archive and its `.sha256` from this repository's GitHub releases, and
   nothing else: no GitHub API call, no telemetry. The release is `release/<package version>`, so a
@@ -42,7 +48,8 @@ what the install script does, without piping a script into `sh`. It needs Node 1
   (`node --test` in `npm/`), not for installs.
 
 The release workflow publishes the package at the tag's version when the repository secret
-`NPM_TOKEN` is set, and skips with a notice otherwise.
+`NPM_TOKEN` is set and the tag is `release/X.Y.Z` (the release the package downloads), and skips
+with a notice otherwise.
 
 ## Homebrew
 
@@ -95,7 +102,7 @@ its own Postgres under `/data/pg` (lite mode); keep `/data` on a volume. The das
 2. `av down` stops a daemon `av up` (or `av init`) started. For the Docker image:
    `docker rm -f margincode`; for Compose: `docker compose -f deploy/docker-compose.yml down`.
 3. Remove the binaries the way they were installed:
-   - the install script or `npx margincode install`: delete `margincode`, `av` and
+   - the install script or `npx margincode@latest install`: delete `margincode`, `av` and
      `margincode-daemon` from `~/.local/bin` (or `MARGINCODE_INSTALL_DIR`, or the `--dir` given);
    - Homebrew: `brew uninstall margincode`, then `brew untap margincode-dev/open-margincode`;
    - cargo-binstall: `cargo uninstall margincode-cli margincode-daemon`;

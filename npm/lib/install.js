@@ -9,7 +9,7 @@ const REPO = "margincode-dev/open-margincode";
 const RELEASES = `https://github.com/${REPO}/releases/download`;
 const BUILD_FROM_SOURCE = "cargo build --release -p margincode-cli -p margincode-daemon";
 
-export const USAGE = `usage: npx margincode install [--for AGENT]... [--dir PATH] [--version TAG] [--no-init]
+export const USAGE = `usage: npx margincode@latest install [--for AGENT]... [--dir PATH] [--version TAG] [--no-init]
 
 Downloads margincode, av and margincode-daemon from the GitHub release of ${REPO},
 checks their SHA-256, installs them, then runs \`av init\` when the current directory is in a
@@ -77,9 +77,17 @@ async function download(url) {
   return Buffer.from(await res.arrayBuffer());
 }
 
-function extract(archive, dest) {
+// Windows' own tar.exe (bsdtar) reads zips and C:\ paths; a GNU tar earlier on PATH, as in Git
+// Bash, takes "C:" for a remote host.
+export function tarCommand(platform, env, exists) {
+  if (platform !== "win32") return "tar";
+  const own = path.win32.join(env.SystemRoot || env.windir || "C:\\Windows", "System32", "tar.exe");
+  return exists(own) ? own : "tar";
+}
+
+function extract(tar, archive, dest) {
   return new Promise((resolve, reject) => {
-    execFile("tar", ["-xf", archive, "-C", dest], (err, _stdout, stderr) => {
+    execFile(tar, ["-xf", archive, "-C", dest], (err, _stdout, stderr) => {
       if (!err) return resolve();
       if (err.code === "ENOENT") return reject(new InstallError("tar is required to unpack the release"));
       reject(new InstallError(`tar failed: ${String(stderr).trim() || err.message}`));
@@ -102,10 +110,15 @@ function gitRoot(start) {
   }
 }
 
-function onPath(dir, env, platform) {
-  const sep = platform === "win32" ? ";" : ":";
-  const want = path.resolve(dir);
-  return (env.PATH || env.Path || "").split(sep).some((p) => p && path.resolve(p) === want);
+export function onPath(dir, env, platform) {
+  const win = platform === "win32";
+  const paths = win ? path.win32 : path.posix;
+  const norm = (p) => (win ? paths.resolve(p).toLowerCase() : paths.resolve(p));
+  const want = norm(dir);
+  return (env.PATH || env.Path || "")
+    .split(win ? ";" : ":")
+    .map((p) => (win ? p.replace(/^"(.*)"$/, "$1") : p))
+    .some((p) => p && norm(p) === want);
 }
 
 async function install(opts, ctx) {
@@ -133,7 +146,7 @@ async function install(opts, ctx) {
     fs.writeFileSync(archivePath, archive);
     const out = path.join(tmp, "out");
     fs.mkdirSync(out);
-    await extract(archivePath, out);
+    await extract(tarCommand(ctx.platform, ctx.env, fs.existsSync), archivePath, out);
 
     const unpacked = path.join(out, archiveStem(tag, target));
     for (const bin of bins) {

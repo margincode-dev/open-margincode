@@ -14,14 +14,15 @@
   versions are read defensively. New route `POST /v1/repos/{name}/import/notes`. The CLI gains
   the `rusqlite` crate (0.32, with SQLite bundled). "Import from claude-mem" in
   `docs/reference.md`.
-- **`npx margincode install`: one line, no script piped into `sh`.** The npm package `margincode`
+- **`npx margincode@latest install`: one line, no script piped into `sh`.** The npm package `margincode`
   (`npm/`, plain JavaScript, no dependencies, no install script, Node 18.17+) downloads the
   release archive of its own version (`release/<version>`; `--version` or `MARGINCODE_VERSION`
   for another) and its `.sha256` from this repository's GitHub releases, checks the SHA-256
-  before unpacking with the system `tar`, copies `margincode`, `av` and `margincode-daemon` into
+  before unpacking with `tar` (on Windows its own `tar.exe`, so Git Bash works), copies `margincode`, `av` and `margincode-daemon` into
   `~/.local/bin` (`--dir`, `MARGINCODE_INSTALL_DIR`), then runs `av init` (with each `--for`) when
   the current directory is in a git repository (`--no-init` skips it). Windows x86_64 gets the
-  CLI only and no `av init`. The release workflow publishes the package when the secret
+  CLI only and no `av init`. `@latest` keeps npx from running an installed `margincode`
+  instead. The release workflow publishes the package from a `release/X.Y.Z` tag when the secret
   `NPM_TOKEN` is set (with npm provenance) and skips with a notice otherwise; CI runs its tests
   (`node --test` in `npm/`) against a fake release served locally. "npm" in `docs/install.md`.
 - **A session that explains nothing leaves a drafted note (packer version 20).** When an agent

@@ -407,6 +407,10 @@ impl margincode_core::Vcs for CountingVcs {
         }
         self.inner.trunk(repo).await
     }
+    async fn trunk_branch(&self, repo: &str) -> VcsResult<String> {
+        self.note("trunk_branch");
+        self.inner.trunk_branch(repo).await
+    }
     async fn merge_task(
         &self,
         repo: &str,

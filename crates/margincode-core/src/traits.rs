@@ -46,6 +46,12 @@ pub trait Vcs: Send + Sync {
     async fn trunk(&self, _repo: &str) -> Result<ChangeId> {
         Err(AvError::Vcs("trunk is not supported by this Vcs".into()))
     }
+    /// The git branch trunk was imported from: the source's `HEAD` at the import.
+    async fn trunk_branch(&self, _repo: &str) -> Result<String> {
+        Err(AvError::Vcs(
+            "trunk_branch is not supported by this Vcs".into(),
+        ))
+    }
     /// Snapshots the workspace, refuses (`IllegalState`) unless it equals `expected_head`, then
     /// three-way merges the task's change onto trunk as one commit and advances trunk (and the
     /// exported git ref). Any conflict leaves trunk untouched and returns `Conflicted`.

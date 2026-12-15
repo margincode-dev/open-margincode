@@ -127,6 +127,10 @@ pub struct AppState {
     pub(crate) reviews: routing_api::Reviews,
     pub(crate) max_wait: std::time::Duration,
     pub(crate) wait_tick: std::time::Duration,
+    /// How often a memory pack may start bringing its repo's trunk up to the checkout it was
+    /// imported from (`memory::follow_checkout`), and when each repo last did.
+    pub(crate) follow_interval: std::time::Duration,
+    pub(crate) followed: memory::Followed,
     /// Bumped when what `next` may hand out changes in a way no event records: a backlog post
     /// or drop, a profile change. Waiting `next` calls watch it (and the event feed).
     pub(crate) work: Arc<tokio::sync::watch::Sender<u64>>,
@@ -187,6 +191,8 @@ impl AppState {
             reviews: Arc::default(),
             max_wait: std::time::Duration::from_secs(routing_api::MAX_WAIT_SECS),
             wait_tick: routing_api::WAIT_TICK,
+            follow_interval: memory::FOLLOW_INTERVAL,
+            followed: Arc::default(),
             work: Arc::new(tokio::sync::watch::channel(0).0),
             mcp_tools: Arc::default(),
             usage: Arc::new(ext::NoUsage),
@@ -498,6 +504,13 @@ impl AppState {
     /// what only time releases (a lease running out, a review reservation ending) waits for it.
     pub fn with_wait_tick(mut self, tick: std::time::Duration) -> Self {
         self.wait_tick = tick;
+        self
+    }
+
+    /// How often a memory pack may start an advance of its repo's trunk from the checkout it
+    /// was imported from (default `memory::FOLLOW_INTERVAL`, 60 s).
+    pub fn with_follow_interval(mut self, every: std::time::Duration) -> Self {
+        self.follow_interval = every;
         self
     }
 

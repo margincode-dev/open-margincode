@@ -3,6 +3,7 @@
 
 use crate::common::*;
 use margincode_core::IntentStore as _;
+use std::sync::Mutex;
 
 const UPPER: &str = "def format_name(n):\n    return n.upper()\n";
 
@@ -651,4 +652,137 @@ async fn the_memory_pack_judges_memory_records_as_another_tasks() {
         .find(|l| l.contains("hello never adds a mark"))
         .unwrap_or_else(|| panic!("{pack}"));
     assert!(line.contains("disputed: the greeter adds a mark"), "{line}");
+}
+
+fn commit_to_source(e: &Env, path: &str, text: &str) -> String {
+    std::fs::write(e.src_path.join(path), text).unwrap();
+    git(&e.src_path, &["commit", "-qam", "edit in the checkout"]);
+    git_out(&e.src_path, &["rev-parse", "HEAD"])
+}
+
+async fn trunk(e: &Env) -> String {
+    let (status, repos) = call(&e.app, "GET", "/v1/repos", None).await;
+    assert_eq!(status, StatusCode::OK, "{repos}");
+    repos[0]["main_change"].as_str().unwrap().to_owned()
+}
+
+/// An env whose Vcs calls are noted in the returned list.
+async fn counted(tweak: impl FnOnce(AppState) -> AppState) -> (Env, Arc<Mutex<Vec<&'static str>>>) {
+    let calls: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let seen = calls.clone();
+    let e = env_with_vcs(
+        move |inner| {
+            Arc::new(CountingVcs {
+                seen,
+                ..CountingVcs::new(inner)
+            })
+        },
+        tweak,
+    )
+    .await;
+    (e, calls)
+}
+
+fn seen(counting: &Arc<Mutex<Vec<&'static str>>>, method: &str) -> usize {
+    counting
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| **m == method)
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_memory_pack_brings_main_up_to_the_checkout() {
+    let e = env_with(|s| s.with_follow_interval(std::time::Duration::ZERO)).await;
+    remember(&e, decision("names are title case")).await;
+    let head = commit_to_source(&e, "app/util.py", UPPER);
+    let pack = memory_pack(&e, "f-1").await;
+    assert!(!pack.contains("changed since recorded"), "{pack}");
+    eventually("trunk to follow the checkout", async || {
+        trunk(&e).await == head
+    })
+    .await;
+    eventually("the memory task to follow main", async || {
+        e.store
+            .task_by_slug("demo", "memory")
+            .await
+            .unwrap()
+            .head_change
+            .0
+            == head
+    })
+    .await;
+    let pack = memory_pack(&e, "f-2").await;
+    let line = pack
+        .lines()
+        .find(|l| l.contains("names are title case"))
+        .unwrap_or_else(|| panic!("{pack}"));
+    assert!(line.contains("changed since recorded"), "{line}");
+    let (status, events) = call(&e.app, "GET", "/v1/events?repo=demo&since=0", None).await;
+    assert_eq!(status, StatusCode::OK, "{events}");
+    assert!(events.to_string().contains("trunk:advanced"), "{events}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_two_advances_the_memory_pack_shows_mains_code() {
+    let e = env_with(|s| s.with_follow_interval(std::time::Duration::ZERO)).await;
+    remember(&e, decision("names are title case")).await;
+    for (i, text) in [UPPER, PARSE].into_iter().enumerate() {
+        let head = commit_to_source(&e, "app/util.py", text);
+        memory_pack(&e, &format!("a-{i}")).await;
+        eventually("trunk to follow the checkout", async || {
+            trunk(&e).await == head
+        })
+        .await;
+        memory_pack(&e, &format!("b-{i}")).await;
+    }
+    let (status, pack) = call(
+        &e.app,
+        "GET",
+        "/v1/repos/demo/context?budget=3000&session=a-9&focus=parse_name",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pack}");
+    assert!(
+        pack["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("def parse_name"),
+        "{pack}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_diverged_checkout_leaves_main_alone() {
+    let (e, seen_calls) = counted(|s| s.with_follow_interval(std::time::Duration::ZERO)).await;
+    merge_change(&e, "Upper names", "app/util.py", UPPER).await;
+    let ours = trunk(&e).await;
+    commit_to_source(&e, "app/greeter.py", "print('theirs')\n");
+    memory_pack(&e, "d-1").await;
+    eventually("the advance to start", async || {
+        seen(&seen_calls, "advance_trunk") > 0
+    })
+    .await;
+    // under the same lock as the background advance, so it has finished
+    let src = e.src_path.to_str().unwrap();
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        "/v1/repos/demo/trunk/advance",
+        Some(json!({"remote": src})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(trunk(&e).await, ours);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_memory_pack_within_the_interval_starts_no_advance() {
+    let (e, seen_calls) = counted(|s| s).await;
+    memory_pack(&e, "i-1").await;
+    assert_eq!(seen(&seen_calls, "trunk_branch"), 1);
+    memory_pack(&e, "i-2").await;
+    assert_eq!(seen(&seen_calls, "trunk_branch"), 1, "one start a minute");
 }

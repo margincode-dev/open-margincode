@@ -13137,3 +13137,120 @@ fn outside_a_task_expand_shows_what_the_memory_pack_names() {
         .unwrap_or_else(|| panic!("{pack}"));
     assert!(ok(av(&d, &d.src, &["expand", sym])).contains("hello"));
 }
+
+#[test]
+fn hook_stop_outside_a_task_asks_once_for_records_when_the_checkout_changed() {
+    let (d, _scratch) = memory_only();
+    let run = uuid::Uuid::new_v4().simple().to_string();
+    let id = |name: &str| format!("{name}-{run}");
+    let claude = |session: &str| serde_json::json!({"session_id": id(session), "cwd": d.src});
+    let cursor = serde_json::json!({"cursor_version": "1.7", "conversation_id": id("cu"),
+                                    "workspace_roots": [d.src]});
+    let start = |input: serde_json::Value| {
+        let mut input = input;
+        input["source"] = serde_json::json!("startup");
+        ok(av_stdin(
+            &d,
+            &d.src,
+            &["hook", "session-start"],
+            &input.to_string(),
+        ));
+    };
+    let stop_env = |input: &serde_json::Value, env: &[(&str, &str)]| {
+        let o = av_stdin_env(&d.url, &d.src, env, &["hook", "stop"], &input.to_string());
+        assert!(o.status.success(), "{}", err(&o));
+        out(&o)
+    };
+    let stop = |input: &serde_json::Value| stop_env(input, &[]);
+    for s in ["a", "rec", "off", "down"] {
+        start(claude(s));
+    }
+    start(cursor.clone());
+    assert_eq!(stop(&claude("a")), "", "nothing changed yet");
+
+    std::fs::write(d.src.join("app/greeter.py"), "print('hello')\n").unwrap();
+    let asked: serde_json::Value = serde_json::from_str(&stop(&claude("a"))).unwrap();
+    assert_eq!(asked["decision"], "block", "{asked}");
+    let reason = asked["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("av record") && reason.lines().count() == 1,
+        "{reason}"
+    );
+    assert_eq!(stop(&claude("a")), "", "never twice in a session");
+    assert_eq!(
+        stop_env(&claude("off"), &[("AV_HOOK_MEMORY_NUDGE", "0")]),
+        ""
+    );
+    let down = av_stdin_env(
+        "http://127.0.0.1:1",
+        &d.src,
+        &[],
+        &["hook", "stop"],
+        &claude("down").to_string(),
+    );
+    assert!(down.status.success(), "{}", err(&down));
+    assert_eq!(out(&down), "", "the daemon is down");
+    let v: serde_json::Value = serde_json::from_str(&stop(&cursor)).unwrap();
+    assert!(
+        v["followup_message"]
+            .as_str()
+            .unwrap()
+            .contains("av record"),
+        "{v}"
+    );
+
+    ok(av(
+        &d,
+        &d.src,
+        &[
+            "record",
+            "--kind",
+            "note",
+            "--summary",
+            "hello prints now",
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+    assert_eq!(stop(&claude("rec")), "", "the session recorded");
+
+    // a commit since session start counts with a clean tree
+    git(&d.src, &["commit", "-qam", "print"]);
+    start(claude("commit"));
+    assert_eq!(stop(&claude("commit")), "");
+    std::fs::write(d.src.join("app/greeter.py"), "print('hi')\n").unwrap();
+    git(&d.src, &["commit", "-qam", "hi"]);
+    let asked: serde_json::Value = serde_json::from_str(&stop(&claude("commit"))).unwrap();
+    assert_eq!(asked["decision"], "block", "{asked}");
+}
+
+#[test]
+fn hook_session_start_prunes_week_old_session_files() {
+    let home = TempDir::new().unwrap();
+    let dir = home.path().join("footprint");
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86_400);
+    for name in ["old.ledger", "old.json", "old.memory", "new.ledger"] {
+        let f = std::fs::File::create(dir.join(name)).unwrap();
+        if name.starts_with("old") {
+            f.set_modified(old).unwrap();
+        }
+    }
+    let elsewhere = TempDir::new().unwrap();
+    let start = serde_json::json!({"session_id": "p-1", "source": "startup",
+                                   "cwd": elsewhere.path()});
+    let o = av_stdin_env(
+        "http://127.0.0.1:1",
+        elsewhere.path(),
+        &[("AV_HOME", home.path().to_str().unwrap())],
+        &["hook", "session-start"],
+        &start.to_string(),
+    );
+    assert!(o.status.success(), "{}", err(&o));
+    let mut left: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["new.ledger"]);
+}

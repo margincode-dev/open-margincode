@@ -327,6 +327,7 @@ fn session_start_in(
     if !first_copy("session-start", &input) {
         return;
     }
+    prune_session_files();
     let host = host_of(&input);
     let dir = start_dir(&input);
     let found = dir.as_deref().and_then(taskfile::find);
@@ -362,7 +363,7 @@ fn session_start_in(
             // session a Rust task after a Python one
             export_target_dir();
         }
-    } else if let Some((_, repo)) = dir
+    } else if let Some((root, repo)) = dir
         .as_deref()
         .and_then(|d| crate::local::known_repo(client, d).ok().flatten())
     {
@@ -376,6 +377,9 @@ fn session_start_in(
             max_code,
         };
         collect_memory_pack(client, &repo, ledger.as_deref(), pack, &mut lines);
+        if let Some(session) = &session {
+            remember_memory_start(client, session, &root, &repo, input["source"].as_str());
+        }
     } else if std::env::var_os("AV_HOOK_SETUP_HINT").is_some()
         && let Some(line) = dir.as_deref().and_then(|d| setup_hint(client, d))
     {
@@ -547,6 +551,135 @@ fn memory_ledger(session: &str, source: Option<&str>) -> String {
         .map(|t| t.trim().to_owned())
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| format!("memory-{session}"))
+}
+
+/// Session files (`session_file`) older than this are removed when a session starts.
+const SESSION_FILE_DAYS: u64 = 7;
+/// At most this many entries are looked at per session start.
+const PRUNE_SCAN: usize = 400;
+
+fn prune_session_files() {
+    let Some(dir) = session_file("x", "json").parent().map(Path::to_path_buf) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let week = Duration::from_secs(SESSION_FILE_DAYS * 86_400);
+    for entry in entries.flatten().take(PRUNE_SCAN) {
+        if age(&entry.path()).is_some_and(|a| a > week) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// What the Stop hook of a session with no task compares against (`memory_nudge`): the
+/// checkout's HEAD and how many records the repo's memory held when the session started. Kept
+/// over a compaction, `/clear` or a resume, so their changes still count.
+fn remember_memory_start(
+    client: &Client,
+    session: &str,
+    root: &Path,
+    repo: &str,
+    source: Option<&str>,
+) {
+    let file = session_file(session, "memory");
+    if source != Some("startup") && file.exists() {
+        return;
+    }
+    let Some(records) = memory_records(client, repo) else {
+        return;
+    };
+    let start = json!({"head": git_line(root, &["rev-parse", "HEAD"]), "records": records});
+    let saved = file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&file, start.to_string()));
+    if let Err(e) = saved {
+        eprintln!(
+            "av: hook session-start: cannot save {}: {e}",
+            file.display()
+        );
+    }
+}
+
+/// How many records the memory task of `repo` holds (0 before it has one); `None` when the
+/// daemon does not answer. A repo with no tasks lists only a few.
+fn memory_records(client: &Client, repo: &str) -> Option<u64> {
+    let query = [("repo", repo), ("status", "merged"), ("limit", "500")];
+    let tasks = client.get("/v1/tasks", &query).ok()?;
+    Some(
+        tasks["tasks"]
+            .as_array()?
+            .iter()
+            .find(|t| t["slug"] == "memory" && t["owner_agent"] == "memory")
+            .and_then(|t| t["record_count"].as_u64())
+            .unwrap_or(0),
+    )
+}
+
+/// `git <args>` in `dir`, its first line; `None` when git fails.
+fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+const MEMORY_NUDGE: &str = "av: you changed this checkout and recorded nothing: record this \
+                            session's decisions and dead ends with `av record --json -` (kinds \
+                            decision, attempt, note), or reply that there are none.";
+
+/// Stop with no task, in a repo the daemon has: blocks once per session when the checkout has
+/// uncommitted changes or a commit since the session started and the repo's memory gained no
+/// record since then (another session's record counts too). `AV_HOOK_MEMORY_NUDGE=0` turns it
+/// off; without the daemon, or the session-start file, it never blocks.
+fn memory_nudge(client: &Client, input: &Value, host: Host) -> bool {
+    if std::env::var("AV_HOOK_MEMORY_NUDGE").is_ok_and(|v| v == "0") {
+        return false;
+    }
+    let Some(session) = session_id_of(input) else {
+        return false;
+    };
+    let file = session_file(&session, "memory");
+    let Some(mut start) = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return false;
+    };
+    if start["asked"] == true {
+        return false;
+    }
+    let Some((root, repo)) =
+        start_dir(input).and_then(|d| crate::local::known_repo(client, &d).ok().flatten())
+    else {
+        return false;
+    };
+    let began = Instant::now();
+    let changed = git_line(&root, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty())
+        || git_line(&root, &["rev-parse", "HEAD"]).as_deref() != start["head"].as_str();
+    client.charge_budget(began.elapsed());
+    if !changed {
+        return false;
+    }
+    match memory_records(client, &repo) {
+        Some(now) if now <= start["records"].as_u64().unwrap_or(0) => {}
+        _ => return false,
+    }
+    start["asked"] = json!(true);
+    // without the mark this would block every stop
+    if let Err(e) = std::fs::write(&file, start.to_string()) {
+        eprintln!("av: hook stop: cannot update {}: {e}", file.display());
+        return false;
+    }
+    print_stop_continue(host, MEMORY_NUDGE);
+    true
 }
 
 /// `record_first` for a session with no task: nothing blocks its stop.
@@ -1227,7 +1360,10 @@ pub fn timeout_secs(sub: &str) -> u64 {
 /// Before both, task or not: when the session added more than `AV_FOOTPRINT_WARN_MB` outside any
 /// task workspace since it started, block once and say where (`footprint_stop`).
 ///
-/// Any failure allows the stop, and a directory without a task is silent.
+/// Without a task, in a repo the daemon has, it asks once for the session's records when the
+/// checkout changed and the repo's memory gained none (`memory_nudge`).
+///
+/// Any failure allows the stop, and any other directory without a task is silent.
 pub fn stop(client: &Client, agent: &str) {
     budgeted(client, "AV_HOOK_STOP_SECS", STOP_SECS, false, |c| {
         stop_in(c, agent)
@@ -1276,7 +1412,7 @@ fn stop_body(client: &Client, agent: &str, input: &Value, host: Host) -> bool {
         return true;
     }
     let Some((dir, mut tf)) = found else {
-        return false;
+        return memory_nudge(client, input, host);
     };
     let session = session.unwrap_or_else(|| tf.session.clone());
     // a named agent whose claim was taken over is told once per session, in place of the record

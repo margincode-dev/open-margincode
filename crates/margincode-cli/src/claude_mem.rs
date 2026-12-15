@@ -17,6 +17,15 @@ use crate::client::{CliError, Client, Result};
 
 pub const DEFAULT_LIMIT: usize = 500;
 pub const MAX_LIMIT: usize = 5000;
+
+/// `--limit`: a whole number of at least 1 (0 would read nothing and blame the project).
+pub fn parse_limit(raw: &str) -> std::result::Result<usize, String> {
+    match raw.parse::<usize>() {
+        Ok(0) => Err("--limit must be at least 1".to_owned()),
+        Ok(n) => Ok(n),
+        Err(e) => Err(e.to_string()),
+    }
+}
 /// Items per call: the daemon's cap (`import_notes::MAX_ITEMS`).
 const PAGE: usize = 500;
 /// Bytes of items per call, well under the route's limit (`import_notes::MAX_REQUEST_BYTES`).

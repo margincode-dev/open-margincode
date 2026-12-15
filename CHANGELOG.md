@@ -6,7 +6,7 @@
   claude-mem's SQLite database (`~/.claude-mem/claude-mem.db`, or `--db`) read-only and
   `immutable`, never writing it, and imports one project's observations (`--project`, default
   the repo's name; with no match it lists the projects found and exits non-zero), newest first,
-  at most `--limit` (500, at most 5,000). Each becomes a `note` with `draft: true` by
+  at most `--limit` (500, from 1 to 5,000). Each becomes a `note` with `draft: true` by
   `claude-mem` on the merged task `<repo>/claude-mem-import`, anchored to up to 8 of the files it
   names that main has; packs mark it `(draft, unchecked)` until a dream or a person confirms it.
   Running it again skips what it imported; `--dry-run` sends nothing. Session summaries, prompts
@@ -14,6 +14,17 @@
   versions are read defensively. New route `POST /v1/repos/{name}/import/notes`. The CLI gains
   the `rusqlite` crate (0.32, with SQLite bundled). "Import from claude-mem" in
   `docs/reference.md`.
+- **`npx margincode@latest install`: one line, no script piped into `sh`.** The npm package `margincode`
+  (`npm/`, plain JavaScript, no dependencies, no install script, Node 18.17+) downloads the
+  release archive of its own version (`release/<version>`; `--version` or `MARGINCODE_VERSION`
+  for another) and its `.sha256` from this repository's GitHub releases, checks the SHA-256
+  before unpacking with `tar` (on Windows its own `tar.exe`, so Git Bash works), copies `margincode`, `av` and `margincode-daemon` into
+  `~/.local/bin` (`--dir`, `MARGINCODE_INSTALL_DIR`), then runs `av init` (with each `--for`) when
+  the current directory is in a git repository (`--no-init` skips it). Windows x86_64 gets the
+  CLI only and no `av init`. `@latest` keeps npx from running an installed `margincode`
+  instead. The release workflow publishes the package from a `release/X.Y.Z` tag when the secret
+  `NPM_TOKEN` is set (with npm provenance) and skips with a notice otherwise; CI runs its tests
+  (`node --test` in `npm/`) against a fake release served locally. "npm" in `docs/install.md`.
 - **A session that explains nothing leaves a drafted note (packer version 20).** When an agent
   ends a session with changed symbols no record explains, and it was asked once and still wrote
   nothing, the Stop hook writes one note by itself from the agent's last message (Claude Code's

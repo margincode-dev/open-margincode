@@ -1,0 +1,23 @@
+{
+  "name": "margincode",
+  "version": "0.0.8",
+  "description": "Installs Margincode (av), context-first version control for coding agents, from its GitHub release and connects your agent",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/margincode-dev/open-margincode.git",
+    "directory": "npm"
+  },
+  "homepage": "https://github.com/margincode-dev/open-margincode",
+  "bin": {
+    "margincode-install": "bin/margincode.js"
+  },
+  "files": [
+    "bin/",
+    "lib/"
+  ],
+  "engines": {
+    "node": ">=18.17"
+  }
+}

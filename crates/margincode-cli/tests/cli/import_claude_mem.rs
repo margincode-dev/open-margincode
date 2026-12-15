@@ -277,6 +277,31 @@ fn newest_first_up_to_the_limit_and_paged_past_500() {
 }
 
 #[test]
+fn a_limit_of_zero_is_refused_before_the_database_is_read() {
+    let (d, ws, _scratch) = started();
+    let dir = TempDir::new().unwrap();
+    let db = new_db(dir.path(), &[obs(1, "demo", "Greeter keeps the name")]);
+    let o = av(
+        &d,
+        &ws,
+        &[
+            "import",
+            "claude-mem",
+            "--db",
+            db.to_str().unwrap(),
+            "--limit",
+            "0",
+        ],
+    );
+    assert!(!o.status.success(), "{}", out(&o));
+    let e = err(&o);
+    assert!(e.contains("--limit"), "{e}");
+    assert!(e.contains("at least 1"), "{e}");
+    assert!(!e.contains("no claude-mem notes"), "{e}");
+    assert!(records(&d).is_empty());
+}
+
+#[test]
 fn an_old_database_and_a_missing_one() {
     let (d, ws, _scratch) = started();
     let dir = TempDir::new().unwrap();

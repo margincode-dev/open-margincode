@@ -1027,8 +1027,8 @@ enum ImportCmd {
         /// The repo to import into (default: this task's, else this checkout's directory name).
         #[arg(long)]
         repo: Option<String>,
-        /// Most notes to read (at most 5000).
-        #[arg(long, default_value_t = claude_mem::DEFAULT_LIMIT)]
+        /// Most notes to read (1 to 5000).
+        #[arg(long, default_value_t = claude_mem::DEFAULT_LIMIT, value_parser = claude_mem::parse_limit)]
         limit: usize,
         /// Read and list what would be imported; send nothing.
         #[arg(long)]

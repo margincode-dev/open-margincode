@@ -22,6 +22,16 @@ env:
   AV_TEST_QDRANT_URL: http://localhost:6334
 
 jobs:
+  npm:
+    # npm/: the `npx margincode install` package; its tests serve a fake release locally.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test (node --test)
+        working-directory: npm
+        run: node --test
+
   windows-cli:
     # The release ships the CLI for Windows (not the daemon); this keeps it compiling there.
     # --bins: the CLI's tests start a daemon, which is Linux and macOS only.

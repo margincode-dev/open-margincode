@@ -1645,16 +1645,28 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
 - The `session-start` hook prints that pack and one line asking the agent to record what the next
   agent should know before its final message; the `pre-read` hook shows what was recorded about
   the file being opened, each record once per conversation. Both send everything again after a
-  compaction or `/clear`. `post-edit` and `stop` do nothing outside a task.
+  compaction or `/clear`. The `stop` hook asks once per session, with one line, for the session's
+  decisions and dead ends when the checkout has uncommitted changes or a commit since the session
+  started and the repo's memory gained no record since then (another session's counts too); never
+  twice, never when the daemon is down, off with `AV_HOOK_MEMORY_NUDGE=0`. `post-edit` does
+  nothing outside a task.
+- MCP: `record` and `get_context` take `repo` when the session has no task (with no `task_id`,
+  and the agent owning no open task); `expand` of a `rec:` id needs no task.
 
 The repository is found from the nearest git root: the one imported from it (`git_source`), else
-the one with the name `av init` gives it; in a directory the daemon lacks, everything behaves as before (`av record` fails with
-"no task", the hooks say nothing). The records live on one task per repo, `<repo>/memory`, owned by
-`memory`, merged from the start, no workspace (it shows in task lists, like `git-history`). They
+the one with the name `av init` gives it; in a directory the daemon lacks, everything behaves as
+before (`av record` fails with "no task", the hooks say nothing). The records live on one task
+per repo, `<repo>/memory`, owned by `memory`, merged from the start, no workspace (it shows in task lists, like `git-history`). They
 are anchored, hashed and read at main, so a record is flagged `changed since recorded` once main
-changes its code, and they reach tasks' packs and the pre-read hook in a task like any record. Main
-moves only through merges, reverts and `av repo backup --advance`, so a memory-only repository's
-main stays at its import, and the memory's code is that main, not your working tree.
+changes its code, and they reach tasks' packs and the pre-read hook in a task like any record. A
+dream's verdict acts on them as on another task's record (a disputed one is marked, a disputed
+draft hidden). Main follows your checkout: each memory pack starts, at most once a minute per
+repo, a fast-forward of main from the branch the repo was imported from (the source's `HEAD`
+then), when the repo's `git_source` is a path on the daemon's machine. It runs in the
+background, so the pack answers with main as it was and the next pack reads the new main; a
+diverged checkout (main has merges the checkout lacks) or a failure is logged and leaves main as
+it is; a repository imported from a URL keeps its main. The memory's code is that main, not your
+uncommitted working tree.
 
 Routes: `POST /v1/repos/{name}/records` (the body of `POST /v1/tasks/{id}/records`, `agent`
 required, kinds `decision`, `attempt`, `note`; the guard is asked whether the caller may act as

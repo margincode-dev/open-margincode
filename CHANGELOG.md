@@ -7,11 +7,19 @@
   (`<repo>/memory`, one merged task per repo) and `av context` prints them. The Claude Code,
   Cursor and Antigravity session-start hook prints that memory and asks for records before the
   final message, and the pre-read hook shows what was recorded about the file being opened.
-  Records are anchored and read at main. Without a focus the pack brings the repo's newest
-  decisions, dead ends and notes from merged tasks, git history and imports too, and `av expand`
-  works on its ids. New routes `POST /v1/repos/{name}/records`, `GET /v1/repos/{name}/context`,
-  `GET /v1/repos/{name}/records/at` and `GET /v1/repos/{name}/items/{id}`. "Memory without a
-  task" in `docs/reference.md`.
+  Records are anchored and read at main, and main follows your checkout: a memory pack starts,
+  at most once a minute, a background fast-forward of main from the branch the repo was
+  imported from, when its `git_source` is a local path (a diverged checkout leaves main as it
+  is). Without a focus the pack brings the repo's newest decisions, dead ends and notes from
+  merged tasks, git history and imports too, and `av expand` works on its ids. The Stop hook
+  asks once per session for the decisions and dead ends when the checkout changed and nothing
+  was recorded (`AV_HOOK_MEMORY_NUDGE=0` turns it off), and session start removes its
+  per-session files after 7 days. A dream's verdict acts on memory records as on another task's
+  (packer version 21). The MCP `record` and `get_context` take `repo` when there is no task, and
+  `expand` of a record needs none (`tools/list` grows 140 bytes). `Vcs` gains `trunk_branch`
+  (default: unsupported). New routes `POST /v1/repos/{name}/records`,
+  `GET /v1/repos/{name}/context`, `GET /v1/repos/{name}/records/at` and
+  `GET /v1/repos/{name}/items/{id}`. "Memory without a task" in `docs/reference.md`.
 - **`av import claude-mem` brings claude-mem's notes in as unchecked drafts.** It reads
   claude-mem's SQLite database (`~/.claude-mem/claude-mem.db`, or `--db`) read-only and
   `immutable`, never writing it, and imports one project's observations (`--project`, default

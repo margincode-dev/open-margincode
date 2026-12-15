@@ -23,6 +23,7 @@ mod questions;
 mod remote;
 mod routing;
 mod secrets;
+mod seed;
 mod serve;
 mod swarm;
 mod worker;

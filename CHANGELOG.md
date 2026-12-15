@@ -6,7 +6,7 @@
   claude-mem's SQLite database (`~/.claude-mem/claude-mem.db`, or `--db`) read-only and
   `immutable`, never writing it, and imports one project's observations (`--project`, default
   the repo's name; with no match it lists the projects found and exits non-zero), newest first,
-  at most `--limit` (500, at most 5,000). Each becomes a `note` with `draft: true` by
+  at most `--limit` (500, from 1 to 5,000). Each becomes a `note` with `draft: true` by
   `claude-mem` on the merged task `<repo>/claude-mem-import`, anchored to up to 8 of the files it
   names that main has; packs mark it `(draft, unchecked)` until a dream or a person confirms it.
   Running it again skips what it imported; `--dry-run` sends nothing. Session summaries, prompts

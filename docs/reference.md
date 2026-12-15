@@ -1684,7 +1684,7 @@ av import claude-mem --project my-app --repo myrepo --limit 2000 --db ~/backup/c
 - **Which notes.** `--project` is claude-mem's project name, by default the repo's name (the
   task's repo, `--repo`, or this directory's name, as `av init` names it). When no note has that
   project, the command lists the projects in the file with their counts and exits non-zero.
-  Newest first, at most `--limit` (default 500, at most 5,000), sent at most 500 and about 4 MiB
+  Newest first, at most `--limit` (default 500, from 1 to 5,000), sent at most 500 and about 4 MiB
   per request.
 - **What each becomes.** One `note` with `draft: true` by the agent `claude-mem`, on one task
   per repo, `<repo>/claude-mem-import` (owned by `claude-mem`, merged from the start, no

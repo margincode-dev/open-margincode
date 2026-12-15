@@ -1364,6 +1364,11 @@ fn read_record_items(src: &str) -> Result<Vec<Value>> {
             "--json expects a list of {{kind, summary, body?, anchors?, supersedes?}}: {e}"
         ))
     })?;
+    if items.is_empty() {
+        return Err(CliError::Local(
+            "--json: the list is empty, so nothing was recorded".into(),
+        ));
+    }
     items
         .into_iter()
         .enumerate()
@@ -1477,12 +1482,13 @@ fn memory_context(
     budget: u32,
     code: &str,
     focus: &Option<String>,
+    fresh: bool,
 ) -> Result<()> {
     let budget = budget.to_string();
-    let session = cli
-        .session
-        .clone()
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let session = match &cli.session {
+        Some(s) if !fresh => s.clone(),
+        _ => uuid::Uuid::new_v4().to_string(),
+    };
     let mut query = vec![
         ("budget", budget.as_str()),
         ("code", code),
@@ -1496,6 +1502,13 @@ fn memory_context(
     print_notes(&r);
     print_receipt(&r);
     Ok(())
+}
+
+/// The repository the current directory is a checkout of, for a command run with no task.
+fn memory_repo(client: &Client) -> Result<String> {
+    local::known_repo(client, &cwd()?)?
+        .map(|(_, repo)| repo)
+        .ok_or(CliError::NoTask)
 }
 
 fn resolve_task(cli: &Cli) -> Result<(String, String)> {
@@ -2490,7 +2503,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             };
             let task = match resolve_task(&cli) {
                 Err(CliError::NoTask) => {
-                    let (_, repo) = local::known_repo(&client, &cwd()?).ok_or(CliError::NoTask)?;
+                    let repo = memory_repo(&client)?;
                     fit_summaries("records", &mut items);
                     return record_to_memory(&cli, &client, &repo, items, receipt);
                 }
@@ -2624,8 +2637,8 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
         } => {
             let (task, mut session) = match resolve_task(&cli) {
                 Err(CliError::NoTask) => {
-                    let (_, repo) = local::known_repo(&client, &cwd()?).ok_or(CliError::NoTask)?;
-                    return memory_context(&cli, &client, &repo, *budget, code, focus);
+                    let repo = memory_repo(&client)?;
+                    return memory_context(&cli, &client, &repo, *budget, code, focus, *fresh);
                 }
                 r => r?,
             };
@@ -4134,9 +4147,18 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             }
         }
         Cmd::Expand { id } => {
-            let (task, session) = resolve_task(&cli)?;
+            let (base, session) = match resolve_task(&cli) {
+                Err(CliError::NoTask) => (
+                    format!("/v1/repos/{}", urlencode(&memory_repo(&client)?)),
+                    cli.session.clone().unwrap_or_default(),
+                ),
+                r => {
+                    let (task, session) = r?;
+                    (format!("/v1/tasks/{task}"), session)
+                }
+            };
             let r = client.get(
-                &format!("/v1/tasks/{task}/items/{id}"),
+                &format!("{base}/items/{id}"),
                 &[("session", session.as_str())],
             )?;
             println!("{}", s(&r["full"]));

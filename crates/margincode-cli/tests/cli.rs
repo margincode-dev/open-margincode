@@ -13063,3 +13063,77 @@ fn antigravity_hooks_emit_its_json_and_init_installs_them() {
         assert_eq!(empty, serde_json::json!({}), "{sub}: {empty}");
     }
 }
+
+#[test]
+fn outside_a_task_record_and_context_say_why_the_daemon_did_not_answer() {
+    let (d, _scratch) = memory_only();
+    for args in [
+        &["record", "--kind", "note", "--summary", "x"][..],
+        &["context"][..],
+        &["expand", "rec:abcdef12"][..],
+    ] {
+        let o = av_with("http://127.0.0.1:1", &d.src, args);
+        assert!(!o.status.success(), "{args:?}");
+        assert!(err(&o).contains("cannot reach"), "{args:?}: {}", err(&o));
+    }
+}
+
+#[test]
+fn outside_a_task_context_fresh_starts_a_new_session_and_an_empty_json_list_is_refused() {
+    let (d, _scratch) = memory_only();
+    ok(av(
+        &d,
+        &d.src,
+        &[
+            "record",
+            "--kind",
+            "note",
+            "--summary",
+            "greetings are short",
+        ],
+    ));
+    let pack = |extra: &[&str]| {
+        let mut args = vec!["--session", "s-1", "context", "--budget", "3000"];
+        args.extend_from_slice(extra);
+        ok(av(&d, &d.src, &args))
+    };
+    assert!(pack(&[]).contains("greetings are short"));
+    assert!(!pack(&[]).contains("greetings are short"), "sent earlier");
+    assert!(pack(&["--fresh"]).contains("greetings are short"));
+
+    let o = av_stdin(&d, &d.src, &["record", "--json", "-"], "[]");
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(err(&o).contains("empty"), "{}", err(&o));
+}
+
+#[test]
+fn outside_a_task_expand_shows_what_the_memory_pack_names() {
+    let (d, _scratch) = memory_only();
+    let recorded = ok(av(
+        &d,
+        &d.src,
+        &[
+            "record",
+            "--kind",
+            "decision",
+            "--summary",
+            "hello returns the name as given",
+            "--body",
+            "callers format it themselves",
+            "--anchor",
+            "app/greeter.py:Greeter.hello",
+        ],
+    ));
+    let rec = recorded
+        .split_whitespace()
+        .find(|w| w.starts_with("rec:"))
+        .unwrap();
+    let full = ok(av(&d, &d.src, &["expand", rec]));
+    assert!(full.contains("callers format it themselves"), "{full}");
+    let pack = ok(av(&d, &d.src, &["context", "--focus", "hello"]));
+    let sym = pack
+        .split(|c: char| c.is_whitespace() || c == '`' || c == '(' || c == ')')
+        .find(|w| w.starts_with("sym:"))
+        .unwrap_or_else(|| panic!("{pack}"));
+    assert!(ok(av(&d, &d.src, &["expand", sym])).contains("hello"));
+}

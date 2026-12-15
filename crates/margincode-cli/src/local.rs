@@ -285,22 +285,29 @@ pub fn repo_name(dir: &Path) -> String {
 }
 
 /// The git root holding `dir` and the daemon's name for that repository (`repo_in`). `None`
-/// outside a git repository, when the daemon lacks it or when it does not answer.
-pub(crate) fn known_repo(client: &Client, dir: &Path) -> Option<(PathBuf, String)> {
-    let root = dir.ancestors().find(|d| d.join(".git").exists())?;
-    let repos = client.get("/v1/repos", &[]).ok()?;
-    Some((root.to_path_buf(), repo_in(&repos, root)?))
+/// outside a git repository or when the daemon lacks it; an error when the daemon does not answer.
+pub(crate) fn known_repo(client: &Client, dir: &Path) -> Result<Option<(PathBuf, String)>> {
+    let Some(root) = dir.ancestors().find(|d| d.join(".git").exists()) else {
+        return Ok(None);
+    };
+    let repos = client.get("/v1/repos", &[])?;
+    Ok(repo_in(&repos, root).map(|name| (root.to_path_buf(), name)))
 }
 
-/// The name of the repository of `repos` (`GET /v1/repos`) that is the git root `root`: by name
-/// (`repo_name`) or by `git_source`.
+/// The name of the repository of `repos` (`GET /v1/repos`) that is the git root `root`: the one
+/// imported from it (`git_source`), else the one named as `repo_name` names it.
 pub(crate) fn repo_in(repos: &Value, root: &Path) -> Option<String> {
-    let name = repo_name(root);
+    let repos = repos.as_array()?;
     let source = root.to_string_lossy();
-    let found = repos.as_array()?.iter().find(|r| {
-        r["name"].as_str() == Some(name.as_str())
-            || r["git_source"].as_str() == Some(source.as_ref())
-    })?;
+    let name = repo_name(root);
+    let found = repos
+        .iter()
+        .find(|r| r["git_source"].as_str() == Some(source.as_ref()))
+        .or_else(|| {
+            repos
+                .iter()
+                .find(|r| r["name"].as_str() == Some(name.as_str()))
+        })?;
     found["name"].as_str().map(str::to_owned)
 }
 
@@ -1470,6 +1477,22 @@ fn claude_mcp_add_args(mcp_url: &str, token: Option<&str>, agent: Option<&str>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repo_in_takes_the_repo_imported_from_this_root_over_one_of_the_same_name() {
+        let repos = serde_json::json!([
+            {"name": "app", "git_source": "/work/client-a/app"},
+            {"name": "client-b-app", "git_source": "/work/client-b/app"},
+        ]);
+        assert_eq!(
+            repo_in(&repos, Path::new("/work/client-b/app")).as_deref(),
+            Some("client-b-app")
+        );
+        assert_eq!(
+            repo_in(&repos, Path::new("/elsewhere/app")).as_deref(),
+            Some("app")
+        );
+    }
 
     #[test]
     fn a_daemon_log_over_the_limit_moves_to_dot_one() {

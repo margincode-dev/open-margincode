@@ -364,7 +364,7 @@ fn session_start_in(
         }
     } else if let Some((_, repo)) = dir
         .as_deref()
-        .and_then(|d| crate::local::known_repo(client, d))
+        .and_then(|d| crate::local::known_repo(client, d).ok().flatten())
     {
         let ledger = session
             .as_deref()
@@ -1033,7 +1033,7 @@ fn pre_read_in(client: &Client) {
             let Some(session) = session_id_of(&input) else {
                 return;
             };
-            let Some((root, repo)) = crate::local::known_repo(client, &start) else {
+            let Ok(Some((root, repo))) = crate::local::known_repo(client, &start) else {
                 return;
             };
             let route = format!("/v1/repos/{}/records/at", crate::urlencode(&repo));

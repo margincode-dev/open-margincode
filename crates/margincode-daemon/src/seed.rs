@@ -16,6 +16,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use margincode_core::{
     Anchor, AvError, NewRecord, RecordKind, Result, fit_summary, history::clip_chars, private,
+    secretscan::secret_like,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -71,7 +72,7 @@ pub(crate) struct Seeded {
 
 #[derive(Debug, Serialize)]
 struct Refused {
-    /// `<file>#<section slug>`.
+    /// `<file>#<section slug>`, or `<file>, section <n>` when the heading holds a key.
     section: String,
     reason: String,
 }
@@ -125,15 +126,26 @@ fn heading_of(line: &str) -> Option<&str> {
         .then(|| rest.trim().trim_end_matches('#').trim())
 }
 
+/// A code fence line's character, length and info string: three or more backticks or tildes,
+/// and a backtick fence's info string holds no backtick (CommonMark).
+fn fence_of(line: &str) -> Option<(char, usize, &str)> {
+    let t = line.trim_start();
+    let c = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let n = t.chars().take_while(|&x| x == c).count();
+    let info = &t[n..];
+    (n >= 3 && !(c == '`' && info.contains('`'))).then_some((c, n, info))
+}
+
 /// A heading and the text up to the next heading of any level; the text before the first
-/// heading is the section `intro`. A `#` line inside a code fence is text. Sections with no
-/// text are left out.
+/// heading is the section `intro`. A `#` line inside a code fence is text; a fence closes only
+/// on its own character, at least as long and with no info string. Sections with no text are
+/// left out.
 fn sections(text: &str) -> Vec<Section> {
     let mut out: Vec<Section> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut heading: Option<String> = None;
     let mut lines: Vec<&str> = Vec::new();
-    let mut fence = false;
+    let mut fence: Option<(char, usize)> = None;
     let mut flush = |heading: Option<String>, lines: &[&str]| {
         let body: Vec<&str> = lines
             .iter()
@@ -156,11 +168,18 @@ fn sections(text: &str) -> Vec<Section> {
         });
     };
     for line in text.lines() {
-        let t = line.trim_start();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            fence = !fence;
+        match (fence, fence_of(line)) {
+            (None, Some((c, n, _))) => fence = Some((c, n)),
+            (Some((open, len)), Some((c, n, info)))
+                if c == open && n >= len && info.trim().is_empty() =>
+            {
+                fence = None;
+            }
+            _ => {}
         }
-        if !fence && let Some(h) = heading_of(line) {
+        if fence.is_none()
+            && let Some(h) = heading_of(line)
+        {
             flush(heading.take(), &lines);
             lines.clear();
             heading = Some(h.to_owned());
@@ -173,20 +192,22 @@ fn sections(text: &str) -> Vec<Section> {
 
 /// The text after a leading YAML front matter block, and that block's `globs`.
 fn front_matter(text: &str) -> (&str, Vec<String>) {
-    let Some(rest) = text.strip_prefix("---\n") else {
+    let mut lines = text.split_inclusive('\n');
+    let Some(first) = lines.next().filter(|l| l.trim_end() == "---") else {
         return (text, vec![]);
     };
-    let Some(end) = rest.find("\n---") else {
-        return (text, vec![]);
-    };
-    let block = &rest[..end];
-    let after = rest[end + 4..].split_once('\n').map_or("", |(_, r)| r);
+    let mut end = first.len();
     let mut globs = Vec::new();
     let mut in_list = false;
-    for line in block.lines() {
+    for line in lines {
+        end += line.len();
+        let line = line.trim_end();
+        if line == "---" {
+            return (&text[end..], globs);
+        }
         if let Some(v) = line.strip_prefix("globs:") {
             let v = v.trim().trim_start_matches('[').trim_end_matches(']');
-            globs.extend(v.split(',').map(unquote).filter(|g| !g.is_empty()));
+            globs.extend(split_globs(v));
             in_list = v.is_empty();
         } else if in_list && let Some(item) = line.trim_start().strip_prefix("- ") {
             globs.push(unquote(item));
@@ -194,7 +215,27 @@ fn front_matter(text: &str) -> (&str, Vec<String>) {
             in_list = false;
         }
     }
-    (after, globs)
+    (text, vec![])
+}
+
+/// `v` split at the commas outside `{...}`, so `*.{ts,tsx}` stays one glob.
+fn split_globs(v: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0usize, 0);
+    for (i, c) in v.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                out.push(unquote(&v[start..i]));
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(unquote(&v[start..]));
+    out.retain(|g| !g.is_empty());
+    out
 }
 
 fn unquote(s: &str) -> String {
@@ -244,34 +285,34 @@ fn hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))[..12].to_owned()
 }
 
-/// The note `s` of `file` becomes, or why it is not kept.
+/// The note `s` of `file` becomes, or why it is not kept. `s` comes from text already
+/// stripped of `<private>` spans; `had_private` says stripping changed it, so a heading or text
+/// of nothing but `[private]` was private (one literally `[private]` in a file with no tag is
+/// kept, as `history::mine` keeps such a subject).
 fn note(
     s: &Section,
     file: &str,
+    had_private: bool,
     globs: &[String],
     on_main: &[String],
     task: margincode_core::TaskId,
 ) -> Result<NewRecord> {
     let title = match &s.heading {
+        Some(h) if had_private && private::only_private(h) => {
+            return Err(AvError::Invalid(
+                "the heading is all inside <private>...</private>".into(),
+            ));
+        }
         Some(h) => format!("{h} ({file})"),
         None => file.to_owned(),
     };
-    let stripped = private::strip(&title);
-    if (matches!(stripped, Cow::Owned(_)) && private::only_private(&stripped))
-        || stripped.trim().is_empty()
-    {
-        return Err(AvError::Invalid(
-            "the heading is all inside <private>...</private>".into(),
-        ));
-    }
-    let text = private::strip(&s.text);
-    let body = clip_chars(text.trim(), MAX_BODY);
-    if body.is_empty() || (matches!(text, Cow::Owned(_)) && private::only_private(&text)) {
+    let body = clip_chars(&s.text, MAX_BODY);
+    if had_private && private::only_private(&body) {
         return Err(AvError::Invalid(
             "the text is all inside <private>...</private>".into(),
         ));
     }
-    let (summary, body) = fit_summary(&stripped, &body).unwrap_or((stripped.into_owned(), body));
+    let (summary, body) = fit_summary(&title, &body).unwrap_or((title, body));
     let last = format!("{LINE}{file}#{}, {}", s.slug, hash(&s.raw));
     Ok(NewRecord {
         task_id: task,
@@ -281,7 +322,7 @@ fn note(
         change_id: None,
         supersedes: None,
         author_agent: AUTHOR.to_owned(),
-        anchors: anchors(&text, globs, file, on_main),
+        anchors: anchors(&s.text, globs, file, on_main),
         draft: true,
     })
 }
@@ -331,7 +372,19 @@ async fn seed_rules(st: &AppState, repo: &str, out: &mut Seeded) -> Result<()> {
                 .push(skip("its path holds <, > or a control character".into()));
             continue;
         }
-        let bytes = st.vcs.read_file(repo, &trunk, path).await?;
+        let bytes = match st.vcs.read_file(repo, &trunk, path).await {
+            Ok(b) => b,
+            Err(AvError::NotFound(_)) => {
+                out.skipped.push(skip(
+                    "not a plain file on main (a symlink or a submodule)".into(),
+                ));
+                continue;
+            }
+            Err(e) => {
+                out.skipped.push(skip(format!("it could not be read: {e}")));
+                continue;
+            }
+        };
         if bytes.len() > MAX_FILE_BYTES {
             out.skipped.push(skip(format!(
                 "{} KiB, over the {} KiB a rule file may have",
@@ -345,18 +398,21 @@ async fn seed_rules(st: &AppState, repo: &str, out: &mut Seeded) -> Result<()> {
             continue;
         };
         out.files.push(path.clone());
+        // the whole file, so a span may cross headings, before slugs, titles and hashes are made
+        let stripped = private::strip(&text);
+        let had_private = matches!(stripped, Cow::Owned(_));
         let (text, globs) = if path.ends_with(".mdc") {
-            front_matter(&text)
+            front_matter(&stripped)
         } else {
-            (text.as_str(), vec![])
+            (stripped.as_ref(), vec![])
         };
-        for s in sections(text) {
+        for (n, s) in sections(text).into_iter().enumerate() {
             let source = format!("{path}#{}", s.slug);
             if !done.insert((source.clone(), hash(&s.raw))) {
                 out.already += 1;
                 continue;
             }
-            let checked = note(&s, path, &globs, &on_main, task.id).and_then(|n| {
+            let checked = note(&s, path, had_private, &globs, &on_main, task.id).and_then(|n| {
                 // a key-shaped string: refused here, never copied into a record
                 st.pg.check_record(&n.clone().without_private()?)?;
                 Ok(n)
@@ -366,10 +422,18 @@ async fn seed_rules(st: &AppState, repo: &str, out: &mut Seeded) -> Result<()> {
                     st.store.add_record(n).await?;
                     out.notes += 1;
                 }
-                Err(e) => out.refused.push(Refused {
-                    section: source,
-                    reason: e.to_string(),
-                }),
+                Err(e) => {
+                    // the slug is the heading lowercased: a key in it would be echoed
+                    let key_in_heading = s.heading.as_deref().and_then(secret_like).is_some();
+                    out.refused.push(Refused {
+                        section: if key_in_heading {
+                            format!("{path}, section {}", n + 1)
+                        } else {
+                            source
+                        },
+                        reason: e.to_string(),
+                    });
+                }
             }
         }
     }
@@ -421,6 +485,29 @@ mod tests {
         let (_, g) = front_matter("---\nglobs:\n  - x/**\n  - y\nalwaysApply: true\n---\n");
         assert_eq!(g, vec!["x/**".to_owned(), "y".to_owned()]);
         assert_eq!(front_matter("no block").1, Vec::<String>::new());
+    }
+
+    #[test]
+    fn front_matter_with_crlf_braces_and_an_empty_block() {
+        let (rest, g) =
+            front_matter("---\r\nglobs: \"src/**/*.{ts,tsx}\", b.rs\r\n---\r\nUse it.\r\n");
+        assert_eq!(rest, "Use it.\r\n");
+        assert_eq!(g, vec!["src/**/*.{ts,tsx}".to_owned(), "b.rs".to_owned()]);
+        let (_, g) = front_matter("---\nglobs: [\"a/*.{py,txt}\"]\n---\n");
+        assert_eq!(g, vec!["a/*.{py,txt}".to_owned()]);
+        let (rest, g) = front_matter("---\n---\n# A\n\nx\n\n---\n\n# B\n\ny\n");
+        assert_eq!(rest, "# A\n\nx\n\n---\n\n# B\n\ny\n");
+        assert!(g.is_empty());
+    }
+
+    #[test]
+    fn fences_close_only_on_their_own_character_and_length() {
+        let s = sections(
+            "# A\n\n````md\n```sh\n# comment\n```\n````\n\n# B\n\n~~~\n```\n# inner\n~~~\n\n# C\n\n\
+             ```inline``` text\n\n# D\n\nd\n",
+        );
+        let got: Vec<&str> = s.iter().map(|s| s.slug.as_str()).collect();
+        assert_eq!(got, vec!["a", "b", "c", "d"]);
     }
 
     #[test]

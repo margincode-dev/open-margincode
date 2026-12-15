@@ -147,15 +147,23 @@ async fn a_section_with_a_key_is_refused_and_private_text_is_stripped() {
     let fake_key = format!("{}_{}", "ghp", "aB3".repeat(12));
     let agents = format!(
         "## Deploy\n\nPush with the token {fake_key}.\n\n## Clients\n\nThe greeter \
-         <private>was written for Initech</private> keeps names as given.\n"
+         <private>was written for Initech</private> keeps names as given.\n\n## Token \
+         {fake_key}\n\nRotate it monthly.\n"
     );
     commit_files(&e, &[("AGENTS.md", &agents)]);
     advance(&e).await;
     let r = seed(&e, json!({})).await;
     assert_eq!(r["notes"], 1, "{r}");
     let refused = r["refused"].as_array().unwrap();
-    assert_eq!(refused.len(), 1, "{r}");
+    assert_eq!(refused.len(), 2, "{r}");
     assert_eq!(refused[0]["section"], "AGENTS.md#deploy", "{r}");
+    assert_eq!(refused[1]["section"], "AGENTS.md, section 3", "{r}");
+    assert!(
+        !r.to_string()
+            .to_lowercase()
+            .contains(&"aB3".repeat(12).to_lowercase()),
+        "a key in a heading is not echoed, even lowercased: {r}"
+    );
     assert!(
         refused[0]["reason"]
             .as_str()
@@ -296,4 +304,87 @@ async fn a_fresh_repos_memory_pack_shows_seeded_notes_unchecked_and_dreams_check
         on_worklist.contains(&"Commands (CLAUDE.md)"),
         "{on_worklist:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn private_text_across_headings_and_in_headings_is_never_stored_or_echoed() {
+    let e = env().await;
+    let claude = "## Public\n\nKeep it short.\n\n<private>\n## Customer Initech\nInternal staging \
+                  topology.\n</private>\n\n## Clients <private>Initech</private>\n\nKeep names as \
+                  given.\n\n## <private>Secret Corp</private>\n\nSome text.\n";
+    commit_files(&e, &[("CLAUDE.md", claude)]);
+    advance(&e).await;
+    let r = seed(&e, json!({})).await;
+    assert_eq!(r["notes"], 2, "{r}");
+    let refused = r["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 1, "{r}");
+    assert_eq!(refused[0]["section"], "CLAUDE.md#private", "{r}");
+    assert!(
+        refused[0]["reason"].as_str().unwrap().contains("heading"),
+        "{r}"
+    );
+    let recs = seeded(&e).await;
+    let all = format!("{r} {recs:?}").to_lowercase();
+    for private in [
+        "initech",
+        "staging",
+        "topology",
+        "secret corp",
+        "secret-corp",
+    ] {
+        assert!(!all.contains(private), "{private}: {all}");
+    }
+    let public = find(&recs, "Public (CLAUDE.md)");
+    assert!(public.body.starts_with("Keep it short."), "{}", public.body);
+    let clients = find(&recs, "Clients [private] (CLAUDE.md)");
+    assert!(
+        clients
+            .body
+            .lines()
+            .last()
+            .unwrap()
+            .starts_with("rule file CLAUDE.md#clients-private, "),
+        "{}",
+        clients.body
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_symlinked_rule_file_is_skipped_and_the_rest_is_seeded_and_mined() {
+    let e = env().await;
+    std::os::unix::fs::symlink("CLAUDE.md", e.src_path.join("AGENTS.md")).unwrap();
+    commit_files(&e, &[("CLAUDE.md", CLAUDE_MD)]);
+    advance(&e).await;
+    let r = seed(&e, json!({"mine": 50})).await;
+    assert_eq!(r["files"], json!(["CLAUDE.md"]), "{r}");
+    assert_eq!(r["notes"], 3, "{r}");
+    let skipped = r["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 1, "{r}");
+    assert_eq!(skipped[0]["path"], "AGENTS.md", "{r}");
+    assert!(
+        skipped[0]["reason"].as_str().unwrap().contains("symlink"),
+        "{r}"
+    );
+    assert!(r["mined"].is_object(), "{r}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mdc_with_crlf_and_brace_globs_is_anchored_by_its_globs() {
+    let e = env().await;
+    commit_files(
+        &e,
+        &[(
+            ".cursor/rules/app.mdc",
+            "---\r\ndescription: App\r\nglobs: \"app/{greeter,util}.py\"\r\n---\r\nKeep names.\r\n",
+        )],
+    );
+    advance(&e).await;
+    let r = seed(&e, json!({})).await;
+    assert_eq!(r["notes"], 1, "{r}");
+    let recs = seeded(&e).await;
+    let mdc = find(&recs, ".cursor/rules/app.mdc");
+    assert_eq!(paths(mdc), vec!["app/greeter.py", "app/util.py"], "globs");
+    assert!(mdc.body.starts_with("Keep names."), "{}", mdc.body);
+    assert!(!mdc.body.contains("description"), "{}", mdc.body);
 }

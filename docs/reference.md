@@ -1702,20 +1702,26 @@ are optional, then shows how to start one.
 - **What is read.** On main, never the working copy: `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
   `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`, `.cursor/rules/**/*.mdc`
   and `*.md`, and `CLAUDE.md` or `AGENTS.md` in any subdirectory; at most 50 files, the
-  shallowest first, each at most 256 KiB. A file over either cap, not UTF-8, or with `<`, `>` or
-  a control character in its path is listed in `skipped` with its reason.
-- **One note per section.** A heading (any level, not inside a code fence) and its text up to the
+  shallowest first, each at most 256 KiB. A file over either cap, not UTF-8, not a plain file
+  (a symlink such as `AGENTS.md -> CLAUDE.md`, or a submodule), unreadable, or with `<`, `>` or
+  a control character in its path is listed in `skipped` with its reason; the others are read.
+- **One note per section.** A heading (any level, not inside a code fence; a fence closes only on
+  its own character, at least as long) and its text up to the
   next heading; text before the first heading is the section `intro`; a section with no text is
   left out. Each becomes a `note` with `draft: true` by `rules` on the merged task
   `<repo>/rule-files` (owned by `rules`, no workspace). Summary: `<heading> (<file>)`, or the
   file for `intro`; body: the section's text (8,000 characters at most) and a last line
   `rule file <file>#<slug>, <first 12 hex of the section's SHA-256>`.
 - **Anchors.** Up to 8 repo paths the section names (backticked or plain) that main has; for an
-  `.mdc`, then the files its front matter's `globs` match; else the rule file itself.
+  `.mdc`, then the files its front matter's `globs` match (LF or CRLF; `{a,b}` alternation); else
+  the rule file itself.
 - **Drafts.** As any draft: packs mark them `(draft, unchecked)` and rank them at half their
   score, and dreams check them.
-- **Private text and keys.** `<private>` spans are stripped; a section whose text looks like it
-  holds a key is listed in `refused` (`<file>#<slug>` and why) and never stored.
+- **Private text and keys.** `<private>` spans are stripped from the whole file before it is split,
+  so a span may cross headings and no title, slug or hash holds private text; a section whose
+  heading or text is all private, or that looks like it holds a key, is listed in `refused`
+  (`<file>#<slug>`, or `<file>, section <n>` when the heading holds the key, and why) and never
+  stored.
 - **Again.** A section whose `<file>#<slug>` and hash a note already names is counted in
   `already`. An edited section is a new note; a draft supersedes nothing, so the old one stays
   until a dream finds it outdated.

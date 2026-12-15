@@ -421,6 +421,41 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; }
   .sheet-body { padding: 16px 16px 40px; }
   .sheet-head { padding-left: 16px; }
 }
+/* ---- memory map: records, the files and symbols they are anchored to, what replaced what ---- */
+.mem { position: relative; overflow: hidden; height: clamp(340px, 54vh, 600px); border-radius: var(--radius);
+  border: 1px solid var(--border); box-shadow: var(--shadow-sm); touch-action: none;
+  background:
+    radial-gradient(1200px 600px at 20% 0%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 60%),
+    radial-gradient(900px 500px at 100% 100%, color-mix(in srgb, var(--teal) 7%, transparent), transparent 60%),
+    var(--surface); }
+.mem canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+.mem canvas.grabbing { cursor: grabbing; } .mem canvas.pointing { cursor: pointer; }
+.mem-bar { position: absolute; left: 12px; right: 12px; top: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; pointer-events: none; }
+.mem-bar > * { pointer-events: auto; }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 999px;
+  border: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 86%, transparent);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chip .bdot { width: 8px; height: 8px; }
+.chip[aria-pressed="false"] { opacity: .45; } .chip[aria-pressed="false"] .bdot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--tone); }
+.chip b { color: var(--text); font-weight: 600; }
+.mem-find { height: 28px; width: 180px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 86%, transparent); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); font-size: 12px; }
+.mem-states { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 6px 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); pointer-events: none; max-width: calc(100% - 24px); }
+.mem-states span { display: inline-flex; align-items: center; gap: 6px; }
+.ring { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--tone, var(--gray)); }
+.ring.dash { border-style: dashed; } .ring.fade { opacity: .45; }
+.mem-tip { position: absolute; z-index: 2; max-width: 300px; padding: 8px 10px; border-radius: 8px; pointer-events: none;
+  background: var(--surface); border: 1px solid var(--border-strong); box-shadow: var(--shadow-md); font-size: 12px; line-height: 1.4; }
+.mem-tip[hidden] { display: none; }
+.mem-tip .t { font-weight: 550; overflow-wrap: anywhere; } .mem-tip .m { color: var(--faint); margin-top: 3px; }
+.mem-empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--muted); padding: 24px; }
+.mem-empty[hidden] { display: none; }
+.mem-empty p { margin: 6px 0 0; color: var(--faint); max-width: 420px; }
+@media (max-width: 720px) {
+  .mem { height: 70vh; }
+  .mem-find { width: 120px; }
+  .mem-states { font-size: 11px; }
+}
 </style>
 </head>
 <body>
@@ -451,6 +486,18 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; }
     <div class="sec-h"><h2 id="attnH">Needs attention</h2><span id="attnCount" class="count">0</span>
       <span class="hint">What is stuck, red, unroutable or overdue in this repo. Select a row to open it.</span></div>
     <div id="attnList" class="list"></div>
+  </section>
+  <section id="memory" aria-labelledby="memH">
+    <div class="sec-h"><h2 id="memH">Memory map</h2><span id="memCount" class="count">0</span>
+      <span class="hint">Decisions, dead ends and notes, linked to the code they are about and to what replaced them. Drag, scroll to zoom, select a dot.</span></div>
+    <div class="mem" id="mem">
+      <canvas id="memCanvas" role="img" aria-label="Memory map"></canvas>
+      <div class="mem-bar" id="memBar"></div>
+      <div class="mem-states" id="memStates" aria-hidden="true"></div>
+      <div class="mem-tip" id="memTip" hidden></div>
+      <div class="mem-empty" id="memEmpty" hidden><div><strong>No memory yet</strong>
+        <p>When agents record a decision, a dead end or a note, anchored to a file or a symbol, it shows here, linked to that code.</p></div></div>
+    </div>
   </section>
 
   <div class="layout">
@@ -864,6 +911,7 @@ async function loadTasks() {
   // is in, and from then on only when due
   if (S.histLoaded && mainIsDue()) loadMain().catch(() => {});
   renderDisk(); // the selected repo's workspaces, from the last measurement
+  loadMemory().catch(() => {}); // an older daemon has no memory route: the map stays empty
 }
 
 // ---- main: its log, and the daemon's state for this repo ----
@@ -1470,6 +1518,435 @@ document.getElementById("repo").addEventListener("change", e => {
   renderFeed(); loadTasks().catch(showErr); startFeed();
 });
 document.getElementById("showAbandoned").addEventListener("change", renderBoard);
+
+// ---- memory map (/v1/repos/{repo}/memory) ----
+// A force layout on a canvas, no library: records (by kind), the files and symbols they are
+// anchored to, and a dashed arrow from each correction to the record it replaced.
+const MEM_KINDS = [["decision", "Decisions"], ["attempt", "Dead ends"], ["note", "Notes"]];
+const MEM_STATES = {
+  current: ["Current", null], corrected: ["Corrected", "gray"], hidden: ["Hidden", "gray"],
+  disputed: ["Disputed", "red"], anchor_gone: ["Anchor gone", "gray"], code_changed: ["Code changed", "amber"],
+  reverted: ["Reverted", "violet"],
+};
+const MEM_EVERY = 60000;
+const M = {
+  repo: null, data: null, at: 0, nodes: [], links: [], byId: new Map(), show: new Set(MEM_KINDS.map(k => k[0])),
+  find: "", view: { x: 0, y: 0, k: 1 }, alpha: 0, raf: 0, hover: null, focus: null, drag: null,
+  pointers: new Map(), fitted: false, w: 0, h: 0, wide: 1, tall: 1,
+};
+const memCanvas = document.getElementById("memCanvas");
+const memCtx = memCanvas.getContext("2d");
+
+function base(path) { const i = path.lastIndexOf("/"); return i < 0 ? path : path.slice(i + 1); }
+
+async function loadMemory(force) {
+  const repo = S.repo;
+  if (!repo) { M.data = null; buildMemory(); return; }
+  if (!force && M.repo === repo && Date.now() - M.at < MEM_EVERY) return;
+  try {
+    const g = await api(`/v1/repos/${encodeURIComponent(repo)}/memory`);
+    if (S.repo !== repo) return;
+    const same = M.repo === repo && M.data && JSON.stringify(M.data.records) === JSON.stringify(g.records);
+    M.at = Date.now();
+    if (same) return;
+    if (M.repo !== repo) { M.fitted = false; M.focus = null; }
+    M.repo = repo; M.data = g;
+    buildMemory();
+  } catch (e) {
+    if (e instanceof Unauthorized) return;
+    M.data = null; M.repo = repo; M.at = 0; buildMemory();
+    document.querySelector("#memEmpty strong").textContent = "Memory map: " + e.message;
+  }
+}
+
+// Nodes keep their place across a refresh, so a new record settles in beside the old ones.
+function buildMemory() {
+  const old = M.byId;
+  const nodes = [], links = [], byId = new Map();
+  const recs = (M.data?.records || []).filter(r => M.show.has(r.kind));
+  const add = (n) => {
+    const was = old.get(n.id);
+    if (was) { n.x = was.x; n.y = was.y; n.vx = 0; n.vy = 0; }
+    byId.set(n.id, n); nodes.push(n); return n;
+  };
+  const fileOf = (path) => byId.get("f:" + path) || add({ id: "f:" + path, type: "file", label: base(path), path, deg: 0 });
+  for (const r of recs) add({ id: r.id, type: "rec", rec: r, deg: 0 });
+  for (const r of recs) {
+    for (const a of r.anchors || []) {
+      const f = fileOf(a.path);
+      let to = f;
+      if (a.symbol) {
+        const sid = `s:${a.path}#${a.symbol}`;
+        to = byId.get(sid);
+        if (!to) {
+          to = add({ id: sid, type: "sym", label: a.symbol, path: a.path, deg: 0 });
+          links.push({ a: to, b: f, len: 26, kind: "in" });
+        }
+      }
+      links.push({ a: byId.get(r.id), b: to, len: to.type === "file" ? 70 : 42, kind: "anchor" });
+    }
+    if (r.supersedes && byId.has(r.supersedes)) {
+      links.push({ a: byId.get(r.id), b: byId.get(r.supersedes), len: 46, kind: "supersedes" });
+    }
+  }
+  for (const l of links) { l.a.deg++; l.b.deg++; }
+  // place new nodes: files on a ring, everything else beside what it links to
+  const files = nodes.filter(n => n.type === "file");
+  files.forEach((f, i) => {
+    if (f.x != null) return;
+    const t = (i / Math.max(files.length, 1)) * Math.PI * 2, r = 60 + 22 * Math.sqrt(files.length);
+    f.x = Math.cos(t) * r * 2; f.y = Math.sin(t) * r; f.vx = f.vy = 0;
+  });
+  for (let pass = 0; pass < 2; pass++) {
+    for (const l of links) for (const [n, m] of [[l.a, l.b], [l.b, l.a]]) {
+      if (n.x == null && m.x != null) { n.x = m.x + (Math.random() - .5) * 40; n.y = m.y + (Math.random() - .5) * 40; n.vx = n.vy = 0; }
+    }
+  }
+  for (const n of nodes) {
+    if (n.x == null) { n.x = (Math.random() - .5) * 200; n.y = (Math.random() - .5) * 200; n.vx = n.vy = 0; }
+    n.r = n.type === "file" ? 9 + Math.min(10, Math.sqrt(n.deg) * 2.6) : n.type === "sym" ? 3.6 : 7 + Math.min(4, n.deg * 1.2);
+  }
+  M.nodes = nodes; M.links = links; M.byId = byId;
+  if (M.focus && !byId.has(M.focus)) M.focus = null;
+  renderMemoryChrome();
+  heat(old.size ? .5 : 1);
+  if (!M.fitted) {
+    if (!M.w) sizeMemory();
+    // a wide view gets a wide layout: less pull sideways
+    M.wide = Math.min(1, Math.max(.06, ((M.h || 1) / (M.w || 1)) ** 3));
+    M.tall = Math.min(1, Math.max(.06, ((M.w || 1) / (M.h || 1)) ** 3));
+    for (let i = 0; i < 160; i++) tick();
+    M.fitted = fitMemory();
+  }
+}
+
+function renderMemoryChrome() {
+  const g = M.data, recs = g?.records || [];
+  setCount("memCount", recs.length + (g?.truncated ? "+" : ""));
+  const by = {}; for (const r of recs) by[r.kind] = (by[r.kind] || 0) + 1;
+  const chips = MEM_KINDS.map(([k, label]) => h("button", {
+    class: `chip tone-${KIND_TONE[k]}`, type: "button", "aria-pressed": String(M.show.has(k)),
+    title: `Show or hide ${label.toLowerCase()}`,
+    onclick: () => { if (M.show.has(k)) M.show.delete(k); else M.show.add(k); buildMemory(); },
+  }, h("span", { class: "bdot" }), label, h("b", {}, by[k] || 0)));
+  const files = new Set(recs.flatMap(r => (r.anchors || []).map(a => a.path))).size;
+  const find = h("input", { class: "mem-find", type: "search", placeholder: "Find…", "aria-label": "Find in the memory map", value: M.find });
+  find.addEventListener("input", e => { M.find = e.target.value.trim().toLowerCase(); draw(); });
+  const fit = h("button", { class: "chip", type: "button", title: "Fit the map to the view", onclick: () => { fitMemory(); draw(); } }, "Fit");
+  fill(document.getElementById("memBar"), chips,
+    h("span", { class: `chip tone-teal` }, h("span", { class: "bdot" }), "Files", h("b", {}, files)),
+    h("span", { class: "spacer" }), find, fit);
+  const counts = g?.counts || {};
+  fill(document.getElementById("memStates"), Object.entries(MEM_STATES)
+    .filter(([s]) => s === "current" || counts[s])
+    .map(([s, [label, tone]]) => h("span", {},
+      h("i", { class: `ring tone-${tone || "blue"}` + (s === "anchor_gone" || s === "disputed" ? " dash" : "") + (s === "corrected" || s === "hidden" ? " fade" : "") }),
+      label, counts[s] ? h("b", {}, " " + counts[s]) : null)));
+  const none = !recs.length;
+  document.getElementById("memEmpty").hidden = !none;
+  if (none) document.querySelector("#memEmpty strong").textContent = "No memory yet";
+  memCanvas.setAttribute("aria-label", none ? "Memory map: empty" :
+    `Memory map: ${recs.length} records anchored to ${files} files` + Object.entries(counts).map(([s, n]) => `, ${n} ${(MEM_STATES[s] || [s])[0].toLowerCase()}`).join(""));
+}
+
+// ---- layout ----
+function heat(a) { M.alpha = Math.max(M.alpha, a); if (!M.raf) M.raf = requestAnimationFrame(frame); }
+function frame() {
+  M.raf = 0;
+  if (M.alpha > .004) { tick(); tick(); M.raf = requestAnimationFrame(frame); }
+  draw();
+}
+// a node keeps its size on screen when the map is zoomed out
+function rad(n) { return n.r * Math.max(1, .95 / M.view.k) ** .5; }
+function tick() {
+  const ns = M.nodes, a = M.alpha || .3;
+  for (let i = 0; i < ns.length; i++) {
+    const p = ns[i];
+    for (let j = i + 1; j < ns.length; j++) {
+      const q = ns[j];
+      let dx = q.x - p.x, dy = q.y - p.y, d2 = dx * dx + dy * dy;
+      if (d2 > 250000) continue;
+      if (d2 < .01) { dx = Math.random() - .5; dy = Math.random() - .5; d2 = .25; }
+      const s = (p.type === "file" || q.type === "file" ? 1400 : 520) * a / d2;
+      p.vx -= dx * s; p.vy -= dy * s; q.vx += dx * s; q.vy += dy * s;
+    }
+  }
+  for (const l of M.links) {
+    const dx = l.b.x - l.a.x, dy = l.b.y - l.a.y, d = Math.sqrt(dx * dx + dy * dy) || 1;
+    const f = (d - l.len) / d * .08 * a;
+    l.a.vx += dx * f; l.a.vy += dy * f; l.b.vx -= dx * f; l.b.vy -= dy * f;
+  }
+  for (const n of ns) {
+    n.vx -= n.x * .0022 * a * M.wide; n.vy -= n.y * .012 * a * M.tall;
+    if (n === M.drag?.node) { n.vx = n.vy = 0; continue; }
+    n.vx *= .62; n.vy *= .62; n.x += n.vx; n.y += n.vy;
+  }
+  M.alpha *= .985;
+}
+
+function sizeMemory() {
+  const r = memCanvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  M.w = r.width; M.h = r.height;
+  memCanvas.width = Math.round(r.width * dpr); memCanvas.height = Math.round(r.height * dpr);
+  memCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+function fitMemory() {
+  if (!M.nodes.length) return false;
+  if (!M.w) sizeMemory();
+  if (M.w <= 0 || M.h <= 0) return false; // not laid out yet: the ResizeObserver fits it later
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const n of M.nodes) { x0 = Math.min(x0, n.x); y0 = Math.min(y0, n.y); x1 = Math.max(x1, n.x); y1 = Math.max(y1, n.y); }
+  const top = document.getElementById("memBar").offsetHeight + 24;
+  const bottom = document.getElementById("memStates").offsetHeight + 24, side = 30;
+  // file names hang off to the right of their square
+  const label = Math.min(110, M.w * .22);
+  const k = clampK(Math.min(2.2, (M.w - 2 * side - label) / Math.max(x1 - x0, 1), (M.h - top - bottom) / Math.max(y1 - y0, 1)));
+  M.view = { k, x: (M.w - label) / 2 - k * (x0 + x1) / 2, y: top + Math.max(M.h - top - bottom, 0) / 2 - k * (y0 + y1) / 2 };
+  return true;
+}
+new ResizeObserver(() => { sizeMemory(); if (!M.fitted) M.fitted = fitMemory(); draw(); }).observe(memCanvas);
+
+// ---- drawing ----
+function memColors() {
+  const cs = getComputedStyle(document.documentElement), v = (n) => cs.getPropertyValue(n).trim();
+  return {
+    decision: v("--blue"), attempt: v("--red"), note: v("--amber"), file: v("--teal"), sym: v("--faint"),
+    red: v("--red"), amber: v("--amber"), violet: v("--violet"), gray: v("--gray"), text: v("--text"),
+    muted: v("--muted"), faint: v("--faint"), line: v("--border-strong"), surface: v("--surface"),
+    dark: cs.colorScheme === "dark",
+  };
+}
+function neighbours(id) {
+  const out = new Set([id]);
+  for (const l of M.links) {
+    if (l.a.id === id) out.add(l.b.id);
+    if (l.b.id === id) out.add(l.a.id);
+  }
+  // a file or symbol lights up the records under it, through its symbols
+  const n = M.byId.get(id);
+  if (n && n.type === "file") for (const l of M.links) if (l.kind === "anchor" && out.has(l.b.id)) out.add(l.a.id);
+  return out;
+}
+function matches(n) {
+  if (!M.find) return true;
+  const hay = n.type === "rec" ? `${n.rec.summary} ${n.rec.author} ${n.rec.id} ${n.rec.task}` : `${n.path} ${n.label}`;
+  return hay.toLowerCase().includes(M.find);
+}
+function draw() {
+  const c = memCtx, C = memColors(), { x, y, k } = M.view;
+  c.clearRect(0, 0, M.w, M.h);
+  if (!M.nodes.length) return;
+  const lit = (M.hover || M.focus) ? neighbours(M.hover || M.focus) : null;
+  const dim = (n) => (lit && !lit.has(n.id)) || !matches(n);
+  c.save(); c.translate(x, y); c.scale(k, k);
+  // links
+  for (const l of M.links) {
+    const faded = dim(l.a) || dim(l.b);
+    c.globalAlpha = faded ? .08 : l.kind === "supersedes" ? .9 : lit ? .8 : .5;
+    c.lineWidth = (l.kind === "supersedes" ? 1.8 : 1.3) / Math.sqrt(k);
+    c.strokeStyle = l.kind === "supersedes" ? C.violet : l.kind === "anchor" ? (C[l.a.rec?.kind] || C.line) : C.line;
+    c.setLineDash(l.kind === "supersedes" ? [4 / k, 3 / k] : []);
+    c.beginPath(); c.moveTo(l.a.x, l.a.y);
+    if (l.kind === "supersedes") {
+      const mx = (l.a.x + l.b.x) / 2 - (l.b.y - l.a.y) * .25, my = (l.a.y + l.b.y) / 2 + (l.b.x - l.a.x) * .25;
+      c.quadraticCurveTo(mx, my, l.b.x, l.b.y); c.stroke();
+      // arrowhead at the replaced record
+      const ang = Math.atan2(l.b.y - my, l.b.x - mx), r = rad(l.b) + 2, s = 5;
+      const tx = l.b.x - Math.cos(ang) * r, ty = l.b.y - Math.sin(ang) * r;
+      c.setLineDash([]); c.fillStyle = C.violet; c.beginPath();
+      c.moveTo(tx, ty); c.lineTo(tx - Math.cos(ang - .5) * s, ty - Math.sin(ang - .5) * s);
+      c.lineTo(tx - Math.cos(ang + .5) * s, ty - Math.sin(ang + .5) * s); c.fill();
+    } else { c.lineTo(l.b.x, l.b.y); c.stroke(); }
+  }
+  c.setLineDash([]);
+  // nodes: files and symbols under records
+  const order = [...M.nodes].sort((p, q) => (p.type === "rec") - (q.type === "rec"));
+  for (const n of order) {
+    const faded = dim(n);
+    c.globalAlpha = faded ? .14 : 1;
+    if (n.type === "file") {
+      const r = rad(n), s = r * 1.7;
+      c.fillStyle = C.surface; c.strokeStyle = C.file; c.lineWidth = 2 / Math.sqrt(k);
+      roundRect(c, n.x - s / 2, n.y - s / 2, s, s, s * .3); c.fill(); c.stroke();
+      c.fillStyle = C.file; c.globalAlpha *= .22; roundRect(c, n.x - s / 2, n.y - s / 2, s, s, s * .3); c.fill();
+      continue;
+    }
+    if (n.type === "sym") {
+      c.fillStyle = C.sym; c.beginPath(); c.arc(n.x, n.y, rad(n), 0, Math.PI * 2); c.fill();
+      continue;
+    }
+    const st = n.rec.state, col = C[n.rec.kind] || C.gray;
+    const quiet = st === "corrected" || st === "hidden";
+    if (quiet) c.globalAlpha *= .42;
+    if (!faded && !quiet) { c.shadowColor = col; c.shadowBlur = C.dark ? 16 : 6; }
+    c.fillStyle = col; c.beginPath(); c.arc(n.x, n.y, rad(n), 0, Math.PI * 2); c.fill();
+    c.shadowBlur = 0;
+    const ring = MEM_STATES[st]?.[1];
+    if (st !== "current" && ring) {
+      c.strokeStyle = C[ring] || C.gray; c.lineWidth = 2 / Math.sqrt(k);
+      c.setLineDash(st === "anchor_gone" || st === "disputed" ? [3 / k, 2 / k] : []);
+      c.beginPath(); c.arc(n.x, n.y, rad(n) + 3.2, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+    }
+    if (n.id === M.focus) {
+      c.strokeStyle = C.text; c.lineWidth = 1.5 / k; c.beginPath(); c.arc(n.x, n.y, rad(n) + 6, 0, Math.PI * 2); c.stroke();
+    }
+  }
+  // labels: files always, symbols and records once zoomed in or lit
+  c.globalAlpha = 1; c.textBaseline = "middle";
+  const sans = getComputedStyle(document.body).fontFamily;
+  // the lit ones first, then files by how much points at them; a label that would cover one
+  // already drawn waits for a zoom or a select
+  const placed = [];
+  const rank = (n) => (lit && lit.has(n.id) ? 0 : 1) * 1e6 - (n.type === "file" ? 1e3 : 0) - n.deg;
+  for (const n of [...M.nodes].sort((p, q) => rank(p) - rank(q))) {
+    if (dim(n)) continue;
+    const near = lit && lit.has(n.id);
+    let text = null, font = 11, color = C.muted;
+    if (n.type === "file") { text = n.label; font = 11.5; color = C.text; }
+    else if (n.type === "sym" && (k > 1.5 || near)) { text = n.label; font = 10; color = C.faint; }
+    else if (n.type === "rec" && (k > 2.1 || (near && n.id !== M.hover))) {
+      text = n.rec.summary.length > 42 ? n.rec.summary.slice(0, 41) + "…" : n.rec.summary; font = 10.5;
+    }
+    if (!text) continue;
+    c.font = `${n.type === "file" ? 600 : 450} ${font / k}px ${n.type === "rec" ? sans : "ui-monospace, Menlo, Consolas, monospace"}`;
+    const tx = n.x + rad(n) + 6 / k, w = c.measureText(text).width;
+    const box = [tx * k + x, (n.y - font * .65 / k) * k + y, w * k, font * 1.3];
+    if (placed.some(p => box[0] < p[0] + p[2] && p[0] < box[0] + box[2] && box[1] < p[1] + p[3] && p[1] < box[1] + box[3])) continue;
+    placed.push(box);
+    c.fillStyle = C.surface; c.globalAlpha = .78; c.fillRect(tx - 2 / k, n.y - font * .65 / k, w + 4 / k, font * 1.3 / k);
+    c.globalAlpha = 1; c.fillStyle = color; c.fillText(text, tx, n.y);
+  }
+  c.restore();
+}
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+}
+new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+
+// ---- pointer: hover, drag a node, pan, wheel and pinch zoom, select ----
+function toWorld(px, py) { return [(px - M.view.x) / M.view.k, (py - M.view.y) / M.view.k]; }
+function nodeAt(px, py) {
+  const [wx, wy] = toWorld(px, py), slop = 6 / M.view.k;
+  let best = null, bd = Infinity;
+  for (const n of M.nodes) {
+    const d = Math.hypot(n.x - wx, n.y - wy);
+    if (d < rad(n) * (n.type === "file" ? 1.2 : 1) + slop && d < bd) { best = n; bd = d; }
+  }
+  return best;
+}
+function local(e) { const r = memCanvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+function showTip(n, px, py) {
+  const tip = document.getElementById("memTip");
+  if (!n) { tip.hidden = true; return; }
+  if (n.type === "rec") {
+    const r = n.rec, st = MEM_STATES[r.state]?.[0] || r.state;
+    fill(tip, h("div", { class: "t" }, r.summary),
+      h("div", { class: "m" }, [KIND_LABEL[r.kind] || r.kind, st, r.author, ago(r.created_at)].join(" · ")));
+  } else {
+    const recs = [...neighbours(n.id)].filter(id => M.byId.get(id)?.type === "rec").length;
+    fill(tip, h("div", { class: "t mono" }, n.type === "sym" ? `${n.path} : ${n.label}` : n.path),
+      h("div", { class: "m" }, `${recs} record${recs === 1 ? "" : "s"}`));
+  }
+  tip.hidden = false;
+  const w = tip.offsetWidth, hgt = tip.offsetHeight;
+  tip.style.left = Math.min(px + 14, M.w - w - 8) + "px";
+  tip.style.top = (py + 14 + hgt > M.h ? py - hgt - 10 : py + 14) + "px";
+}
+const KIND_LABEL = { decision: "Decision", attempt: "Dead end", note: "Note" };
+const VERDICT_LABEL = { confirmed: "Confirmed", disputed: "Disputed", duplicate: "Duplicate", outdated: "Outdated" };
+
+memCanvas.addEventListener("pointerdown", e => {
+  memCanvas.setPointerCapture(e.pointerId);
+  const [px, py] = local(e);
+  M.pointers.set(e.pointerId, [px, py]);
+  if (M.pointers.size === 2) { M.drag = { pinch: pinchState() }; return; }
+  const n = nodeAt(px, py);
+  M.drag = { node: n, px, py, vx: M.view.x, vy: M.view.y, moved: false };
+  if (n) heat(.25);
+  memCanvas.classList.add("grabbing");
+});
+function pinchState() {
+  const [[ax, ay], [bx, by]] = [...M.pointers.values()];
+  return { d: Math.hypot(bx - ax, by - ay), cx: (ax + bx) / 2, cy: (ay + by) / 2, view: { ...M.view } };
+}
+memCanvas.addEventListener("pointermove", e => {
+  const [px, py] = local(e);
+  if (M.pointers.has(e.pointerId)) M.pointers.set(e.pointerId, [px, py]);
+  const d = M.drag;
+  if (d?.pinch && M.pointers.size === 2) {
+    const now = pinchState(), p = d.pinch, k = clampK(p.view.k * now.d / Math.max(p.d, 1));
+    M.view = { k, x: now.cx - (p.cx - p.view.x) * k / p.view.k, y: now.cy - (p.cy - p.view.y) * k / p.view.k };
+    draw(); return;
+  }
+  if (d && !d.pinch) {
+    if (Math.hypot(px - d.px, py - d.py) > 3) d.moved = true;
+    if (d.node) { [d.node.x, d.node.y] = toWorld(px, py); heat(.2); }
+    else { M.view.x = d.vx + px - d.px; M.view.y = d.vy + py - d.py; }
+    showTip(null); draw(); return;
+  }
+  const n = nodeAt(px, py);
+  if ((n?.id || null) !== M.hover) { M.hover = n?.id || null; draw(); }
+  memCanvas.classList.toggle("pointing", !!n);
+  showTip(n, px, py);
+});
+function endPointer(e) {
+  M.pointers.delete(e.pointerId);
+  const d = M.drag;
+  memCanvas.classList.remove("grabbing");
+  if (d?.pinch) { if (!M.pointers.size) M.drag = null; return; }
+  M.drag = null;
+  if (!d || d.moved || e.type === "pointercancel") return;
+  if (!d.node) { M.focus = null; draw(); return; }
+  M.focus = d.node.id; draw();
+  if (d.node.type === "rec") openMemoryRecord(d.node.rec);
+  else openMemoryCode(d.node);
+}
+memCanvas.addEventListener("pointerup", endPointer);
+memCanvas.addEventListener("pointercancel", endPointer);
+memCanvas.addEventListener("pointerleave", () => { if (!M.drag) { M.hover = null; showTip(null); draw(); } });
+function clampK(k) { return Math.min(6, Math.max(.05, k)); }
+memCanvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  const [px, py] = local(e), k = clampK(M.view.k * Math.exp(-e.deltaY * .0015));
+  M.view = { k, x: px - (px - M.view.x) * k / M.view.k, y: py - (py - M.view.y) * k / M.view.k };
+  draw();
+}, { passive: false });
+
+// ---- details in the drawer ----
+function memRecordRow(r) {
+  return evRow({ kind: r.kind, label: KIND_LABEL[r.kind] || r.kind, title: r.summary,
+    meta: [MEM_STATES[r.state]?.[0], r.author, ago(r.created_at)].filter(Boolean).join(" · "),
+    onclick: () => { M.focus = r.id; draw(); openMemoryRecord(r); } });
+}
+function openMemoryRecord(r) {
+  const st = MEM_STATES[r.state] || [r.state, "gray"];
+  const task = S.tasks.find(t => t.slug === r.task);
+  const all = M.data?.records || [];
+  const replaced = r.supersedes && all.find(x => x.id === r.supersedes);
+  const by = all.filter(x => x.supersedes === r.id);
+  showSheet(sheetHead(h("span", {}, "Memory"), h("span", { class: "mono" }, r.id)),
+    h("div", { class: "sheet-body" },
+      h("div", { class: `rec tone-${KIND_TONE[r.kind] || "gray"}` + (r.state === "corrected" ? " superseded" : "") },
+        h("div", { class: "rec-h" }, badge(KIND_LABEL[r.kind] || r.kind, KIND_TONE[r.kind] || "gray"),
+          badge(st[0], st[1] || "green"), h("span", { class: "rec-sum" }, r.summary)),
+        r.verdict?.reason && h("p", { class: "muted" }, `${VERDICT_LABEL[r.verdict.kind] || r.verdict.kind}: ${r.verdict.reason}`),
+        (r.overruled || []).map(o => h("p", { class: "muted" }, `Overruled by ${o.rule}` + (o.reason ? `: ${o.reason}` : ""))),
+        r.anchors?.length > 0 && h("div", { class: "rec-anc" },
+          r.anchors.map(a => h("code", {}, a.symbol ? `${a.path}:${a.symbol}` : a.path))),
+        h("div", { class: "rec-who" }, [r.author, ago(r.created_at), r.origin && r.origin !== "merged" && `task ${r.origin}`].filter(Boolean).join(" · "))),
+      replaced && section("Replaces", 1, memRecordRow(replaced)),
+      by.length > 0 && section("Replaced by", by.length, by.map(memRecordRow)),
+      section("Task", null, task ? taskLink(task) : h("div", { class: "empty" }, r.task))));
+}
+function openMemoryCode(n) {
+  const ids = [...neighbours(n.id)].filter(id => M.byId.get(id)?.type === "rec");
+  const recs = ids.map(id => M.byId.get(id).rec).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  showSheet(sheetHead(h("span", {}, "Memory"), h("span", { class: "mono" }, n.type === "sym" ? `${n.path}:${n.label}` : n.path)),
+    h("div", { class: "sheet-body" }, section("Records", recs.length, recs.map(memRecordRow))));
+}
+setInterval(() => { if (!document.hidden && S.liveTone === "green") loadMemory().catch(() => {}); }, MEM_EVERY);
 
 // ---- activity feed (long-poll /v1/events) ----
 

@@ -145,7 +145,7 @@ fn anchors_changed(then: &[Option<String>], now: &[Option<String>]) -> bool {
 /// anchor absent then and present now has changed too. A verdict from before disputed ones kept
 /// hashes (`[]`) is measured against what the newest review run that gave the record a line
 /// since saw (`seen`), else against the record's own.
-fn changed_since(
+pub(crate) fn changed_since(
     verdict: Option<&[Option<String>]>,
     seen: Option<&[Option<String>]>,
     own: &[Option<String>],

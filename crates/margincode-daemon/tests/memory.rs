@@ -587,6 +587,12 @@ async fn memory_reads_its_own_head_again_once_it_holds_the_lock() {
 
 /// A person agrees with a dream's `disputed` verdicts on `recs`, proposed in one run.
 async fn dispute(e: &Env, recs: &[&Value]) {
+    let judged: Vec<(&Value, &str)> = recs.iter().map(|r| (*r, "disputed")).collect();
+    judge(e, &judged).await;
+}
+
+/// A person agrees with a dream's verdicts on these records, proposed in one run.
+async fn judge(e: &Env, recs: &[(&Value, &str)]) {
     let (status, d) = call(
         &e.app,
         "POST",
@@ -597,10 +603,14 @@ async fn dispute(e: &Env, recs: &[&Value]) {
     assert_eq!(status, StatusCode::OK, "{d}");
     let verdicts: Vec<Value> = recs
         .iter()
-        .map(|rec| {
+        .map(|(rec, verdict)| {
             let handle = format!("rec:{}", &rec["id"].as_str().unwrap().replace('-', "")[..8]);
-            json!({"record": handle, "verdict": "disputed", "reason": "the greeter adds a mark",
-                "evidence": [{"code": "app/greeter.py", "quote": "return format_name(name)"}]})
+            let mut v = json!({"record": handle, "verdict": verdict,
+                "evidence": [{"code": "app/greeter.py", "quote": "return format_name(name)"}]});
+            if *verdict == "disputed" {
+                v["reason"] = json!("the greeter adds a mark");
+            }
+            v
         })
         .collect();
     let (status, body) = call(
@@ -626,13 +636,61 @@ async fn dispute(e: &Env, recs: &[&Value]) {
     }
 }
 
+fn on_greeter(kind: &str, summary: &str, draft: bool) -> Value {
+    json!({"kind": kind, "summary": summary, "agent": "claude", "draft": draft,
+           "anchors": [{"path": "app/greeter.py", "symbol": "Greeter.hello"}]})
+}
+
+async fn expanded(e: &Env, rec: &Value) -> String {
+    let short = &rec["id"].as_str().unwrap().replace('-', "")[..8];
+    let (status, x) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/repos/demo/items/rec:{short}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{x}");
+    x["full"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_expands_its_records_as_its_packs_judge_them() {
+    let e = env().await;
+    let (_, decided) = remember(&e, on_greeter("decision", "hello never adds a mark", false)).await;
+    let (_, drafted) = remember(&e, on_greeter("note", "hello greets by name", true)).await;
+    assert!(expanded(&e, &drafted).await.contains("unchecked"));
+    judge(&e, &[(&decided, "disputed"), (&drafted, "confirmed")]).await;
+    let full = expanded(&e, &decided).await;
+    assert!(full.contains("disputed: the greeter adds a mark"), "{full}");
+    let full = expanded(&e, &drafted).await;
+    assert!(!full.contains("unchecked"), "a dream confirmed it: {full}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_memory_pack_of_memory_records_alone_says_how_to_correct_them() {
+    let e = env().await;
+    remember(&e, decision("names are title case")).await;
+    let pack = memory_pack(&e, "c-1").await;
+    assert!(pack.contains("names are title case"), "{pack}");
+    assert!(pack.contains("av record --supersedes"), "{pack}");
+    let (status, at) = call(
+        &e.app,
+        "GET",
+        "/v1/repos/demo/records/at?path=app/util.py&session=c-2",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{at}");
+    assert!(
+        at.to_string().contains("--supersedes"),
+        "the hook's lines: {at}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_memory_pack_judges_memory_records_as_another_tasks() {
     let e = env().await;
-    let on_greeter = |kind: &str, summary: &str, draft: bool| {
-        json!({"kind": kind, "summary": summary, "agent": "claude", "draft": draft,
-               "anchors": [{"path": "app/greeter.py", "symbol": "Greeter.hello"}]})
-    };
     let (_, decided) = remember(&e, on_greeter("decision", "hello never adds a mark", false)).await;
     let (_, drafted) = remember(&e, on_greeter("note", "hello shouts the name", true)).await;
     let pack = memory_pack(&e, "j-1").await;

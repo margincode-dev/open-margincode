@@ -1767,23 +1767,43 @@ pub(crate) async fn expand(
     Path((id, item_id)): Path<(Uuid, String)>,
     Query(q): Query<ExpandQuery>,
 ) -> ApiResult<Value> {
-    match q.session.filter(|s| !s.trim().is_empty()) {
+    Ok(Json(
+        expand_item(&st, task_id(id), &item_id, q, false).await?,
+    ))
+}
+
+/// `memory`: `task` is a repo's memory task, whose records are judged as its packs judge them.
+pub(crate) async fn expand_item(
+    st: &AppState,
+    task: TaskId,
+    item_id: &str,
+    q: ExpandQuery,
+    memory: bool,
+) -> Result<Value> {
+    let answer = match q.session.filter(|s| !s.trim().is_empty()) {
         Some(session) => {
-            let e = st
-                .packer
-                .expand_charged(task_id(id), &item_id, &session, st.expand_cap)
-                .await?;
-            crate::outcomes::note_expand(&st, task_id(id), &item_id);
-            Ok(Json(json!({
+            let (p, cap) = (&st.packer, st.expand_cap);
+            let e = if memory {
+                p.memory_expand_charged(task, item_id, &session, cap)
+                    .await?
+            } else {
+                p.expand_charged(task, item_id, &session, cap).await?
+            };
+            json!({
                 "full": e.full,
                 "tokens": e.tokens,
                 "session_expand_tokens": e.session_expand_tokens,
-            })))
+            })
         }
         None => {
-            let full = st.packer.expand(task_id(id), &item_id).await?;
-            crate::outcomes::note_expand(&st, task_id(id), &item_id);
-            Ok(Json(json!({ "full": full })))
+            let full = if memory {
+                st.packer.memory_expand(task, item_id).await?
+            } else {
+                st.packer.expand(task, item_id).await?
+            };
+            json!({ "full": full })
         }
-    }
+    };
+    crate::outcomes::note_expand(st, task, item_id);
+    Ok(answer)
 }

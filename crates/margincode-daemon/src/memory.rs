@@ -158,14 +158,16 @@ pub(crate) async fn records_at(
 pub(crate) async fn expand(
     State(st): State<AppState>,
     Path((repo, item_id)): Path<(String, String)>,
-    q: Query<ExpandQuery>,
+    Query(q): Query<ExpandQuery>,
 ) -> ApiResult<Value> {
     let task = memory_task(&st, &repo).await?;
     {
         let _guard = st.lock_task(task.id).await;
         follow_main(&st, &task).await?;
     }
-    crate::api::expand(State(st), Path((task.id.0, item_id)), q).await
+    Ok(Json(
+        crate::api::expand_item(&st, task.id, &item_id, q, true).await?,
+    ))
 }
 
 /// Without tasks main only moves when someone advances it, while the person commits in the

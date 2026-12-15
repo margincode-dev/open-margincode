@@ -405,6 +405,28 @@ impl Packer {
         cap: Option<u64>,
     ) -> Result<Expanded> {
         let full = self.expand(task_id, item_id).await?;
+        self.charge(full, item_id, session, cap).await
+    }
+
+    /// `expand_charged` of an id a memory pack showed, judged as `memory_expand` judges it.
+    pub async fn memory_expand_charged(
+        &self,
+        memory_task: TaskId,
+        item_id: &str,
+        session: &str,
+        cap: Option<u64>,
+    ) -> Result<Expanded> {
+        let full = self.memory_expand(memory_task, item_id).await?;
+        self.charge(full, item_id, session, cap).await
+    }
+
+    async fn charge(
+        &self,
+        full: String,
+        item_id: &str,
+        session: &str,
+        cap: Option<u64>,
+    ) -> Result<Expanded> {
         let tokens = estimate_tokens(&full, AgentFamily::default());
         let Some(session_expand_tokens) = self
             .store
@@ -704,7 +726,23 @@ impl Packer {
     /// Full text of one item id shown in a pack: `rec:<hex>`, `sym:<n>`, `conv:<n>`, an article
     /// (`art:<n>`, `org:<n>`), the whole constitution (`const`) or `task:<slug>`.
     pub async fn expand(&self, task_id: TaskId, item_id: &str) -> Result<String> {
+        self.expand_as(task_id, item_id, false).await
+    }
+
+    /// `expand` on a repo's memory task, whose own records are judged as a memory pack judges
+    /// them (`memory_records_at`).
+    pub async fn memory_expand(&self, memory_task: TaskId, item_id: &str) -> Result<String> {
+        self.expand_as(memory_task, item_id, true).await
+    }
+
+    async fn expand_as(&self, task_id: TaskId, item_id: &str, memory: bool) -> Result<String> {
         let task = self.store.get_task(task_id).await?;
+        // no record is a memory reader's own
+        let reader = if memory {
+            TaskId(uuid::Uuid::nil())
+        } else {
+            task.id
+        };
         let elsewhere = || AvError::NotFound(format!("{item_id} is not in repo {}", task.repo));
         if let Some(prefix) = item_id.strip_prefix("rec:") {
             let rec = self.store.find_record(prefix).await?;
@@ -713,7 +751,7 @@ impl Packer {
             }
             let origins =
                 crate::assemble::Origins::load(&*self.store, [&rec], self.plain_records).await?;
-            let whence = origins.whence(&rec, task.id);
+            let whence = origins.whence(&rec, reader);
             let full = record_texts(&rec, false, false, whence).1[Tier::Full as usize].clone();
             return Ok(match self.superseded_line(&rec).await {
                 Some(line) => format!("{line}\n{full}"),
@@ -817,7 +855,7 @@ impl Packer {
             let origins =
                 crate::assemble::Origins::load(&*self.store, &recs, self.plain_records).await?;
             for rec in &recs {
-                let mut text = record_texts(rec, false, false, origins.whence(rec, task.id)).1
+                let mut text = record_texts(rec, false, false, origins.whence(rec, reader)).1
                     [Tier::Summary as usize]
                     .clone();
                 if let Some((live, _)) = newest_superseder(&*self.store, rec).await {

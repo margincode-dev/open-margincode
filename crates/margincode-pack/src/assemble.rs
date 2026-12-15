@@ -183,13 +183,21 @@ struct RecordFacts {
 }
 
 impl RecordFacts {
-    fn of(rec: &Record, task: &Task, changed: bool, origin: Option<Standing>, draft: bool) -> Self {
+    /// `reader` as in `Origins::of`: whose records are the reader's own.
+    fn of(
+        rec: &Record,
+        task: &Task,
+        reader: TaskId,
+        changed: bool,
+        origin: Option<Standing>,
+        draft: bool,
+    ) -> Self {
         let foreign_intent = rec.kind == RecordKind::Intent && rec.task_id != task.id;
         RecordFacts {
             text: format!("{} {}", rec.summary, rec.body),
             may_lead: !history::is_mined(&rec.author_agent) && !foreign_intent && !draft,
             factor: record_factor(rec, task, changed, origin, draft),
-            foreign: rec.task_id != task.id
+            foreign: rec.task_id != reader
                 && supersede_refusal(rec.kind, RecordKind::Note, false).is_none(),
         }
     }
@@ -1276,7 +1284,7 @@ async fn gather_structural(
             };
             facts.insert(
                 id.clone(),
-                RecordFacts::of(rec, task, changed, origin, draft),
+                RecordFacts::of(rec, task, reader, changed, origin, draft),
             );
             items.push(
                 rec_item(
@@ -1823,7 +1831,7 @@ async fn include_record(
         let age_days = (Utc::now() - rec.created_at).num_seconds() as f64 / 86_400.0;
         parts.records.insert(
             id.clone(),
-            RecordFacts::of(rec, task, changed, origin, draft),
+            RecordFacts::of(rec, task, parts.reader, changed, origin, draft),
         );
         parts.gathered.items.push(
             rec_item(
@@ -2260,8 +2268,8 @@ mod tests {
         };
         let factor = super::record_factor(&draft, &task, false, None, true);
         assert_eq!(factor, crate::score::DRAFT_FACTOR);
-        assert!(!super::RecordFacts::of(&draft, &task, false, None, true).may_lead);
-        assert!(super::RecordFacts::of(&draft, &task, false, None, false).may_lead);
+        assert!(!super::RecordFacts::of(&draft, &task, task.id, false, None, true).may_lead);
+        assert!(super::RecordFacts::of(&draft, &task, task.id, false, None, false).may_lead);
         let whence = super::Whence {
             draft: true,
             ..super::Whence::default()

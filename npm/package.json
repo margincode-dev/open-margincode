@@ -11,8 +11,7 @@
   },
   "homepage": "https://github.com/margincode-dev/open-margincode",
   "bin": {
-    "margincode": "bin/margincode.js",
-    "margincode-install": "bin/margincode-install.js"
+    "margincode-install": "bin/margincode.js"
   },
   "files": [
     "bin/",

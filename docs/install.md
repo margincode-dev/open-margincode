@@ -15,6 +15,10 @@ cd your-repo && npx margincode install            # Claude Code
 npx margincode install --for cursor --for codex   # other agents (passed to av init)
 ```
 
+**Not published yet.** Until the package `margincode` is on npm under this project's account, do
+not run the line above: use the install script. This section describes the package as it will be
+published.
+
 The npm package `margincode` (`npm/` in this repository, published by the release workflow) does
 what the install script does, without piping a script into `sh`. It needs Node 18.17 or newer and
 `tar` (Windows 10 and later have it), and has no dependencies and no install script.

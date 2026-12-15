@@ -8,7 +8,9 @@ whichever agent comes next a small brief built from them.
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/margincode-dev/open-margincode?include_prereleases)](https://github.com/margincode-dev/open-margincode/releases)
 
-[![A recorded run, no tasks: av init seeds the memory from CLAUDE.md and git history, a dead end and a decision are recorded for Claude Code, and Codex's next session starts with them](docs/img/memory-demo.gif)](https://open.margincode.dev/memory-demo)
+[![A recorded run, no tasks: av init seeds the memory from CLAUDE.md and git history, a dead end and a decision are recorded under Claude Code's name, and Codex's session-start hook prints them](docs/img/memory-demo.gif)](https://open.margincode.dev/memory-demo)
+
+<sub>A replay of the real `av` binaries. No Claude Code or Codex session ran: a script typed their commands and fed their hooks. [Watch it with captions](https://open.margincode.dev/memory-demo).</sub>
 
 Measured in the open: with an earlier agent's lessons, 30 of 30 runs accepted against 18 of 30
 without them, and a hand-kept `NOTES.md` did as well ([run](bench/results/2026-10-29-relay-lean/));

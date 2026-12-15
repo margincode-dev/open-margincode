@@ -162,7 +162,7 @@
     $("recorded").textContent = data.recorded;
     steps.forEach(function (s) {
       var m = /^av context/.test(s.cli) && /^tokens: (\d+)\/\d+$/m.exec(s.out);
-      if (m) $("packTokens").textContent = m[1] + "-token";
+      if (m && $("packTokens")) $("packTokens").textContent = m[1] + "-token";
     });
     $("repo").textContent = data.repo;
     var dots = $("dots");

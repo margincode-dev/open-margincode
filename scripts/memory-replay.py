@@ -9,9 +9,11 @@ the commands `av init` wrote into the throwaway HOME's ~/.claude/settings.json a
 ~/.codex/hooks.json); its output, with temporary paths shortened, goes to site/memory-replay.json,
 which the page only plays back. No agent CLI runs: the script types the agents' `av` commands.
 
-    # av and margincode-daemon on PATH (or AV_BIN=their directory); no daemon on AV_URL's port
-    # (default 7420): `av init` starts one. As root, give it a database (the embedded Postgres
-    # will not run as root): AV_DATABASE_URL=postgres://... on an empty database.
+    # av and margincode-daemon on PATH (or AV_BIN=their directory); nothing may answer on AV_URL
+    # (default http://127.0.0.1:7420): the script refuses to write into a running daemon, and
+    # `av init` starts its own, with its home and data under a temporary folder that is deleted
+    # at the end. As root, give it a database (the embedded Postgres will not run as root):
+    # AV_DATABASE_URL=postgres://... on an empty database.
     scripts/memory-replay.py
 
 Standard library only. Re-run it after a change to packs, seeding or the hooks, and check the
@@ -26,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 BASE = os.environ.get("AV_URL", "http://127.0.0.1:7420").rstrip("/")
@@ -142,11 +145,24 @@ def run(argv, cwd, env, stdin=None, check=True):
 
 
 def get(path):
-    req = urllib.request.Request(BASE + path)
-    if os.environ.get("AV_TOKEN"):
-        req.add_header("authorization", "Bearer " + os.environ["AV_TOKEN"])
-    with urllib.request.urlopen(req) as r:
+    with urllib.request.urlopen(BASE + path) as r:
         return json.loads(r.read())
+
+
+def refuse_a_running_daemon():
+    """The recording writes a toy repo and records: never into a daemon someone already runs."""
+    try:
+        urllib.request.urlopen(BASE + "/healthz", timeout=2)
+    except urllib.error.HTTPError:
+        pass  # it answered, with an error: still someone's server
+    except OSError:
+        return
+    sys.exit(f"something already answers on {BASE}: stop it (av down) or set AV_URL to a free port")
+
+
+# what the run may take from the caller's environment; every other AV_ variable (AV_TASK,
+# AV_STORE_ROOT, AV_PG_DIR, AV_QDRANT_URL, AV_TOKEN, ...) would point it at someone's real data
+KEPT_AV = ("AV_URL", "AV_DATABASE_URL", "AV_PG_INSTALL_DIR")
 
 
 def repo_memory():
@@ -200,42 +216,47 @@ def hook_command(path: pathlib.Path, event: str) -> str:
 
 
 def main():
-    root = pathlib.Path(tempfile.mkdtemp(prefix="memdemo-"))
-    home = root / "home"
-    home.mkdir()
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("AV_AGENT", "AV_SESSION", "CODEX_", "CLAUDE"))}
-    env.update(HOME=str(home), AV_HOME=str(root / "av"), AV_WS_ROOT=str(root / "ws"))
+    refuse_a_running_daemon()
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("AV_", "CODEX_", "CLAUDE")) or k in KEPT_AV}
     if os.environ.get("AV_BIN"):
-        env["PATH"] = os.environ["AV_BIN"] + os.pathsep + env["PATH"]
+        env["PATH"] = str(pathlib.Path(os.environ["AV_BIN"]).resolve()) + os.pathsep + env["PATH"]
     if not shutil.which("av", path=env["PATH"]):
         sys.exit("av is not on PATH (set AV_BIN to the directory holding av and margincode-daemon)")
-    shop = fixture_repo(root)
-    subs.extend([(str(shop), "~/shop"), (str(home), "~"), (str(root), "/tmp/demo")])
-    pricing = str(shop / "shop/pricing.py")
+    # resolved: on macOS /var is /private/var, and git prints the resolved path
+    root = pathlib.Path(tempfile.mkdtemp(prefix="memdemo-")).resolve()
     try:
-        record_story(shop, home, env, pricing)
+        home = root / "home"
+        home.mkdir()
+        env.update(HOME=str(home), AV_HOME=str(root / "av"), AV_WS_ROOT=str(root / "ws"))
+        shop = fixture_repo(root)
+        subs.extend([(str(shop), "~/shop"), (str(home), "~"), (str(root), "/tmp/demo")])
+        try:
+            record_story(shop, home, env)
+        finally:
+            run(["av", "down"], shop, env, check=False)
     finally:
-        run(["av", "down"], shop, env, check=False)
+        shutil.rmtree(root, ignore_errors=True)
     OUT.write_text(json.dumps({"repo": "shop", "recorded": time.strftime("%Y-%m-%d"), "steps": steps},
                               indent=1, ensure_ascii=False) + "\n")
     print(f"wrote {OUT} ({len(steps)} steps)")
 
 
-def record_story(shop, home, env, pricing):
+def record_story(shop, home, env):
     out = run(["av", "init", "--for", "claude", "--for", "codex"], shop, env)
     step("human", "Day one. av init starts the daemon, imports the checkout and wires Claude Code and Codex.",
          "cd shop && av init --for claude --for codex", out,
-         expect=("Memory: 3 notes from CLAUDE.md", "from git history",
+         expect=("Memory: 3 draft notes from CLAUDE.md (a dream checks them)", "from git commit messages",
                  "memory already works in this checkout"),
-         note="No task, no records written by hand: the memory already holds each section of CLAUDE.md "
-              "and the commits that explain themselves, marked unchecked until a dream checks them.")
+         note="No task, no records written by hand: the memory already holds each section of CLAUDE.md, "
+              "as drafts a dream checks against the code, and the commits whose messages explain them.")
 
     claude_cmd = hook_command(home / ".claude/settings.json", "SessionStart")
     # the SessionStart payload Claude Code sends on a new session
     claude_in = json.dumps({"session_id": "5f0c1d2e-claude-demo", "transcript_path": str(home / "t.jsonl"),
                             "cwd": str(shop), "hook_event_name": "SessionStart", "source": "startup"})
     out = run(["bash", "-c", claude_cmd], shop, env, stdin=claude_in)
-    step("claude", "A Claude Code session starts in the checkout. Its SessionStart hook prints the memory pack.",
+    step("claude", "Claude Code's SessionStart hook runs, fed the payload Claude Code sends at a new session. It prints the memory pack.",
          "av hook session-start   # Claude Code's SessionStart hook", out,
          expect=("Money (CLAUDE.md)",),
          note="This is the hook av init wrote into Claude Code's settings, run with the payload Claude Code "
@@ -248,7 +269,7 @@ def record_story(shop, home, env, pricing):
         step("claude", say, f'AV_AGENT=claude av record --kind {kind} --anchor {anchor} --summary "{short}"', out,
              note=note, expect=("no task here",))
 
-    record("Claude tries the bulk discount in Cart, finds invoices skip it, and records the dead end.",
+    record("The script records, under Claude's name, the dead end an agent would hit: a Cart discount that invoices skip.",
            "attempt", "Bulk discount in Cart.checkout_total misses invoices: they call pricing.total directly",
            "shop/pricing.py:total",
            note="Still no task: the record goes to the repo's memory, anchored to pricing.py:total.")
@@ -260,12 +281,13 @@ def record_story(shop, home, env, pricing):
     codex_in = json.dumps({"session_id": "019b1c2e-7f3a-7c10-9d2e-5a6b7c8d9e0f", "transcript_path": None,
                            "cwd": str(shop), "hook_event_name": "SessionStart", "model": "gpt-5.5-codex",
                            "permission_mode": "default", "source": "startup"})
-    out = run([os.environ.get("SHELL", "/bin/sh"), "-lc", codex_cmd], shop, env, stdin=codex_in)
-    step("codex", "Later, a Codex session opens the same checkout. Its own SessionStart hook prints the pack.",
+    # not a login shell: /etc/profile would reset PATH and could run another av than AV_BIN's
+    out = run(["/bin/sh", "-c", codex_cmd], shop, env, stdin=codex_in)
+    step("codex", "Codex's SessionStart hook runs in the same checkout, fed the payload Codex sends. It prints the pack.",
          "av hook session-start   # Codex's SessionStart hook", out,
          expect=("attempt: Bulk discount in Cart", "decision: Bulk discount goes in pricing.line_total"),
-         note="Taught in Claude Code, already known in Codex: Claude's dead end and decision are in Codex's "
-              "first context, with no task, no handoff and no copy-paste.")
+         note="Recorded under Claude Code's name, in Codex's first context: the dead end and the decision, "
+              "with no task, no handoff and no copy-paste.")
 
     out = run(["av", "search", "bulk discount"], shop, env)
     step("human", "You can ask the memory too, from the checkout.", 'av search "bulk discount"',

@@ -9,7 +9,8 @@
   `rules` on the merged task `<repo>/rule-files`, anchored to the paths it names (or an `.mdc`'s
   globs), so the first session's pack already knows something; dreams check them against the
   code. It now also mines git history by default: `--mine-history` defaults to 200 (was 0; 0
-  still skips it). It prints one `Memory: ...` line; `--no-seed` skips the rule files, and a
+  still skips it; mined notes are not drafts and dreams leave them out). It prints one
+  `Memory: ...` line; `--no-seed` skips the rule files, and a
   failure is a warning, never `av init`'s. Seeding again skips unchanged sections; an edited one
   is a new note. `av repo seed [NAME] [--mine N]` runs it later. New route
   `POST /v1/repos/{name}/seed`. "Day-one memory from rule files" in `docs/reference.md`.

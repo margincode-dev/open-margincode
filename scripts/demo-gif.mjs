@@ -26,7 +26,8 @@ PLANS['demo.html'] = [
   [14, 2600, null],                         // merge
 ];
 PLANS['memory-demo.html'] = [
-  [1, 10000, null],                         // av init: the seeded memory line at its end
+  [1, 4000, null],                          // av init: the daemon, the repo and the hooks
+  [1, 7000, 'Next:'],                       // its end: memory works here, and the seeded memory line
   [2, 4000, null],                          // Claude Code's SessionStart hook
   [2, 7000, '## Decisions & dead ends'],    // the pack holds CLAUDE.md and git history
   [3, 7000, null],                          // Claude's dead end, no task
@@ -36,6 +37,10 @@ PLANS['memory-demo.html'] = [
   [6, 7000, null],                          // av search finds both
 ];
 const PLAN = PLANS[pagePath];
+if (!PLAN) {
+  console.error(`no plan for ${pagePath}: one of ${Object.keys(PLANS).join(', ')}`);
+  process.exit(2);
+}
 
 const dir = mkdtempSync(join(tmpdir(), 'demo-gif-'));
 const browser = await chromium.launch();

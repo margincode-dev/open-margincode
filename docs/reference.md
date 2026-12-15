@@ -1692,8 +1692,10 @@ silent).
 `av init` (and `av login`, which does what it does) loads what the repository already says about
 itself, so the first session's pack is not empty. After the repo is added it calls
 `POST /v1/repos/{name}/seed` once, with `mine` set to `--mine-history` (default 200; 0 mines
-nothing), and prints one line, e.g. `Memory: 14 notes from CLAUDE.md, AGENTS.md; 187 from git
-history (unchecked until a dream checks them)`. `--no-seed` skips the rule files. A failure
+nothing), and prints one line, e.g. `Memory: 14 draft notes from CLAUDE.md, AGENTS.md (a dream
+checks them); 187 from git commit messages`. Only the rule-file notes are drafts: notes mined
+from git are not, and dreams leave them out (they say what a commit did, not what the code does
+now); packs rank them below what agents wrote. `--no-seed` skips the rule files. A failure
 prints a warning and never fails `av init`. `av repo seed [NAME] [--mine N]` (default: the repo
 of this checkout, no mining) runs it again later. With the daemon on this machine, its `Next:`
 says memory already works in this checkout (sessions get it, `av record` saves) and that tasks

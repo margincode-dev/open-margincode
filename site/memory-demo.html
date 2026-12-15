@@ -4,21 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Margincode replay · taught in Claude Code, known in Codex</title>
-<meta name="description" content="A recorded run of the real av binaries: av init seeds a repo's memory from CLAUDE.md and git history, Claude Code records a dead end and a decision, and Codex's next session starts with them. No tasks.">
+<meta name="description" content="A recorded run of the real av binaries: av init seeds a repo's memory from CLAUDE.md and git history, a dead end and a decision recorded under Claude Code's name are in Codex's session-start pack. No tasks. No agent session ran: a script typed the commands and fed the hooks.">
 <link rel="canonical" href="https://open.margincode.dev/memory-demo">
 <meta name="theme-color" content="#0c0d10" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#f6f3ec" media="(prefers-color-scheme: light)">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://open.margincode.dev/memory-demo">
 <meta property="og:title" content="Margincode replay: taught in Claude Code, already known in Codex">
-<meta property="og:description" content="Watch a real run: av init, a dead end recorded in Claude Code, and Codex's next session starting with it. No tasks.">
+<meta property="og:description" content="A replay of the real av binaries: av init, a dead end recorded under Claude Code's name, and Codex's session-start hook printing it. No tasks.">
 <meta property="og:image" content="https://open.margincode.dev/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <script type="application/ld+json">
 {"@context": "https://schema.org", "@type": "WebPage",
  "name": "Margincode replay: taught in Claude Code, already known in Codex",
- "description": "A recorded run of the real av binaries: av init seeds a repo's memory from CLAUDE.md and git history, Claude Code records a dead end and a decision, and Codex's next session starts with them. No tasks.",
+ "description": "A recorded run of the real av binaries: av init seeds a repo's memory from CLAUDE.md and git history, a dead end and a decision recorded under Claude Code's name are in Codex's session-start pack. No tasks. No agent session ran: a script typed the commands and fed the hooks.",
  "url": "https://open.margincode.dev/memory-demo",
  "datePublished": "2026-12-15",
  "about": {"@type": "SoftwareApplication", "name": "Margincode", "url": "https://open.margincode.dev/"},
@@ -49,7 +49,7 @@
   <div class="wrap">
     <span class="eyebrow"><b>replay</b> · recorded from a real Margincode daemon</span>
     <h1>Taught in Claude Code. <em>Already known in Codex.</em></h1>
-    <p class="lede"><code>av init</code> fills a repository's memory from its <code>CLAUDE.md</code> and git history. A Claude Code session records a dead end and a decision. <strong>The next Codex session in the same checkout starts with them</strong>, with no task, no handoff and nothing pasted. Every output below is what the <code>av</code> binaries printed.</p>
+    <p class="lede"><code>av init</code> fills a repository's memory from its <code>CLAUDE.md</code> and git history. A dead end and a decision are recorded under Claude Code's name. <strong>Codex's session-start hook in the same checkout prints them</strong>, with no task, no handoff and nothing pasted. Every output below is what the <code>av</code> binaries printed. No Claude Code or Codex session ran: a script typed their commands and fed their hooks.</p>
     <div class="cast" aria-label="Cast">
       <span class="who a-claude"><i>C</i>Claude</span>
       <span class="who a-codex"><i>X</i>Codex</span>
@@ -80,7 +80,7 @@
         <p class="say" id="say">Loading the recording…</p>
       </div>
       <p class="callout" id="note" hidden></p>
-      <p class="credit">Recorded from a real daemon; the agents' commands are typed by the script.</p>
+      <p class="credit">Recorded from a real daemon. No Claude Code or Codex session ran: a script typed their commands and fed their hooks.</p>
       <div class="grid">
         <div class="term">
           <div class="bar"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><span id="where">~/ws/shop</span></div>
@@ -105,7 +105,7 @@
   <div class="wrap">
     <h2>What you just watched, <em>and why it matters</em>.</h2>
     <div class="cards">
-      <div class="card"><h3>Not empty on day one</h3><p><code>av init</code> turned each section of <code>CLAUDE.md</code> and each commit that explains itself into a note, marked unchecked until a dream checks it.</p></div>
+      <div class="card"><h3>Not empty on day one</h3><p><code>av init</code> turned each section of <code>CLAUDE.md</code> into a draft note that a dream checks against the code, and each commit that explains itself into a note from its message.</p></div>
       <div class="card"><h3>No tasks needed</h3><p>In your own checkout, <code>av record</code> writes to the repository's memory, and every agent's session-start hook reads it back as a small pack.</p></div>
       <div class="card"><h3>One memory across vendors</h3><p>Claude Code and Codex run the same <code>av hook session-start</code>; what one learned about <code>pricing.py</code> is in the other's first context.</p></div>
     </div>

@@ -485,6 +485,8 @@ pub trait IntentStore: Send + Sync {
         receipt: Option<&str>,
     ) -> Result<Record>;
     async fn task_records(&self, id: TaskId) -> Result<Vec<Record>>;
+    /// How many records `id` holds, superseded ones included.
+    async fn count_task_records(&self, id: TaskId) -> Result<i64>;
     /// Excludes superseded records.
     async fn records_anchored_to(
         &self,

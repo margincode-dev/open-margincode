@@ -1984,6 +1984,14 @@ impl IntentStore for PgStore {
         self.hydrate_records(rows).await
     }
 
+    async fn count_task_records(&self, id: TaskId) -> Result<i64> {
+        sqlx::query_scalar("SELECT count(*) FROM records WHERE task_id = $1")
+            .bind(id.0)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(serr)
+    }
+
     async fn records_anchored_to(
         &self,
         repo: &str,

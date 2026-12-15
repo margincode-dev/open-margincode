@@ -676,7 +676,7 @@ fn memory_nudge(client: &Client, input: &Value, host: Host) -> bool {
     true
 }
 
-/// `record_first` for a session with no task: nothing blocks its stop.
+/// `record_first` for a session with no task: its stop blocks at most once, by `memory_nudge`.
 fn record_learned() -> String {
     format!(
         "av: before your final message, record what the next agent should know in one call: \

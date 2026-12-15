@@ -20,6 +20,7 @@ mod history;
 mod import_notes;
 mod indexing;
 mod mcp;
+mod memory;
 mod memory_graph;
 mod office;
 mod outcomes;

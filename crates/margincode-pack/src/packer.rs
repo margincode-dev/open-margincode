@@ -34,6 +34,10 @@ pub struct PackRequest {
     /// The caller works in its own checkout (`av remote clone`), not in the daemon's workspace:
     /// the Task names that checkout and nothing as off disk.
     pub remote_checkout: bool,
+    /// No task here: the caller works in its own checkout of the repository and reads its
+    /// memory (`GET /v1/repos/{name}/context`). The Task names that checkout, nothing is off
+    /// disk, and without a focus the task's goal does not steer the search.
+    pub own_checkout: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +182,7 @@ impl Packer {
             req.focus.as_deref(),
             req.budget_tokens,
             req.remote_checkout,
+            req.own_checkout,
         )
         .await?;
         if task.pack_mode == PackMode::TaskOnly {
@@ -505,13 +510,40 @@ impl Packer {
         path: &str,
         session: Option<&str>,
     ) -> Result<RecordsAt> {
+        self.records_at_as(task_id, path, session, false).await
+    }
+
+    /// `records_at` for a session with no task, on its repo's memory task `memory_task`: that
+    /// task's own records are shown too, judged like any other's (its goal ranks nothing).
+    pub async fn memory_records_at(
+        &self,
+        memory_task: TaskId,
+        path: &str,
+        session: Option<&str>,
+    ) -> Result<RecordsAt> {
+        self.records_at_as(memory_task, path, session, true).await
+    }
+
+    async fn records_at_as(
+        &self,
+        task_id: TaskId,
+        path: &str,
+        session: Option<&str>,
+        memory: bool,
+    ) -> Result<RecordsAt> {
         let task = self.store.get_task(task_id).await?;
+        // no record is a memory reader's own
+        let reader = if memory {
+            TaskId(uuid::Uuid::nil())
+        } else {
+            task.id
+        };
         let mut recs = self
             .store
             .records_anchored_to(&task.repo, &[path.to_owned()], &[])
             .await?;
         recs.retain(|r| {
-            r.task_id != task.id
+            r.task_id != reader
                 && !matches!(
                     r.kind,
                     margincode_core::RecordKind::Intent
@@ -521,13 +553,17 @@ impl Packer {
         });
         let origins =
             crate::assemble::Origins::load(&*self.store, recs.iter(), self.plain_records).await?;
-        recs.retain(|r| !origins.hidden(r, task.id));
+        recs.retain(|r| !origins.hidden(r, reader));
         // agents' records first, then what was mined from git history and unchecked drafts;
         // within each, what matches the reading task's goal best, then the stronger kind, then
         // the newer record
-        let relevance = self.goal_relevance(&task, &recs).await;
+        let relevance = if memory {
+            vec![0.0; recs.len()]
+        } else {
+            self.goal_relevance(&task, &recs).await
+        };
         let second = |r: &margincode_core::Record| {
-            history::is_mined(&r.author_agent) || origins.unchecked_draft(r, task.id)
+            history::is_mined(&r.author_agent) || origins.unchecked_draft(r, reader)
         };
         let mut order: Vec<usize> = (0..recs.len()).collect();
         order.sort_by(|&i, &j| {
@@ -547,7 +583,11 @@ impl Packer {
             Some(s) => self.store.ledger_get(s).await?,
             None => Default::default(),
         };
-        let head = format!("**av: recorded about `{path}`** (by other tasks)");
+        let head = if memory {
+            format!("**av: recorded about `{path}`** (by earlier sessions and tasks)")
+        } else {
+            format!("**av: recorded about `{path}`** (by other tasks)")
+        };
         let foot = "Full text: `av expand <id>`.";
         let answer = |lines: &[String], hint: bool| {
             let mut md = format!("{head}\n{}\n{foot}", lines.join("\n"));
@@ -594,10 +634,10 @@ impl Packer {
                 &task.repo,
                 &task.slug,
                 head,
-                &origins.judged(rec, task.id),
+                &origins.judged(rec, reader),
             )
             .await?;
-            let (id, texts) = record_texts(rec, stale, changed, origins.whence(rec, task.id));
+            let (id, texts) = record_texts(rec, stale, changed, origins.whence(rec, reader));
             // The answer is measured whole: rows joined cost more than the sum of each alone
             // (their line breaks), which over twenty short rows is more than a row.
             lines.push(texts[Tier::Summary as usize].clone());

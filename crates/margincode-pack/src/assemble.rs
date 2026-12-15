@@ -571,6 +571,10 @@ fn semantic_query(focus: Option<&str>, goal: &str) -> Option<String> {
 const CHECKOUT_WORKSPACE: &str =
     "Workspace: your checkout, the directory holding .av-task (the daemon keeps its own copy)";
 
+/// Where a caller with no task works (`PackRequest::own_checkout`).
+const OWN_CHECKOUT: &str =
+    "Workspace: your own checkout (no task, so av tracks no edits; its code here is main's)";
+
 /// The Workspace line of a pack's Task and a bundle's Goal.
 pub(crate) fn workspace_line(task: &Task, remote_checkout: bool) -> String {
     if remote_checkout {
@@ -586,8 +590,10 @@ pub(crate) async fn gather(
     focus: Option<&str>,
     budget: u32,
     remote_checkout: bool,
+    own_checkout: bool,
 ) -> Result<Gathered> {
-    let query = semantic_query(focus, &task.goal);
+    // a repo's memory task has a goal written for the agent, not a search
+    let query = semantic_query(focus, if own_checkout { "" } else { &task.goal });
     let limit = score::candidate_limit(budget);
     let sem = d.semantic.clone();
     let repo = task.repo.clone();
@@ -635,7 +641,7 @@ pub(crate) async fn gather(
         tokio::time::timeout(score::SEMANTIC_TIMEOUT, search),
         d.index.search_code_lexical(&view, &terms, limit),
         record_words,
-        gather_structural(d, task, focus, remote_checkout),
+        gather_structural(d, task, focus, remote_checkout, own_checkout),
     );
     let mut parts = structural?;
     apply_lexical(d, task, lexical_out, limit, &mut parts).await?;
@@ -899,6 +905,7 @@ async fn gather_structural(
     task: &Task,
     focus: Option<&str>,
     remote_checkout: bool,
+    own_checkout: bool,
 ) -> Result<Structural> {
     let (repo, scope) = (task.repo.as_str(), task.slug.as_str());
     let mut degraded = vec![];
@@ -1051,7 +1058,7 @@ async fn gather_structural(
         task.status.as_str()
     );
     // a checkout holds every file of the head
-    let off_disk = if remote_checkout {
+    let off_disk = if remote_checkout || own_checkout {
         vec![]
     } else {
         match d.vcs.off_disk(repo, &task.slug).await {
@@ -1075,16 +1082,21 @@ async fn gather_structural(
             task.slug
         )
     };
-    let full = format!(
-        "{summary}\n{}\nChanged ({}): {}",
-        workspace_line(task, remote_checkout),
-        changed.len(),
-        if changed_listed.is_empty() {
-            "nothing yet".to_owned()
-        } else {
-            changed_listed.join(", ")
-        }
-    );
+    // a repo's memory changes nothing: no Changed line
+    let full = if own_checkout {
+        format!("{summary}\n{OWN_CHECKOUT}")
+    } else {
+        format!(
+            "{summary}\n{}\nChanged ({}): {}",
+            workspace_line(task, remote_checkout),
+            changed.len(),
+            if changed_listed.is_empty() {
+                "nothing yet".to_owned()
+            } else {
+                changed_listed.join(", ")
+            }
+        )
+    };
     items.push(
         item(
             format!("task:{}", task.slug),

@@ -502,6 +502,39 @@ pub async fn record_decision(e: &Env, t: &Value) {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
+/// Starts a task that writes `text` to `path`, and takes it through to merged: main moves.
+pub async fn merge_change(e: &Env, title: &str, path: &str, text: &str) {
+    let t = start_task(e, title).await;
+    std::fs::write(ws_dir(e, &t).join(path), text).unwrap();
+    let step = |op: &'static str, body: Value| {
+        let uri = format!("/v1/tasks/{}/{op}", id(&t));
+        async move {
+            let (status, b) = call(&e.app, "POST", &uri, Some(body)).await;
+            assert_eq!(status, StatusCode::OK, "{op}: {b}");
+            b
+        }
+    };
+    step(
+        "records",
+        json!({"kind": "decision", "summary": format!("{title}: {path}"), "agent": "claude",
+               "anchors": [{"path": path}]}),
+    )
+    .await;
+    step("submit", json!({"agent": "claude"})).await;
+    step(
+        "validate",
+        json!({"agent": "claude", "command": "pytest", "exit_code": 0}),
+    )
+    .await;
+    step(
+        "review",
+        json!({"reviewer": "reviewer", "verdict": "approve"}),
+    )
+    .await;
+    let merged = step("merge", json!({"agent": "merger"})).await;
+    assert_eq!(merged["status"], "merged", "{merged}");
+}
+
 pub async fn handoff(e: &Env, t: &Value, agent: &str) -> (StatusCode, Value) {
     call(
         &e.app,

@@ -934,7 +934,7 @@ mod tests {
             ("ssh://git@h/r.git", Network),
             ("git://h/r.git", Network),
             ("git@github.com:o/r.git", Network),
-            ("h:r.git", Network),
+            ("host:r.git", Network),
         ] {
             assert_eq!(check_backup_remote(url).unwrap(), kind, "{url}");
         }

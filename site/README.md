@@ -9,6 +9,9 @@ The project website: a static page, no build step. Everything is in this folder.
 | `guides/` | Plain how-to pages aimed at search (handoffs between agents, agent memory). Use real commands and recorded output only. |
 | `demo.html` | `/demo`: plays back `demo-replay.json`, a recorded run of three agents on a toy repo. |
 | `demo-replay.json` | Written by `scripts/demo-replay.py` from a real daemon; do not edit by hand. |
+| `memory-demo.html` | `/memory-demo`: plays back `memory-replay.json`, memory without a task (`av init`, Claude Code's and Codex's session-start hooks). |
+| `memory-replay.json` | Written by `scripts/memory-replay.py` from the real `av` binaries and hooks; do not edit by hand. |
+| `replay.css`, `replay.js` | The player both replay pages share; a page names its recording in `<body data-replay>`. |
 | `404.html` | Served by Cloudflare Pages for unknown paths. |
 | `_headers` | Cloudflare Pages response headers (CSP, `text/markdown` for `llms.txt`). |
 | `og.png` | 1200×630 link preview, rendered from `scripts/og.html` (see "Link preview"). |
@@ -39,11 +42,17 @@ API, start a daemon on an empty database and run `scripts/demo-replay.py` (see i
 script stops if a caption's claim (say, "the pack leads with the dead end") no longer holds in the
 output; fix the caption or the story, not the check.
 
-`docs/img/demo.gif`, the animation at the top of the repository's README, is ten states of `/demo`
+`docs/img/demo.gif`, the animation under "A short story" in the repository's README, is ten states of `/demo`
 (steps 2 to 14: the task starts, Claude's decision and dead end, the handoff, Codex's claim and
 brief, review, merge) shot from the player at a 1000×700 viewport in the dark theme, about 23
 seconds, looping. After a re-recording, serve `site/` and run `node scripts/demo-gif.mjs` (needs
 Playwright and ffmpeg; its header says how); if the steps moved, change its `PLAN` first.
+
+`/memory-demo` and `docs/img/memory-demo.gif`, the README's top animation, are made the same way:
+`scripts/memory-replay.py` (see its docstring: it runs `av init`, which starts the daemon, in a
+throwaway HOME, and the session-start hooks `av init` wrote, with the payloads Claude Code and Codex
+send), then `node scripts/demo-gif.mjs <base> docs/img/memory-demo.gif memory-demo.html` (about 58
+seconds).
 
 ## Preview
 

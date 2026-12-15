@@ -125,7 +125,7 @@ pub(crate) async fn record_count(
     st.vcs.trunk(&repo).await?;
     let task = holding_task(&st, &repo, SLUG, OWNER, TITLE).await?;
     let records = match &task {
-        Some(t) => st.store.task_records(t.id).await?.len(),
+        Some(t) => st.store.count_task_records(t.id).await?,
         None => 0,
     };
     Ok(Json(

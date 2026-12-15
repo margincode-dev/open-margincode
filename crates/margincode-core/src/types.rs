@@ -659,7 +659,8 @@ fn remote_kind(url: &str, windows: bool) -> Result<RemoteKind> {
             _ => bad(),
         };
     }
-    // git on Windows reads a drive (`C:\`, `C:/`) as a path, elsewhere as host `C`
+    // git on Windows reads any drive prefix (`C:\`, `C:/`, `D:repo`) as a path
+    // (`has_dos_drive_prefix`), elsewhere as host `C`
     if windows && has_drive(url) {
         return Ok(RemoteKind::Path);
     }
@@ -671,7 +672,7 @@ fn remote_kind(url: &str, windows: bool) -> Result<RemoteKind> {
 }
 
 fn has_drive(url: &str) -> bool {
-    matches!(url.as_bytes(), [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic())
+    matches!(url.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic())
 }
 
 /// `url` as git on this machine reaches it, when it is a repository on this machine (a path or a
@@ -933,7 +934,7 @@ mod tests {
             ("ssh://git@h/r.git", Network),
             ("git://h/r.git", Network),
             ("git@github.com:o/r.git", Network),
-            ("h:r.git", Network),
+            ("host:r.git", Network),
         ] {
             assert_eq!(check_backup_remote(url).unwrap(), kind, "{url}");
         }
@@ -967,13 +968,17 @@ mod tests {
             (r"\\server\share\repo", true, Path),
             (r"C:\Users\me\repo", false, Network),
             ("c:/src/repo", false, Network),
-            ("h:r.git", true, Network),
+            ("h:r.git", true, Path),
+            ("D:repo", true, Path),
+            ("D:repo", false, Network),
             ("git@github.com:o/r.git", true, Network),
             ("https://h/r.git", true, Network),
         ] {
             assert_eq!(remote_kind(url, windows).unwrap(), kind, "{url} {windows}");
         }
         assert!(remote_kind(r"ext::C:\x", true).is_err());
+        assert!(remote_kind("C::sh", true).is_err());
+        assert!(remote_kind("-C:repo", true).is_err());
         for (url, windows, local) in [
             (r"\\?\C:\Users\me\repo", true, Some(r"C:\Users\me\repo")),
             (r"C:\Users\me\repo", true, Some(r"C:\Users\me\repo")),
@@ -982,6 +987,8 @@ mod tests {
             (r"C:\Users\me\repo", false, None),
             ("https://h/r.git", true, None),
             ("ext::sh", true, None),
+            ("D:repo", true, Some("D:repo")),
+            ("D:repo", false, None),
         ] {
             assert_eq!(local_remote_on(url, windows), local, "{url} {windows}");
         }

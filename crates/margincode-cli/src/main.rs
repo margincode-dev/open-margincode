@@ -101,9 +101,13 @@ enum Cmd {
         #[arg(long, value_name = "FILE", value_parser = parse_local_path)]
         path: Option<PathBuf>,
         /// Cold start: mine at most N records from the repo's git history (newest commits
-        /// first; commits mined before are skipped, so running it again only adds new ones).
-        #[arg(long, value_name = "N", default_value_t = 0)]
+        /// first; commits mined before are skipped, so running it again only adds new ones);
+        /// 0 mines nothing.
+        #[arg(long, value_name = "N", default_value_t = DEFAULT_MINE_AT_INIT)]
         mine_history: usize,
+        /// Do not load the rule files' sections (CLAUDE.md, AGENTS.md, ...) into the memory.
+        #[arg(long)]
+        no_seed: bool,
         /// The path to import as the daemon sees it (default: this git root). For the Docker
         /// stack, the repo under its /import mount, e.g. /import/NAME.
         #[arg(long, value_name = "PATH")]
@@ -146,6 +150,12 @@ enum Cmd {
         /// Print the sign-in address only (also when AV_NO_BROWSER is set).
         #[arg(long)]
         no_browser: bool,
+        /// As for `av init`.
+        #[arg(long, value_name = "N", default_value_t = DEFAULT_MINE_AT_INIT)]
+        mine_history: usize,
+        /// As for `av init`.
+        #[arg(long)]
+        no_seed: bool,
     },
     /// Revoke the stored token, then forget the login and the repositories bound to it. Does not
     /// undo `av init` (`av uninstall` does).
@@ -1048,6 +1058,16 @@ enum RepoCmd {
         #[arg(long, value_name = "N", default_value_t = 0)]
         mine_history: usize,
     },
+    /// Load the repo's agent rule files (CLAUDE.md, AGENTS.md, GEMINI.md, Cursor's rules, ...)
+    /// on main into its memory again, one unchecked draft note per section; sections already
+    /// there are skipped.
+    Seed {
+        /// The repo (default: the one this directory is a checkout of).
+        name: Option<String>,
+        /// Also mine at most N records from git history.
+        #[arg(long, value_name = "N", default_value_t = 0)]
+        mine: usize,
+    },
     /// Mine (more of) an imported repo's git history into records: one note per commit worth
     /// keeping, newest first, by `git`; commits mined before are skipped.
     Mine {
@@ -1755,6 +1775,9 @@ fn write_taskfile(workspace: &std::path::Path, tf: &TaskFile) {
     }
 }
 
+/// What `av init` and `av login` mine from git history by default.
+const DEFAULT_MINE_AT_INIT: usize = 200;
+
 /// `POST /v1/repos/{repo}/history`, printed.
 fn mine_history_of(client: &Client, repo: &str, limit: usize) -> Result<()> {
     let r = client.post(
@@ -2152,6 +2175,8 @@ fn run(cli: Cli, url_given: bool) -> Result<()> {
             agents,
             no_claude,
             no_browser,
+            mine_history,
+            no_seed,
         } => {
             return login::login(login::LoginArgs {
                 address,
@@ -2159,6 +2184,8 @@ fn run(cli: Cli, url_given: bool) -> Result<()> {
                 agents: &agents_to_wire(agents, *no_claude, None)?,
                 no_browser: *no_browser,
                 agent_name: &cli.agent,
+                seed: !*no_seed,
+                mine_history: *mine_history,
             });
         }
         Cmd::Logout { address } => {
@@ -2189,6 +2216,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             cursor_project,
             path,
             mine_history,
+            no_seed,
             source,
         } => {
             let agents = agents_to_wire(agents, *no_claude, path.as_deref())?;
@@ -2211,11 +2239,8 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 *claude_plugin,
                 *cursor_project,
             )?;
-            if *mine_history > 0 {
-                let repo = repo.ok_or_else(|| {
-                    CliError::Local("--mine-history needs a repo: pass --name".into())
-                })?;
-                mine_history_of(&client, &repo, *mine_history)?;
+            if let Some(repo) = repo {
+                local::seed_memory_or_warn(&client, &repo, !*no_seed, *mine_history);
             }
         }
         Cmd::Uninstall {
@@ -2277,6 +2302,17 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
         Cmd::Repo {
             cmd: RepoCmd::Mine { name, limit },
         } => mine_history_of(&client, name, *limit)?,
+        Cmd::Repo {
+            cmd: RepoCmd::Seed { name, mine },
+        } => {
+            let repo = match repo_for(&cli, &client, name) {
+                Err(CliError::NoTask) => memory_repo(&client)?,
+                r => r?,
+            };
+            if let Some(line) = local::seed_memory(&client, &repo, true, *mine)? {
+                println!("{line}");
+            }
+        }
         Cmd::Repo {
             cmd:
                 RepoCmd::Advance {
@@ -3295,7 +3331,10 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             HookCmd::Stop => hook::stop(&client, &hook::hook_agent(&cli.agent)),
         },
         Cmd::Search { query, repo, limit } => {
-            let repo = repo_for(&cli, &client, repo)?;
+            let repo = match repo_for(&cli, &client, repo) {
+                Err(CliError::NoTask) => memory_repo(&client)?,
+                r => r?,
+            };
             let limit = limit.to_string();
             let r = client.get(
                 &format!("/v1/repos/{repo}/search"),
@@ -3306,13 +3345,16 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 println!("no records match {query:?} in {repo}");
             }
             for h in hits {
+                let home = match h["home"].as_str() {
+                    Some(home) => home.to_owned(),
+                    None => format!("task {}", short(s(&h["task_id"]))),
+                };
                 println!(
-                    "rec:{} {}: {}{} (task {})",
+                    "rec:{} {}: {}{} ({home})",
                     short(s(&h["id"])),
                     margincode_core::standing::kind_from_json(&h),
                     s(&h["summary"]),
                     margincode_core::standing::verdict_mark_from_json(&h),
-                    short(s(&h["task_id"]))
                 );
             }
         }

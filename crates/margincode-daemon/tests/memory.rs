@@ -920,3 +920,27 @@ async fn a_vcs_that_cannot_name_trunks_branch_is_logged_once_per_repo() {
     assert_eq!(warned.len(), 1, "{text}");
     assert!(warned[0].contains("demo"), "{text}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_names_a_memory_records_home() {
+    let e = env().await;
+    let t = start_task(&e, "Improve greeting").await;
+    record_decision(&e, &t).await;
+    remember(&e, decision("hello shouts in memory too")).await;
+    let (status, body) = call(&e.app, "GET", "/v1/repos/demo/search?q=shouts", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let hits = body["records"].as_array().unwrap();
+    assert_eq!(hits.len(), 2, "{body}");
+    let home = |summary: &str| {
+        hits.iter()
+            .find(|h| h["summary"] == summary)
+            .unwrap_or_else(|| panic!("{body}"))["home"]
+            .clone()
+    };
+    assert_eq!(home("hello shouts in memory too"), "memory");
+    assert_eq!(
+        home("hello shouts"),
+        Value::Null,
+        "a task's record has none"
+    );
+}

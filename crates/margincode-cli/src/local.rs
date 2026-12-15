@@ -526,11 +526,20 @@ pub fn init(
     } else {
         ("", "<the workspace it prints>")
     };
+    // a repo added from this checkout on this machine's daemon: memory works here already
+    let next = if local_port(url).is_some() && repo.is_some() {
+        "Next: memory already works in this checkout: agent sessions here get the repo's memory, \
+         and `av record` saves what they learn (no task needed).\n\
+         Tasks are optional, for work in a workspace of its own (or let the agent call the \
+         `start_task` tool):"
+    } else {
+        "Next: start a task and work in its workspace (or let the agent call the `start_task` tool):"
+    };
     println!(
         "Other MCP clients: streamable HTTP at {mcp_url}, or\n  \
          av --agent NAME init --for mcp-json --path FILE\n\
          \n\
-         Next: start a task and work in its workspace (or let the agent call the `start_task` tool):\n  \
+         {next}\n  \
          av task start --repo {} --title \"Add retry\" --goal \"retry failed calls with backoff\"{checkout}\n  \
          cd {dir} && claude   (or codex, grok, gemini, cursor-agent, agy, opencode)\n\
          Dashboard: {}",
@@ -1472,6 +1481,92 @@ fn claude_mcp_add_args(mcp_url: &str, token: Option<&str>, agent: Option<&str>) 
         args.push(format!("X-Av-Agent: {a}"));
     }
     args
+}
+
+/// `POST /v1/repos/{repo}/seed`: the rule files' sections (`rules`) and at most `mine` records
+/// of git history into the repo's memory, as one `Memory: ...` line and a line per refusal.
+/// Nothing to do is `None`.
+pub fn seed_memory(
+    client: &Client,
+    repo: &str,
+    rules: bool,
+    mine: usize,
+) -> Result<Option<String>> {
+    if !rules && mine == 0 {
+        return Ok(None);
+    }
+    let mut body = json!({ "rules": rules });
+    if mine > 0 {
+        body["mine"] = json!(mine);
+    }
+    let r = client.post(&format!("/v1/repos/{}/seed", crate::urlencode(repo)), &body)?;
+    Ok(Some(seed_report(&r, rules)))
+}
+
+fn seed_report(r: &Value, rules: bool) -> String {
+    let count = |v: &Value| v.as_u64().unwrap_or(0);
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let mut parts = Vec::new();
+    if rules {
+        let files: Vec<String> = list(&r["files"])
+            .iter()
+            .filter_map(|f| f.as_str().map(str::to_owned))
+            .collect();
+        let notes = count(&r["notes"]);
+        let from = if files.is_empty() {
+            "rule files (none on main)".to_owned()
+        } else {
+            files.join(", ")
+        };
+        let mut part = format!(
+            "{notes} note{} from {from}",
+            if notes == 1 { "" } else { "s" }
+        );
+        for (n, what) in [
+            (count(&r["already"]), "already there"),
+            (list(&r["refused"]).len() as u64, "refused"),
+            (list(&r["skipped"]).len() as u64, "files skipped"),
+        ] {
+            if n > 0 {
+                part.push_str(&format!(", {n} {what}"));
+            }
+        }
+        parts.push(part);
+    }
+    if !r["mined"].is_null() {
+        parts.push(format!(
+            "{} from git history",
+            count(&r["mined"]["records"])
+        ));
+    }
+    let mut out = format!(
+        "Memory: {} (unchecked until a dream checks them)",
+        parts.join("; ")
+    );
+    for f in list(&r["refused"]) {
+        out.push_str(&format!(
+            "\n  refused {}: {}",
+            f["section"].as_str().unwrap_or_default(),
+            f["reason"].as_str().unwrap_or_default()
+        ));
+    }
+    for f in list(&r["skipped"]) {
+        out.push_str(&format!(
+            "\n  skipped {}: {}",
+            f["path"].as_str().unwrap_or_default(),
+            f["reason"].as_str().unwrap_or_default()
+        ));
+    }
+    out
+}
+
+/// `seed_memory` for `av init` and `av login`: a failure is a warning, never theirs.
+pub fn seed_memory_or_warn(client: &Client, repo: &str, rules: bool, mine: usize) {
+    match seed_memory(client, repo, rules, mine) {
+        Ok(Some(line)) => println!("{line}"),
+        Ok(None) => {}
+        Err(e) => eprintln!("av: warning: could not load the repository's memory: {e}"),
+    }
 }
 
 #[cfg(test)]

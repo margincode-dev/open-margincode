@@ -345,6 +345,26 @@ async fn superseded_record_hidden_from_anchor_query_but_still_in_task_records() 
 }
 
 #[tokio::test]
+async fn count_task_records_counts_superseded_ones_and_only_that_tasks() {
+    let (_db, s) = store().await;
+    let t = s.create_task(new_task("T")).await.unwrap();
+    let other = s.create_task(new_task("Other")).await.unwrap();
+    assert_eq!(s.count_task_records(t.id).await.unwrap(), 0);
+    let old = s
+        .add_record(rec(t.id, RecordKind::Decision, "use md5", vec![]))
+        .await
+        .unwrap();
+    let mut newer = rec(t.id, RecordKind::Decision, "use argon2", vec![]);
+    newer.supersedes = Some(old.id);
+    s.add_record(newer).await.unwrap();
+    s.add_record(rec(other.id, RecordKind::Note, "elsewhere", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(s.count_task_records(t.id).await.unwrap(), 2);
+    assert_eq!(s.count_task_records(other.id).await.unwrap(), 1);
+}
+
+#[tokio::test]
 async fn a_record_cannot_supersede_a_record_of_another_repo() {
     let (_db, s) = store().await;
     let ours = s.create_task(new_task("Ours")).await.unwrap();

@@ -7,6 +7,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use margincode_core::lifecycle::{Event, next};
+use margincode_core::private;
 use margincode_core::{
     AgentFamily, Anchor, AvError, ChangeId, Convention, HandoffState, MergeOutcome, MergeState,
     NewRecord, RecordId, RecordKind, Result, Task, TaskId, TaskStatus, Verdict,
@@ -411,8 +412,11 @@ pub(crate) async fn validate(
     // the command's output is the program's, not the agent's: blanked, not refused; the
     // command itself (in the summary) stays under the store's refusal
     b.output_tail = st.pg.blank_secrets(&b.output_tail).into_owned();
+    // the commands are the agent's: their `<private>` spans go before the summary is cut
+    b.command = private::strip(&b.command).into_owned();
     for c in &mut b.checks {
         c.output_tail = st.pg.blank_secrets(&c.output_tail).into_owned();
+        c.command = c.command.as_deref().map(|s| private::strip(s).into_owned());
     }
     let _guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
@@ -913,6 +917,23 @@ pub(crate) struct Finding {
     anchors: Vec<Anchor>,
 }
 
+/// The findings as the store will keep them: `<private>` spans gone, so the checks and the
+/// retry's comparison with stored findings see what is stored.
+fn without_private(findings: Vec<Finding>) -> Result<Vec<Finding>> {
+    findings
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let summary = private::required(&format!("findings[{i}]'s summary"), &f.summary)?;
+            Ok(Finding {
+                summary: summary.into_owned(),
+                body: private::strip_body(&f.body).into_owned(),
+                anchors: f.anchors,
+            })
+        })
+        .collect()
+}
+
 /// What the store would refuse in a finding, checked for all of them before any is written: the
 /// store checks each summary only as it writes it. Errors name the finding's index.
 fn check_findings(st: &AppState, findings: &[Finding]) -> Result<()> {
@@ -954,8 +975,9 @@ pub(crate) struct ReviewBody {
 pub(crate) async fn review(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(b): Json<ReviewBody>,
+    Json(mut b): Json<ReviewBody>,
 ) -> ApiResult<Value> {
+    b.findings = without_private(b.findings)?;
     // two reviews of one task never interleave: the second sees the first one's verdict
     let _task_guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
@@ -1298,10 +1320,12 @@ pub(crate) async fn revert(
     let _task_guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     next(task.status, Event::Revert)?;
+    // the reason goes into main's commit message too, which the store never sees
+    let reason = private::strip(&b.reason).into_owned();
     // the note is written after main is reverted: refuse its text before anything moves
     st.pg.refuse_secret(
         "this revert's reason",
-        margincode_core::secretscan::secret_like(&b.reason),
+        margincode_core::secretscan::secret_like(&reason),
     )?;
     let state = st.store.merge_state(task.id).await?;
     let Some(merged) = state.merge_commit.clone() else {
@@ -1310,8 +1334,8 @@ pub(crate) async fn revert(
     let message = format!(
         "Revert {}\n\n{}{}\n{} ({})",
         task.title,
-        if b.reason.is_empty() { "" } else { &b.reason },
-        if b.reason.is_empty() { "" } else { "\n" },
+        if reason.is_empty() { "" } else { &reason },
+        if reason.is_empty() { "" } else { "\n" },
         revert_marker(&task),
         task.slug
     );
@@ -1335,10 +1359,10 @@ pub(crate) async fn revert(
         short(&merged.0),
         b.agent,
         short(&main.0),
-        if b.reason.is_empty() {
+        if reason.is_empty() {
             String::new()
         } else {
-            format!(": {}", b.reason)
+            format!(": {reason}")
         }
     )
     .chars()
@@ -1501,8 +1525,17 @@ pub(crate) async fn handoff(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    Json(b): Json<HandoffBody>,
+    Json(mut b): Json<HandoffBody>,
 ) -> ApiResult<Value> {
+    // as stored, before the summary is picked and cut
+    for text in [
+        &mut b.state.done,
+        &mut b.state.remaining,
+        &mut b.state.broken,
+        &mut b.state.questions,
+    ] {
+        *text = private::strip(text).into_owned();
+    }
     // bad tags are refused before anything changes
     let needs: Vec<String> = b
         .needs
@@ -1544,7 +1577,7 @@ pub(crate) async fn handoff(
     let summary = [&b.state.remaining, &b.state.done]
         .into_iter()
         .map(|s| s.trim())
-        .find(|s| !s.is_empty())
+        .find(|s| !private::only_private(s))
         .unwrap_or("handoff")
         .chars()
         .take(200)

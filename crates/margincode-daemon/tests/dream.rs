@@ -3599,3 +3599,46 @@ async fn why_carries_disputed_and_overruled_verdicts_on_a_tasks_records() {
     assert_eq!(row["overruled"][0]["rule"], "art:1", "{body}");
     assert_eq!(row["overruled"][0]["handle"], vd_conflict, "{body}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verdicts_reason_and_rule_are_checked_after_their_private_spans_are_gone() {
+    let e = env().await;
+    let (earlier, _) = two_tasks(&e).await;
+    let rec = record_on(
+        &e,
+        &earlier,
+        "decision",
+        "hello never shouts",
+        "app/greeter.py",
+    )
+    .await;
+    let other = record_on(
+        &e,
+        &earlier,
+        "decision",
+        "goodbye never shouts",
+        "app/greeter.py",
+    )
+    .await;
+    let d = start_dream(&e, "review", "").await;
+    let long = format!("<private>Initech {}</private>", "x".repeat(500));
+    let mut item = promote_of(&rec, &format!("{RULE} for {long}"), "app/**");
+    item["reason"] = json!(format!("the team agreed with {long}"));
+    let r = propose(&e, &d, item).await;
+    assert_eq!(r["accepted"], true, "{r}");
+    let (text, reason): (String, String) = sqlx::query_as(
+        "SELECT convention_text, reason FROM record_verdicts WHERE verdict = 'promote'",
+    )
+    .fetch_one(e.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(text, format!("{RULE} for [private]"));
+    assert_eq!(reason, "the team agreed with [private]");
+    // a rule that is all private is no rule
+    let mut item = promote_of(&other, "<private>Initech</private>", "app/**");
+    item["evidence"] = json!([{"record": handle(&other), "quote": "goodbye never shouts"}]);
+    let r = propose(&e, &d, item).await;
+    assert_eq!(r["accepted"], false, "{r}");
+    assert!(r["why"].as_str().unwrap().contains("text"), "{r}");
+    assert!(!r.to_string().contains("Initech"), "{r}");
+}

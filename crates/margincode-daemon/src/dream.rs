@@ -645,7 +645,9 @@ async fn propose_one(
         "conflict" => Some(conflict_rule(st, d, &rec, item).await?),
         _ => None,
     };
-    let reason = item["reason"].as_str().unwrap_or("").trim();
+    // counted as stored (`insert_verdict` strips it too)
+    let reason = private::strip(item["reason"].as_str().unwrap_or(""));
+    let reason = reason.trim();
     if reason.chars().count() > MAX_SUMMARY_CHARS {
         return Err(format!(
             "reason is {} characters; at most {MAX_SUMMARY_CHARS}",
@@ -903,9 +905,11 @@ fn promotion(rec: &Record, item: &Value, quotes_it: bool) -> std::result::Result
             rec.kind.as_str()
         ));
     }
-    let text = item["text"].as_str().unwrap_or("").trim();
-    if text.is_empty() {
-        return Err("a promote needs the convention's text".into());
+    // as stored (`insert_verdict` strips it too): a rule all inside the tags is no rule
+    let text = private::strip(item["text"].as_str().unwrap_or(""));
+    let text = text.trim();
+    if private::only_private(text) {
+        return Err("a promote needs the convention's text, outside <private> tags".into());
     }
     if text.chars().count() > PROMOTE_TEXT_MAX {
         return Err(format!(

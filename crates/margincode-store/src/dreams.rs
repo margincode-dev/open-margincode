@@ -384,11 +384,15 @@ impl PgStore {
     /// holds to two rules read after the lock, so a second proposal at once waits and sees the
     /// first: one verdict per record and run, and one `promote` waiting or accepted per record.
     /// Either refusal is `Conflict` with the reason.
-    pub async fn insert_verdict(&self, v: NewVerdict<'_>) -> Result<VerdictRow> {
+    pub async fn insert_verdict(&self, mut v: NewVerdict<'_>) -> Result<VerdictRow> {
+        let reason = margincode_core::private::strip(v.reason);
+        if let Some(c) = v.convention.as_mut() {
+            c.text = margincode_core::private::strip(&c.text).into_owned();
+        }
         let rule = v.convention.as_ref().map_or("", |c| c.text.as_str());
         self.refuse_secret(
             "this verdict",
-            margincode_core::secretscan::first_secret([v.reason, rule]),
+            margincode_core::secretscan::first_secret([&reason, rule]),
         )?;
         let id = Uuid::new_v4();
         let mut tx = self.pool().begin().await.map_err(serr)?;
@@ -486,7 +490,7 @@ impl PgStore {
         .bind(id)
         .bind(v.record.0)
         .bind(v.verdict)
-        .bind(v.reason)
+        .bind(reason.as_ref())
         .bind(v.canonical.map(|c| c.0))
         .bind(v.retracts)
         .bind(&v.evidence)

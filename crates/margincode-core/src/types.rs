@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -13,7 +14,15 @@ pub const MAX_SUMMARY_CHARS: usize = 200;
 /// whole summary, then a blank line and `body` when there is one. `None` when the summary fits.
 /// The headline ends at the last sentence end in the second half of the limit, else at the last
 /// word with `…`, else (no whitespace) after `MAX_SUMMARY_CHARS - 1` characters with `…`.
+/// It measures the summary as it will be stored: `<private>` spans stripped (`private::strip`).
+/// `None` too for a summary that was all private, so the daemon refuses it (`private::required`)
+/// instead of storing a headline of markers.
 pub fn fit_summary(summary: &str, body: &str) -> Option<(String, String)> {
+    let stripped = crate::private::strip(summary);
+    if matches!(stripped, Cow::Owned(_)) && crate::private::only_private(&stripped) {
+        return None;
+    }
+    let summary = &*stripped;
     let chars: Vec<char> = summary.chars().collect();
     if chars.len() <= MAX_SUMMARY_CHARS {
         return None;
@@ -289,6 +298,25 @@ impl NewRecord {
             return Err(AvError::SummaryTooLong(n));
         }
         Ok(())
+    }
+
+    /// The record with each `<private>` span of its summary and body replaced by `[private]`
+    /// (`private::strip`, `private::strip_body`); `Invalid` when the summary was all private.
+    /// Anchors are paths and symbols, not free text: they are kept. A validation's captured
+    /// output is not authored text and is kept whole (`private::strip_validation_body`).
+    pub fn without_private(mut self) -> Result<Self> {
+        if let Cow::Owned(s) = crate::private::required("this record's summary", &self.summary)? {
+            self.summary = s;
+        }
+        let body = if self.kind == RecordKind::Validation {
+            crate::private::strip_validation_body(&self.body)
+        } else {
+            crate::private::strip_body(&self.body)
+        };
+        if let Cow::Owned(b) = body {
+            self.body = b;
+        }
+        Ok(self)
     }
 
     /// A credential-shaped string in the record's free text (`secretscan::in_record`).
@@ -906,6 +934,48 @@ mod tests {
         for r in [in_summary, in_body, in_path, in_symbol] {
             assert_eq!(r.secret_like(), Some(crate::secretscan::SecretKind::GitHub));
         }
+    }
+
+    #[test]
+    fn a_record_without_private_keeps_no_private_text() {
+        let mut r = new_record("fix <private>the client's name</private> bug".into());
+        r.body = "why: <private>internal\nnotes</private> done".into();
+        r.anchors = vec![Anchor {
+            path: "src/<private>a</private>.rs".into(),
+            symbol: None,
+        }];
+        let r = r.without_private().unwrap();
+        assert_eq!(r.summary, "fix [private] bug");
+        assert_eq!(r.body, "why: [private] done");
+        assert_eq!(
+            r.anchors[0].path, "src/<private>a</private>.rs",
+            "anchors are not text"
+        );
+        let all = new_record("<private>all of it</private>".into());
+        assert!(matches!(
+            all.without_private(),
+            Err(crate::AvError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn a_private_span_does_not_count_toward_the_summary_limit() {
+        let long = format!("short <private>{}</private> end", "x".repeat(300));
+        assert_eq!(fit_summary(&long, ""), None);
+        let r = new_record(long).without_private().unwrap();
+        assert!(r.validate().is_ok());
+    }
+
+    #[test]
+    fn an_all_private_summary_is_not_fitted() {
+        // 21 spans strip to more than 200 characters of markers: the daemon refuses it whole
+        let all = "<private>a</private> ".repeat(21);
+        assert!(crate::private::strip(&all).chars().count() > MAX_SUMMARY_CHARS);
+        assert_eq!(fit_summary(&all, ""), None);
+        assert!(matches!(
+            new_record(all).without_private(),
+            Err(crate::AvError::Invalid(_))
+        ));
     }
 
     #[test]

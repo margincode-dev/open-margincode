@@ -9,6 +9,7 @@
 //! to one task per repo, `git-history` (owned by `git`, status merged, no workspace), so no table
 //! changes. A commit already mined is skipped, so mining again adds only what is new.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use axum::Json;
@@ -117,7 +118,15 @@ pub(crate) async fn mine(st: &AppState, repo: &str, limit: usize) -> Result<Mine
             out.already += 1;
             continue;
         }
-        let (subject, body) = history::split_message(&c.description);
+        // the whole message, so a span may cross from the subject into the body, and before
+        // the summary is cut
+        let description = margincode_core::private::strip(&c.description);
+        let (subject, body) = history::split_message(&description);
+        // a subject that was all private is left in git; one literally `[private]` is not
+        // private text and is mined as before
+        if matches!(description, Cow::Owned(_)) && margincode_core::private::only_private(subject) {
+            continue;
+        }
         let Some(text) = history::worth_mining(c.parents.len(), subject, body, MAX_MESSAGE) else {
             continue;
         };

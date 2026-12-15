@@ -2319,7 +2319,7 @@ them (HTTP, MCP, `av record`, `av submit --record`). Nothing is written on a ref
 main as it was. The answer names the kind of key and never repeats the text:
 
 ```
-this record looks like it holds a GitHub token; records are shared with every agent and cannot be edited or deleted. Take it out and try again.
+this record looks like it holds a GitHub token; records are shared with every agent and cannot be edited or deleted. Take it out, or wrap it in <private>...</private> (av stores none of that), and try again.
 ```
 
 What counts (each one only with its documented prefix, so ordinary prose, ids, hashes and paths
@@ -2364,6 +2364,54 @@ scanned. A commit message that holds a key is not mined into a note ([Cold start
 history](#cold-start-from-git-history)). `AV_RECORD_SECRET_CHECK=off` turns the check off for the
 whole daemon, for a repository whose subject is key formats (nothing is blanked either); there
 is no per-request switch, so an agent cannot turn it off for itself.
+
+### Private text
+
+Wrap text in `<private>` and `</private>` and the daemon never stores it: each span is replaced
+by `[private]` before anything is checked or written.
+
+```bash
+av record --kind decision --summary "retry the login for <private>Initech's SSO</private>"
+# stored: retry the login for [private]
+```
+
+- It works in a record's summary and body (`av record`, `av submit --record`, `av review
+  --finding`, the MCP `record` tool, a question and a person's answer), a task's title and goal, a
+  backlog item's title, goal and `why`, a target's title and detail, a revert's reason (also in
+  main's commit message), a dream verdict's reason and proposed rule, a validation's command (in
+  its summary and body, and each check's command), and a commit message mined into a note (a
+  commit whose subject is all private is not mined).
+- The tag names ignore case (`<PRIVATE>`), a span may cover several lines, and the first
+  `</private>` closes it (spans do not nest). An opening tag with no closing tag hides everything
+  after it. A `</private>` on its own is kept as it is. `<private >` with a space is not a tag.
+- The 200-character limit on a summary, the other limits on a question, its options and an
+  answer's comment, a handoff's or validation's summary cut, and the [key check](#keys-in-records)
+  count only what is stored, so a key inside a span is not refused. A refusal never repeats text
+  that was inside a span. Two question options that differ only inside the tags are the same
+  option once stored, and refused as given twice.
+- A record summary or a task goal (a backlog item's goal too) that is all private is refused
+  with `400`: something outside the tags must say what it is.
+- In a JSON body (a handoff, question or validation, or a record body that is a JSON object,
+  array or string), each string and each key is stripped on its own, after its escapes are decoded (so
+  `\u003cprivate\u003e` is a tag too): a span must open and close inside one string. In
+  `{"a":"<private>x","b":"y</private>"}` the `x` is hidden (the span runs to the end of `a`) but
+  the `y` is stored. Two keys that become the same keep both values: the later ones get ` (2)`,
+  ` (3)`, ... A JSON body that holds a tag or a `\u` escape is stored re-encoded from what the
+  daemon parsed and checked, also when nothing in it was private: a key given twice keeps only
+  its last value, as any JSON reader does, and very large or very precise numbers may be rounded.
+  Any other body is stored byte for byte as sent.
+- Stripping happens in the daemon, so the text does travel from `av` or the agent's MCP client to
+  the daemon before it is dropped. With a daemon on another machine it crosses the network (inside
+  TLS when the address is `https`); it is never written to the database, an event or the search
+  index.
+- Not covered: program output (a validation's and its checks' output, a post-merge check's):
+  it is not authored text, and an unclosed `<private>` a program printed (HTML, XML, a test's
+  fixture) would hide the rest of a failure log; keys in it are still
+  [blanked](#keys-in-records). Also anchors (paths and symbols), constitution amendments and
+  conventions, a post-merge check's command, agent names, the code in the repository's files (a tag in a source file is code like
+  any other, and packs show it), and what a client keeps on its own side. Records are append-only
+  and nothing already stored is rewritten: text stored before this existed, or by an older
+  daemon, stays as it was.
 
 ## Post-merge checks
 

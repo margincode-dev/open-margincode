@@ -7,6 +7,7 @@ mod extension;
 mod migrations_frozen;
 mod outbox;
 mod outcomes;
+mod private;
 mod repos;
 mod routing;
 mod secrets;

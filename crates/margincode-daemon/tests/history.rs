@@ -412,3 +412,52 @@ async fn a_commit_message_holding_a_key_is_not_mined() {
         vec![CACHE, DEFAULTS, TOML]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_message_is_cut_after_its_private_spans_are_gone() {
+    let e = env().await;
+    let src = history_repo();
+    let p = src.path();
+    write(p, "app/config.py", "RETRIES = 3\n");
+    git(p, &["add", "-A"]);
+    // the span opens in the subject and closes in the body: none of it is kept
+    let message = format!(
+        "<private>Initech {}\n\nasked for it</private> Retry the config load three times\n\nThe disk is slow at boot.",
+        "x".repeat(250)
+    );
+    commit_at(p, 10_000, &["commit", "-q", "-m", &message]);
+    import(&e, "hist", p, 50).await;
+    let recs = mined(&e, "hist").await;
+    let note = recs
+        .iter()
+        .find(|r| r.summary.starts_with("[private]"))
+        .unwrap_or_else(|| panic!("the commit is mined: {:?}", summaries(&recs)));
+    assert_eq!(note.summary, "[private] Retry the config load three times");
+    for r in &recs {
+        assert!(
+            !r.summary.contains("Initech") && !r.body.contains("Initech"),
+            "{r:?}"
+        );
+        assert!(!r.body.contains("asked for it"), "{r:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_whose_subject_is_all_private_is_skipped() {
+    let e = env().await;
+    let src = history_repo();
+    let p = src.path();
+    write(p, "app/config.py", "RETRIES = 3\n");
+    git(p, &["add", "-A"]);
+    let message = "<private>Initech hotfix</private>\n\nRetry the config load three times because the disk is slow at boot.";
+    commit_at(p, 10_000, &["commit", "-q", "-m", message]);
+    let job = import(&e, "hist", p, 50).await;
+    assert_eq!(
+        job["mined_records"], 3,
+        "the three of history_repo only: {job}"
+    );
+    assert_eq!(
+        summaries(&mined(&e, "hist").await),
+        vec![CACHE, DEFAULTS, TOML]
+    );
+}

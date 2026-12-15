@@ -15,6 +15,7 @@ mod mcp;
 mod memory_graph;
 mod office;
 mod outcomes;
+mod private;
 mod questions;
 mod remote;
 mod routing;

@@ -101,7 +101,7 @@ fn anchor_paths(r: &serde_json::Value) -> Vec<&str> {
 fn notes_of_the_repos_project_arrive_as_drafts_and_a_second_run_adds_nothing() {
     let (d, ws, _scratch) = started();
     let dir = TempDir::new().unwrap();
-    let abs = format!("[\"{}\"]", ws.join("app/greeter.py").display());
+    let abs = serde_json::json!([ws.join("app/greeter.py")]).to_string();
     let mut greeter = obs(1, "demo", "Greeter keeps the name as given");
     greeter.modified = &abs;
     greeter.narrative = "The greeter returns the name untouched.";
@@ -323,4 +323,94 @@ fn an_old_database_and_a_missing_one() {
     assert!(!o.status.success());
     assert!(err(&o).contains("none.db"), "{}", err(&o));
     assert!(!missing.exists(), "a missing database is not made");
+}
+
+#[test]
+fn a_relative_db_path_is_read_from_the_working_directory() {
+    let (d, _ws, _scratch) = started();
+    let dir = TempDir::new().unwrap();
+    new_db(dir.path(), &[obs(1, "demo", "Greeter keeps the name")]);
+    let dry = ok(av(
+        &d,
+        dir.path(),
+        &[
+            "import",
+            "claude-mem",
+            "--db",
+            "claude-mem.db",
+            "--repo",
+            "demo",
+            "--dry-run",
+        ],
+    ));
+    assert!(dry.contains("would import 1"), "{dry}");
+}
+
+#[test]
+fn a_wal_that_is_not_empty_is_named_when_no_note_matches_too() {
+    let (d, ws, _scratch) = started();
+    let dir = TempDir::new().unwrap();
+    let path = new_db(dir.path(), &[obs(1, "other", "Other note")]);
+    std::fs::write(dir.path().join("claude-mem.db-wal"), b"not empty").unwrap();
+    let o = av(
+        &d,
+        &ws,
+        &["import", "claude-mem", "--db", path.to_str().unwrap()],
+    );
+    assert!(!o.status.success(), "{}", out(&o));
+    let e = err(&o);
+    assert!(e.contains("claude-mem.db-wal is not empty"), "{e}");
+    assert!(e.contains("other (1)"), "{e}");
+}
+
+#[test]
+fn large_notes_are_clipped_and_paged_by_size() {
+    let (d, ws, _scratch) = started();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("claude-mem.db");
+    let c = Connection::open(&path).unwrap();
+    c.execute(NEW_SCHEMA, []).unwrap();
+    // four bytes a character: 520 of these, clipped, are about 33 MB of JSON
+    let crabs = "\u{1F980}".repeat(12_000);
+    c.execute_batch("BEGIN").unwrap();
+    for id in 1..=520 {
+        c.execute(
+            "INSERT INTO observations (id, project, type, title, narrative, created_at,
+               created_at_epoch)
+             VALUES (?1, 'demo', 'change', ?2, ?3, '2026-11-02', ?4)",
+            params![id, format!("Note {id} {crabs}"), crabs, 1_767_225_600 + id],
+        )
+        .unwrap();
+    }
+    c.execute_batch("COMMIT").unwrap();
+    drop(c);
+    let printed = ok(av(
+        &d,
+        &ws,
+        &[
+            "import",
+            "claude-mem",
+            "--db",
+            path.to_str().unwrap(),
+            "--limit",
+            "600",
+        ],
+    ));
+    assert!(printed.contains("imported 520"), "{printed}");
+    let recs = records(&d);
+    assert_eq!(recs.len(), 520);
+    let body = recs[0]["body"].as_str().unwrap();
+    assert!(
+        body.chars().count() < 16_200,
+        "clipped: {}",
+        body.chars().count()
+    );
+    assert!(
+        body.lines()
+            .last()
+            .unwrap()
+            .starts_with("claude-mem observation demo:"),
+        "{}",
+        body.lines().last().unwrap()
+    );
 }

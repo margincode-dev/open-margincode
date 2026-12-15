@@ -293,3 +293,97 @@ async fn an_imported_note_is_marked_ranked_below_agents_and_on_the_dream_worklis
         "{first}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn private_text_in_a_body_never_takes_the_last_line_and_a_rerun_adds_nothing() {
+    let e = env().await;
+    let mut unclosed = item(1, "Greeter keeps names", &[]);
+    unclosed["body"] = json!("Kept text. <private>Initech asked, and the tag never closes");
+    // the cut at 8000 characters falls inside the span: its closing tag is clipped away
+    let mut crossing = item(2, "Util does the work", &[]);
+    crossing["body"] = json!(format!(
+        "{} <private>Initech {}</private> after",
+        "a".repeat(7980),
+        "b".repeat(100)
+    ));
+    let mut tagged = item(3, "Hints with tags", &[]);
+    tagged["kind_hint"] = json!("<private>Initech kind</private>");
+    tagged["created_at"] = json!("<private>Initech time");
+    let items = vec![unclosed, crossing, tagged];
+    let r = import(&e, items.clone()).await;
+    assert_eq!(r["imported"], 3, "{r}");
+    let recs = imported(&e, "claude-mem-import").await;
+    assert_eq!(recs.len(), 3);
+    for rec in &recs {
+        assert!(!rec.body.contains("Initech"), "{}", rec.body);
+        assert!(
+            rec.body
+                .lines()
+                .last()
+                .unwrap()
+                .starts_with("claude-mem observation demo:"),
+            "{}",
+            rec.body
+        );
+    }
+    let first = recs
+        .iter()
+        .find(|r| r.summary == "Greeter keeps names")
+        .unwrap();
+    assert!(
+        first
+            .body
+            .starts_with("Kept text. [private]\n\nclaude-mem observation demo:1, discovery,"),
+        "{}",
+        first.body
+    );
+    let hints = recs
+        .iter()
+        .find(|r| r.summary == "Hints with tags")
+        .unwrap();
+    assert_eq!(
+        hints.body.lines().last().unwrap(),
+        "claude-mem observation demo:3, [private], [private]"
+    );
+
+    let again = import(&e, items).await;
+    assert_eq!(again["imported"], 0, "{again}");
+    assert_eq!(again["already"], 3, "{again}");
+    assert_eq!(imported(&e, "claude-mem-import").await.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_whose_project_holds_a_tag_is_refused_without_echoing_it() {
+    let e = env().await;
+    let mut tagged = item(1, "Greeter keeps names", &[]);
+    tagged["key"] = json!("claude-mem:<private>Initech</private>:1");
+    let r = import(&e, vec![tagged]).await;
+    assert_eq!(r["imported"], 0, "{r}");
+    let reason = r["refused"][0]["reason"].as_str().unwrap();
+    assert!(!reason.contains("Initech"), "{reason}");
+    assert!(reason.contains("claude-mem:<project>:<id>"), "{reason}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summary_that_is_literally_the_marker_is_imported() {
+    let e = env().await;
+    let r = import(&e, vec![item(1, "[private]", &[])]).await;
+    assert_eq!(r["imported"], 1, "{r}");
+    let recs = imported(&e, "claude-mem-import").await;
+    assert_eq!(recs[0].summary, "[private]");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_of_500_full_size_bodies_fits_the_route() {
+    let e = env().await;
+    let body = "word ".repeat(1600);
+    let many: Vec<Value> = (0..500)
+        .map(|i| {
+            let mut it = item(i, &format!("Note number {i}"), &[]);
+            it["body"] = json!(body);
+            it
+        })
+        .collect();
+    let r = import(&e, many).await;
+    assert_eq!(r["imported"], 500, "{}", r["refused"]);
+}

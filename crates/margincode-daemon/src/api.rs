@@ -117,7 +117,9 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route(
             "/v1/repos/{name}/import/notes",
-            post(crate::import_notes::post_import),
+            post(crate::import_notes::post_import).layer(axum::extract::DefaultBodyLimit::max(
+                crate::import_notes::MAX_REQUEST_BYTES,
+            )),
         )
         .route("/v1/reindex", post(crate::reindex::reindex))
         .route("/v1/tasks", post(start_task).get(list_tasks))

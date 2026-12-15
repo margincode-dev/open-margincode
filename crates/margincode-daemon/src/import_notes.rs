@@ -7,6 +7,7 @@
 //! person confirms it. Its body's last line names the observation, and an item whose key a
 //! record of that task already names is skipped, so importing again adds only what is new.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use axum::Json;
@@ -28,8 +29,14 @@ pub const SLUG: &str = "claude-mem-import";
 pub const MAX_ITEMS: usize = 500;
 /// Most anchors one note gets.
 pub const MAX_ANCHORS: usize = 8;
-/// Body text kept per note, before its last line.
-const MAX_BODY: usize = 8000;
+/// Paths of each list looked at per item; the CLI sends no more (`claude_mem::MAX_PATHS`).
+pub const MAX_PATHS: usize = 100;
+/// Body text kept per note, in characters, before its last line; the CLI clips to the same
+/// (`claude_mem::MAX_BODY`).
+pub const MAX_BODY: usize = 8000;
+/// The route's body limit: 500 items with an 8,000-character body and summary of ASCII are
+/// about 8 MB of JSON; the CLI keeps a page under 4 MiB (`claude_mem::PAGE_BYTES`).
+pub const MAX_REQUEST_BYTES: usize = 16 << 20;
 const LINE: &str = "claude-mem observation ";
 const KEY_PREFIX: &str = "claude-mem:";
 
@@ -79,12 +86,13 @@ struct Refused {
 }
 
 /// `<project>:<id>` of a well-formed key: a project without commas or line breaks (the body's
-/// last line is split at its first comma), an id of digits.
+/// last line is split at its first comma) or `<` and `>` (no tag in the last line), an id of
+/// digits.
 fn key_rest(key: &str) -> Option<&str> {
     let rest = key.strip_prefix(KEY_PREFIX)?;
     let (project, id) = rest.rsplit_once(':')?;
     let fine = !project.is_empty()
-        && !project.contains(',')
+        && !project.contains([',', '<', '>'])
         && !project.chars().any(char::is_control)
         && !id.is_empty()
         && id.chars().all(|c| c.is_ascii_digit());
@@ -98,15 +106,20 @@ fn key_of(body: &str) -> Option<String> {
     Some(format!("{KEY_PREFIX}{named}"))
 }
 
-/// One line of at most `max` characters: a client's field that goes into the last line.
+/// One line of at most `max` characters, private text stripped and `<` and `>` dropped: a
+/// client's field that goes into the last line, where no tag may open.
 fn one_line(text: &str, max: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = private::strip(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(['<', '>'], "");
     clip_chars(&flat, max)
 }
 
 fn anchors(wanted: &[String], on_main: &HashSet<String>) -> Vec<Anchor> {
     let mut out: Vec<Anchor> = Vec::new();
-    for p in wanted {
+    for p in wanted.iter().take(MAX_PATHS) {
         let p = p.trim().trim_start_matches("./");
         if on_main.contains(p) && !out.iter().any(|a| a.path == p) {
             out.push(Anchor {
@@ -125,19 +138,22 @@ fn anchors(wanted: &[String], on_main: &HashSet<String>) -> Vec<Anchor> {
 fn note(it: &Item, task: margincode_core::TaskId, on_main: &HashSet<String>) -> Result<NewRecord> {
     let Some(rest) = key_rest(&it.key) else {
         return Err(AvError::Invalid(format!(
-            "a key reads {KEY_PREFIX}<project>:<id> (a project without commas, an id of digits)"
+            "a key reads {KEY_PREFIX}<project>:<id> (a project without commas, < or >, an id of \
+             digits)"
         )));
     };
     let stripped = private::strip(it.summary.trim());
     if stripped.trim().is_empty() {
         return Err(AvError::Invalid("the summary is empty".into()));
     }
-    if private::only_private(&stripped) {
+    if matches!(stripped, Cow::Owned(_)) && private::only_private(&stripped) {
         return Err(AvError::Invalid(
             "the summary is all inside <private>...</private>".into(),
         ));
     }
-    let body = clip_chars(it.body.trim(), MAX_BODY);
+    // stripped before the cut and the last line: an unclosed span, or a closing tag cut off,
+    // would otherwise take the last line with it when the store strips
+    let body = clip_chars(private::strip(it.body.trim()).trim(), MAX_BODY);
     let (summary, body) =
         fit_summary(&stripped, &body).unwrap_or_else(|| (stripped.into_owned(), body));
     let kind = match one_line(&it.kind_hint, 40) {
@@ -261,6 +277,8 @@ mod tests {
             "claude-mem:a,b:1",
             "other:app:1",
             "claude-mem:app:",
+            "claude-mem:a<b:1",
+            "claude-mem:a>b:1",
         ] {
             assert_eq!(key_rest(bad), None, "{bad}");
         }

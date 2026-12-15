@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use margincode_core::history::clip_chars;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, Row};
 use serde_json::{Value, json};
@@ -18,6 +19,12 @@ pub const DEFAULT_LIMIT: usize = 500;
 pub const MAX_LIMIT: usize = 5000;
 /// Items per call: the daemon's cap (`import_notes::MAX_ITEMS`).
 const PAGE: usize = 500;
+/// Bytes of items per call, well under the route's limit (`import_notes::MAX_REQUEST_BYTES`).
+const PAGE_BYTES: usize = 4 << 20;
+/// Characters of a summary or body sent: what the daemon keeps of a body (`import_notes::MAX_BODY`).
+const MAX_BODY: usize = 8000;
+/// Paths of each list sent: what the daemon looks at (`import_notes::MAX_PATHS`).
+const MAX_PATHS: usize = 100;
 
 /// The columns read, in this order; one an older database lacks reads as NULL.
 const COLUMNS: [&str; 11] = [
@@ -58,12 +65,23 @@ pub fn default_db() -> Option<PathBuf> {
     crate::local::home_dir().map(|h| h.join(".claude-mem").join("claude-mem.db"))
 }
 
-/// `file:` URI of `path` with `immutable=1`: every byte but unreserved ones and `/` escaped.
+/// `file:` URI of `path`, made absolute, with `immutable=1`.
 fn immutable_uri(path: &Path) -> Result<String> {
-    let text = path
+    let abs = std::path::absolute(path).map_err(|e| local(format!("{}: {e}", path.display())))?;
+    let text = abs
         .to_str()
-        .ok_or_else(|| local(format!("{}: not a UTF-8 path", path.display())))?
-        .replace('\\', "/");
+        .ok_or_else(|| local(format!("{}: not a UTF-8 path", path.display())))?;
+    Ok(uri_of(text))
+}
+
+/// `file:` URI of an absolute path with `immutable=1`: every byte but unreserved ones, `/` and
+/// `:` escaped; a Windows verbatim drive path (`\\?\C:\...`) as its plain form.
+fn uri_of(path: &str) -> String {
+    let path = match path.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest,
+        _ => path,
+    };
+    let text = path.replace('\\', "/");
     let mut uri = String::from("file:");
     if !text.starts_with('/') {
         uri.push('/'); // a Windows drive: file:/C:/...
@@ -76,7 +94,7 @@ fn immutable_uri(path: &Path) -> Result<String> {
         }
     }
     uri.push_str("?immutable=1");
-    Ok(uri)
+    uri
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -254,13 +272,14 @@ pub fn item(o: &Observation, roots: &[PathBuf]) -> Value {
         list(raw, false)
             .iter()
             .filter_map(|p| relative(p, roots, &o.project))
+            .take(MAX_PATHS)
             .collect()
     };
     json!({
         "key": format!("claude-mem:{}:{}", o.project, o.id),
         "kind_hint": o.kind,
-        "summary": summary,
-        "body": parts.join("\n\n"),
+        "summary": clip_chars(summary, MAX_BODY),
+        "body": clip_chars(&parts.join("\n\n"), MAX_BODY),
         "paths": paths(&o.files_modified),
         "read_paths": paths(&o.files_read),
         "created_at": o.created_at,
@@ -287,6 +306,24 @@ pub fn roots(cwd: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// `items` in calls of at most `PAGE` items and, but for one larger item alone, `PAGE_BYTES`.
+fn pages(items: &[Value]) -> Vec<&[Value]> {
+    let mut out = Vec::new();
+    let (mut start, mut bytes) = (0, 0);
+    for (i, it) in items.iter().enumerate() {
+        let size = it.to_string().len() + 1;
+        if i > start && (i - start == PAGE || bytes + size > PAGE_BYTES) {
+            out.push(&items[start..i]);
+            (start, bytes) = (i, 0);
+        }
+        bytes += size;
+    }
+    if start < items.len() {
+        out.push(&items[start..]);
+    }
+    out
+}
+
 pub struct Run<'a> {
     pub db: &'a Path,
     pub project: &'a str,
@@ -303,6 +340,14 @@ pub fn run(client: &Client, r: Run) -> Result<()> {
         eprintln!("av: --limit is at most {MAX_LIMIT}; reading {MAX_LIMIT}");
     }
     let found = read(&c, r.project, limit)?;
+    let wal = PathBuf::from(format!("{}-wal", r.db.display()));
+    if std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0) {
+        eprintln!(
+            "av: {} is not empty: notes claude-mem wrote since its last checkpoint are not read \
+             (the file is opened immutable). Stop claude-mem's worker and run again to include them.",
+            wal.display()
+        );
+    }
     if found.is_empty() {
         let listed: Vec<String> = projects(&c)?
             .iter()
@@ -319,14 +364,6 @@ pub fn run(client: &Client, r: Run) -> Result<()> {
             r.project,
             r.db.display()
         )));
-    }
-    let wal = PathBuf::from(format!("{}-wal", r.db.display()));
-    if std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0) {
-        eprintln!(
-            "av: {} is not empty: notes claude-mem wrote since its last checkpoint are not read \
-             (the file is opened immutable). Stop claude-mem's worker and run again to include them.",
-            wal.display()
-        );
     }
     let items: Vec<Value> = found.iter().map(|o| item(o, &r.roots)).collect();
     if r.dry_run {
@@ -351,7 +388,7 @@ pub fn run(client: &Client, r: Run) -> Result<()> {
     let (mut imported, mut already, mut unanchored) = (0, 0, 0);
     let mut refused: Vec<Value> = Vec::new();
     let mut task = String::new();
-    for page in items.chunks(PAGE) {
+    for page in pages(&items) {
         let a = client.post(
             &format!("/v1/repos/{}/import/notes", r.repo),
             &json!({"source": "claude-mem", "items": page}),
@@ -384,13 +421,60 @@ mod tests {
     #[test]
     fn a_path_is_escaped_into_an_immutable_uri() {
         assert_eq!(
-            immutable_uri(Path::new("/home/a b/x?#%.db")).unwrap(),
+            uri_of("/home/a b/x?#%.db"),
             "file:/home/a%20b/x%3F%23%25.db?immutable=1"
         );
         assert_eq!(
-            immutable_uri(Path::new("C:\\Users\\me\\claude-mem.db")).unwrap(),
+            uri_of("C:\\Users\\me\\claude-mem.db"),
             "file:/C:/Users/me/claude-mem.db?immutable=1"
         );
+        assert_eq!(
+            uri_of("\\\\?\\C:\\Users\\me\\claude-mem.db"),
+            "file:/C:/Users/me/claude-mem.db?immutable=1"
+        );
+    }
+
+    #[test]
+    fn a_relative_path_is_made_absolute_first() {
+        let here = std::env::current_dir().unwrap().join("claude-mem.db");
+        assert_eq!(
+            immutable_uri(Path::new("claude-mem.db")).unwrap(),
+            immutable_uri(&here).unwrap()
+        );
+        assert!(
+            immutable_uri(&here).unwrap().len() > "file:/claude-mem.db?immutable=1".len(),
+            "the working directory is in it"
+        );
+    }
+
+    #[test]
+    fn what_is_sent_is_clipped_to_the_daemons_caps() {
+        let o = Observation {
+            project: "app".into(),
+            title: "t".repeat(MAX_BODY + 50),
+            narrative: "n".repeat(MAX_BODY + 50),
+            files_modified: serde_json::to_string(
+                &(0..MAX_PATHS + 5)
+                    .map(|i| format!("src/{i}.rs"))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap(),
+            ..Observation::default()
+        };
+        let it = item(&o, &[]);
+        assert_eq!(it["summary"].as_str().unwrap().chars().count(), MAX_BODY);
+        assert_eq!(it["body"].as_str().unwrap().chars().count(), MAX_BODY);
+        assert_eq!(it["paths"].as_array().unwrap().len(), MAX_PATHS);
+    }
+
+    #[test]
+    fn pages_split_by_count_and_by_size() {
+        let small: Vec<Value> = (0..PAGE + 1).map(|i| json!({"key": i})).collect();
+        let sizes: Vec<usize> = pages(&small).iter().map(|p| p.len()).collect();
+        assert_eq!(sizes, vec![PAGE, 1]);
+        let big = json!({"body": "x".repeat(PAGE_BYTES / 3)});
+        let sizes: Vec<usize> = pages(&vec![big; 5]).iter().map(|p| p.len()).collect();
+        assert_eq!(sizes, vec![2, 2, 1]);
     }
 
     #[test]

@@ -1672,7 +1672,7 @@ av import claude-mem --project my-app --repo myrepo --limit 2000 --db ~/backup/c
 ```
 
 - **What it reads.** Only the `observations` table of `~/.claude-mem/claude-mem.db` (`--db`
-  names another file). The layout was read from claude-mem 17.3.7; other versions are read
+  names another file; a relative path is from the current directory). The layout was read from claude-mem 17.3.7; other versions are read
   defensively: a column the file lacks is read as empty, and the summary falls back from the
   title to the first line of the older `text` column, then of the narrative. Session summaries,
   prompts and tool output are not imported: they are raw session data, not notes.
@@ -1684,13 +1684,15 @@ av import claude-mem --project my-app --repo myrepo --limit 2000 --db ~/backup/c
 - **Which notes.** `--project` is claude-mem's project name, by default the repo's name (the
   task's repo, `--repo`, or this directory's name, as `av init` names it). When no note has that
   project, the command lists the projects in the file with their counts and exits non-zero.
-  Newest first, at most `--limit` (default 500, at most 5,000), sent 500 per request.
+  Newest first, at most `--limit` (default 500, at most 5,000), sent at most 500 and about 4 MiB
+  per request.
 - **What each becomes.** One `note` with `draft: true` by the agent `claude-mem`, on one task
   per repo, `<repo>/claude-mem-import` (owned by `claude-mem`, merged from the start, no
   workspace; if an agent's task already has that slug, ours gets a suffix). Summary: the
   observation's title, cut to 200 characters as `av record` cuts one (the whole title then opens
   the body). Body: the subtitle, the narrative, the facts as a list, and a last line
-  `claude-mem observation <project>:<id>, <type>, <created_at>`. Anchors: up to 8 of the files
+  `claude-mem observation <project>:<id>, <type>, <created_at>`. The CLI sends at most 8,000
+  characters of the title and of the body, and 100 paths of each list. Anchors: up to 8 of the files
   it modified that main has (relative paths; an absolute path under this checkout, or after a
   directory named like the project, is made relative), else of the files it read. A note with
   no such file is imported without anchors. The record's own time is the import's; the
@@ -1700,14 +1702,17 @@ av import claude-mem --project my-app --repo myrepo --limit 2000 --db ~/backup/c
   `(draft, unchecked)`, rank it at half its score and never let it lead, the pre-read hook lists
   it after agents' records, and a dream review looks at it early. It stays a draft until a
   dream's verdict or a person confirms it; a dispute in effect hides it.
-- **Private text and keys.** `<private>` spans are stripped as for any record. A note whose
+- **Private text and keys.** `<private>` spans are stripped as for any record, and from the
+  body before it is cut and the last line added, so an unclosed tag never takes that line; the
+  type and time in it lose `<` and `>`, and a project with either is refused. A note whose
   summary is empty or all private, or whose text looks like it holds a key, is skipped and
   listed with its reason; it never fails the rest.
 - **Again.** A note imported before (the key `claude-mem:<project>:<id>`, read back from the
   body's last line) is skipped, so running the command again adds only new notes.
 
 The route is `POST /v1/repos/{name}/import/notes` with `{"source": "claude-mem", "items":
-[{key, kind_hint, summary, body, paths, read_paths, created_at}]}` (at most 500 items; behind the
+[{key, kind_hint, summary, body, paths, read_paths, created_at}]}` (at most 500 items and 16 MiB;
+a body is kept to 8,000 characters and the first 100 of each path list are looked at; behind the
 token like every route). It answers `{imported, already, refused: [{key, reason}], unanchored,
 task}`.
 

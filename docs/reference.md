@@ -1642,6 +1642,9 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   takes), superseded ones left out and hidden or disputed ones as in a task's pack; `--focus`
   steers it like a task's. `--fresh` starts a new session, `--session`/`AV_SESSION` or not.
 - `av expand <id>` shows a `rec:` or `sym:` id the memory pack or the `pre-read` hook named.
+- `av search` searches the repo's records. Each line ends with the record's home: `(memory)`,
+  `(git history)`, `(rule file)` or `(claude-mem import)` for those merged holding tasks (the
+  route's `home` field), else `(task <id>)`.
 - The `session-start` hook prints that pack and one line asking the agent to record what the next
   agent should know before its final message; the `pre-read` hook shows what was recorded about
   the file being opened, each record once per conversation. Both send everything again after a
@@ -1692,7 +1695,9 @@ itself, so the first session's pack is not empty. After the repo is added it cal
 nothing), and prints one line, e.g. `Memory: 14 notes from CLAUDE.md, AGENTS.md; 187 from git
 history (unchecked until a dream checks them)`. `--no-seed` skips the rule files. A failure
 prints a warning and never fails `av init`. `av repo seed [NAME] [--mine N]` (default: the repo
-of this checkout, no mining) runs it again later.
+of this checkout, no mining) runs it again later. With the daemon on this machine, its `Next:`
+says memory already works in this checkout (sessions get it, `av record` saves) and that tasks
+are optional, then shows how to start one.
 
 - **What is read.** On main, never the working copy: `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
   `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`, `.cursor/rules/**/*.mdc`

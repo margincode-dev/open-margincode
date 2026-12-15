@@ -13,6 +13,10 @@
   failure is a warning, never `av init`'s. Seeding again skips unchanged sections; an edited one
   is a new note. `av repo seed [NAME] [--mine N]` runs it later. New route
   `POST /v1/repos/{name}/seed`. "Day-one memory from rule files" in `docs/reference.md`.
+  With the daemon on this machine, `av init` ends by saying memory already works in this
+  checkout, with tasks as the optional next step. `av search` works outside a task and names a
+  record's home: `(memory)`, `(git history)`, `(rule file)`, `(claude-mem import)`, else
+  `(task <id>)` (the search route's new `home` field).
 - **Memory works without tasks.** In your own git checkout of a repository the daemon has, with
   no `av task start`, `av record` keeps decisions, dead ends and notes in the repo's memory
   (`<repo>/memory`, one merged task per repo) and `av context` prints them. The Claude Code,

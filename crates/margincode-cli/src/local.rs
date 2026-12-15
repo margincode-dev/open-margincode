@@ -526,11 +526,20 @@ pub fn init(
     } else {
         ("", "<the workspace it prints>")
     };
+    // a repo added from this checkout on this machine's daemon: memory works here already
+    let next = if local_port(url).is_some() && repo.is_some() {
+        "Next: memory already works in this checkout: agent sessions here get the repo's memory, \
+         and `av record` saves what they learn (no task needed).\n\
+         Tasks are optional, for work in a workspace of its own (or let the agent call the \
+         `start_task` tool):"
+    } else {
+        "Next: start a task and work in its workspace (or let the agent call the `start_task` tool):"
+    };
     println!(
         "Other MCP clients: streamable HTTP at {mcp_url}, or\n  \
          av --agent NAME init --for mcp-json --path FILE\n\
          \n\
-         Next: start a task and work in its workspace (or let the agent call the `start_task` tool):\n  \
+         {next}\n  \
          av task start --repo {} --title \"Add retry\" --goal \"retry failed calls with backoff\"{checkout}\n  \
          cd {dir} && claude   (or codex, grok, gemini, cursor-agent, agy, opencode)\n\
          Dashboard: {}",

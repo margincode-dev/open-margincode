@@ -84,6 +84,20 @@ pub(crate) fn is_holding(task: &Task) -> bool {
     task.status == TaskStatus::Merged && task.base_change.0.is_empty()
 }
 
+/// Where a holding task's records come from, as `av search` names it; none for an agent's task.
+pub(crate) fn home(task: &Task) -> Option<&'static str> {
+    if !is_holding(task) {
+        return None;
+    }
+    match (task.owner_agent.as_str(), task.title.as_str()) {
+        (crate::memory::OWNER, crate::memory::TITLE) => Some("memory"),
+        (MINED_AUTHOR, HISTORY_TITLE) => Some("git history"),
+        (crate::seed::AUTHOR, crate::seed::TITLE) => Some("rule file"),
+        (crate::import_notes::AUTHOR, crate::import_notes::TITLE) => Some("claude-mem import"),
+        _ => None,
+    }
+}
+
 /// `holding_task`, made (merged at once, no workspace) when there is none.
 pub(crate) async fn ensure_holding_task(
     st: &AppState,

@@ -1748,7 +1748,10 @@ fn search_log_and_abandon() {
         ],
     ));
     let found = ok(av(&d, &ws, &["search", "zebra"]));
-    assert!(found.contains("note: zebra stripes matter"), "{found}");
+    assert!(
+        found.contains("note: zebra stripes matter (task "),
+        "{found}"
+    );
     let none = ok(av(
         &d,
         scratch.path(),
@@ -2348,6 +2351,10 @@ fn init_against_a_daemon_on_another_host_needs_no_repo_here() {
     assert!(plain.contains("(it has: demo)"), "{plain}");
     assert!(plain.contains("--checkout DIR"), "{plain}");
     assert!(
+        plain.contains("\nNext: start a task"),
+        "a checkout on another machine has no memory here: {plain}"
+    );
+    assert!(
         plain.contains(&format!("Dashboard: {}/ui", d.url)),
         "{plain}"
     );
@@ -2875,6 +2882,11 @@ fn record_and_context_outside_a_task_use_the_repos_memory() {
     let pack = ok(av(&d, &here, &["context", "--budget", "3000"]));
     assert!(pack.contains("hello returns the name as given"), "{pack}");
     assert!(pack.contains("Workspace: your own checkout"), "{pack}");
+    let found = ok(av(&d, &here, &["search", "name as given"]));
+    assert!(
+        found.contains("hello returns the name as given (memory)"),
+        "{found}"
+    );
     assert!(
         !d.src.join(".av-task").exists(),
         "nothing written to the checkout"
@@ -4836,7 +4848,18 @@ fn init_adds_the_repo_and_wires_claude_code() {
     let first = ok(av_env(&d.url, &d.src, &env, &["init", "--name", "demo"]));
     assert!(first.contains("repo demo added from"), "{first}");
     assert!(first.contains("MCP server `av`: added"), "{first}");
-    assert!(first.contains("av task start --repo demo"), "{first}");
+    let next = first
+        .split_once("\nNext: ")
+        .unwrap_or_else(|| panic!("{first}"))
+        .1;
+    assert!(
+        next.starts_with("memory already works in this checkout"),
+        "{first}"
+    );
+    assert!(next.contains("`av record`"), "{first}");
+    let tasks = next.lines().nth(1).unwrap_or_default();
+    assert!(tasks.starts_with("Tasks are optional"), "{first}");
+    assert!(next.contains("av task start --repo demo"), "{first}");
     let calls = std::fs::read_to_string(&log).unwrap();
     assert!(
         calls.contains(&format!(
@@ -13343,6 +13366,13 @@ fn init_seeds_memory_from_rule_files_and_context_outside_a_task_shows_it() {
         .find(|l| l.contains("Greeter (CLAUDE.md)"))
         .unwrap_or_else(|| panic!("{pack}"));
     assert!(shown.contains("(draft, unchecked)"), "{pack}");
+    let found = ok(av(&d, &d.src, &["search", "greeter"]));
+    assert!(
+        found
+            .lines()
+            .any(|l| l.contains("Greeter (CLAUDE.md)") && l.ends_with("(rule file)")),
+        "{found}"
+    );
 
     let again = ok(av(&d, &d.src, &["repo", "seed", "--mine", "0"]));
     assert!(again.contains("Memory: 0 notes"), "{again}");

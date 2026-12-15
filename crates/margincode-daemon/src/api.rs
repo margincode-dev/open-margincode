@@ -1371,9 +1371,20 @@ async fn search(
 ) -> ApiResult<Value> {
     let limit = q.limit.unwrap_or(10).clamp(1, MAX_SEARCH);
     let records = st.store.search_records_fts(&repo, &q.q, limit).await?;
-    Ok(Json(
-        json!({ "records": with_standing(&st, records).await? }),
-    ))
+    let mut homes = HashMap::new();
+    for r in &records {
+        if let std::collections::hash_map::Entry::Vacant(slot) = homes.entry(r.task_id) {
+            slot.insert(crate::history::home(&st.store.get_task(r.task_id).await?));
+        }
+    }
+    let task_ids: Vec<TaskId> = records.iter().map(|r| r.task_id).collect();
+    let mut hits = with_standing(&st, records).await?;
+    for (hit, task) in hits.iter_mut().zip(task_ids) {
+        if let Some(home) = homes[&task] {
+            hit["home"] = json!(home);
+        }
+    }
+    Ok(Json(json!({ "records": hits })))
 }
 
 #[derive(Deserialize)]

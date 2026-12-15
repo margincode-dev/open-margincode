@@ -3331,7 +3331,10 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             HookCmd::Stop => hook::stop(&client, &hook::hook_agent(&cli.agent)),
         },
         Cmd::Search { query, repo, limit } => {
-            let repo = repo_for(&cli, &client, repo)?;
+            let repo = match repo_for(&cli, &client, repo) {
+                Err(CliError::NoTask) => memory_repo(&client)?,
+                r => r?,
+            };
             let limit = limit.to_string();
             let r = client.get(
                 &format!("/v1/repos/{repo}/search"),
@@ -3342,13 +3345,16 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 println!("no records match {query:?} in {repo}");
             }
             for h in hits {
+                let home = match h["home"].as_str() {
+                    Some(home) => home.to_owned(),
+                    None => format!("task {}", short(s(&h["task_id"]))),
+                };
                 println!(
-                    "rec:{} {}: {}{} (task {})",
+                    "rec:{} {}: {}{} ({home})",
                     short(s(&h["id"])),
                     margincode_core::standing::kind_from_json(&h),
                     s(&h["summary"]),
                     margincode_core::standing::verdict_mark_from_json(&h),
-                    short(s(&h["task_id"]))
                 );
             }
         }

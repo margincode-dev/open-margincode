@@ -21,7 +21,7 @@ elsewhere, such as Docker or WSL). Anything else: build from source with
 `cargo build --release -p margincode-cli -p margincode-daemon`.
 
 Options: `--for AGENT` (repeatable, passed to `av init`), `--dir PATH` (or `MARGINCODE_INSTALL_DIR`),
-`--version TAG` (or `MARGINCODE_VERSION`, e.g. `release/0.0.8`), `--no-init`. It needs Node 18.17
+`--version TAG` (or `MARGINCODE_VERSION`, e.g. `release/0.0.9`), `--no-init`. It needs Node 18.17
 or newer and `tar`; on Windows it uses Windows' own `tar.exe` (Windows 10 and later), so Git Bash
 works too. Keep `@latest`: without it, npx may run an installed `margincode` instead of this
 package.

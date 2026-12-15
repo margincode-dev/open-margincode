@@ -203,7 +203,11 @@ Bugs and ideas are welcome in [issues](https://github.com/margincode-dev/open-ma
 
 ## What's new
 
-**New in 0.0.8:** `av login URL` signs in at a shared daemon in the browser, a profile can be
+**New in 0.0.9:** memory works without tasks: in your own checkout, `av record` and every
+agent's session-start hook use the repository's memory, and `av init` fills it on day one from
+`CLAUDE.md`, `AGENTS.md`, Cursor's rules and git history. Codex and Cursor get av's hooks, the
+Claude Code plugin carries hooks and MCP, `av import claude-mem` brings its notes in, and
+`npx margincode@latest install` installs in one line. **In 0.0.8:** `av login URL` signs in at a shared daemon in the browser, a profile can be
 paused, Antigravity gets its own hooks, and the pre-read hook and `why`/`search` show the same
 flags and verdict marks as the pack. **In 0.0.7:** `av init` works against a daemon on another machine, and an MCP session opened
 in a checkout finds its task. A dream accounts for every item it is handed, hands judged records

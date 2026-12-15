@@ -165,6 +165,9 @@ struct Structural {
     /// Embedding similarity of the records that were semantic hits, by item id.
     similarity: HashMap<String, f32>,
     origins: Origins,
+    /// Whose records count as the reader's own (`Origins::of`): the task's, but none in a
+    /// repo's memory, whose records are judged as another task's.
+    reader: TaskId,
     off_disk: Vec<String>,
 }
 
@@ -1225,20 +1228,25 @@ async fn gather_structural(
     // The owner works through review findings first: pinned at full tier until resubmitted.
     let owner_at_work = matches!(task.status, TaskStatus::Open | TaskStatus::Conflicted);
     let now = Utc::now();
+    let reader = if own_checkout {
+        TaskId(uuid::Uuid::nil())
+    } else {
+        task.id
+    };
     let mut origins = Origins::load(d.store, records.values(), d.plain_records).await?;
     let mut facts: HashMap<String, RecordFacts> = HashMap::new();
     for rec in records.values() {
         if rec.kind == RecordKind::Intent && rec.task_id == task.id && repeats_goal(rec, task) {
             continue;
         }
-        if origins.hidden(rec, task.id) {
+        if origins.hidden(rec, reader) {
             continue;
         }
         let (hops, stale, on_seed, changed) =
-            anchors.standing(&origins.judged(rec, task.id)).await?;
-        let origin = origins.of(rec, task.id);
-        let draft = origins.unchecked_draft(rec, task.id);
-        let (id, texts) = record_texts(rec, stale, changed, origins.whence(rec, task.id));
+            anchors.standing(&origins.judged(rec, reader)).await?;
+        let origin = origins.of(rec, reader);
+        let draft = origins.unchecked_draft(rec, reader);
+        let (id, texts) = record_texts(rec, stale, changed, origins.whence(rec, reader));
         let factor = record_factor(rec, task, changed, origin, draft);
         if rec.kind == RecordKind::Intent && rec.task_id == task.id {
             items.push(rec_item(rec, id, Section::Task, 0.9, texts).because("task"));
@@ -1322,11 +1330,11 @@ async fn gather_structural(
             if rec.task_id == task.id
                 || rec.kind == RecordKind::Question
                 || records.contains_key(&rec.id.to_string())
-                || origins.hidden(&rec, task.id)
+                || origins.hidden(&rec, reader)
             {
                 continue;
             }
-            let (id, texts) = record_texts(&rec, false, false, origins.whence(&rec, task.id));
+            let (id, texts) = record_texts(&rec, false, false, origins.whence(&rec, reader));
             items.push(
                 rec_item(&rec, id, Section::Conflicts, 1.5, texts).because("conflict-record"),
             );
@@ -1487,6 +1495,7 @@ async fn gather_structural(
         has_head,
         records: facts,
         origins,
+        reader,
         similarity: HashMap::new(),
         off_disk,
     })
@@ -1765,12 +1774,12 @@ async fn include_record(
     if rec.kind == RecordKind::Intent && rec.task_id == task.id && repeats_goal(rec, task) {
         return Ok(());
     }
-    if parts.origins.hidden(rec, task.id) {
+    if parts.origins.hidden(rec, parts.reader) {
         return Ok(());
     }
     let id = short_id("rec", &rec.id.0);
-    let origin = parts.origins.of(rec, task.id);
-    let draft = parts.origins.unchecked_draft(rec, task.id);
+    let origin = parts.origins.of(rec, parts.reader);
+    let draft = parts.origins.unchecked_draft(rec, parts.reader);
     if let Some(item) = parts.gathered.items.iter_mut().find(|i| i.id == id) {
         if item.reason == "answer" {
             return Ok(());
@@ -1794,10 +1803,10 @@ async fn include_record(
             seed_paths: &parts.seed_paths,
             neighbor_paths: &parts.neighbor_paths,
         }
-        .standing(&parts.origins.judged(rec, task.id))
+        .standing(&parts.origins.judged(rec, parts.reader))
         .await?
     };
-    let (id, texts) = record_texts(rec, stale, changed, parts.origins.whence(rec, task.id));
+    let (id, texts) = record_texts(rec, stale, changed, parts.origins.whence(rec, parts.reader));
     let factor = record_factor(rec, task, changed, origin, draft);
     if rec.kind == RecordKind::Intent && rec.task_id == task.id {
         parts.gathered.items.push(

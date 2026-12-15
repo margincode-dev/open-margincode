@@ -583,3 +583,72 @@ async fn memory_reads_its_own_head_again_once_it_holds_the_lock() {
         "main's, not the row it found"
     );
 }
+
+/// A person agrees with a dream's `disputed` verdicts on `recs`, proposed in one run.
+async fn dispute(e: &Env, recs: &[&Value]) {
+    let (status, d) = call(
+        &e.app,
+        "POST",
+        "/v1/repos/demo/dreams",
+        Some(json!({"agent": "dreamer", "mode": "review"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    let verdicts: Vec<Value> = recs
+        .iter()
+        .map(|rec| {
+            let handle = format!("rec:{}", &rec["id"].as_str().unwrap().replace('-', "")[..8]);
+            json!({"record": handle, "verdict": "disputed", "reason": "the greeter adds a mark",
+                "evidence": [{"code": "app/greeter.py", "quote": "return format_name(name)"}]})
+        })
+        .collect();
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/dreams/{}/verdicts", d["dream"]["id"].as_str().unwrap()),
+        Some(json!({"verdicts": verdicts})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for result in body["results"].as_array().unwrap() {
+        let vd = result["verdict"]["handle"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{body}"));
+        let (status, body) = call(
+            &e.app,
+            "POST",
+            &format!("/v1/verdicts/{vd}/review"),
+            Some(json!({"reviewer": "owner", "agree": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_memory_pack_judges_memory_records_as_another_tasks() {
+    let e = env().await;
+    let on_greeter = |kind: &str, summary: &str, draft: bool| {
+        json!({"kind": kind, "summary": summary, "agent": "claude", "draft": draft,
+               "anchors": [{"path": "app/greeter.py", "symbol": "Greeter.hello"}]})
+    };
+    let (_, decided) = remember(&e, on_greeter("decision", "hello never adds a mark", false)).await;
+    let (_, drafted) = remember(&e, on_greeter("note", "hello shouts the name", true)).await;
+    let pack = memory_pack(&e, "j-1").await;
+    assert!(
+        pack.lines()
+            .any(|l| l.contains("hello shouts the name") && l.contains("(draft, unchecked)")),
+        "{pack}"
+    );
+    dispute(&e, &[&decided, &drafted]).await;
+    let pack = memory_pack(&e, "j-2").await;
+    assert!(
+        !pack.contains("hello shouts the name"),
+        "a disputed draft is hidden: {pack}"
+    );
+    let line = pack
+        .lines()
+        .find(|l| l.contains("hello never adds a mark"))
+        .unwrap_or_else(|| panic!("{pack}"));
+    assert!(line.contains("disputed: the greeter adds a mark"), "{line}");
+}

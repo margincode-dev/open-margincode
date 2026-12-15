@@ -1684,10 +1684,46 @@ id, or null before it has one, and how many records it holds; it makes no task),
 the daemon does not answer, `av record`, `av context` and `av expand` say so (the hooks stay
 silent).
 
+### Day-one memory from rule files
+
+`av init` (and `av login`, which does what it does) loads what the repository already says about
+itself, so the first session's pack is not empty. After the repo is added it calls
+`POST /v1/repos/{name}/seed` once, with `mine` set to `--mine-history` (default 200; 0 mines
+nothing), and prints one line, e.g. `Memory: 14 notes from CLAUDE.md, AGENTS.md; 187 from git
+history (unchecked until a dream checks them)`. `--no-seed` skips the rule files. A failure
+prints a warning and never fails `av init`. `av repo seed [NAME] [--mine N]` (default: the repo
+of this checkout, no mining) runs it again later.
+
+- **What is read.** On main, never the working copy: `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
+  `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`, `.cursor/rules/**/*.mdc`
+  and `*.md`, and `CLAUDE.md` or `AGENTS.md` in any subdirectory; at most 50 files, the
+  shallowest first, each at most 256 KiB. A file over either cap, not UTF-8, or with `<`, `>` or
+  a control character in its path is listed in `skipped` with its reason.
+- **One note per section.** A heading (any level, not inside a code fence) and its text up to the
+  next heading; text before the first heading is the section `intro`; a section with no text is
+  left out. Each becomes a `note` with `draft: true` by `rules` on the merged task
+  `<repo>/rule-files` (owned by `rules`, no workspace). Summary: `<heading> (<file>)`, or the
+  file for `intro`; body: the section's text (8,000 characters at most) and a last line
+  `rule file <file>#<slug>, <first 12 hex of the section's SHA-256>`.
+- **Anchors.** Up to 8 repo paths the section names (backticked or plain) that main has; for an
+  `.mdc`, then the files its front matter's `globs` match; else the rule file itself.
+- **Drafts.** As any draft: packs mark them `(draft, unchecked)` and rank them at half their
+  score, and dreams check them.
+- **Private text and keys.** `<private>` spans are stripped; a section whose text looks like it
+  holds a key is listed in `refused` (`<file>#<slug>` and why) and never stored.
+- **Again.** A section whose `<file>#<slug>` and hash a note already names is counted in
+  `already`. An edited section is a new note; a draft supersedes nothing, so the old one stays
+  until a dream finds it outdated.
+
+The route takes `{"rules": true, "mine": N}` (both optional; `rules: false` with `mine` only
+mines) and answers `{files, notes, already, refused: [{section, reason}], skipped: [{path,
+reason}], task, mined}`; `mined` is `POST /v1/repos/{name}/history`'s answer, or `null` without
+`mine`. An unknown repo is 404.
+
 ### Cold start from git history
 
-A newly added repo has no records, so its first agents learn nothing from its past. Mining is
-opt-in and capped:
+A newly added repo has no records, so its first agents learn nothing from its past. `av init`
+mines 200 records by default (above); otherwise mining is opt-in and capped:
 
 ```bash
 av repo add myrepo /import/myrepo --mine-history 500   # import, then mine at most 500 records

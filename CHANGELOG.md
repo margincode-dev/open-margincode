@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Day-one memory: `av init` loads the repository's rule files.** After the repo is added,
+  `av init` (and `av login`) reads `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`,
+  `.windsurfrules`, `.github/copilot-instructions.md`, Cursor's `.cursor/rules/` and nested
+  `CLAUDE.md`/`AGENTS.md` on main and keeps each markdown section as an unchecked draft note by
+  `rules` on the merged task `<repo>/rule-files`, anchored to the paths it names (or an `.mdc`'s
+  globs), so the first session's pack already knows something; dreams check them against the
+  code. It now also mines git history by default: `--mine-history` defaults to 200 (was 0; 0
+  still skips it). It prints one `Memory: ...` line; `--no-seed` skips the rule files, and a
+  failure is a warning, never `av init`'s. Seeding again skips unchanged sections; an edited one
+  is a new note. `av repo seed [NAME] [--mine N]` runs it later. New route
+  `POST /v1/repos/{name}/seed`. "Day-one memory from rule files" in `docs/reference.md`.
 - **Memory works without tasks.** In your own git checkout of a repository the daemon has, with
   no `av task start`, `av record` keeps decisions, dead ends and notes in the repo's memory
   (`<repo>/memory`, one merged task per repo) and `av context` prints them. The Claude Code,

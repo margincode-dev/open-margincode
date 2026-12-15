@@ -12,7 +12,10 @@
   a span may cover lines, an unclosed tag hides the rest of the text, and the summary limit,
   the question and handoff limits and the key check count only what is stored. In a JSON body
   each string and key is stripped on its own, `\u` escapes decoded, so a span must open and close
-  inside one string. A record summary or task goal that is all private is
+  inside one string; such a body holding a tag or a `\u` escape is stored re-encoded from what
+  was checked (a repeated key keeps its last value; very large or very precise numbers may be
+  rounded), any other body byte for byte. A commit whose subject is all private is not mined.
+  A record summary or task goal that is all private is
   refused with `400`. The key check's refusal now says a key can be wrapped instead. Anchors are
   not stripped, and rows already stored are not rewritten. Stripping happens in the daemon, so
   the text still travels to it. "Private text" in `docs/reference.md`.

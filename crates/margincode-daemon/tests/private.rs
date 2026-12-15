@@ -297,7 +297,7 @@ async fn a_validation_strips_its_command_but_keeps_the_programs_output_whole() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_json_key_and_an_escaped_tag_in_a_record_body_are_stripped() {
+async fn a_json_key_an_escaped_tag_and_a_repeated_key_in_a_record_body_are_stripped() {
     let e = env().await;
     let t = start_task(&e, "Auth client").await;
     // `<` and `>` spell `<` and `>` in a JSON string, as Go's encoder writes them
@@ -311,6 +311,11 @@ async fn a_json_key_and_an_escaped_tag_in_a_record_body_are_stripped() {
         (
             format!(r#"{{"note":"{escaped} uses OIDC"}}"#),
             json!({"note": "[private] uses OIDC"}),
+        ),
+        (
+            // a repeated key: the parser keeps the last value, and so does the store
+            format!(r#"{{"note":"{}","note":"uses OIDC"}}"#, private(HIDDEN)),
+            json!({"note": "uses OIDC"}),
         ),
     ] {
         let (status, said) = call(

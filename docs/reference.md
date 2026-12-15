@@ -2366,7 +2366,8 @@ av record --kind decision --summary "retry the login for <private>Initech's SSO<
   --finding`, the MCP `record` tool, a question and a person's answer), a task's title and goal, a
   backlog item's title, goal and `why`, a target's title and detail, a revert's reason (also in
   main's commit message), a dream verdict's reason and proposed rule, a validation's command (in
-  its summary and body, and each check's command), and a commit message mined into a note.
+  its summary and body, and each check's command), and a commit message mined into a note (a
+  commit whose subject is all private is not mined).
 - The tag names ignore case (`<PRIVATE>`), a span may cover several lines, and the first
   `</private>` closes it (spans do not nest). An opening tag with no closing tag hides everything
   after it. A `</private>` on its own is kept as it is. `<private >` with a space is not a tag.
@@ -2377,12 +2378,15 @@ av record --kind decision --summary "retry the login for <private>Initech's SSO<
   option once stored, and refused as given twice.
 - A record summary or a task goal (a backlog item's goal too) that is all private is refused
   with `400`: something outside the tags must say what it is.
-- In a JSON body (a handoff, question or validation, or a record body that is a JSON object or
-  array), each string and each key is stripped on its own, after its escapes are decoded (so
+- In a JSON body (a handoff, question or validation, or a record body that is a JSON object,
+  array or string), each string and each key is stripped on its own, after its escapes are decoded (so
   `\u003cprivate\u003e` is a tag too): a span must open and close inside one string. In
   `{"a":"<private>x","b":"y</private>"}` the `x` is hidden (the span runs to the end of `a`) but
   the `y` is stored. Two keys that become the same keep both values: the later ones get ` (2)`,
-  ` (3)`, ... A JSON body with nothing to strip is stored byte for byte as sent.
+  ` (3)`, ... A JSON body that holds a tag or a `\u` escape is stored re-encoded from what the
+  daemon parsed and checked, also when nothing in it was private: a key given twice keeps only
+  its last value, as any JSON reader does, and very large or very precise numbers may be rounded.
+  Any other body is stored byte for byte as sent.
 - Stripping happens in the daemon, so the text does travel from `av` or the agent's MCP client to
   the daemon before it is dropped. With a daemon on another machine it crosses the network (inside
   TLS when the address is `https`); it is never written to the database, an event or the search

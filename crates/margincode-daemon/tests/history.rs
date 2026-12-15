@@ -441,3 +441,23 @@ async fn a_commit_message_is_cut_after_its_private_spans_are_gone() {
         assert!(!r.body.contains("asked for it"), "{r:?}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_whose_subject_is_all_private_is_skipped() {
+    let e = env().await;
+    let src = history_repo();
+    let p = src.path();
+    write(p, "app/config.py", "RETRIES = 3\n");
+    git(p, &["add", "-A"]);
+    let message = "<private>Initech hotfix</private>\n\nRetry the config load three times because the disk is slow at boot.";
+    commit_at(p, 10_000, &["commit", "-q", "-m", message]);
+    let job = import(&e, "hist", p, 50).await;
+    assert_eq!(
+        job["mined_records"], 3,
+        "the three of history_repo only: {job}"
+    );
+    assert_eq!(
+        summaries(&mined(&e, "hist").await),
+        vec![CACHE, DEFAULTS, TOML]
+    );
+}

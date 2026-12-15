@@ -63,11 +63,14 @@ pub fn required<'a>(what: &str, text: &'a str) -> Result<Cow<'a, str>> {
     Ok(out)
 }
 
-/// `strip` for a record's body. A JSON object or array (the bodies av writes for handoffs and
-/// questions) has each of its strings and keys stripped on its own, after decoding (so a tag
-/// written with `\u` escapes counts), and a tag never removes JSON around it: a span must open
-/// and close inside one string. Any other body is stripped as text. Borrowed, byte for byte,
-/// when nothing was stripped.
+/// `strip` for a record's body. A body that holds a tag (any case) or a `\u` escape and parses
+/// as JSON (an object, an array or a string; the bodies av writes for handoffs and questions are
+/// objects) has each of its strings and keys stripped on its own, after decoding (so a tag
+/// written with `\u` escapes counts), and is returned re-encoded from what was parsed, changed or
+/// not: what is stored is what was checked (a repeated key keeps only its last value, very large
+/// or very precise numbers may be rounded). A tag never removes JSON around it: a span must open
+/// and close inside one string. Any other body is stripped as text. Borrowed, byte for byte, when
+/// the body has neither a tag nor a `\u` escape.
 pub fn strip_body(body: &str) -> Cow<'_, str> {
     strip_json(body, None)
 }
@@ -81,43 +84,35 @@ pub fn strip_validation_body(body: &str) -> Cow<'_, str> {
 
 fn strip_json<'a>(body: &'a str, keep: Option<&str>) -> Cow<'a, str> {
     // a JSON string can spell a tag with `\u` escapes (Go's encoder writes `<` as `\u003c`), so
-    // a body with either is parsed; unchanged, it is returned as it came
+    // a body with either is parsed
     if find(body, OPEN).is_none() && !body.contains("\\u") {
         return Cow::Borrowed(body);
     }
     match serde_json::from_str::<serde_json::Value>(body) {
-        Ok(mut v) if v.is_object() || v.is_array() => {
-            if strip_strings(&mut v, keep) {
-                Cow::Owned(v.to_string())
-            } else {
-                Cow::Borrowed(body)
-            }
+        // the parsed value, not the body: a repeated key's earlier values were never checked
+        Ok(mut v) if v.is_object() || v.is_array() || v.is_string() => {
+            strip_strings(&mut v, keep);
+            Cow::Owned(v.to_string())
         }
         _ => strip(body),
     }
 }
 
-/// Strips every string and key of `v` but the values under the key `keep`; whether anything
-/// changed.
-fn strip_strings(v: &mut serde_json::Value, keep: Option<&str>) -> bool {
+/// Strips every string and key of `v` but the values under the key `keep`.
+fn strip_strings(v: &mut serde_json::Value, keep: Option<&str>) {
     match v {
-        serde_json::Value::String(s) => match strip(s) {
-            Cow::Owned(t) => {
+        serde_json::Value::String(s) => {
+            if let Cow::Owned(t) = strip(s) {
                 *s = t;
-                true
             }
-            Cow::Borrowed(_) => false,
-        },
-        serde_json::Value::Array(items) => items
-            .iter_mut()
-            .fold(false, |changed, i| strip_strings(i, keep) | changed),
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|i| strip_strings(i, keep)),
         serde_json::Value::Object(map) => {
-            let mut changed = false;
             let mut stripped = Vec::new();
             let mut out = serde_json::Map::new();
             for (k, mut val) in std::mem::take(map) {
                 if Some(k.as_str()) != keep {
-                    changed |= strip_strings(&mut val, keep);
+                    strip_strings(&mut val, keep);
                 }
                 match strip(&k) {
                     Cow::Owned(s) => stripped.push((s, val)),
@@ -129,7 +124,6 @@ fn strip_strings(v: &mut serde_json::Value, keep: Option<&str>) -> bool {
             // a stripped key that meets one already there gets ` (2)`, ` (3)`, ...: no value is
             // lost, and the keys that had no tag keep their names
             for (k, val) in stripped {
-                changed = true;
                 let mut key = k.clone();
                 let mut n = 2;
                 while out.contains_key(&key) {
@@ -139,9 +133,8 @@ fn strip_strings(v: &mut serde_json::Value, keep: Option<&str>) -> bool {
                 out.insert(key, val);
             }
             *map = out;
-            changed
         }
-        _ => false,
+        _ => {}
     }
 }
 
@@ -291,11 +284,8 @@ mod tests {
     }
 
     #[test]
-    fn a_json_body_with_nothing_private_is_kept_byte_for_byte() {
-        for body in [
-            r#"{ "a" : "\u00e9 \n", "b":[1, 2.50] }"#,
-            r#"{"z":1,"a":"\u003cb\u003e"}"#,
-        ] {
+    fn a_json_body_with_no_tag_and_no_escape_is_kept_byte_for_byte() {
+        for body in [r#"{ "a" : "é \n", "b":[1, 2.50] }"#, r#"{"z":1,"a":"<b>"}"#] {
             assert!(
                 matches!(strip_body(body), Cow::Borrowed(b) if b == body),
                 "{body}"
@@ -304,9 +294,48 @@ mod tests {
     }
 
     #[test]
+    fn a_json_body_with_an_escape_is_stored_as_parsed() {
+        let body = r#"{ "a" : 1, "z":"\u003cb\u003e" }"#;
+        assert_eq!(strip_body(body), r#"{"a":1,"z":"<b>"}"#);
+    }
+
+    #[test]
+    fn a_repeated_json_key_keeps_no_private_text() {
+        for body in [
+            r#"{"note":"<private>Initech's SSO</private>","note":"uses OIDC"}"#,
+            r#"{"note":"\u003cprivate\u003eInitech's SSO\u003c/private\u003e","note":"uses OIDC"}"#,
+        ] {
+            let out = strip_body(body);
+            assert!(!out.contains("Initech"), "{out}");
+            assert_eq!(out, r#"{"note":"uses OIDC"}"#);
+        }
+        let body = r#"{"n":[{"a":"<private>Initech</private>","a":"b"}]}"#;
+        let out = strip_body(body);
+        assert!(!out.contains("Initech"), "{out}");
+        assert_eq!(out, r#"{"n":[{"a":"b"}]}"#);
+    }
+
+    #[test]
+    fn a_top_level_json_string_is_stripped_after_decoding() {
+        let body = r#""\u003cprivate\u003eInitech\u003c/private\u003e uses OIDC""#;
+        assert_eq!(strip_body(body), r#""[private] uses OIDC""#);
+    }
+
+    #[test]
+    fn a_validation_body_with_a_repeated_key_keeps_no_private_text() {
+        let body =
+            r#"{"command":"<private>Initech</private> test","command":"cargo test","exit_code":0}"#;
+        let out = strip_validation_body(body);
+        assert!(!out.contains("Initech"), "{out}");
+        assert_eq!(out, r#"{"command":"cargo test","exit_code":0}"#);
+    }
+
+    #[test]
     fn a_text_body_is_stripped_as_text() {
         assert_eq!(strip_body("see <private>this</private>"), "see [private]");
-        assert_eq!(strip_body("\"<private>q\""), "\"[private]");
+        assert_eq!(strip_body("\"<private>q"), "\"[private]");
+        // a JSON string is decoded first, and stays one
+        assert_eq!(strip_body("\"<private>q\""), "\"[private]\"");
         assert!(matches!(strip_body(r#"{"a":"b"}"#), Cow::Borrowed(_)));
     }
 

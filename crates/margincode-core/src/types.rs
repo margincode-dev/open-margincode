@@ -15,8 +15,14 @@ pub const MAX_SUMMARY_CHARS: usize = 200;
 /// The headline ends at the last sentence end in the second half of the limit, else at the last
 /// word with `…`, else (no whitespace) after `MAX_SUMMARY_CHARS - 1` characters with `…`.
 /// It measures the summary as it will be stored: `<private>` spans stripped (`private::strip`).
+/// `None` too for a summary that was all private, so the daemon refuses it (`private::required`)
+/// instead of storing a headline of markers.
 pub fn fit_summary(summary: &str, body: &str) -> Option<(String, String)> {
-    let summary = &*crate::private::strip(summary);
+    let stripped = crate::private::strip(summary);
+    if matches!(stripped, Cow::Owned(_)) && crate::private::only_private(&stripped) {
+        return None;
+    }
+    let summary = &*stripped;
     let chars: Vec<char> = summary.chars().collect();
     if chars.len() <= MAX_SUMMARY_CHARS {
         return None;
@@ -958,6 +964,18 @@ mod tests {
         assert_eq!(fit_summary(&long, ""), None);
         let r = new_record(long).without_private().unwrap();
         assert!(r.validate().is_ok());
+    }
+
+    #[test]
+    fn an_all_private_summary_is_not_fitted() {
+        // 21 spans strip to more than 200 characters of markers: the daemon refuses it whole
+        let all = "<private>a</private> ".repeat(21);
+        assert!(crate::private::strip(&all).chars().count() > MAX_SUMMARY_CHARS);
+        assert_eq!(fit_summary(&all, ""), None);
+        assert!(matches!(
+            new_record(all).without_private(),
+            Err(crate::AvError::Invalid(_))
+        ));
     }
 
     #[test]

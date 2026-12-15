@@ -80,7 +80,7 @@ It runs on your machine. No Docker and no account, and it never sees your model 
 | A wrong note is corrected or retired | yes: `av record --supersedes` | you or Claude edit or delete the files | not stated | `bd close`, `bd update`, a `supersedes` link | not stated | edit the file |
 | Brief cut to a token budget, no model call | yes: 800 tokens by default, deterministic | first 200 lines or 25 KB of `MEMORY.md`; Claude writes auto memory | a second agent writes observations and summaries; a count limit, no token budget stated | `bd prime`; no token budget stated | not stated | no: the agent reads the whole file |
 | Works with no daemon or server | **no**: a daemon with its own Postgres | yes: plain files, built in | no: a local HTTP worker and SQLite | yes: Dolt runs in-process (a server mode exists) | hooks and git; no daemon mentioned | yes |
-| Setup | install script, Homebrew or cargo-binstall, then `av init` per repo (or Docker for the daemon) | none, built in | `npx claude-mem install` | `brew install beads`, then `bd init` | `brew install --cask entireio/tap/entire`, then `entire enable` | none |
+| Setup | install script, `npx margincode install`, Homebrew or cargo-binstall, then `av init` per repo (or Docker for the daemon) | none, built in | `npx claude-mem install` | `brew install beads`, then `bd init` | `brew install --cask entireio/tap/entire`, then `entire enable` | none |
 | Changes how you use git | **yes**: each job is an av task in its own workspace, and a merge moves Margincode's `main`, not your checkout | `CLAUDE.md` is a file in the repo, shared through source control; auto memory lives outside it | not stated | `bd init` writes `AGENTS.md`; `--stealth` turns off its git hooks; syncs over `refs/dolt/data` on your remote | git hooks, a commit trailer, checkpoint refs pushed with your code; no commits on your branch | a file in the repo |
 | One agent alone costs less | **not shown**: 7 % more in the tracker run of 2026-11-21 ([Does it help?](#does-it-help)) | not measured here | not measured here | not measured here | not measured here | not measured here |
 
@@ -153,6 +153,7 @@ you to restart Claude Code. `/margincode:team` sets up several agents to share o
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/margincode-dev/open-margincode/main/scripts/install.sh | sh
+# or, with Node 18.17+: cd your-repo && npx margincode install   (the same binaries, then av init)
 cd your-repo && av init                       # starts Margincode, adds this repo, connects Claude Code (hooks + MCP)
 av init --for codex --for gemini --for cursor # the same for other agents (also grok, antigravity, opencode)
 ```
@@ -224,7 +225,7 @@ second look, and `av init --for antigravity` connects Google's Antigravity CLI
 - [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Benchmarks](bench/README.md)
 - The CLI is `margincode`, with the short alias `av`.
 
-**Privacy.** Your repositories, tasks, records, and context packs stay on your own machine in the local daemon (`127.0.0.1:7420` by default) and its PostgreSQL database; Margincode collects no telemetry. The installer (`scripts/install.sh`) only queries GitHub Releases for `margincode-dev/open-margincode` to download the release archive and its `.sha256` checksum. If you run `av login` against a remote daemon, `av` saves an access token for that daemon in `~/.margincode/credentials.json`.
+**Privacy.** Your repositories, tasks, records, and context packs stay on your own machine in the local daemon (`127.0.0.1:7420` by default) and its PostgreSQL database; Margincode collects no telemetry. The installer (`scripts/install.sh`) only queries GitHub Releases for `margincode-dev/open-margincode` to download the release archive and its `.sha256` checksum. `npx margincode install` downloads only that archive and its checksum, for the release of its own version. If you run `av login` against a remote daemon, `av` saves an access token for that daemon in `~/.margincode/credentials.json`.
 
 **How it was built.** Margincode is vibe-coded: AI coding agents (mostly Claude Code) wrote almost all
 of the code, tests and docs, with one human steering and reviewing. It has not had an outside

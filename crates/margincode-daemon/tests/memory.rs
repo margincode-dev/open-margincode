@@ -229,3 +229,162 @@ async fn records_at_shows_memory_and_task_records_once_per_session() {
     assert_eq!(at("r-1").await, "", "each record once per session");
     assert!(at("r-2").await.contains("names are title case"));
 }
+
+const PARSE: &str = "def parse_name(n):\n    return n.strip()\n\n\ndef format_name(n):\n    return parse_name(n).upper()\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_follows_main_when_a_file_changes_twice() {
+    let e = env().await;
+    remember(&e, decision("names are title case")).await;
+    merge_change(&e, "Upper names", "app/util.py", UPPER).await;
+    memory_pack(&e, "f-1").await;
+    merge_change(&e, "Parse names", "app/util.py", PARSE).await;
+
+    let (status, r) = remember(
+        &e,
+        json!({"kind": "decision", "summary": "names are stripped first", "agent": "claude",
+               "anchors": [{"path": "app/util.py", "symbol": "parse_name"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(r["warnings"], json!([]), "parse_name is on main: {r}");
+    let (status, pack) = call(
+        &e.app,
+        "GET",
+        "/v1/repos/demo/context?budget=3000&session=f-2&focus=parse_name",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pack}");
+    let md = pack["markdown"].as_str().unwrap();
+    assert!(md.contains("def parse_name"), "main's code: {md}");
+    let line = md
+        .lines()
+        .find(|l| l.contains("names are stripped first"))
+        .unwrap_or_else(|| panic!("{md}"));
+    assert!(!line.contains("changed since recorded"), "{line}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_reads_main_again_once_it_holds_the_lock() {
+    let stale = Arc::new(std::sync::Mutex::new(None));
+    let slot = stale.clone();
+    let e = env_with_vcs(
+        move |inner| {
+            Arc::new(CountingVcs {
+                stale_trunk: slot,
+                ..CountingVcs::new(inner)
+            })
+        },
+        |s| s,
+    )
+    .await;
+    remember(&e, decision("names are title case")).await;
+    let before = e.store.task_by_slug("demo", "memory").await.unwrap();
+    merge_change(&e, "Upper names", "app/util.py", UPPER).await;
+    memory_pack(&e, "l-1").await;
+    let moved = e.store.task_by_slug("demo", "memory").await.unwrap();
+    assert_ne!(moved.head_change, before.head_change, "follows main");
+
+    *stale.lock().unwrap() = Some(before.head_change.clone());
+    memory_pack(&e, "l-2").await;
+    let after = e.store.task_by_slug("demo", "memory").await.unwrap();
+    assert_eq!(
+        after.head_change, moved.head_change,
+        "never back to an old main"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_memory_pack_brings_the_repos_other_records_without_a_focus() {
+    let e = env().await;
+    merge_change(&e, "Upper names", "app/util.py", UPPER).await;
+    let mined = e
+        .store
+        .create_task(margincode_core::NewTask {
+            repo: "demo".into(),
+            title: "Git history".into(),
+            goal: "mined".into(),
+            owner_agent: "git-history".into(),
+        })
+        .await
+        .unwrap();
+    e.store
+        .add_record(margincode_core::NewRecord {
+            task_id: mined.id,
+            kind: margincode_core::RecordKind::Note,
+            summary: "greetings were once cached per request".into(),
+            body: String::new(),
+            change_id: None,
+            supersedes: None,
+            author_agent: margincode_core::history::MINED_AUTHOR.into(),
+            anchors: vec![],
+            draft: false,
+        })
+        .await
+        .unwrap();
+    let t = start_task(&e, "Louder").await;
+    let (_, old) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/records", id(&t)),
+        Some(decision("names stay as typed")),
+    )
+    .await;
+    let mut fix = decision("names are title case");
+    fix["supersedes"] = old["id"].clone();
+    assert_eq!(remember(&e, fix).await.0, StatusCode::OK);
+
+    let pack = memory_pack(&e, "o-1").await;
+    assert!(
+        pack.contains("Upper names: app/util.py"),
+        "a merged task's: {pack}"
+    );
+    assert!(
+        pack.contains("greetings were once cached per request"),
+        "mined: {pack}"
+    );
+    assert!(pack.contains("names are title case"), "{pack}");
+    assert!(!pack.contains("names stay as typed"), "superseded: {pack}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_expands_the_ids_its_packs_show() {
+    let e = env().await;
+    let (_, r) = remember(&e, decision("names are title case")).await;
+    let short: String = r["id"].as_str().unwrap().replace('-', "")[..8].to_owned();
+    let (status, x) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/repos/demo/items/rec:{short}?session=x-1"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{x}");
+    assert!(
+        x["full"].as_str().unwrap().contains("names are title case"),
+        "{x}"
+    );
+
+    let (_, pack) = call(
+        &e.app,
+        "GET",
+        "/v1/repos/demo/context?budget=3000&session=x-2&focus=format_name",
+        None,
+    )
+    .await;
+    let md = pack["markdown"].as_str().unwrap();
+    let sym = md
+        .split(|c: char| c.is_whitespace() || c == '`' || c == '(' || c == ')')
+        .find(|w| w.starts_with("sym:"))
+        .unwrap_or_else(|| panic!("{md}"));
+    let (status, x) = call(&e.app, "GET", &format!("/v1/repos/demo/items/{sym}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{x}");
+    assert!(x["full"].as_str().unwrap().contains("format_name"), "{x}");
+    assert_eq!(
+        call(&e.app, "GET", "/v1/repos/nope/items/rec:abcdef12", None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+}

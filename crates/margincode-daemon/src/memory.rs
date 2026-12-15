@@ -3,10 +3,11 @@
 //!
 //! As mining does (`history.rs`), the records live on one task per repo (`memory`, owned by
 //! `memory`, merged at once, no workspace). Before every write and every pack the task's head is
-//! set to `main` and its index overlay is kept empty, so anchors are resolved and hashed and code
-//! is read at `main`, and a record written today is flagged once `main` changes its code. `POST /v1/repos/{name}/records` takes decisions, dead
-//! ends and notes; `GET /v1/repos/{name}/context` is the pack; `GET
-//! /v1/repos/{name}/records/at` what the pre-read hook shows.
+//! set to `main` and its index overlay is kept empty (`follow_main`), so anchors are resolved and
+//! hashed and code is read at `main`, and a record written today is flagged once `main` changes
+//! its code. `POST /v1/repos/{name}/records` takes decisions, dead ends and notes; `GET
+//! /v1/repos/{name}/context` is the pack; `GET /v1/repos/{name}/records/at` what the pre-read
+//! hook shows; `GET /v1/repos/{name}/items/{id}` expands an id either showed.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -16,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::api::{
-    ContextQuery, RecordBody, RecordsAtQuery, refuse_question, superseded_by_task,
+    ContextQuery, ExpandQuery, RecordBody, RecordsAtQuery, refuse_question, superseded_by_task,
     with_main_health, write_record,
 };
 use crate::error::ApiResult;
@@ -32,25 +33,40 @@ const GOAL: &str = "No task: you work in your own checkout. This is what agents 
 /// Two first writes at once would both make a memory task.
 static MAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// The repo's memory task, made when there is none, with its head at `main`. An unknown repo is
-/// `NotFound` before anything is made.
-async fn at_main(st: &AppState, repo: &str) -> Result<Task> {
-    let trunk = st.vcs.trunk(repo).await?;
-    let task = match holding_task(st, repo, SLUG, OWNER, TITLE).await? {
-        Some(t) => t,
+/// The repo's memory task, made when there is none. An unknown repo is `NotFound` before
+/// anything is made.
+async fn memory_task(st: &AppState, repo: &str) -> Result<Task> {
+    st.vcs.trunk(repo).await?;
+    match holding_task(st, repo, SLUG, OWNER, TITLE).await? {
+        Some(t) => Ok(t),
         None => {
             let _one = MAKING.lock().await;
-            ensure_holding_task(st, repo, SLUG, OWNER, TITLE, GOAL).await?
+            ensure_holding_task(st, repo, SLUG, OWNER, TITLE, GOAL).await
         }
-    };
-    let _guard = st.lock_task(task.id).await;
-    // an empty overlay makes the task's index view `main`'s
-    crate::indexing::init_task_overlay(st, repo, &task.slug, &trunk).await?;
-    let task = st.store.get_task(task.id).await?;
-    if task.head_change == trunk {
-        return Ok(task);
     }
-    st.store.set_head(task.id, &trunk, &[]).await?;
+}
+
+pub(crate) fn is_memory(task: &Task) -> bool {
+    task.owner_agent == OWNER && task.title == TITLE
+}
+
+/// Moves the memory task's head to `main` and keeps its index view `main`'s: an overlay row
+/// with no paths, its `main_at` following `main`, so nothing a task overlay pins is ever kept.
+/// Caller holds `lock_task`.
+pub(crate) async fn follow_main(st: &AppState, task: &Task) -> Result<Task> {
+    let trunk = st.vcs.trunk(&task.repo).await?;
+    st.index
+        .ensure_overlay(&task.repo, &task.slug, &trunk)
+        .await?;
+    st.index.clear_overlay(&task.repo, &task.slug).await?;
+    if let Some(t) = st.index.scope_change(&task.repo, "main").await? {
+        st.index
+            .set_overlay_main_at(&task.repo, &task.slug, &t)
+            .await?;
+    }
+    if task.head_change != trunk {
+        st.store.set_head(task.id, &trunk, &[]).await?;
+    }
     st.store.get_task(task.id).await
 }
 
@@ -69,8 +85,9 @@ pub(crate) async fn post_record(
         return Err(AvError::Invalid("a record names its agent".into()).into());
     }
     st.may_act_as(&agent).await?;
-    let task = at_main(&st, &repo).await?;
+    let task = memory_task(&st, &repo).await?;
     let _guard = st.lock_task(task.id).await;
+    let task = follow_main(&st, &task).await?;
     if let Some(named) = b.supersedes.as_deref() {
         let old = superseded_by_task(&st, &task, named, b.kind, &agent).await?;
         crate::api::guard_supersede(&st, &task, &old, &agent, false).await?;
@@ -93,7 +110,8 @@ pub(crate) async fn context(
     Path(repo): Path<String>,
     Query(q): Query<ContextQuery>,
 ) -> ApiResult<Pack> {
-    let task = at_main(&st, &repo).await?;
+    // `pack_for_task` follows main under the task's lock
+    let task = memory_task(&st, &repo).await?;
     let req = PackRequest {
         own_checkout: true,
         remote_checkout: false,
@@ -108,7 +126,11 @@ pub(crate) async fn records_at(
     Path(repo): Path<String>,
     Query(q): Query<RecordsAtQuery>,
 ) -> ApiResult<margincode_pack::RecordsAt> {
-    let task = at_main(&st, &repo).await?;
+    let task = memory_task(&st, &repo).await?;
+    {
+        let _guard = st.lock_task(task.id).await;
+        follow_main(&st, &task).await?;
+    }
     let session = q.session.as_deref().filter(|s| !s.trim().is_empty());
     let path = q.path.trim().trim_start_matches("./");
     let answer = st.packer.memory_records_at(task.id, path, session).await?;
@@ -116,6 +138,16 @@ pub(crate) async fn records_at(
         crate::outcomes::note_read(&st, task.id, path, false);
     }
     Ok(Json(answer))
+}
+
+/// `av expand` of an id a memory pack or the pre-read hook showed.
+pub(crate) async fn expand(
+    State(st): State<AppState>,
+    Path((repo, item_id)): Path<(String, String)>,
+    q: Query<ExpandQuery>,
+) -> ApiResult<Value> {
+    let task = memory_task(&st, &repo).await?;
+    crate::api::expand(State(st), Path((task.id.0, item_id)), q).await
 }
 
 /// What a repo's memory takes: an intent, a review and the rest belong to a task.

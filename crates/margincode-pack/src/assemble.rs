@@ -641,7 +641,7 @@ pub(crate) async fn gather(
         tokio::time::timeout(score::SEMANTIC_TIMEOUT, search),
         d.index.search_code_lexical(&view, &terms, limit),
         record_words,
-        gather_structural(d, task, focus, remote_checkout, own_checkout),
+        gather_structural(d, task, focus, remote_checkout, own_checkout, limit),
     );
     let mut parts = structural?;
     apply_lexical(d, task, lexical_out, limit, &mut parts).await?;
@@ -906,6 +906,7 @@ async fn gather_structural(
     focus: Option<&str>,
     remote_checkout: bool,
     own_checkout: bool,
+    limit: usize,
 ) -> Result<Structural> {
     let (repo, scope) = (task.repo.as_str(), task.slug.as_str());
     let mut degraded = vec![];
@@ -1184,8 +1185,16 @@ async fn gather_structural(
         .store
         .records_anchored_to(repo, &our_paths, &qnames)
         .await?;
+    // a repo's memory with no focus has no code to anchor on: what the repo learned last
+    let recent = if own_checkout && focus.is_none() {
+        d.store
+            .recent_records(repo, score::record_hit_limit(limit))
+            .await?
+    } else {
+        vec![]
+    };
     let mut records: BTreeMap<String, Record> = BTreeMap::new();
-    for r in own.into_iter().chain(anchored) {
+    for r in own.into_iter().chain(anchored).chain(recent) {
         // the task's own questions and their answers are shown under Questions
         if r.superseded_by.is_none() && r.kind != RecordKind::Question && !answers.contains(&r.id) {
             records.entry(r.id.to_string()).or_insert(r);

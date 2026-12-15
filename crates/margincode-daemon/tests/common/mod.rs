@@ -307,12 +307,14 @@ pub fn edit_greeter(e: &Env, t: &Value) {
 /// it), and counts them: `read_files` (the indexing path), `calls` (all of them) and `seen` (the
 /// methods, in call order). While `fail_remove` is set, `remove_workspace` fails without calling
 /// `inner`: a workspace the daemon cannot delete, which mode bits cannot make for a root test.
+/// The next `trunk` answers `stale_trunk` once when set: main moved right after that read.
 pub struct CountingVcs {
     pub inner: Arc<dyn margincode_core::Vcs>,
     pub read_files: Arc<AtomicUsize>,
     pub calls: Arc<AtomicUsize>,
     pub seen: Arc<Mutex<Vec<&'static str>>>,
     pub fail_remove: Arc<AtomicBool>,
+    pub stale_trunk: Arc<Mutex<Option<ChangeId>>>,
 }
 
 impl CountingVcs {
@@ -323,6 +325,7 @@ impl CountingVcs {
             calls: Arc::default(),
             seen: Arc::default(),
             fail_remove: Arc::default(),
+            stale_trunk: Arc::default(),
         }
     }
 
@@ -379,6 +382,9 @@ impl margincode_core::Vcs for CountingVcs {
     }
     async fn trunk(&self, repo: &str) -> VcsResult<ChangeId> {
         self.note("trunk");
+        if let Some(stale) = self.stale_trunk.lock().unwrap().take() {
+            return Ok(stale);
+        }
         self.inner.trunk(repo).await
     }
     async fn merge_task(

@@ -36,7 +36,8 @@ pub struct PackRequest {
     pub remote_checkout: bool,
     /// No task here: the caller works in its own checkout of the repository and reads its
     /// memory (`GET /v1/repos/{name}/context`). The Task names that checkout, nothing is off
-    /// disk, and without a focus the task's goal does not steer the search.
+    /// disk, and without a focus the task's goal does not steer the search and the repo's newest
+    /// records are candidates (`IntentStore::recent_records`).
     pub own_checkout: bool,
 }
 

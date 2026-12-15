@@ -174,6 +174,10 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route("/v1/repos/{name}/context", get(crate::memory::context))
         .route(
+            "/v1/repos/{name}/items/{item_id}",
+            get(crate::memory::expand),
+        )
+        .route(
             "/v1/repos/{name}/settings",
             get(get_settings).put(put_settings),
         )
@@ -1753,12 +1757,12 @@ async fn bundle(
 }
 
 #[derive(Deserialize)]
-struct ExpandQuery {
+pub(crate) struct ExpandQuery {
     session: Option<String>,
 }
 
 /// With `?session=`, the expansion is charged to that session (and capped by `AV_EXPAND_CAP_TOKENS`).
-async fn expand(
+pub(crate) async fn expand(
     State(st): State<AppState>,
     Path((id, item_id)): Path<(Uuid, String)>,
     Query(q): Query<ExpandQuery>,

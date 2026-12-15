@@ -13354,12 +13354,13 @@ fn init_seeds_memory_from_rule_files_and_context_outside_a_task_shows_it() {
         .lines()
         .find(|l| l.starts_with("Memory: "))
         .unwrap_or_else(|| panic!("{first}"));
-    assert!(line.contains("1 note from CLAUDE.md"), "{line}");
-    assert!(line.contains("from git history"), "{line}");
     assert!(
-        line.contains("unchecked until a dream checks them"),
+        line.contains("1 draft note from CLAUDE.md (a dream checks them)"),
         "{line}"
     );
+    assert!(line.contains("from git commit messages"), "{line}");
+    // git notes are not drafts and dreams skip them: the line must not say they are checked
+    assert!(!line.contains("commit messages (a dream"), "{line}");
     let pack = ok(av(&d, &d.src, &["context", "--budget", "3000"]));
     let shown = pack
         .lines()
@@ -13375,7 +13376,7 @@ fn init_seeds_memory_from_rule_files_and_context_outside_a_task_shows_it() {
     );
 
     let again = ok(av(&d, &d.src, &["repo", "seed", "--mine", "0"]));
-    assert!(again.contains("Memory: 0 notes"), "{again}");
+    assert!(again.contains("Memory: 0 draft notes"), "{again}");
     assert!(again.contains("1 already there"), "{again}");
     assert!(
         !again.contains("git history"),
@@ -13403,5 +13404,5 @@ fn init_seeds_memory_from_rule_files_and_context_outside_a_task_shows_it() {
 fn repo_seed_with_no_name_in_a_task_workspace_seeds_the_tasks_repo() {
     let (d, ws, _scratch) = started();
     let out = ok(av(&d, &ws, &["repo", "seed", "--mine", "0"]));
-    assert!(out.contains("Memory: 0 notes"), "{out}");
+    assert!(out.contains("Memory: 0 draft notes"), "{out}");
 }

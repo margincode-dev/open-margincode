@@ -1519,7 +1519,7 @@ fn seed_report(r: &Value, rules: bool) -> String {
             files.join(", ")
         };
         let mut part = format!(
-            "{notes} note{} from {from}",
+            "{notes} draft note{} from {from} (a dream checks them)",
             if notes == 1 { "" } else { "s" }
         );
         for (n, what) in [
@@ -1535,14 +1535,11 @@ fn seed_report(r: &Value, rules: bool) -> String {
     }
     if !r["mined"].is_null() {
         parts.push(format!(
-            "{} from git history",
+            "{} from git commit messages",
             count(&r["mined"]["records"])
         ));
     }
-    let mut out = format!(
-        "Memory: {} (unchecked until a dream checks them)",
-        parts.join("; ")
-    );
+    let mut out = format!("Memory: {}", parts.join("; "));
     for f in list(&r["refused"]) {
         out.push_str(&format!(
             "\n  refused {}: {}",

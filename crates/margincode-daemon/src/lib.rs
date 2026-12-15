@@ -19,6 +19,7 @@ mod flow;
 mod history;
 mod indexing;
 mod mcp;
+mod memory_graph;
 mod office;
 mod outcomes;
 mod questions;

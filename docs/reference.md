@@ -1864,7 +1864,20 @@ pulling), symlink changes from a checkout, and sending tasks to other hosts (mul
 
 ### Dashboard
 
-Open `http://localhost:7420/ui` to watch agents work: a Teams column left of the board that works
+Open `http://localhost:7420/ui` to watch agents work. Above the board, the memory map draws the
+repo's decisions, dead ends and notes as dots linked to the files and symbols they are anchored to,
+with a dashed arrow from each correction to what it replaced and a ring for a record that is
+disputed, whose code changed or whose anchor is gone; drag, zoom, filter by kind, find by words,
+and select a dot or a file for its records. It reads `GET /v1/repos/{name}/memory` (`?limit=`, at
+most 400): `{repo, commit, truncated, counts, files, records: [{id, kind, summary, author,
+created_at, task, state, origin, verdict, overruled, supersedes, anchors}]}`, the newest decisions,
+dead ends and notes (superseded ones too), each with the first state that holds: `corrected`,
+`hidden`, `disputed` (a disputed verdict, or a rule that overrules it, in `overruled`), `reverted`,
+`anchor_gone` and `code_changed` (against `main`, not for work under way), else `current`.
+
+![The memory map](img/memory-map-dark.png)
+
+Below it, a Teams column left of the board that works
 as an office (one desk per agent: its skills and cost, how many open tasks it holds against its
 limit, what it is on now, what it did last, and whether it is working, reviewing, idle or *quiet*:
 holding open tasks it has not written to for a whole lease, so `next` offers them to others), tasks

@@ -49,7 +49,7 @@ fn push_section_noted(
 /// Whether `item` is another task's record the reader may supersede (`foreign`) that a pack
 /// shows as more than a back-reference to an earlier pack of the session: at `tier`, or with
 /// `None` at any tier it has left. It is what the line under the records heading, `CORRECT_HINT`,
-/// is printed for, and so what a pack keeps room for it for (`Packer::build`).
+/// is printed for, and so what a pack keeps room for it in (`Packer::build`).
 pub(crate) fn claim_shown(item: &Item, foreign: &HashSet<String>, tier: Option<Tier>) -> bool {
     if !foreign.contains(&item.id) {
         return false;

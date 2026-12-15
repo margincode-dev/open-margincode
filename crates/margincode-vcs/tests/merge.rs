@@ -638,3 +638,14 @@ async fn transports_that_run_a_command_are_refused_for_push_and_fetch() {
         assert!(matches!(fetch, AvError::Invalid(_)), "{bad:?}: {fetch:?}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trunk_branch_is_the_branch_the_import_took_its_trunk_from() {
+    let e = env().await;
+    assert_eq!(e.vcs.trunk_branch("demo").await.unwrap(), "main");
+    let src = fixture_git_repo();
+    git(src.path(), &["branch", "-m", "main", "trunk-line"]);
+    e.vcs.init_repo("other", src.path()).await.unwrap();
+    assert_eq!(e.vcs.trunk_branch("other").await.unwrap(), "trunk-line");
+    assert!(e.vcs.trunk_branch("nope").await.is_err());
+}

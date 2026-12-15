@@ -1640,6 +1640,11 @@ impl Vcs for JjVcs {
         self.run(repo, move |i| i.trunk(&name)).await
     }
 
+    async fn trunk_branch(&self, repo: &str) -> Result<String> {
+        let name = repo.to_owned();
+        self.read(repo, move |i| i.trunk_name(&name)).await
+    }
+
     async fn merge_task(
         &self,
         repo: &str,

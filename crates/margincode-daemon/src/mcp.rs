@@ -128,6 +128,7 @@ fn tools() -> Value {
     let at =
         json!({"type": "string", "description": "main (default), task:<slug> or a commit id."});
     let checkout = json!({"type": "boolean"});
+    let memory = json!({"type": "string", "description": "No task: this repo's memory."});
     let anchors = json!({"type": "array", "description": "Code the record is about.", "items": {
         "type": "object", "required": ["path"],
         "properties": {"path": {"type": "string"}, "symbol": {"type": "string"}}}});
@@ -150,12 +151,12 @@ fn tools() -> Value {
             "summary": {"type": "string"}, "body": {"type": "string"}, "anchors": anchors,
             "receipt": {"type": "string", "description": "The rcp:… id of the pack you worked from."},
             "supersedes": {"type": "string", "description": "rec:… id of a record this corrects."},
-            "task_id": task_id}}},
+            "task_id": task_id, "repo": memory.clone()}}},
         {"name": "get_context", "description": "A token-budgeted context pack for the task (small by default; pass a larger budget for more): code, decisions, dead ends, conventions, other agents' live work. Items sent earlier in this session are referenced, not resent.",
          "inputSchema": {"type": "object", "properties": {
             "budget": {"type": "integer", "description": "Token budget (default 800)."},
             "code": {"type": "string", "enum": ["signatures", "full"], "description": "`signatures` (default): path, lines and signature of each code item; `full`: with its source."},
-            "focus": {"type": "string"}, "task_id": task_id,
+            "focus": {"type": "string"}, "task_id": task_id, "repo": memory,
             "checkout": {"type": "boolean", "description": "true: you work in a checkout (av remote clone)."}}}},
         {"name": "expand", "description": "Full text of an item id shown in a pack (rec:… or sym:…).",
          "inputSchema": {"type": "object", "required": ["item_id"], "properties": {
@@ -614,15 +615,28 @@ async fn target(
     s: &McpSession,
     args: &Value,
 ) -> Result<(String, Option<i64>), RpcError> {
+    target_or_none(st, s, args)
+        .await?
+        .ok_or_else(|| invalid(NO_TASK))
+}
+
+const NO_TASK: &str = "no task: pass `task_id`, or call start_task or claim_task first";
+
+/// `target`, with `None` where the session and its agent hold no task at all.
+async fn target_or_none(
+    st: &AppState,
+    s: &McpSession,
+    args: &Value,
+) -> Result<Option<(String, Option<i64>)>, RpcError> {
     if let Some(t) = str_arg(args, "task_id") {
         let generation = s.tasks.iter().find(|(id, _)| id == t).and_then(|(_, g)| *g);
-        return Ok((t.to_owned(), generation));
+        return Ok(Some((t.to_owned(), generation)));
     }
     let Some(last) = s.tasks.last() else {
         return agents_open_task(st, s).await;
     };
     if s.tasks.len() == 1 {
-        return Ok(last.clone());
+        return Ok(Some(last.clone()));
     }
     let mut open = Vec::new();
     for (id, generation) in &s.tasks {
@@ -641,10 +655,10 @@ async fn target(
         }
     }
     match open.len() {
-        0 => Ok(last.clone()),
+        0 => Ok(Some(last.clone())),
         1 => {
             let (id, generation, _) = open.remove(0);
-            Ok((id, generation))
+            Ok(Some((id, generation)))
         }
         _ => Err(invalid(format!(
             "this session holds several open tasks ({}): pass `task_id` (a slug works)",
@@ -661,7 +675,7 @@ async fn target(
 async fn agents_open_task(
     st: &AppState,
     s: &McpSession,
-) -> Result<(String, Option<i64>), RpcError> {
+) -> Result<Option<(String, Option<i64>)>, RpcError> {
     // An unnamed session has its client's name, which every session of that client shares.
     let open = if s.named {
         st.pg
@@ -672,10 +686,8 @@ async fn agents_open_task(
         Vec::new()
     };
     match open.as_slice() {
-        [task] => Ok((task.id.to_string(), None)),
-        [] => Err(invalid(
-            "no task: pass `task_id`, or call start_task or claim_task first",
-        )),
+        [task] => Ok(Some((task.id.to_string(), None))),
+        [] => Ok(None),
         many => Err(invalid(format!(
             "no task: {} owns several open tasks ({}): pass `task_id` (a slug works)",
             s.agent,
@@ -685,6 +697,119 @@ async fn agents_open_task(
                 .join(", ")
         ))),
     }
+}
+
+fn record_body(args: &Value, agent: &str) -> Value {
+    json!({"kind": args["kind"], "summary": args["summary"], "body": args["body"],
+           "anchors": args["anchors"], "receipt": args["receipt"],
+           "supersedes": args["supersedes"], "agent": agent})
+}
+
+fn recorded(r: &Value) -> String {
+    let short = |id: &Value| {
+        id.as_str()
+            .unwrap_or_default()
+            .replace('-', "")
+            .chars()
+            .take(8)
+            .collect::<String>()
+    };
+    let mut said = format!(
+        "recorded rec:{} ({})",
+        short(&r["id"]),
+        r["kind"].as_str().unwrap_or_default()
+    );
+    if r["supersedes"].is_string() {
+        said.push_str(&format!(", supersedes rec:{}", short(&r["supersedes"])));
+    }
+    for w in r["warnings"].as_array().into_iter().flatten() {
+        said.push_str(&format!("\nwarning: {}", w.as_str().unwrap_or_default()));
+    }
+    said
+}
+
+/// `{base}/context` with the session as the pack's ledger and the tool's budget, focus and code.
+fn context_uri(base: &str, sid: &str, args: &Value) -> String {
+    let mut uri = format!(
+        "{base}/context?session={}&budget={}",
+        enc(sid),
+        args["budget"].as_u64().unwrap_or(800)
+    );
+    if let Some(f) = str_arg(args, "focus") {
+        uri.push_str(&format!("&focus={}", enc(f)));
+    }
+    if let Some(c) = str_arg(args, "code") {
+        uri.push_str(&format!("&code={}", enc(c)));
+    }
+    uri
+}
+
+fn pack_text(r: &Value) -> String {
+    let mut text = r["markdown"].as_str().unwrap_or_default().to_owned();
+    if let Some(rcp) = r["receipt"].as_str() {
+        text.push_str(&format!("\nreceipt: {rcp}"));
+    }
+    text
+}
+
+/// A tool called with no task anywhere: `record` and `get_context` given `repo` use that repo's
+/// memory (`memory.rs`), and `expand` of a record goes to its repo's memory expand route. The
+/// rest need a task.
+async fn memory_call(
+    st: &AppState,
+    sid: &str,
+    agent: &str,
+    name: &str,
+    args: &Value,
+) -> Result<Call, RpcError> {
+    let repo = str_arg(args, "repo").map(enc);
+    let item = str_arg(args, "item_id").unwrap_or_default();
+    Ok(match (name, repo) {
+        ("record", Some(r)) => (
+            "POST",
+            format!("/v1/repos/{r}/records"),
+            Some(record_body(args, agent)),
+            None,
+            recorded,
+        ),
+        ("get_context", Some(r)) => (
+            "GET",
+            context_uri(&format!("/v1/repos/{r}"), sid, args),
+            None,
+            None,
+            pack_text,
+        ),
+        ("record" | "get_context", None) => {
+            return Err(invalid(
+                "no task: pass `repo` for that repository's memory, or `task_id`, or call \
+                 start_task or claim_task first",
+            ));
+        }
+        ("expand", _) if item.starts_with("rec:") => {
+            let repo = memory_repo_of(st, &item["rec:".len()..])
+                .await
+                .ok_or_else(|| invalid(NO_TASK))?;
+            (
+                "GET",
+                format!(
+                    "/v1/repos/{}/items/{}?session={}",
+                    enc(&repo),
+                    enc(item),
+                    enc(sid)
+                ),
+                None,
+                None,
+                |r| r["full"].as_str().unwrap_or_default().to_owned(),
+            )
+        }
+        _ => return Err(invalid(NO_TASK)),
+    })
+}
+
+/// The repo of the record `prefix` names; its memory route makes the memory task if need be.
+async fn memory_repo_of(st: &AppState, prefix: &str) -> Option<String> {
+    let rec = st.store.find_record(prefix).await.ok()?;
+    Some(st.store.get_task(rec.task_id).await.ok()?.repo)
 }
 
 fn pretty(v: &Value) -> String {
@@ -1088,8 +1213,10 @@ async fn run_tool(
             None,
             pretty,
         ),
-        _ => {
-            let (task, generation) = target(st, s, args).await?;
+        _ => 'call: {
+            let Some((task, generation)) = target_or_none(st, s, args).await? else {
+                break 'call memory_call(st, sid, agent, name, args).await?;
+            };
             let t = enc(&task);
             let sess = enc(sid);
             match name {
@@ -1103,58 +1230,16 @@ async fn run_tool(
                 "record" => (
                     "POST",
                     format!("/v1/tasks/{t}/records"),
-                    Some(json!({"kind": args["kind"], "summary": args["summary"],
-                                    "body": args["body"], "anchors": args["anchors"],
-                                    "receipt": args["receipt"],
-                                    "supersedes": args["supersedes"], "agent": agent})),
+                    Some(record_body(args, agent)),
                     generation,
-                    |r| {
-                        let short = |id: &Value| {
-                            id.as_str()
-                                .unwrap_or_default()
-                                .replace('-', "")
-                                .chars()
-                                .take(8)
-                                .collect::<String>()
-                        };
-                        let mut said = format!(
-                            "recorded rec:{} ({})",
-                            short(&r["id"]),
-                            r["kind"].as_str().unwrap_or_default()
-                        );
-                        if r["supersedes"].is_string() {
-                            said.push_str(&format!(", supersedes rec:{}", short(&r["supersedes"])));
-                        }
-                        for w in r["warnings"].as_array().into_iter().flatten() {
-                            said.push_str(&format!(
-                                "\nwarning: {}",
-                                w.as_str().unwrap_or_default()
-                            ));
-                        }
-                        said
-                    },
+                    recorded,
                 ),
                 "get_context" => {
-                    let mut uri = format!(
-                        "/v1/tasks/{t}/context?session={sess}&budget={}",
-                        args["budget"].as_u64().unwrap_or(800)
-                    );
-                    if let Some(f) = str_arg(args, "focus") {
-                        uri.push_str(&format!("&focus={}", enc(f)));
-                    }
-                    if let Some(c) = str_arg(args, "code") {
-                        uri.push_str(&format!("&code={}", enc(c)));
-                    }
+                    let mut uri = context_uri(&format!("/v1/tasks/{t}"), sid, args);
                     if args["checkout"] == true {
                         uri.push_str("&remote_checkout=true");
                     }
-                    ("GET", uri, None, None, |r| {
-                        let mut text = r["markdown"].as_str().unwrap_or_default().to_owned();
-                        if let Some(rcp) = r["receipt"].as_str() {
-                            text.push_str(&format!("\nreceipt: {rcp}"));
-                        }
-                        text
-                    })
+                    ("GET", uri, None, None, pack_text)
                 }
                 "expand" | "read_symbol" => {
                     let item = match name {

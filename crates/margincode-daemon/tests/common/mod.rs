@@ -318,6 +318,8 @@ pub struct CountingVcs {
     pub fail_remove: Arc<AtomicBool>,
     pub stale_trunk: Arc<Mutex<Option<ChangeId>>>,
     pub pause_trunk: Arc<Mutex<Option<TrunkPause>>>,
+    /// `trunk_branch` answers as a Vcs without it does (the trait's default).
+    pub no_trunk_branch: bool,
 }
 
 pub type TrunkPause = (usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
@@ -332,6 +334,7 @@ impl CountingVcs {
             fail_remove: Arc::default(),
             stale_trunk: Arc::default(),
             pause_trunk: Arc::default(),
+            no_trunk_branch: false,
         }
     }
 
@@ -406,6 +409,15 @@ impl margincode_core::Vcs for CountingVcs {
             return Ok(stale);
         }
         self.inner.trunk(repo).await
+    }
+    async fn trunk_branch(&self, repo: &str) -> VcsResult<String> {
+        self.note("trunk_branch");
+        if self.no_trunk_branch {
+            return Err(margincode_core::AvError::Vcs(
+                "trunk_branch is not supported".into(),
+            ));
+        }
+        self.inner.trunk_branch(repo).await
     }
     async fn merge_task(
         &self,

@@ -3,6 +3,7 @@
 
 use crate::common::*;
 use margincode_core::IntentStore as _;
+use std::sync::Mutex;
 
 const UPPER: &str = "def format_name(n):\n    return n.upper()\n";
 
@@ -532,6 +533,33 @@ async fn a_task_titled_memory_by_an_agent_named_memory_is_an_ordinary_task() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_repos_memory_counts_its_records_whatever_slug_it_took() {
+    let e = env().await;
+    let count = async || {
+        let (status, c) = call(&e.app, "GET", "/v1/repos/demo/records", None).await;
+        assert_eq!(status, StatusCode::OK, "{c}");
+        c
+    };
+    assert_eq!(count().await, json!({"task": null, "records": 0}));
+    let (status, t) = call(
+        &e.app,
+        "POST",
+        "/v1/tasks",
+        Some(
+            json!({"repo": "demo", "title": "Memory", "goal": "remember", "agent": "claude",
+                    "session": "n-0"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{t}");
+    assert_eq!(t["task"]["slug"], "memory", "{t}");
+    let (_, r) = remember(&e, decision("names are title case")).await;
+    assert_eq!(count().await, json!({"task": r["task_id"], "records": 1}));
+    let (status, _) = call(&e.app, "GET", "/v1/repos/nope/records", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn memory_reads_its_own_head_again_once_it_holds_the_lock() {
     let pause = Arc::new(std::sync::Mutex::new(None));
     let slot = pause.clone();
@@ -582,4 +610,313 @@ async fn memory_reads_its_own_head_again_once_it_holds_the_lock() {
         after.head_change, main.head_change,
         "main's, not the row it found"
     );
+}
+
+/// A person agrees with a dream's `disputed` verdicts on `recs`, proposed in one run.
+async fn dispute(e: &Env, recs: &[&Value]) {
+    let judged: Vec<(&Value, &str)> = recs.iter().map(|r| (*r, "disputed")).collect();
+    judge(e, &judged).await;
+}
+
+/// A person agrees with a dream's verdicts on these records, proposed in one run.
+async fn judge(e: &Env, recs: &[(&Value, &str)]) {
+    let (status, d) = call(
+        &e.app,
+        "POST",
+        "/v1/repos/demo/dreams",
+        Some(json!({"agent": "dreamer", "mode": "review"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    let verdicts: Vec<Value> = recs
+        .iter()
+        .map(|(rec, verdict)| {
+            let handle = format!("rec:{}", &rec["id"].as_str().unwrap().replace('-', "")[..8]);
+            let mut v = json!({"record": handle, "verdict": verdict,
+                "evidence": [{"code": "app/greeter.py", "quote": "return format_name(name)"}]});
+            if *verdict == "disputed" {
+                v["reason"] = json!("the greeter adds a mark");
+            }
+            v
+        })
+        .collect();
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/dreams/{}/verdicts", d["dream"]["id"].as_str().unwrap()),
+        Some(json!({"verdicts": verdicts})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for result in body["results"].as_array().unwrap() {
+        let vd = result["verdict"]["handle"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{body}"));
+        let (status, body) = call(
+            &e.app,
+            "POST",
+            &format!("/v1/verdicts/{vd}/review"),
+            Some(json!({"reviewer": "owner", "agree": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+}
+
+fn on_greeter(kind: &str, summary: &str, draft: bool) -> Value {
+    json!({"kind": kind, "summary": summary, "agent": "claude", "draft": draft,
+           "anchors": [{"path": "app/greeter.py", "symbol": "Greeter.hello"}]})
+}
+
+async fn expanded(e: &Env, rec: &Value) -> String {
+    let short = &rec["id"].as_str().unwrap().replace('-', "")[..8];
+    let (status, x) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/repos/demo/items/rec:{short}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{x}");
+    x["full"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_expands_its_records_as_its_packs_judge_them() {
+    let e = env().await;
+    let (_, decided) = remember(&e, on_greeter("decision", "hello never adds a mark", false)).await;
+    let (_, drafted) = remember(&e, on_greeter("note", "hello greets by name", true)).await;
+    assert!(expanded(&e, &drafted).await.contains("unchecked"));
+    judge(&e, &[(&decided, "disputed"), (&drafted, "confirmed")]).await;
+    let full = expanded(&e, &decided).await;
+    assert!(full.contains("disputed: the greeter adds a mark"), "{full}");
+    let full = expanded(&e, &drafted).await;
+    assert!(!full.contains("unchecked"), "a dream confirmed it: {full}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_memory_pack_of_memory_records_alone_says_how_to_correct_them() {
+    let e = env().await;
+    remember(&e, decision("names are title case")).await;
+    let pack = memory_pack(&e, "c-1").await;
+    assert!(pack.contains("names are title case"), "{pack}");
+    assert!(pack.contains("av record --supersedes"), "{pack}");
+    let (status, at) = call(
+        &e.app,
+        "GET",
+        "/v1/repos/demo/records/at?path=app/util.py&session=c-2",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{at}");
+    assert!(
+        at.to_string().contains("--supersedes"),
+        "the hook's lines: {at}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_memory_pack_judges_memory_records_as_another_tasks() {
+    let e = env().await;
+    let (_, decided) = remember(&e, on_greeter("decision", "hello never adds a mark", false)).await;
+    let (_, drafted) = remember(&e, on_greeter("note", "hello shouts the name", true)).await;
+    let pack = memory_pack(&e, "j-1").await;
+    assert!(
+        pack.lines()
+            .any(|l| l.contains("hello shouts the name") && l.contains("(draft, unchecked)")),
+        "{pack}"
+    );
+    dispute(&e, &[&decided, &drafted]).await;
+    let pack = memory_pack(&e, "j-2").await;
+    assert!(
+        !pack.contains("hello shouts the name"),
+        "a disputed draft is hidden: {pack}"
+    );
+    let line = pack
+        .lines()
+        .find(|l| l.contains("hello never adds a mark"))
+        .unwrap_or_else(|| panic!("{pack}"));
+    assert!(line.contains("disputed: the greeter adds a mark"), "{line}");
+}
+
+fn commit_to_source(e: &Env, path: &str, text: &str) -> String {
+    std::fs::write(e.src_path.join(path), text).unwrap();
+    git(&e.src_path, &["commit", "-qam", "edit in the checkout"]);
+    git_out(&e.src_path, &["rev-parse", "HEAD"])
+}
+
+async fn trunk(e: &Env) -> String {
+    let (status, repos) = call(&e.app, "GET", "/v1/repos", None).await;
+    assert_eq!(status, StatusCode::OK, "{repos}");
+    repos[0]["main_change"].as_str().unwrap().to_owned()
+}
+
+/// An env whose Vcs calls are noted in the returned list.
+async fn counted(tweak: impl FnOnce(AppState) -> AppState) -> (Env, Arc<Mutex<Vec<&'static str>>>) {
+    let calls: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let seen = calls.clone();
+    let e = env_with_vcs(
+        move |inner| {
+            Arc::new(CountingVcs {
+                seen,
+                ..CountingVcs::new(inner)
+            })
+        },
+        tweak,
+    )
+    .await;
+    (e, calls)
+}
+
+fn seen(counting: &Arc<Mutex<Vec<&'static str>>>, method: &str) -> usize {
+    counting
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| **m == method)
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_memory_pack_brings_main_up_to_the_checkout() {
+    let e = env_with(|s| s.with_follow_interval(std::time::Duration::ZERO)).await;
+    remember(&e, decision("names are title case")).await;
+    let head = commit_to_source(&e, "app/util.py", UPPER);
+    let pack = memory_pack(&e, "f-1").await;
+    assert!(!pack.contains("changed since recorded"), "{pack}");
+    eventually("trunk to follow the checkout", async || {
+        trunk(&e).await == head
+    })
+    .await;
+    eventually("the memory task to follow main", async || {
+        e.store
+            .task_by_slug("demo", "memory")
+            .await
+            .unwrap()
+            .head_change
+            .0
+            == head
+    })
+    .await;
+    let pack = memory_pack(&e, "f-2").await;
+    let line = pack
+        .lines()
+        .find(|l| l.contains("names are title case"))
+        .unwrap_or_else(|| panic!("{pack}"));
+    assert!(line.contains("changed since recorded"), "{line}");
+    let (status, events) = call(&e.app, "GET", "/v1/events?repo=demo&since=0", None).await;
+    assert_eq!(status, StatusCode::OK, "{events}");
+    assert!(events.to_string().contains("trunk:advanced"), "{events}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_two_advances_the_memory_pack_shows_mains_code() {
+    let e = env_with(|s| s.with_follow_interval(std::time::Duration::ZERO)).await;
+    remember(&e, decision("names are title case")).await;
+    for (i, text) in [UPPER, PARSE].into_iter().enumerate() {
+        let head = commit_to_source(&e, "app/util.py", text);
+        memory_pack(&e, &format!("a-{i}")).await;
+        eventually("trunk to follow the checkout", async || {
+            trunk(&e).await == head
+        })
+        .await;
+        memory_pack(&e, &format!("b-{i}")).await;
+    }
+    let (status, pack) = call(
+        &e.app,
+        "GET",
+        "/v1/repos/demo/context?budget=3000&session=a-9&focus=parse_name",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pack}");
+    assert!(
+        pack["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("def parse_name"),
+        "{pack}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_diverged_checkout_leaves_main_alone() {
+    let (e, seen_calls) = counted(|s| s.with_follow_interval(std::time::Duration::ZERO)).await;
+    merge_change(&e, "Upper names", "app/util.py", UPPER).await;
+    let ours = trunk(&e).await;
+    commit_to_source(&e, "app/greeter.py", "print('theirs')\n");
+    memory_pack(&e, "d-1").await;
+    eventually("the advance to start", async || {
+        seen(&seen_calls, "advance_trunk") > 0
+    })
+    .await;
+    // under the same lock as the background advance, so it has finished
+    let src = e.src_path.to_str().unwrap();
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        "/v1/repos/demo/trunk/advance",
+        Some(json!({"remote": src})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(trunk(&e).await, ours);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_memory_pack_within_the_interval_starts_no_advance() {
+    let (e, seen_calls) = counted(|s| s).await;
+    memory_pack(&e, "i-1").await;
+    assert_eq!(seen(&seen_calls, "trunk_branch"), 1);
+    memory_pack(&e, "i-2").await;
+    assert_eq!(seen(&seen_calls, "trunk_branch"), 1, "one start a minute");
+}
+
+/// What `tracing` wrote while the guard is held, on this thread.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// one thread: the subscriber set here sees the handlers' warn lines
+#[tokio::test]
+async fn a_vcs_that_cannot_name_trunks_branch_is_logged_once_per_repo() {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let calls: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let noted = calls.clone();
+    let e = env_with_vcs(
+        move |inner| {
+            Arc::new(CountingVcs {
+                seen: noted,
+                no_trunk_branch: true,
+                ..CountingVcs::new(inner)
+            })
+        },
+        |s| s.with_follow_interval(std::time::Duration::ZERO),
+    )
+    .await;
+    memory_pack(&e, "w-1").await;
+    memory_pack(&e, "w-2").await;
+    assert_eq!(seen(&calls, "trunk_branch"), 1, "not asked again");
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let warned: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("WARN") && l.contains("cannot follow the checkout"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{text}");
+    assert!(warned[0].contains("demo"), "{text}");
 }

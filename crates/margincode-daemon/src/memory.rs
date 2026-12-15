@@ -5,15 +5,17 @@
 //! `memory`, merged at once, no workspace). Before every write and every pack the task's head is
 //! set to `main` and its index overlay is kept empty (`follow_main`), so anchors are resolved and
 //! hashed and code is read at `main`, and a record written today is flagged once `main` changes
-//! its code. `POST /v1/repos/{name}/records` takes decisions, dead ends and notes; `GET
-//! /v1/repos/{name}/context` is the pack; `GET /v1/repos/{name}/records/at` what the pre-read
-//! hook shows; `GET /v1/repos/{name}/items/{id}` expands an id either showed.
+//! its code. `POST /v1/repos/{name}/records` takes decisions, dead ends and notes and `GET` counts
+//! them; `GET /v1/repos/{name}/context` is the pack; `GET /v1/repos/{name}/records/at` what the
+//! pre-read hook shows; `GET /v1/repos/{name}/items/{id}` expands an id either showed.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use margincode_core::{AvError, RecordKind, Result, Task};
+use margincode_core::{Advance, AvError, RecordKind, Result, Task, without_credentials};
 use margincode_pack::{Pack, PackRequest};
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::time::Instant;
 
 use crate::AppState;
 use crate::api::{
@@ -29,6 +31,13 @@ pub const TITLE: &str = "Memory";
 /// Shown as the Task's Goal in every memory pack: written for the agent reading it.
 const GOAL: &str = "No task: you work in your own checkout. This is what agents learned about \
                     this repository. Record what you learn with av record (no task needed).";
+
+/// How often a memory pack may start bringing main up to the checkout (`follow_checkout`).
+pub const FOLLOW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// When each repo last started following its checkout; `None` for a repo whose Vcs cannot name
+/// trunk's branch, which is not asked again.
+pub(crate) type Followed = std::sync::Arc<std::sync::Mutex<HashMap<String, Option<Instant>>>>;
 
 /// Two first writes at once would both make a memory task.
 static MAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -107,6 +116,23 @@ pub(crate) async fn post_record(
     Ok(Json(out))
 }
 
+/// How many records the repo's memory holds, 0 before it has a memory task (none is made):
+/// what the Stop hook compares with the count at session start.
+pub(crate) async fn record_count(
+    State(st): State<AppState>,
+    Path(repo): Path<String>,
+) -> ApiResult<Value> {
+    st.vcs.trunk(&repo).await?;
+    let task = holding_task(&st, &repo, SLUG, OWNER, TITLE).await?;
+    let records = match &task {
+        Some(t) => st.store.task_records(t.id).await?.len(),
+        None => 0,
+    };
+    Ok(Json(
+        json!({"task": task.map(|t| t.id), "records": records}),
+    ))
+}
+
 pub(crate) async fn context(
     State(st): State<AppState>,
     Path(repo): Path<String>,
@@ -120,6 +146,8 @@ pub(crate) async fn context(
         ..q.pack_request(task.id)
     };
     let (_, pack) = crate::api::pack_for_task(&st, task.id, req).await?;
+    // after the pack, which reads main as it is: the next one reads the advanced main
+    follow_checkout(&st, &repo).await;
     Ok(Json(with_main_health(&st, task.id, pack).await))
 }
 
@@ -146,14 +174,86 @@ pub(crate) async fn records_at(
 pub(crate) async fn expand(
     State(st): State<AppState>,
     Path((repo, item_id)): Path<(String, String)>,
-    q: Query<ExpandQuery>,
+    Query(q): Query<ExpandQuery>,
 ) -> ApiResult<Value> {
     let task = memory_task(&st, &repo).await?;
     {
         let _guard = st.lock_task(task.id).await;
         follow_main(&st, &task).await?;
     }
-    crate::api::expand(State(st), Path((task.id.0, item_id)), q).await
+    Ok(Json(
+        crate::api::expand_item(&st, task.id, &item_id, q, true).await?,
+    ))
+}
+
+/// Without tasks main only moves when someone advances it, while the person commits in the
+/// checkout the repo was imported from. So a memory pack starts, at most once per
+/// `follow_interval`, a background fast-forward of trunk from that checkout's trunk branch:
+/// the next pack reads the new main. Only a source on this machine (`local_remote`: a path, a
+/// Windows drive or `file://`): a repo imported from a network URL keeps its main. The daemon's
+/// own advance, as before a backup push, so the guard is not asked. A diverged checkout or a
+/// failure is logged and otherwise ignored; a Vcs that cannot name trunk's branch (the trait's
+/// default) is logged once, and that repo is not followed until the daemon restarts.
+async fn follow_checkout(st: &AppState, repo: &str) {
+    {
+        let mut followed = st.followed.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        match followed.get(repo) {
+            Some(None) => return,
+            Some(Some(at)) if now.duration_since(*at) < st.follow_interval => return,
+            _ => {}
+        }
+        followed.insert(repo.to_owned(), Some(now));
+    }
+    let Ok(repos) = st.store.list_repos().await else {
+        return;
+    };
+    let Some(source) = repos
+        .into_iter()
+        .find(|r| r.name == repo)
+        .and_then(|r| r.git_source)
+        .and_then(|s| margincode_core::local_remote(&s).map(str::to_owned))
+    else {
+        return;
+    };
+    let branch = match st.vcs.trunk_branch(repo).await {
+        Ok(branch) => branch,
+        Err(e) => {
+            tracing::warn!(%repo, error = %e, "cannot follow the checkout: trunk's branch is unknown");
+            let mut followed = st.followed.lock().unwrap_or_else(|e| e.into_inner());
+            followed.insert(repo.to_owned(), None);
+            return;
+        }
+    };
+    let (st, repo) = (st.clone(), repo.to_owned());
+    tokio::spawn(async move {
+        match crate::backup::advance_trunk(&st, &repo, &source, &branch).await {
+            Ok(Advance::FastForwarded { .. }) => {
+                crate::backup::spawn_backup(&st, &repo);
+                if let Err(e) = follow_after_advance(&st, &repo).await {
+                    tracing::warn!(%repo, error = %e, "memory did not follow the advance");
+                }
+            }
+            Ok(Advance::Diverged { trunk, remote }) => tracing::warn!(
+                %repo, trunk = %trunk.0, checkout = %remote.0,
+                "not following the checkout: main and its {branch} have diverged"
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                %repo, error = %without_credentials(&e.to_string()),
+                "following the checkout failed"
+            ),
+        }
+    });
+}
+
+/// The memory task follows the main an advance made, as the next memory call would.
+async fn follow_after_advance(st: &AppState, repo: &str) -> Result<()> {
+    if let Some(task) = holding_task(st, repo, SLUG, OWNER, TITLE).await? {
+        let _guard = st.lock_task(task.id).await;
+        follow_main(st, &task).await?;
+    }
+    Ok(())
 }
 
 /// What a repo's memory takes: an intent, a review and the rest belong to a task.

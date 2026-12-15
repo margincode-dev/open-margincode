@@ -644,7 +644,7 @@ async fn submit_lists_supersedes_for_its_inline_records_and_takes_it() {
     let tools = list.body["result"]["tools"].as_array().unwrap();
     let named = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
     // `submit` says its records take the same fields as `record`: every one `record` lists but
-    // the task is listed for them too
+    // where the record goes (the task, or a repo's memory) is listed for them too
     let inline = &named("submit")["inputSchema"]["properties"]["records"]["items"]["properties"];
     assert_eq!(inline["supersedes"], json!({"type": "string"}), "{inline}");
     for (field, _) in named("record")["inputSchema"]["properties"]
@@ -652,7 +652,7 @@ async fn submit_lists_supersedes_for_its_inline_records_and_takes_it() {
         .unwrap()
     {
         assert!(
-            field == "task_id" || inline[field].is_object(),
+            ["task_id", "repo"].contains(&field.as_str()) || inline[field].is_object(),
             "`record` takes {field}, submit's records do not list it: {inline}"
         );
     }
@@ -968,7 +968,8 @@ async fn a_session_without_a_task_never_uses_another_names_task() {
     let e = env().await;
     let t = start_task(&e, "Improve greeting").await;
     let note = json!({"kind": "note", "summary": "not mine"});
-    let old = "no task: pass `task_id`, or call start_task or claim_task first";
+    let old = "no task: pass `repo` for that repository's memory, or `task_id`, or call \
+               start_task or claim_task first";
     let other = named(&e, "grok").await;
     assert_eq!(
         no_task(&tool(&e, &other, "record", note.clone()).await),
@@ -1547,10 +1548,12 @@ async fn the_tool_list_stays_small() {
     // unsure can only guess or stop, and no answer reaches it. `checkout` on `start_task`,
     // `get_context` and `claim_task` added 154 bytes to the 11,892 before it, which raised the
     // limit to 12,050: without it an agent in a checkout on another host is told a workspace
-    // path that is not on its host.
+    // path that is not on its host. `repo` on `record` and `get_context` added 140 bytes to the
+    // 12,046 before it, which raised the limit to 12,200: without it an MCP-only agent in its
+    // own checkout, with no task, can neither keep nor read the repo's memory.
     assert!(
-        bytes <= 12_050,
-        "tools/list is {bytes} bytes; it was 12,046 after `checkout`"
+        bytes <= 12_200,
+        "tools/list is {bytes} bytes; it was 12,186 after `repo`"
     );
     let record = community.iter().find(|t| t["name"] == "record").unwrap();
     assert_eq!(
@@ -2867,4 +2870,99 @@ async fn mcp_record_submit_and_post_review_fit_overlong_summaries() {
         .find(|r| r.summary == exp_f_h)
         .unwrap_or_else(|| panic!("fitted review finding not found: {recs:?}"));
     assert_eq!(f_row.body, exp_f_b);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_task_record_and_get_context_use_the_named_repos_memory() {
+    let e = env().await;
+    let s = named(&e, "claude").await;
+    let note = json!({"kind": "decision", "summary": "names are title case",
+                      "anchors": [{"path": "app/util.py"}]});
+    let refused = no_task(&tool(&e, &s, "record", note.clone()).await).to_owned();
+    assert!(refused.contains("pass `repo`"), "{refused}");
+    assert!(
+        no_task(&tool(&e, &s, "get_context", json!({})).await).contains("pass `repo`"),
+        "get_context too"
+    );
+
+    let mut to_memory = note.clone();
+    to_memory["repo"] = json!("demo");
+    let said = text(&tool(&e, &s, "record", to_memory).await);
+    assert!(said.starts_with("recorded rec:"), "{said}");
+    let memory = margincode_core::IntentStore::task_by_slug(&*e.store, "demo", "memory")
+        .await
+        .unwrap();
+    let recs = margincode_core::IntentStore::task_records(&*e.store, memory.id)
+        .await
+        .unwrap();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].author_agent, "claude");
+
+    let pack = text(
+        &tool(
+            &e,
+            &s,
+            "get_context",
+            json!({"repo": "demo", "budget": 3000}),
+        )
+        .await,
+    );
+    assert!(pack.contains("names are title case"), "{pack}");
+    assert!(pack.contains("Workspace: your own checkout"), "{pack}");
+    let handle = said
+        .trim_start_matches("recorded ")
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned();
+    let again = text(
+        &tool(
+            &e,
+            &s,
+            "get_context",
+            json!({"repo": "demo", "budget": 3000}),
+        )
+        .await,
+    );
+    assert!(
+        !again.contains("names are title case") && again.contains(&handle),
+        "the session is the pack's ledger: {again}"
+    );
+    merge_change(&e, "Upper names", "app/util.py", "def f():\n    return 1\n").await;
+    let full = text(&tool(&e, &s, "expand", json!({"item_id": handle})).await);
+    assert!(full.contains("names are title case"), "{full}");
+    let (_, repos) = call(&e.app, "GET", "/v1/repos", None).await;
+    let memory = margincode_core::IntentStore::task_by_slug(&*e.store, "demo", "memory")
+        .await
+        .unwrap();
+    assert_eq!(
+        memory.head_change.0, repos[0]["main_change"],
+        "expand follows main as av expand does"
+    );
+    let (status, _) = call(&e.app, "GET", "/v1/repos/nope/context", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let mut elsewhere = note;
+    elsewhere["repo"] = json!("nope");
+    let r = tool(&e, &s, "record", elsewhere).await;
+    assert!(r["result"]["isError"] == true, "{r}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_task_expand_reads_a_record_before_its_repo_has_a_memory() {
+    let e = env().await;
+    merge_change(&e, "Upper names", "app/util.py", "def f():\n    return 1\n").await;
+    let merged = margincode_core::IntentStore::task_by_slug(&*e.store, "demo", "upper-names")
+        .await
+        .unwrap();
+    let recs = margincode_core::IntentStore::task_records(&*e.store, merged.id)
+        .await
+        .unwrap();
+    let rec = recs
+        .iter()
+        .find(|r| r.summary.starts_with("Upper names"))
+        .unwrap();
+    let handle = format!("rec:{}", &rec.id.0.simple().to_string()[..8]);
+    let s = named(&e, "claude").await;
+    let full = text(&tool(&e, &s, "expand", json!({"item_id": handle})).await);
+    assert!(full.contains("Upper names: app/util.py"), "{full}");
 }

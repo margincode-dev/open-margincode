@@ -284,6 +284,26 @@ pub fn repo_name(dir: &Path) -> String {
     }
 }
 
+/// The git root holding `dir` and the daemon's name for that repository (`repo_in`). `None`
+/// outside a git repository, when the daemon lacks it or when it does not answer.
+pub(crate) fn known_repo(client: &Client, dir: &Path) -> Option<(PathBuf, String)> {
+    let root = dir.ancestors().find(|d| d.join(".git").exists())?;
+    let repos = client.get("/v1/repos", &[]).ok()?;
+    Some((root.to_path_buf(), repo_in(&repos, root)?))
+}
+
+/// The name of the repository of `repos` (`GET /v1/repos`) that is the git root `root`: by name
+/// (`repo_name`) or by `git_source`.
+pub(crate) fn repo_in(repos: &Value, root: &Path) -> Option<String> {
+    let name = repo_name(root);
+    let source = root.to_string_lossy();
+    let found = repos.as_array()?.iter().find(|r| {
+        r["name"].as_str() == Some(name.as_str())
+            || r["git_source"].as_str() == Some(source.as_ref())
+    })?;
+    found["name"].as_str().map(str::to_owned)
+}
+
 /// The repo `av init` adds: its name and the path the daemon imports (defaults: from the git root).
 pub struct Repo<'a> {
     pub name: Option<&'a str>,

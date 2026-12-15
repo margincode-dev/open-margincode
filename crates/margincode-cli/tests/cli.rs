@@ -2834,6 +2834,190 @@ fn hook_pre_read_reads_the_files_of_a_codex_apply_patch() {
     assert_eq!(v["hookSpecificOutput"].as_object().unwrap().len(), 2, "{v}");
 }
 
+/// A daemon with the repo `demo` added and no task: the user works in `d.src`, their own checkout.
+fn memory_only() -> (Daemon, TempDir) {
+    let d = start_daemon();
+    let scratch = TempDir::new().unwrap();
+    ok(av(
+        &d,
+        scratch.path(),
+        &["repo", "add", "demo", d.src.to_str().unwrap()],
+    ));
+    (d, scratch)
+}
+
+#[test]
+fn record_and_context_outside_a_task_use_the_repos_memory() {
+    let (d, _scratch) = memory_only();
+    let here = d.src.join("app");
+    let recorded = ok(av(
+        &d,
+        &here,
+        &[
+            "record",
+            "--kind",
+            "decision",
+            "--summary",
+            "hello returns the name as given",
+            "--anchor",
+            "app/greeter.py:Greeter.hello",
+        ],
+    ));
+    assert!(recorded.starts_with("recorded rec:"), "{recorded}");
+    assert!(recorded.contains("demo/memory"), "{recorded}");
+    let batch = ok(av_stdin(
+        &d,
+        &d.src,
+        &["record", "--json", "-"],
+        two_records_json(),
+    ));
+    assert_eq!(batch.matches("recorded rec:").count(), 2, "{batch}");
+    let pack = ok(av(&d, &here, &["context", "--budget", "3000"]));
+    assert!(pack.contains("hello returns the name as given"), "{pack}");
+    assert!(pack.contains("Workspace: your own checkout"), "{pack}");
+    assert!(
+        !d.src.join(".av-task").exists(),
+        "nothing written to the checkout"
+    );
+}
+
+#[test]
+fn outside_a_task_and_an_added_repo_record_and_the_hooks_change_nothing() {
+    let (d, _scratch) = memory_only();
+    let elsewhere = TempDir::new().unwrap();
+    git(elsewhere.path(), &["init", "-q", "-b", "main"]);
+    let o = av(
+        &d,
+        elsewhere.path(),
+        &["record", "--kind", "note", "--summary", "x"],
+    );
+    assert!(!o.status.success());
+    assert!(err(&o).contains("no task"), "{}", err(&o));
+    let start =
+        serde_json::json!({"session_id": "cc-1", "source": "startup", "cwd": elsewhere.path()})
+            .to_string();
+    let o = av_stdin(&d, elsewhere.path(), &["hook", "session-start"], &start);
+    assert!(o.status.success());
+    assert_eq!((out(&o).as_str(), err(&o).as_str()), ("", ""));
+}
+
+#[test]
+fn hook_session_start_outside_a_task_prints_the_repos_memory() {
+    let (d, _scratch) = memory_only();
+    ok(av(
+        &d,
+        &d.src,
+        &[
+            "record",
+            "--kind",
+            "attempt",
+            "--summary",
+            "caching greetings went stale",
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+    let start =
+        serde_json::json!({"session_id": "cc-1", "source": "startup", "cwd": d.src}).to_string();
+    let printed = ok(av_stdin(&d, &d.src, &["hook", "session-start"], &start));
+    assert!(printed.contains("## Task"), "{printed}");
+    assert!(
+        printed.contains("caching greetings went stale"),
+        "{printed}"
+    );
+    let line = printed
+        .lines()
+        .find(|l| l.starts_with("av: before your final message"))
+        .unwrap_or_else(|| panic!("{printed}"));
+    assert!(line.contains("av record --json -"), "{line}");
+    assert!(
+        !line.contains("task") && !line.contains("submit") && !line.contains("blocked"),
+        "{line}"
+    );
+    let cursor = serde_json::json!({"cursor_version": "1.7", "hook_event_name": "sessionStart",
+                                    "conversation_id": "cu-1", "workspace_roots": [d.src]})
+    .to_string();
+    let v: serde_json::Value = serde_json::from_str(&ok(av_stdin(
+        &d,
+        &d.src,
+        &["hook", "session-start"],
+        &cursor,
+    )))
+    .unwrap();
+    assert!(
+        v["additional_context"]
+            .as_str()
+            .unwrap()
+            .contains("caching greetings went stale"),
+        "{v}"
+    );
+    let down = av_with("http://127.0.0.1:1", &d.src, &["hook", "session-start"]);
+    assert!(down.status.success(), "{}", err(&down));
+    assert_eq!(out(&down), "");
+}
+
+#[test]
+fn hook_pre_read_outside_a_task_shows_the_memory_once_per_conversation() {
+    let (d, _scratch) = memory_only();
+    ok(av(
+        &d,
+        &d.src,
+        &[
+            "record",
+            "--kind",
+            "attempt",
+            "--summary",
+            "caching greetings went stale",
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+    let read = |session: &str| {
+        serde_json::json!({
+            "session_id": session, "hook_event_name": "PreToolUse", "tool_name": "Read",
+            "tool_input": {"file_path": d.src.join("app/greeter.py")}, "cwd": d.src,
+        })
+        .to_string()
+    };
+    let first = ok(av_stdin(&d, &d.src, &["hook", "pre-read"], &read("cc-7")));
+    let v: serde_json::Value = serde_json::from_str(&first).unwrap();
+    let ctx = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(ctx.contains("caching greetings went stale"), "{ctx}");
+    assert_eq!(
+        ok(av_stdin(&d, &d.src, &["hook", "pre-read"], &read("cc-7"))),
+        ""
+    );
+    assert!(
+        ok(av_stdin(&d, &d.src, &["hook", "pre-read"], &read("cc-8")))
+            .contains("caching greetings went stale"),
+        "another conversation"
+    );
+    let start = |source: &str| {
+        let input = serde_json::json!({"session_id": "cc-7", "source": source, "cwd": d.src});
+        ok(av_stdin(
+            &d,
+            &d.src,
+            &["hook", "session-start"],
+            &input.to_string(),
+        ))
+    };
+    let resumed = start("resume");
+    assert!(resumed.contains("sent earlier"), "{resumed}");
+    let compacted = start("compact");
+    assert!(
+        compacted.contains("caching greetings went stale") && !compacted.contains("sent earlier"),
+        "a compaction sends everything again: {compacted}"
+    );
+    assert!(start("resume").contains("sent earlier"));
+    for hook in ["post-edit", "stop"] {
+        let o = av_stdin(&d, &d.src, &["hook", hook], &read("cc-7"));
+        assert!(o.status.success(), "{hook}: {}", err(&o));
+        assert_eq!(out(&o), "", "{hook}");
+    }
+}
+
 #[test]
 fn hook_pre_read_is_silent_outside_a_task_and_when_the_daemon_is_down() {
     let d = start_daemon();

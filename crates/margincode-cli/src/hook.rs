@@ -362,6 +362,20 @@ fn session_start_in(
             // session a Rust task after a Python one
             export_target_dir();
         }
+    } else if let Some((_, repo)) = dir
+        .as_deref()
+        .and_then(|d| crate::local::known_repo(client, d))
+    {
+        let ledger = session
+            .as_deref()
+            .map(|s| memory_ledger(s, input["source"].as_str()));
+        let pack = PackArgs {
+            budget,
+            code,
+            map,
+            max_code,
+        };
+        collect_memory_pack(client, &repo, ledger.as_deref(), pack, &mut lines);
     } else if std::env::var_os("AV_HOOK_SETUP_HINT").is_some()
         && let Some(line) = dir.as_deref().and_then(|d| setup_hint(client, d))
     {
@@ -393,13 +407,7 @@ fn setup_hint(client: &Client, dir: &Path) -> Option<String> {
     if client.get_text("/healthz").is_ok() {
         crate::local::local_port(client.base())?;
         let repos = client.get("/v1/repos", &[]).ok()?;
-        let name = crate::local::repo_name(root);
-        let source = root.to_string_lossy();
-        let added = repos.as_array()?.iter().any(|r| {
-            r["name"].as_str() == Some(name.as_str())
-                || r["git_source"].as_str() == Some(source.as_ref())
-        });
-        if added {
+        if crate::local::repo_in(&repos, root).is_some() {
             return None;
         }
     }
@@ -463,6 +471,93 @@ fn collect_pack(
         }
         Err(e) => eprintln!("av: hook session-start: {e}"),
     }
+}
+
+/// What a session-start pack is asked for with.
+struct PackArgs<'a> {
+    budget: u32,
+    code: &'a str,
+    map: bool,
+    max_code: Option<usize>,
+}
+
+/// Outside a task: the memory pack of the repo `repo` and what to record.
+fn collect_memory_pack(
+    client: &Client,
+    repo: &str,
+    ledger: Option<&str>,
+    pack: PackArgs,
+    lines: &mut Vec<String>,
+) {
+    let budget = pack.budget.to_string();
+    let map = pack.map.to_string();
+    let mut query = vec![
+        ("budget", budget.as_str()),
+        ("code", pack.code),
+        ("map", map.as_str()),
+    ];
+    if let Some(ledger) = ledger {
+        query.push(("session", ledger));
+    }
+    let max_code = pack.max_code.map(|n| n.to_string());
+    if let Some(n) = &max_code {
+        query.push(("max_code", n.as_str()));
+    }
+    let path = format!("/v1/repos/{}/context", crate::urlencode(repo));
+    match client.get(&path, &query) {
+        Ok(pack) => {
+            let md = pack["markdown"].as_str().unwrap_or_default();
+            if !md.is_empty() {
+                lines.push(md.to_owned());
+                lines.push(record_learned());
+            }
+        }
+        Err(e) => eprintln!("av: hook session-start: {e}"),
+    }
+}
+
+/// Outside a task there is no `.av-task` to keep the pack ledger's session in: it is
+/// `memory-<host session>`, and after a compaction or `/clear` (which keep the host's session
+/// id) a new one, kept beside the session's footprint snapshot, so everything is sent again. A
+/// new process has a new host session id; a file left under it is removed.
+fn memory_ledger(session: &str, source: Option<&str>) -> String {
+    let file = session_file(session, "ledger");
+    match source {
+        Some("compact" | "clear") => {
+            let fresh = format!("memory-{session}-{}", uuid::Uuid::new_v4());
+            let saved = file
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&file, &fresh));
+            if let Err(e) = saved {
+                eprintln!(
+                    "av: hook session-start: cannot save {}: {e}",
+                    file.display()
+                );
+            }
+            return fresh;
+        }
+        Some("startup") => {
+            let _ = std::fs::remove_file(&file);
+        }
+        _ => {}
+    }
+    std::fs::read_to_string(&file)
+        .ok()
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| format!("memory-{session}"))
+}
+
+/// `record_first` for a session with no task: nothing blocks its stop.
+fn record_learned() -> String {
+    format!(
+        "av: before your final message, record what the next agent should know in one call: \
+         `av record --json -` with [{{\"kind\": \"decision\", \"summary\": \"why, ≤ \
+         {MAX_SUMMARY_CHARS} chars\", \"anchors\": [\"src/app.py:changed_fn\", \"src/app.py\"]}}]. \
+         Kinds: decision, note, attempt (dead end). Anchor each symbol it is about plus its \
+         file's bare path."
+    )
 }
 
 /// Asked for up front because the Stop hook's request comes after the agent's final message,
@@ -646,6 +741,11 @@ fn footprint_deadline() -> Instant {
 }
 
 fn footprint_file(session: &str) -> PathBuf {
+    session_file(session, "json")
+}
+
+/// `<av home>/footprint/<session>.<ext>`: what a hook keeps for one host session.
+fn session_file(session: &str, ext: &str) -> PathBuf {
     let safe: String = session
         .chars()
         .map(|c| {
@@ -658,7 +758,7 @@ fn footprint_file(session: &str) -> PathBuf {
         .collect();
     crate::local::av_home()
         .join("footprint")
-        .join(format!("{safe}.json"))
+        .join(format!("{safe}.{ext}"))
 }
 
 fn dirs_json(dirs: &[(PathBuf, u64)]) -> Value {
@@ -923,8 +1023,22 @@ fn pre_read_in(client: &Client) {
     if !first_copy("pre-read", &input) {
         return;
     }
-    let Some((dir, tf)) = start_dir(&input).and_then(|d| taskfile::find(&d)) else {
+    let Some(start) = start_dir(&input) else {
         return;
+    };
+    // in a task, its records route and its session; else the repo's memory and the host's session
+    let (dir, route, session) = match taskfile::find(&start) {
+        Some((dir, tf)) => (dir, format!("/v1/tasks/{}/records/at", tf.task), tf.session),
+        None => {
+            let Some(session) = session_id_of(&input) else {
+                return;
+            };
+            let Some((root, repo)) = crate::local::known_repo(client, &start) else {
+                return;
+            };
+            let route = format!("/v1/repos/{}/records/at", crate::urlencode(&repo));
+            (root, route, memory_ledger(&session, None))
+        }
     };
     let files = match input["tool_input"]["file_path"].as_str() {
         Some(file) => vec![PathBuf::from(file)],
@@ -940,8 +1054,8 @@ fn pre_read_in(client: &Client) {
         else {
             continue;
         };
-        let query = [("path", path.as_str()), ("session", tf.session.as_str())];
-        match client.get(&format!("/v1/tasks/{}/records/at", tf.task), &query) {
+        let query = [("path", path.as_str()), ("session", session.as_str())];
+        match client.get(&route, &query) {
             Ok(r) => {
                 let md = r["markdown"].as_str().unwrap_or_default();
                 if !md.is_empty() {

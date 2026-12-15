@@ -1447,6 +1447,57 @@ fn short(id: &str) -> String {
     id.replace('-', "").chars().take(8).collect()
 }
 
+/// `av record` with no task, in a repository the daemon has: to the repo's memory.
+fn record_to_memory(
+    cli: &Cli,
+    client: &Client,
+    repo: &str,
+    items: Vec<Value>,
+    receipt: &Option<String>,
+) -> Result<()> {
+    let mut memory = String::new();
+    for mut item in items {
+        item["agent"] = json!(cli.agent);
+        if item["receipt"].is_null() {
+            item["receipt"] = json!(receipt);
+        }
+        let r = client.post(&format!("/v1/repos/{}/records", urlencode(repo)), &item)?;
+        println!("{}", recorded_line(&r));
+        memory = s(&r["task"]).to_owned();
+    }
+    println!("(no task here: kept in {memory}, the memory of repo {repo})");
+    Ok(())
+}
+
+/// `av context` with no task, in a repository the daemon has: the repo's memory.
+fn memory_context(
+    cli: &Cli,
+    client: &Client,
+    repo: &str,
+    budget: u32,
+    code: &str,
+    focus: &Option<String>,
+) -> Result<()> {
+    let budget = budget.to_string();
+    let session = cli
+        .session
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let mut query = vec![
+        ("budget", budget.as_str()),
+        ("code", code),
+        ("session", session.as_str()),
+    ];
+    if let Some(f) = focus {
+        query.push(("focus", f.as_str()));
+    }
+    let r = client.get(&format!("/v1/repos/{}/context", urlencode(repo)), &query)?;
+    print!("{}", s(&r["markdown"]));
+    print_notes(&r);
+    print_receipt(&r);
+    Ok(())
+}
+
 fn resolve_task(cli: &Cli) -> Result<(String, String)> {
     let cwd = std::env::current_dir().map_err(|e| CliError::Local(e.to_string()))?;
     let file = taskfile::find(&cwd).map(|(_, f)| f);
@@ -2437,7 +2488,14 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                     ));
                 }
             };
-            let (task, _) = resolve_task(&cli)?;
+            let task = match resolve_task(&cli) {
+                Err(CliError::NoTask) => {
+                    let (_, repo) = local::known_repo(&client, &cwd()?).ok_or(CliError::NoTask)?;
+                    fit_summaries("records", &mut items);
+                    return record_to_memory(&cli, &client, &repo, items, receipt);
+                }
+                r => r?.0,
+            };
             // anchors are hashed against the daemon's workspace: send a remote checkout's edits
             remote::push_if_remote(&client, &task, generation_for(&cli, &task)?, &cwd()?)?;
             fit_summaries("records", &mut items);
@@ -2564,7 +2622,13 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             focus,
             fresh,
         } => {
-            let (task, mut session) = resolve_task(&cli)?;
+            let (task, mut session) = match resolve_task(&cli) {
+                Err(CliError::NoTask) => {
+                    let (_, repo) = local::known_repo(&client, &cwd()?).ok_or(CliError::NoTask)?;
+                    return memory_context(&cli, &client, &repo, *budget, code, focus);
+                }
+                r => r?,
+            };
             if *fresh {
                 session = uuid::Uuid::new_v4().to_string();
                 // later calls dedup against this fresh pack, so persist the new session

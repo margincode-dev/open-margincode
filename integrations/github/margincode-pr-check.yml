@@ -10,12 +10,18 @@
 # repository variable AV_REPO when the daemon's name for the repository is not the name of
 # this checkout's directory (the GitHub repository's name).
 #
-# Pull requests from forks get no secrets, so the job skips them.
+# Pull requests from forks get no secrets, so the job skips them; a run without AV_URL
+# (Dependabot's, for one) skips the check with a notice. --soft keeps an unreachable daemon or a
+# gh failure from failing the pull request: it warns and exits 0.
 name: margincode-pr-check
 
 on:
   pull_request:
     types: [opened, reopened, synchronize]
+
+concurrency:
+  group: margincode-pr-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -27,18 +33,27 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      HAS_AV_URL: ${{ secrets.AV_URL != '' }}
     steps:
+      - name: No daemon address
+        if: env.HAS_AV_URL != 'true'
+        run: echo "::notice::AV_URL is not set for this run; the memory check is skipped."
       - uses: actions/checkout@v4
+        if: env.HAS_AV_URL == 'true'
         with:
           fetch-depth: 0
       - uses: actions/setup-node@v4
+        if: env.HAS_AV_URL == 'true'
         with:
           node-version: 20
       - name: Install av
+        if: env.HAS_AV_URL == 'true'
         run: |
           npx --yes margincode@latest install --no-init
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Post or update the memory comment
+        if: env.HAS_AV_URL == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           AV_URL: ${{ secrets.AV_URL }}
@@ -47,4 +62,4 @@ jobs:
           BASE: origin/${{ github.base_ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
-        run: av pr-check --base "$BASE" --repo "$AV_REPO" --pr "$PR_NUMBER" --gh-repo "$REPO"
+        run: av pr-check --base "$BASE" --repo "$AV_REPO" --pr "$PR_NUMBER" --gh-repo "$REPO" --soft

@@ -2879,29 +2879,42 @@ av pr-check --base origin/main --pr 123 --gh-repo owner/name
 av pr-check --base origin/main --json
 ```
 
-`av pr-check --base REF [--head REF] [--repo NAME] [--pr [N] [--gh-repo OWNER/REPO]] [--json]`
-needs no task: it works on any branch, from CI or a laptop, and calls no model. The CLI runs
-`git diff --name-status -M --diff-filter=ACMR BASE...HEAD` (`HEAD` by default) in the current
-checkout; for the first 20 files (and a renamed file's old path, where main's records sit) it
-asks `GET /v1/repos/{name}/records/at?path=` with no session, so nothing counts as sent. The repo
-is `--repo`, else the one this checkout is (as `av record` finds it outside a task); none is an
-error. It prints one block between `<!-- margincode:check v1 -->` and `<!-- /margincode:check -->`:
-a summary line (how many records about how many of the changed files, by kind), then **Dead ends
-recorded here**, Decisions and Notes, each grouped by file with the record's `rec:` id, author
-and anchor symbols, and a last line on correcting a record with `--supersedes`. The records are
-the ones the `pre-read` hook would show at those files: from every task of the repository and its
-memory, superseded and hidden ones left out, an unchecked draft marked `(draft, unchecked)`, a
-disputed record `(disputed)`; review findings and handoffs are not listed, and each file shows
-what fits the answer's 400-token cap. With nothing found the block is one line. `--pr` posts
-it as `av notes --pr` does (the same `gh` calls, replaced in place, an unchanged block not sent);
-with nothing found no new comment is made, but an earlier block is replaced by that line.
-`--json` prints `repo`, `base`, `head`, `files`, `looked_up`, `left_out`, `records` and
-`markdown`. Exit codes: `0` printed or posted, never because of what memory says; `1` git, the
-daemon or `gh` failed; `2` usage. The `records/at` answer's `items` field (`id`, `kind`,
-`summary`, `author`, `anchors`, `draft`, `disputed`, one per record in `records`) is what it reads.
-A workflow for GitHub Actions and a GitLab CI snippet are in `integrations/github/README.md`; the
-job's runner must reach the daemon (Margincode Cloud or a self-hosted daemon, not a laptop), and
-fork pull requests get no secrets.
+`av pr-check --base REF [--head REF] [--repo NAME] [--pr [N] [--gh-repo OWNER/REPO]] [--json]
+[--soft]` needs no task: it works on any branch, from CI or a laptop, and calls no model. The CLI
+runs `git diff --name-status -z -M --diff-filter=ACDMR BASE...HEAD` (`HEAD` by default) in the
+current checkout; a `--base` or `--head` that is empty or starts with `-` is a usage error (git
+would read it as an option). For the first 20 files (and a renamed file's old path, where main's
+records sit; a deleted file at its old path) it asks `GET /v1/repos/{name}/records/at?path=` with
+no session, so nothing counts as sent. A path that is not UTF-8 is not looked up and is counted
+in the "not looked up" line. The repo is `--repo`, else the one this checkout is (as `av record`
+finds it outside a task); none is an error. The first call for a repository creates its memory
+holding task on the daemon (`memory`), as any memory route does. It prints one block between
+`<!-- margincode:check v1 -->` and `<!-- /margincode:check -->`: a summary line (how many records
+about how many of the changed files, by kind), then **Dead ends recorded here**, Decisions and
+Notes, each grouped by file (a deleted one marked `(deleted in this change)`) with the record's
+`rec:` id, author and anchor symbols, and a last line on correcting a record with `--supersedes`.
+The records are the ones the `pre-read` hook would show at those files: from every task of the
+repository and its memory, superseded and hidden ones left out, review findings and handoffs not
+listed. Each carries the caveats the hook's answer gives it: `(draft, unchecked)`, `(disputed)`,
+`(its anchor is gone)`, `(code changed since recorded)`, `(overruled by art:1)`, `(mined from
+git abc1234)`, `(task still open)`, `(task abandoned)`, `(task reverted)`. Each file shows what
+fits the answer's 400-token cap, and a line says how many more records on that file were not
+shown. All record text, author names, paths, symbols and ids are escaped: no HTML, image, link or
+code span can form from them, they cannot close the block, and `@name` notifies no one. With
+nothing found the block is one line. `--pr` posts it through `gh` as `av notes --pr` does, but
+only a comment that begins with the block's start marker is taken as the check's (a person's
+comment that quotes it is left alone and a new comment is made); with nothing found no new
+comment is made, but an earlier block is replaced by that line. `--json` prints `repo`, `base`,
+`head`, `files`, `looked_up`, `left_out`, `unreadable`, `records_left_out` (records per file the
+cap left out), `records` and `markdown`. Exit codes: `0` printed or posted, never because of what
+memory says; `1` git, the daemon or `gh` failed; `2` usage. With `--soft` a daemon, network or
+`gh` failure prints one `av: warning: memory check skipped: …` line on stderr and exits `0` (git
+and usage errors still fail). The `records/at` answer's `items` field (`id`, `kind`, `summary`,
+`author`, `anchors`, `draft`, `disputed`, `stale`, `changed`, `overruled_by`, `origin`, one per
+record in `records`) and its `left_out` count are what it reads. A workflow for GitHub Actions
+and a GitLab CI snippet are in `integrations/github/README.md`; the job's runner must reach the
+daemon (Margincode Cloud or a self-hosted daemon, not a laptop), and fork pull requests get no
+secrets.
 
 The daemon never runs commands. `margincode runner` fetches each new main through the read API (no
 checkout), runs the command, and posts the result. Because that command comes from the daemon's

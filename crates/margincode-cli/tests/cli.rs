@@ -8830,7 +8830,7 @@ fn pr_check_prints_what_memory_holds_about_the_changed_files() {
     let notes = md.find("**Notes**").expect(&md);
     assert!(dead < decisions && decisions < notes, "{md}");
     assert!(
-        md.contains("- tried caching greetings; stale after a rename (`rec:")
+        md.contains("- tried caching greetings; stale after a rename (task still open) (`rec:")
             && md.contains(", codex) · `Greeter.hello`"),
         "a task's record: {md}"
     );
@@ -8948,14 +8948,31 @@ fn pr_check_posts_once_replaces_in_place_and_clears_a_stale_block() {
     let body = stdin_of(1);
     assert!(body.contains("tried caching greetings"), "{body}");
 
+    // a person's comment that quotes the block is not the check's: a new comment is made
+    let quoted = serde_json::json!([
+        {"id": 11, "body": "LGTM"},
+        {"id": 33, "body": format!("Reviewer's intro\n\n{body}")},
+    ]);
+    std::fs::write(ghd.path().join("comments"), quoted.to_string()).unwrap();
+    let o = check(&["--base", "main", "--pr", "7"]);
+    assert!(o.contains("memory check posted on pull request #7"), "{o}");
+    assert!(!calls().contains("comments/33"), "{}", calls());
+
     let comments = serde_json::json!([
         {"id": 11, "body": "LGTM"},
-        {"id": 55, "body": format!("Reviewer's intro\r\n\r\n{}", body.replace('\n', "\r\n"))},
+        {"id": 33, "body": format!("Reviewer's intro\n\n{body}")},
+        {"id": 55, "body": format!("\r\n{}", body.replace('\n', "\r\n"))},
     ]);
     std::fs::write(ghd.path().join("comments"), comments.to_string()).unwrap();
+    let before = calls().lines().count();
     let o = check(&["--base", "main", "--pr", "7"]);
     assert!(o.contains("up to date (comment 55)"), "{o}");
-    assert_eq!(calls().lines().count(), 3, "only the listing: {}", calls());
+    assert_eq!(
+        calls().lines().count(),
+        before + 1,
+        "only the listing: {}",
+        calls()
+    );
 
     // the branch no longer changes anything memory knows: the old block is replaced, not left
     let o = check(&["--base", "HEAD", "--pr"]);
@@ -8971,7 +8988,7 @@ fn pr_check_posts_once_replaces_in_place_and_clears_a_stale_block() {
     let updated = stdin_of(log.lines().count() - 1);
     assert!(
         updated.starts_with(
-            "Reviewer's intro\n\n<!-- margincode:check v1 -->\nMargincode: this change touches no files."
+            "\n<!-- margincode:check v1 -->\nMargincode: this change touches no files."
         ),
         "{updated}"
     );
@@ -8983,6 +9000,79 @@ fn pr_check_posts_once_replaces_in_place_and_clears_a_stale_block() {
     let o = check(&["--base", "HEAD", "--pr", "8"]);
     assert!(o.contains("nothing posted on pull request #8"), "{o}");
     assert_eq!(calls().lines().count(), before + 1, "{}", calls());
+}
+
+#[test]
+fn pr_check_refuses_a_revision_git_would_read_as_an_option() {
+    let (d, _ws, scratch) = pr_check_fixture();
+    let out = scratch.path().join("x");
+    let arg = format!("--base=--output={}", out.display());
+    for args in [
+        vec!["pr-check", arg.as_str()],
+        vec!["pr-check", "--base", "main", "--head=-p"],
+        vec!["pr-check", "--base", ""],
+    ] {
+        let o = av(&d, &d.src, &args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", err(&o));
+    }
+    assert!(!out.exists(), "git wrote a file");
+}
+
+#[test]
+fn pr_check_soft_warns_and_exits_0_when_memory_or_gh_is_out_of_reach() {
+    let (d, _ws, _scratch) = pr_check_fixture();
+    let o = av_with(
+        "http://127.0.0.1:1",
+        &d.src,
+        &["pr-check", "--base", "main", "--soft"],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(err(&o).lines().count(), 1, "{}", err(&o));
+    assert!(
+        err(&o).contains("warning") && err(&o).contains("cannot reach"),
+        "{}",
+        err(&o)
+    );
+    let o = av(
+        &d,
+        &d.src,
+        &["pr-check", "--base", "main", "--repo", "nope", "--soft"],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(err(&o).contains("warning"), "{}", err(&o));
+
+    let ghd = TempDir::new().unwrap();
+    let gh = fake_gh(ghd.path());
+    std::fs::write(ghd.path().join("fail"), "").unwrap();
+    let args = ["pr-check", "--base", "main", "--pr", "7"];
+    let o = av_gh(&d, &d.src, &gh, &args);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    let mut soft = args.to_vec();
+    soft.push("--soft");
+    let o = av_gh(&d, &d.src, &gh, &soft);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(err(&o).contains("Bad credentials"), "{}", err(&o));
+
+    let o = av(&d, &d.src, &["pr-check", "--base", "no-such-ref", "--soft"]);
+    assert_eq!(o.status.code(), Some(1), "git still fails: {}", err(&o));
+    let o = av(&d, &d.src, &["pr-check", "--base=-x", "--soft"]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+}
+
+#[test]
+fn pr_check_looks_up_a_deleted_file_under_its_old_path() {
+    let (d, _ws, _scratch) = pr_check_fixture();
+    git(&d.src, &["checkout", "-q", "main"]);
+    git(&d.src, &["checkout", "-q", "-b", "drop-readme"]);
+    git(&d.src, &["rm", "-q", "README.md"]);
+    git(&d.src, &["commit", "-q", "-m", "drop the readme"]);
+    let md = ok(av(&d, &d.src, &["pr-check", "--base", "main"]));
+    assert!(
+        md.contains(
+            "`README.md` (deleted in this change)\n- the README is the package's long description"
+        ),
+        "{md}"
+    );
 }
 
 // A second directory stands in for the other host: it shares only the HTTP API with the daemon's workspace.

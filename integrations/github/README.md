@@ -36,21 +36,31 @@ av pr-check --base origin/main --pr 123 --gh-repo owner/name
 av pr-check --base origin/main --json                   # the records, files and block
 ```
 
-The CLI runs `git diff --name-status -M --diff-filter=ACMR BASE...HEAD` in the checkout (a
-renamed file is looked up at its old path too, where main's records sit), and for the first 20
-files asks `GET /v1/repos/{name}/records/at?path=` with no session, so nothing counts as sent.
-No model is called. The repository is `--repo`, else the one this checkout is (as `av record`
-outside a task finds it). With `--pr`, the block is posted or replaced in place the same way as
-`av notes`; when memory has nothing to say, no comment is made, and an earlier block is replaced
-by a one-line "nothing recorded" so it does not go stale. Exit code `0` unless the request
-failed (`1`: git, the daemon or `gh`; `2`: usage): the check never fails a pull request.
+The CLI runs `git diff --name-status -z -M --diff-filter=ACDMR BASE...HEAD` in the checkout (a
+renamed file is looked up at its old path too, where main's records sit; a deleted file at the
+path it had), and for the first 20 files asks `GET /v1/repos/{name}/records/at?path=` with no
+session, so nothing counts as sent. No model is called. The repository is `--repo`, else the one
+this checkout is (as `av record` outside a task finds it). The first call for a repository
+creates its memory holding task on the daemon (`memory`), as any memory route does. With
+`--pr`, the block is posted, or replaced in place in the comment that begins with it (a
+person's comment that quotes the block is left alone); when memory has nothing to say, no
+comment is made, and an earlier block is replaced by a one-line "nothing recorded" so it does
+not go stale.
+
+Exit codes: `0` printed, posted, updated or up to date, whatever memory says; `1` git, the
+daemon or `gh` failed; `2` a usage error (a `--base` or `--head` that starts with `-` is one).
+With `--soft`, a daemon, network or `gh` failure prints one warning line on stderr and exits
+`0`, so an unreachable daemon does not turn a pull request red; git and usage errors still
+fail. The sample workflow uses `--soft`.
 
 **From GitHub Actions**: copy [`margincode-pr-check.yml`](margincode-pr-check.yml) to
 `.github/workflows/` and set the secrets `AV_URL` (and `AV_TOKEN`). It installs av with
 `npx margincode@latest install --no-init`, checks out with `fetch-depth: 0` (the merge base
 must be there) and needs `pull-requests: write`. The runner must reach the daemon: Margincode
 Cloud, or a self-hosted daemon on a reachable address. A daemon on a laptop is out of a
-GitHub-hosted runner's reach. Pull requests from forks get no secrets, so the job skips them.
+GitHub-hosted runner's reach. Pull requests from forks get no secrets, so the job skips them;
+a run without the `AV_URL` secret (Dependabot's, for one) skips the check with a notice. A new
+push cancels the run still going for the same pull request.
 
 **From GitLab CI** (untested; the shape of GitLab's merge request notes API, which makes a new
 note each run rather than replacing one):
@@ -80,17 +90,19 @@ Memory has 3 records about 2 of the 3 files this change touches: 1 dead end, 1 d
 **Dead ends recorded here**
 
 `app/greeter.py`
-- tried caching greetings; stale after a rename (`rec:ee8529f3`, codex) · `Greeter.hello`
+- tried caching greetings; stale after a rename (task still open) (`rec:ee8529f3`, codex) · `Greeter.hello`
 
 **Decisions**
 
 `app/greeter.py`
-- hello returns the name as given (`rec:c6650f35`, claude) · `Greeter.hello`
+- hello returns the name as given (code changed since recorded) (`rec:c6650f35`, claude) · `Greeter.hello`
 
 **Notes**
 
-`INTRO.md`
+`README.md` (deleted in this change)
 - the README is the package's long description (`rec:5c1aed58`, claude)
+
+_2 more records on `app/greeter.py` not shown: each file's answer is capped._
 
 <sub>Written by `av pr-check` from the repository's memory. If this change makes one wrong, correct it: `av record --kind note --summary "…" --supersedes rec:…`; `av expand rec:…` prints one in full.</sub>
 <!-- /margincode:check -->
@@ -98,12 +110,18 @@ Memory has 3 records about 2 of the 3 files this change touches: 1 dead end, 1 d
 
 Records come from every task of the repository and its memory (open and merged tasks, notes
 mined from git history, imported drafts), as the `pre-read` hook shows them: superseded records
-and those a verdict hides (`outdated`, `duplicate`, or `disputed` on a draft) are left out, a
-draft no verdict confirmed is marked `(draft, unchecked)` and a disputed record `(disputed)`;
-review findings and handoffs are not listed. Each file
-shows what fits the `records/at` answer's 400-token cap. A record anchored to several changed
-files is shown once. Record text is sanitised as in `av notes` (markers escaped, `@name`
-quiet, home directories as `~`). One block per pull request: the markers carry no task.
+and those a verdict hides (`outdated`, `duplicate`, or `disputed` on a draft) are left out;
+review findings and handoffs are not listed. A record carries the caveats the hook gives it:
+`(draft, unchecked)`, `(disputed)`, `(its anchor is gone)`, `(code changed since recorded)`,
+`(overruled by art:1)`, `(mined from git abc1234)`, `(task still open)`, `(task abandoned)`,
+`(task reverted)`. Each file shows what fits the `records/at` answer's 400-token cap, and a
+line says how many more records on it were not shown. A record anchored to several changed
+files is shown once. Records are written by agents that read untrusted content, so everything
+from the daemon is escaped: in text, `<` and `>` become entities and `\`, `[`, `]`, backticks
+and `|` are backslash-escaped, so no HTML, image, link or code span can form, and `://` is
+broken so a bare URL is not linked; paths, symbols and ids sit in code spans with control
+characters and backticks dropped and at most 200 characters. `@name` notifies no one and home
+directories show as `~`. One block per pull request: the markers carry no task.
 
 ## Why the CLI posts, not a GitHub Action
 

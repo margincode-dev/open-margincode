@@ -89,6 +89,9 @@ pub struct RecordsAt {
     /// The same records, one each, for a client that lists them its own way (`av pr-check`).
     #[serde(default)]
     pub items: Vec<RecordsAtItem>,
+    /// Records at the path, not yet sent, that the token cap left out of this answer.
+    #[serde(default)]
+    pub left_out: usize,
 }
 
 /// One record a `records_at` answer shows.
@@ -104,6 +107,20 @@ pub struct RecordsAtItem {
     pub draft: bool,
     /// Under an effective `disputed` verdict: marked `(disputed)` in `markdown`.
     pub disputed: bool,
+    /// An anchored symbol or file is gone: `(anchor_stale)` in `markdown`.
+    #[serde(default)]
+    pub stale: bool,
+    /// The anchored code changed after the record was written (and no anchor is stale).
+    #[serde(default)]
+    pub changed: bool,
+    /// The rules an agreed `conflict` says overrule it (`org:N`, `art:N`, `conv:<id>`).
+    #[serde(default)]
+    pub overruled_by: Vec<String>,
+    /// Where it came from, as `markdown` names it after the kind: `git <sha>` for a note mined
+    /// from history, else its task's state (`open`, `abandoned`, `reverted`); none for a merged
+    /// task's record.
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 /// Most tokens `records_at` returns: it rides along with a file read, so it stays a few lines.
@@ -668,7 +685,8 @@ impl Packer {
         let head = (!task.head_change.0.is_empty()).then_some(&task.head_change);
         let (mut lines, mut ids, mut shown, mut items) = (vec![], vec![], vec![], vec![]);
         let mut shows_correctable = false;
-        for rec in recs {
+        let mut left_out = 0;
+        for (i, &rec) in recs.iter().enumerate() {
             let id = short_id("rec", &rec.id.0);
             if is_sent(&id) {
                 continue;
@@ -684,6 +702,16 @@ impl Packer {
             .await?;
             let whence = origins.whence(rec, reader);
             let disputed = whence.disputed.is_some();
+            let overruled_by = whence.overruled.iter().map(|o| o.rule.clone()).collect();
+            let origin = match &rec.change_id {
+                Some(c) if history::is_mined(&rec.author_agent) => {
+                    Some(format!("git {}", c.0.chars().take(7).collect::<String>()))
+                }
+                _ => whence
+                    .origin
+                    .and_then(margincode_core::standing::Origin::label)
+                    .map(str::to_owned),
+            };
             let (id, texts) = record_texts(rec, stale, changed, whence);
             // The answer is measured whole: rows joined cost more than the sum of each alone
             // (their line breaks), which over twenty short rows is more than a row.
@@ -692,6 +720,10 @@ impl Packer {
                 > RECORDS_AT_TOKENS
             {
                 lines.pop();
+                left_out = recs[i..]
+                    .iter()
+                    .filter(|r| !is_sent(&short_id("rec", &r.id.0)))
+                    .count();
                 break;
             }
             items.push(RecordsAtItem {
@@ -702,13 +734,20 @@ impl Packer {
                 anchors: rec.anchors.clone(),
                 draft: origins.unchecked_draft(rec, reader),
                 disputed,
+                stale,
+                changed: changed && !stale,
+                overruled_by,
+                origin,
             });
             ids.push(id);
             shown.push(rec.id);
             shows_correctable |= correctable(rec);
         }
         if ids.is_empty() {
-            return Ok(RecordsAt::default());
+            return Ok(RecordsAt {
+                left_out,
+                ..Default::default()
+            });
         }
         let hint = hint_due && shows_correctable;
         if let Some(s) = session {
@@ -724,6 +763,7 @@ impl Packer {
             records: ids,
             shown,
             items,
+            left_out,
         })
     }
 

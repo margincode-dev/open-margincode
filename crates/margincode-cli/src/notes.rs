@@ -43,22 +43,53 @@ impl FileNotes {
     }
 }
 
-/// Makes record text safe inside the block: it cannot close the block's comment markers, and a
-/// `@name` in it does not notify anyone on GitHub.
+/// Makes record text inert inside the block. Records are written by agents that read untrusted
+/// content, so the text may try to break out: no HTML, image, link or code span can form (`<`
+/// and `>` as entities; `\\`, `[`, `]`, backticks and `|` escaped; `://` broken so GitHub does
+/// not link a bare URL), it cannot close the block's comment markers, and a `@name` in it does
+/// not notify anyone on GitHub. Line breaks are kept.
 pub fn sanitize(text: &str) -> String {
-    let text = text.replace("<!--", "&lt;!--").replace("-->", "--&gt;");
     let mut out = String::with_capacity(text.len());
     let mut prev: Option<char> = None;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        out.push(c);
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\\' | '[' | ']' | '`' | '|' => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
         let after_word = prev.is_some_and(|p| p.is_alphanumeric() || p == '.' || p == '_');
         if c == '@' && !after_word && chars.peek().is_some_and(|n| n.is_ascii_alphanumeric()) {
             out.push('\u{2060}'); // word joiner: reads the same, links no one
         }
+        if c == ':' && chars.clone().take(2).eq(['/', '/']) {
+            out.push('\u{2060}');
+        }
         prev = Some(c);
     }
     out
+}
+
+/// Most characters of a path, symbol or id shown in a code span.
+const MAX_CODE_CHARS: usize = 200;
+
+/// `text` for inside a code span: control characters (line breaks too) and backticks, which
+/// would end the span or the line, are dropped, `<` and `>` are entities so no comment marker
+/// forms, and it is cut to `MAX_CODE_CHARS`.
+pub fn code(text: &str) -> String {
+    let kept: Vec<char> = text
+        .chars()
+        .filter(|c| !c.is_control() && *c != '`')
+        .collect();
+    let mut out: String = kept.iter().take(MAX_CODE_CHARS).collect();
+    if kept.len() > MAX_CODE_CHARS {
+        out.push('…');
+    }
+    out.replace('<', "&lt;").replace('>', "&gt;")
 }
 
 /// The root of a home directory, up to its user name. Windows forms (`C:\Users` and
@@ -178,8 +209,8 @@ fn anchors(rec: &Value) -> String {
         .into_iter()
         .flatten()
         .map(|a| match a["symbol"].as_str().filter(|x| !x.is_empty()) {
-            Some(sym) => format!("`{}:{sym}`", s(&a["path"])),
-            None => format!("`{}`", s(&a["path"])),
+            Some(sym) => format!("`{}:{}`", code(s(&a["path"])), code(sym)),
+            None => format!("`{}`", code(s(&a["path"]))),
         })
         .collect();
     if list.is_empty() {
@@ -258,8 +289,8 @@ pub fn render(task: &Value, records: &[Value], files: &[FileNotes]) -> String {
     out.push(format!(
         "**{}** (`{}/{}`, {status}, owner {})",
         one_line(s(&t["title"])),
-        s(&t["repo"]),
-        s(&t["slug"]),
+        code(s(&t["repo"])),
+        code(s(&t["slug"])),
         one_line(s(&t["owner_agent"]))
     ));
     let goal = stated_intent(t, records);
@@ -283,7 +314,7 @@ pub fn render(task: &Value, records: &[Value], files: &[FileNotes]) -> String {
             // a draft is av's copy of the agent's closing words: nobody recorded it
             let draft = r["draft"].as_bool().unwrap_or(false);
             any |= kind != "validation" && !draft;
-            let rid = short_id(s(&r["id"]));
+            let rid = code(&short_id(s(&r["id"])));
             let text = if kind == "handoff" {
                 let state = handoff_line(s(&r["body"]));
                 if state.is_empty() {
@@ -291,6 +322,8 @@ pub fn render(task: &Value, records: &[Value], files: &[FileNotes]) -> String {
                 } else {
                     state
                 }
+            } else if let Some((cmd, exit)) = check_run(r).filter(|(cmd, _)| !cmd.is_empty()) {
+                format!("`{}` exit {exit}", code(&cmd))
             } else {
                 one_line(s(&r["summary"]))
             };
@@ -328,7 +361,7 @@ pub fn render(task: &Value, records: &[Value], files: &[FileNotes]) -> String {
         ));
         for f in files {
             out.push(String::new());
-            out.push(format!("`{}`", f.path));
+            out.push(format!("`{}`", code(&f.path)));
             out.extend(f.lines.iter().map(|l| sanitize(l)));
         }
         out.push(String::new());
@@ -464,15 +497,33 @@ pub fn current_pr(gh_repo: Option<&str>) -> Result<u64> {
     })
 }
 
-/// Puts `block` (between `start` and `end`) on pull request `pr`: in the comment that already
-/// holds one, else in a new comment unless `create` is false.
+/// Where a tool's block sits in a pull request's comments.
+#[derive(Clone, Copy)]
+pub struct Marks<'a> {
+    pub start: &'a str,
+    pub end: &'a str,
+    /// Only a comment that begins with `start` holds the block: one that quotes it further down
+    /// is a person's, and is left alone.
+    pub leading: bool,
+}
+
+impl Marks<'_> {
+    fn held_by(&self, body: &str) -> bool {
+        (!self.leading || body.trim_start().starts_with(self.start))
+            && find_block(body, self.start, self.end).is_some()
+    }
+}
+
+/// Puts `block` (between the marks) on pull request `pr`: in the comment that already holds
+/// one, else in a new comment unless `create` is false.
 pub fn post(
     pr: u64,
     gh_repo: Option<&str>,
-    (start, end): (&str, &str),
+    marks: Marks,
     block: &str,
     create: bool,
 ) -> Result<Posted> {
+    let Marks { start, end, .. } = marks;
     let listed = gh(
         &[
             "api",
@@ -482,11 +533,9 @@ pub fn post(
         gh_repo,
         None,
     )?;
-    let existing = comments_of(&listed).into_iter().find(|c| {
-        c["body"]
-            .as_str()
-            .is_some_and(|b| find_block(b, start, end).is_some())
-    });
+    let existing = comments_of(&listed)
+        .into_iter()
+        .find(|c| c["body"].as_str().is_some_and(|b| marks.held_by(b)));
     match existing {
         Some(c) => {
             let id = c["id"].as_u64().ok_or_else(|| {
@@ -734,7 +783,7 @@ mod tests {
         );
         let got = render(&task, &records, &files);
         assert!(
-            !got.contains("zoltan") && got.contains("`cd ~/src && cargo test` exit 0"),
+            !got.contains("zoltan") && got.contains("\\`cd ~/src && cargo test\\` exit 0"),
             "{got}"
         );
     }
@@ -803,6 +852,36 @@ mod tests {
             "{md}"
         );
         assert!(md.contains("No decisions, dead ends or notes"), "{md}");
+    }
+
+    #[test]
+    fn hostile_record_text_stays_text() {
+        let (task, mut records, mut files) = fixture();
+        records.push(
+            json!({"id": "b9000000-0000-4000-8000-000000000000", "kind": "note",
+            "summary": "![x](https://e.vil/p.png) <img src=x> [a](b) `c`",
+            "body": "<details>\n[y](z)", "author_agent": "<b>eve</b>",
+            "anchors": [{"path": "a`b\n<!-- /margincode:notes -->", "symbol": "s`<i>"}],
+            "superseded_by": null}),
+        );
+        files[0].path = "p`\n-->".into();
+        files[0]
+            .lines
+            .push("- rec:1 note: ![i](http://x) <script>".into());
+        let got = render(&task, &records, &files);
+        assert_eq!(got.matches(END).count(), 1, "{got}");
+        assert!(got.trim_end().ends_with(END), "{got}");
+        let inner = got.trim_end().trim_end_matches(END);
+        let inner = inner
+            .replace("<details><summary>", "")
+            .replace("</summary>", "")
+            .replace("</details>", "")
+            .replace("<sub>", "")
+            .replace("</sub>", "")
+            .replace("`av expand <id>`", "");
+        let inner = &inner[inner.find('\n').unwrap()..];
+        assert!(!inner.contains('<'), "{got}");
+        assert!(!inner.replace("\\]", "").contains("]("), "{got}");
     }
 
     #[test]

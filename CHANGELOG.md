@@ -70,11 +70,18 @@
   (`records/at`, no session, nothing marked as sent) and prints one Markdown block, dead ends
   first, then decisions and notes, grouped by file. `--pr` posts it through `gh` and replaces it
   in place like `av notes --pr`; with nothing found it makes no new comment but clears an old
-  block. `--json` prints the records. No model call, never a failing check.
+  block. `--json` prints the records. No model call.
   `integrations/github/margincode-pr-check.yml` runs it on every pull request (the runner must
   reach the daemon: Margincode Cloud or a self-hosted one), with a GitLab CI snippet beside it.
   The `records/at` answer gains an `items` field (each record's id, kind, summary, author,
-  anchors, `draft`, `disputed`).
+  anchors and the marks its line carries: `draft`, `disputed`, `stale`, `changed`,
+  `overruled_by`, `origin`) and `left_out` (records the token cap left out), so the block
+  carries the same caveats and says when a file's records were cut. `--soft` turns a daemon,
+  network or `gh` failure into a warning and exit 0 (the sample workflow uses it). Deleted
+  files are looked up too. Record text, paths and symbols are escaped so no HTML, image or link
+  can form; `av notes` escapes the same way now, so a check without a command body shows its
+  summary as text rather than code. Only a comment that begins with the check's block is
+  replaced; a person's comment quoting it is left alone.
 
 ## 0.0.9 (2026-12-15)
 

@@ -9,24 +9,39 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::client::{CliError, Result};
-use crate::notes::{hide_homes, one_line};
+use crate::notes::{code, hide_homes, one_line};
 
 pub const START: &str = "<!-- margincode:check v1 -->";
 pub const END: &str = "<!-- /margincode:check -->";
 
-/// A changed file: its path at the head, and the path it was renamed from.
+/// A changed file: its path at the head (its old path when deleted), the path it was renamed
+/// from, and whether the change deletes it.
 #[derive(Debug, PartialEq)]
 pub struct Changed {
     pub path: String,
     pub old: Option<String>,
+    pub deleted: bool,
+}
+
+/// A `--base` or `--head` for git: not empty, and not read as an option (`--output=FILE`).
+pub fn git_ref(raw: &str) -> std::result::Result<String, String> {
+    if raw.trim().is_empty() {
+        Err("a revision may not be empty".to_owned())
+    } else if raw.starts_with('-') {
+        Err(format!("{raw:?} is not a revision (it starts with '-')"))
+    } else {
+        Ok(raw.to_owned())
+    }
 }
 
 /// `git diff --name-status -z` output: `STATUS\0PATH\0`, or `R…\0OLD\0NEW\0` for a rename
-/// (`C…` for a copy, whose source is not this change's).
-pub fn parse_name_status(out: &str) -> Vec<Changed> {
-    let mut fields = out.split('\0').filter(|f| !f.is_empty());
-    let mut changed = vec![];
+/// (`C…` for a copy, whose source is not this change's). Also how many entries were skipped
+/// because a path is not UTF-8.
+pub fn parse_name_status(out: &[u8]) -> (Vec<Changed>, usize) {
+    let mut fields = out.split(|b| *b == 0).filter(|f| !f.is_empty());
+    let (mut changed, mut unreadable) = (vec![], 0);
     while let Some(status) = fields.next() {
+        let status = String::from_utf8_lossy(status);
         let two = status.starts_with('R') || status.starts_with('C');
         let first = fields.next();
         let (path, old) = if two {
@@ -34,18 +49,23 @@ pub fn parse_name_status(out: &str) -> Vec<Changed> {
         } else {
             (first, None)
         };
-        if let Some(path) = path {
-            changed.push(Changed {
+        let Some(path) = path else { break };
+        let old = old.map(std::str::from_utf8).transpose();
+        match (std::str::from_utf8(path), old) {
+            (Ok(path), Ok(old)) => changed.push(Changed {
                 path: path.to_owned(),
                 old: old.map(str::to_owned),
-            });
+                deleted: status.starts_with('D'),
+            }),
+            _ => unreadable += 1,
         }
     }
-    changed
+    (changed, unreadable)
 }
 
-/// The files `base...head` adds, copies, modifies or renames, read in the git checkout `dir`.
-pub fn changed_files(dir: &Path, base: &str, head: &str) -> Result<Vec<Changed>> {
+/// The files `base...head` adds, copies, deletes, modifies or renames, read in the git checkout
+/// `dir`, and how many were skipped for a path that is not UTF-8.
+pub fn changed_files(dir: &Path, base: &str, head: &str) -> Result<(Vec<Changed>, usize)> {
     let range = format!("{base}...{head}");
     let out = Command::new("git")
         .current_dir(dir)
@@ -54,7 +74,7 @@ pub fn changed_files(dir: &Path, base: &str, head: &str) -> Result<Vec<Changed>>
             "--name-status",
             "-z",
             "-M",
-            "--diff-filter=ACMR",
+            "--diff-filter=ACDMR",
             &range,
             "--",
         ])
@@ -66,7 +86,15 @@ pub fn changed_files(dir: &Path, base: &str, head: &str) -> Result<Vec<Changed>>
             String::from_utf8_lossy(&out.stderr).trim()
         )));
     }
-    Ok(parse_name_status(&String::from_utf8_lossy(&out.stdout)))
+    Ok(parse_name_status(&out.stdout))
+}
+
+/// What the daemon answered for one changed file (its path, and the path it was renamed from):
+/// the answers' `items`, and how many records their token cap left out.
+pub struct Found<'a> {
+    pub file: &'a Changed,
+    pub items: Vec<Value>,
+    pub left_out: usize,
 }
 
 /// One record the block shows, under the first changed file it was found at.
@@ -81,6 +109,10 @@ pub struct Shown {
     pub symbols: Vec<String>,
     pub draft: bool,
     pub disputed: bool,
+    pub stale: bool,
+    pub changed: bool,
+    pub overruled_by: Vec<String>,
+    pub origin: Option<String>,
 }
 
 const KINDS: [(&str, &str); 3] = [
@@ -90,14 +122,13 @@ const KINDS: [(&str, &str); 3] = [
 ];
 
 /// The records to show, dead ends first, then decisions, then notes, each kind in the diff's file
-/// order: `found` holds, per changed file, the `items` of each `records/at` answer for it (its
-/// path, and the path it was renamed from). A record anchored to several changed files is shown
-/// once, under the first.
-pub fn collect(found: &[(&Changed, Vec<Value>)]) -> Vec<Shown> {
+/// order. A record anchored to several changed files is shown once, under the first.
+pub fn collect(found: &[Found]) -> Vec<Shown> {
     let mut shown: Vec<Shown> = vec![];
-    for (file, items) in found {
+    for Found { file, items, .. } in found {
         for item in items {
             let s = |k: &str| item[k].as_str().unwrap_or_default().to_owned();
+            let flag = |k: &str| item[k].as_bool().unwrap_or(false);
             let kind = s("kind");
             if !KINDS.iter().any(|(k, _)| *k == kind) || shown.iter().any(|r| r.id == s("id")) {
                 continue;
@@ -118,8 +149,18 @@ pub fn collect(found: &[(&Changed, Vec<Value>)]) -> Vec<Shown> {
                 author: s("author"),
                 file: file.path.clone(),
                 symbols,
-                draft: item["draft"].as_bool().unwrap_or(false),
-                disputed: item["disputed"].as_bool().unwrap_or(false),
+                draft: flag("draft"),
+                disputed: flag("disputed"),
+                stale: flag("stale"),
+                changed: flag("changed"),
+                overruled_by: item["overruled_by"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+                origin: item["origin"].as_str().map(str::to_owned),
             });
         }
     }
@@ -127,31 +168,71 @@ pub fn collect(found: &[(&Changed, Vec<Value>)]) -> Vec<Shown> {
     shown
 }
 
+/// The record's caveats, as the pack marks them: a reader should not take it at face value.
+fn caveats(r: &Shown) -> String {
+    let mut out = String::new();
+    if r.draft {
+        out.push_str(margincode_core::standing::DRAFT_MARK);
+    }
+    if r.disputed {
+        out.push_str(" (disputed)");
+    }
+    if r.stale {
+        out.push_str(" (its anchor is gone)");
+    } else if r.changed {
+        out.push_str(" (code changed since recorded)");
+    }
+    if !r.overruled_by.is_empty() {
+        out.push_str(&format!(
+            " (overruled by {})",
+            one_line(&r.overruled_by.join(", "))
+        ));
+    }
+    match r.origin.as_deref() {
+        Some(git) if git.starts_with("git ") => {
+            out.push_str(&format!(" (mined from {})", one_line(git)))
+        }
+        Some("open") => out.push_str(" (task still open)"),
+        Some(state) => out.push_str(&format!(" (task {})", one_line(state))),
+        None => {}
+    }
+    out
+}
+
 fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The block for `shown`, from a change of `total` files of which the first `looked_up` were
-/// read. Ends with a newline.
-pub fn render(shown: &[Shown], total: usize, looked_up: usize) -> String {
-    let left_out = total.saturating_sub(looked_up);
+/// How much of the change was read: `files` it touches, of which the first `looked_up` were
+/// read and `unreadable` (counted in `files`) have a path that is not UTF-8.
+pub struct Scope {
+    pub files: usize,
+    pub looked_up: usize,
+    pub unreadable: usize,
+}
+
+/// The block for `shown`, from what was `found`. Ends with a newline.
+pub fn render(shown: &[Shown], found: &[Found], scope: &Scope) -> String {
+    let total = scope.files;
+    let left_out = total.saturating_sub(scope.looked_up);
     let files = if left_out > 0 {
-        format!("the first {looked_up} of the {total} files")
+        format!("the first {} of the {total} files", scope.looked_up)
     } else if total == 1 {
         "the file".to_owned()
     } else {
         format!("the {total} files")
     };
     let mut out = vec![START.to_owned()];
-    if total == 0 {
-        out.push("Margincode: this change touches no files.".to_owned());
-        out.push(END.to_owned());
-        return out.join("\n") + "\n";
-    }
-    if shown.is_empty() {
-        out.push(format!(
-            "Margincode: memory has nothing recorded about {files} this change touches."
-        ));
+    let cut: Vec<&Found> = found.iter().filter(|f| f.left_out > 0).collect();
+    if total == 0 || (shown.is_empty() && cut.is_empty()) {
+        out.push(if total == 0 {
+            "Margincode: this change touches no files.".to_owned()
+        } else {
+            format!("Margincode: memory has nothing recorded about {files} this change touches.")
+        });
+        if left_out > 0 {
+            out.push(not_looked_up(left_out, scope.unreadable));
+        }
         out.push(END.to_owned());
         return out.join("\n") + "\n";
     }
@@ -180,6 +261,7 @@ pub fn render(shown: &[Shown], total: usize, looked_up: usize) -> String {
         count(shown.len(), "record", "records"),
         kinds.join(", ")
     ));
+    let deleted = |path: &str| found.iter().any(|f| f.file.deleted && f.file.path == path);
     for (kind, heading) in KINDS {
         if of_kind(kind) == 0 {
             continue;
@@ -191,35 +273,41 @@ pub fn render(shown: &[Shown], total: usize, looked_up: usize) -> String {
             if r.file != file {
                 file = &r.file;
                 out.push(String::new());
-                out.push(format!("`{file}`"));
-            }
-            let mut mark = String::new();
-            if r.draft {
-                mark.push_str(margincode_core::standing::DRAFT_MARK);
-            }
-            if r.disputed {
-                mark.push_str(" (disputed)");
+                if deleted(file) {
+                    out.push(format!("`{}` (deleted in this change)", code(file)));
+                } else {
+                    out.push(format!("`{}`", code(file)));
+                }
             }
             let symbols = if r.symbols.is_empty() {
                 String::new()
             } else {
-                let list: Vec<String> = r.symbols.iter().map(|x| format!("`{x}`")).collect();
+                let list: Vec<String> =
+                    r.symbols.iter().map(|x| format!("`{}`", code(x))).collect();
                 format!(" · {}", list.join(", "))
             };
             out.push(format!(
-                "- {}{mark} (`{}`, {}){symbols}",
+                "- {}{} (`{}`, {}){symbols}",
                 one_line(&r.summary),
-                r.id,
+                caveats(r),
+                code(&r.id),
                 one_line(&r.author)
+            ));
+        }
+    }
+    if !cut.is_empty() {
+        out.push(String::new());
+        for f in cut {
+            out.push(format!(
+                "_{} on `{}` not shown: each file's answer is capped._",
+                count(f.left_out, "more record", "more records"),
+                code(&f.file.path)
             ));
         }
     }
     if left_out > 0 {
         out.push(String::new());
-        out.push(format!(
-            "_{} not looked up._",
-            count(left_out, "more changed file was", "more changed files were")
-        ));
+        out.push(not_looked_up(left_out, scope.unreadable));
     }
     out.push(String::new());
     out.push(
@@ -232,6 +320,21 @@ pub fn render(shown: &[Shown], total: usize, looked_up: usize) -> String {
     hide_homes(&out.join("\n")) + "\n"
 }
 
+fn not_looked_up(n: usize, unreadable: usize) -> String {
+    let why = if unreadable > 0 {
+        format!(
+            " ({} not UTF-8)",
+            count(unreadable, "has a path that is", "have a path that is")
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "_{} not looked up{why}._",
+        count(n, "more changed file was", "more changed files were")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +344,23 @@ mod tests {
         Changed {
             path: path.into(),
             old: None,
+            deleted: false,
+        }
+    }
+
+    fn found<'a>(file: &'a Changed, items: Vec<Value>) -> Found<'a> {
+        Found {
+            file,
+            items,
+            left_out: 0,
+        }
+    }
+
+    fn scope(files: usize, looked_up: usize) -> Scope {
+        Scope {
+            files,
+            looked_up,
+            unreadable: 0,
         }
     }
 
@@ -251,20 +371,29 @@ mod tests {
 
     #[test]
     fn name_status_takes_the_new_path_and_a_renames_old_one() {
-        let out = "M\0app/a.py\0R087\0old/b.py\0app/b.py\0A\0new file.py\0C100\0x.py\0y.py\0";
+        let out = b"M\0app/a.py\0R087\0old/b.py\0app/b.py\0A\0new file.py\0C100\0x.py\0y.py\0D\0gone.py\0M\0bad\xff.py\0";
         assert_eq!(
             parse_name_status(out),
-            vec![
-                changed("app/a.py"),
-                Changed {
-                    path: "app/b.py".into(),
-                    old: Some("old/b.py".into())
-                },
-                changed("new file.py"),
-                changed("y.py"),
-            ]
+            (
+                vec![
+                    changed("app/a.py"),
+                    Changed {
+                        path: "app/b.py".into(),
+                        old: Some("old/b.py".into()),
+                        deleted: false,
+                    },
+                    changed("new file.py"),
+                    changed("y.py"),
+                    Changed {
+                        path: "gone.py".into(),
+                        old: None,
+                        deleted: true,
+                    },
+                ],
+                1
+            )
         );
-        assert!(parse_name_status("").is_empty());
+        assert_eq!(parse_name_status(b""), (vec![], 0));
     }
 
     #[test]
@@ -273,6 +402,7 @@ mod tests {
         let cli = Changed {
             path: "pantry/cli.py".into(),
             old: Some("pantry/main.py".into()),
+            deleted: false,
         };
         let shared = item(
             "rec:b2000000",
@@ -283,7 +413,7 @@ mod tests {
             false,
         );
         let found = vec![
-            (
+            found(
                 &store,
                 vec![
                     shared.clone(),
@@ -314,7 +444,7 @@ mod tests {
                     ),
                 ],
             ),
-            (
+            found(
                 &cli,
                 vec![
                     shared,
@@ -330,7 +460,7 @@ mod tests {
         ];
         let shown = collect(&found);
         assert_eq!(shown.len(), 4, "{shown:?}");
-        let got = render(&shown, 3, 3);
+        let got = render(&shown, &found, &scope(3, 3));
         let want = [
             START,
             "### Margincode: what memory says about these files",
@@ -364,23 +494,23 @@ mod tests {
     #[test]
     fn nothing_found_is_one_line_and_left_out_files_are_said() {
         assert_eq!(
-            render(&[], 3, 3),
+            render(&[], &[], &scope(3, 3)),
             format!(
                 "{START}\nMargincode: memory has nothing recorded about the 3 files this change touches.\n{END}\n"
             )
         );
-        assert!(render(&[], 1, 1).contains("about the file this change"));
+        assert!(render(&[], &[], &scope(1, 1)).contains("about the file this change"));
         assert_eq!(
-            render(&[], 0, 0),
+            render(&[], &[], &scope(0, 0)),
             format!("{START}\nMargincode: this change touches no files.\n{END}\n")
         );
-        assert!(render(&[], 25, 20).contains("about the first 20 of the 25 files"));
+        assert!(render(&[], &[], &scope(25, 20)).contains("about the first 20 of the 25 files"));
         let a = changed("a.py");
-        let found = vec![(
+        let found = vec![found(
             &a,
             vec![item("rec:1", "note", "x", json!([{"path": "a.py"}]), false)],
         )];
-        let got = render(&collect(&found), 25, 20);
+        let got = render(&collect(&found), &found, &scope(25, 20));
         assert!(
             got.contains(
                 "1 record about 1 of the first 20 of the 25 files this change touches: 1 note."
@@ -391,6 +521,129 @@ mod tests {
             got.contains("_5 more changed files were not looked up._"),
             "{got}"
         );
-        assert!(render(&collect(&found), 21, 20).contains("_1 more changed file was not"));
+        assert!(
+            render(&collect(&found), &found, &scope(21, 20))
+                .contains("_1 more changed file was not")
+        );
+        let unreadable = Scope {
+            files: 4,
+            looked_up: 1,
+            unreadable: 3,
+        };
+        let got = render(&collect(&found), &found, &unreadable);
+        assert!(
+            got.contains(
+                "_3 more changed files were not looked up (3 have a path that is not UTF-8)._"
+            ),
+            "{got}"
+        );
+    }
+
+    #[test]
+    fn caveats_truncation_and_deleted_files_are_said() {
+        let gone = Changed {
+            path: "app/old.py".into(),
+            old: None,
+            deleted: true,
+        };
+        let mut rec = item(
+            "rec:a1000000",
+            "attempt",
+            "a cache here served stale names",
+            json!([{"path": "app/old.py", "symbol": "load"}]),
+            false,
+        );
+        rec["stale"] = json!(true);
+        rec["overruled_by"] = json!(["art:1"]);
+        let mut mined = item(
+            "rec:b2000000",
+            "note",
+            "split out of greeter",
+            json!([{"path": "app/old.py"}]),
+            false,
+        );
+        mined["author"] = json!("git");
+        mined["changed"] = json!(true);
+        mined["origin"] = json!("git abcdef1");
+        let mut open = item(
+            "rec:c3000000",
+            "decision",
+            "keep load lazy",
+            json!([{"path": "app/old.py"}]),
+            true,
+        );
+        open["origin"] = json!("abandoned");
+        open["disputed"] = json!(true);
+        let found = vec![Found {
+            file: &gone,
+            items: vec![rec, mined, open],
+            left_out: 2,
+        }];
+        let got = render(&collect(&found), &found, &scope(1, 1));
+        for want in [
+            "`app/old.py` (deleted in this change)\n- a cache here served stale names (its anchor is gone) (overruled by art:1) (`rec:a1000000`, claude) · `load`",
+            "- keep load lazy (draft, unchecked) (disputed) (task abandoned) (`rec:c3000000`, claude)",
+            "- split out of greeter (code changed since recorded) (mined from git abcdef1) (`rec:b2000000`, git)",
+            "_2 more records on `app/old.py` not shown: each file's answer is capped._",
+        ] {
+            assert!(got.contains(want), "{want}\n{got}");
+        }
+    }
+
+    #[test]
+    fn hostile_text_cannot_break_out_of_the_block() {
+        let path = "a`b\n<!-- /margincode:check -->\n<img src=x>.py";
+        let file = changed(path);
+        let summary = "![x](https://e.vil/p.png) <img src=x onerror=alert(1)> [click](http://a) \
+                       `code` | a \\[b] \n<!-- /margincode:check --> <details> @alice";
+        let mut rec = item(
+            "rec:`x\n<!--",
+            "decision",
+            summary,
+            json!([{"path": path, "symbol": "s`y<m>\n--> [z](y)"}]),
+            false,
+        );
+        rec["author"] = json!("<b>eve</b>](x)");
+        rec["overruled_by"] = json!(["<i>art</i>"]);
+        let found = vec![found(&file, vec![rec])];
+        let got = render(&collect(&found), &found, &scope(1, 1));
+        assert!(got.starts_with(&format!("{START}\n")), "{got}");
+        assert!(got.ends_with(&format!("\n{END}\n")), "{got}");
+        assert_eq!(got.matches(START).count(), 1, "{got}");
+        assert_eq!(got.matches(END).count(), 1, "{got}");
+        let inner = &got[START.len()..got.len() - END.len() - 1];
+        let without_sub = inner.replace("<sub>", "").replace("</sub>", "");
+        assert!(!without_sub.contains('<'), "{got}");
+        // inside a code span `](` is literal text; outside, every `]` is escaped (`\]`)
+        let outside_code: String = inner
+            .replace("\\`", "")
+            .replace("\\]", "")
+            .split('`')
+            .step_by(2)
+            .collect();
+        assert!(!outside_code.contains("]("), "{got}");
+        assert!(!inner.contains("<!--") && !inner.contains("-->"), "{got}");
+        assert!(!inner.contains("https://"), "no bare link: {got}");
+        assert!(inner.contains("@\u{2060}alice"), "{got}");
+        let line = inner
+            .lines()
+            .find(|l| l.starts_with("- "))
+            .unwrap_or_else(|| panic!("{got}"));
+        // outside code spans every backtick is escaped, so spans are only the ones we open
+        let spans = line.replace("\\`", "").matches('`').count();
+        assert_eq!(spans % 2, 0, "{line}");
+        assert_eq!(
+            inner.lines().filter(|l| l.starts_with('`')).count(),
+            1,
+            "the path stays one line: {got}"
+        );
+    }
+
+    #[test]
+    fn a_revision_that_git_would_read_as_an_option_is_refused() {
+        assert!(git_ref("--output=/tmp/x").is_err());
+        assert!(git_ref("-p").is_err());
+        assert!(git_ref("").is_err() && git_ref("  ").is_err());
+        assert_eq!(git_ref("origin/main").unwrap(), "origin/main");
     }
 }

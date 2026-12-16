@@ -283,6 +283,104 @@ async fn records_at_lists_what_it_shows_as_items() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn records_at_items_carry_the_lines_marks() {
+    let e = env().await;
+    remember(&e, decision("names are title case")).await;
+    let gone = json!({"kind": "note", "summary": "parse_name trims", "agent": "claude",
+                      "anchors": [{"path": "app/util.py", "symbol": "parse_name"}]});
+    assert_eq!(remember(&e, gone).await.0, StatusCode::OK);
+    merge_change(&e, "Upper names", "app/util.py", UPPER).await;
+    let mined = e
+        .store
+        .create_task(margincode_core::NewTask {
+            repo: "demo".into(),
+            title: "Git history".into(),
+            goal: "mined".into(),
+            owner_agent: margincode_core::history::MINED_AUTHOR.into(),
+        })
+        .await
+        .unwrap();
+    e.store
+        .add_record(margincode_core::NewRecord {
+            task_id: mined.id,
+            kind: margincode_core::RecordKind::Note,
+            summary: "util was split out of greeter".into(),
+            body: String::new(),
+            change_id: Some(margincode_core::ChangeId("abcdef1234567".into())),
+            supersedes: None,
+            author_agent: margincode_core::history::MINED_AUTHOR.into(),
+            anchors: vec![margincode_core::Anchor {
+                path: "app/util.py".into(),
+                symbol: None,
+            }],
+            draft: false,
+        })
+        .await
+        .unwrap();
+    let (status, r) = call(
+        &e.app,
+        "GET",
+        "/v1/repos/demo/records/at?path=app/util.py",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let items = r["items"].as_array().unwrap();
+    let item = |summary: &str| {
+        items
+            .iter()
+            .find(|i| i["summary"] == summary)
+            .unwrap_or_else(|| panic!("{summary} not in {r}"))
+    };
+    let title = item("names are title case");
+    assert_eq!(
+        (&title["changed"], &title["stale"]),
+        (&json!(true), &json!(false)),
+        "{r}"
+    );
+    assert_eq!(title["origin"], Value::Null, "{r}");
+    assert_eq!(title["overruled_by"], json!([]), "{r}");
+    let trims = item("parse_name trims");
+    assert_eq!(
+        (&trims["stale"], &trims["changed"]),
+        (&json!(true), &json!(false)),
+        "{r}"
+    );
+    assert_eq!(
+        item("util was split out of greeter")["origin"],
+        "git abcdef1"
+    );
+    assert_eq!(r["left_out"], 0, "{r}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn records_at_counts_the_records_its_cap_left_out() {
+    let e = env().await;
+    for i in 0..15 {
+        let summary = format!(
+            "{i:02} {}",
+            "names are title case and never shouted. ".repeat(4)
+        );
+        assert_eq!(
+            remember(&e, decision(summary.trim())).await.0,
+            StatusCode::OK
+        );
+    }
+    let (status, r) = call(
+        &e.app,
+        "GET",
+        "/v1/repos/demo/records/at?path=app/util.py",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let shown = r["items"].as_array().unwrap().len();
+    let left_out = r["left_out"].as_u64().unwrap_or_else(|| panic!("{r}")) as usize;
+    assert!(shown > 0 && left_out > 0, "{r}");
+    assert_eq!(shown + left_out, 15, "{r}");
+}
+
 const PARSE: &str = "def parse_name(n):\n    return n.strip()\n\n\ndef format_name(n):\n    return parse_name(n).upper()\n";
 
 #[tokio::test(flavor = "multi_thread")]

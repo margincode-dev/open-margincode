@@ -169,12 +169,67 @@ async fn without_a_session_nothing_is_recorded_and_a_bad_label_is_dropped() {
     .await;
     let s = seen(&e, "x-2", 0).await;
     assert!(s["tool"].is_null(), "a control character, dropped: {s}");
-    assert_eq!(sessions(&e).await.len(), 2, "no session, no row");
-    let shows: (i64,) = sqlx::query_as("SELECT count(*) FROM record_shows")
-        .fetch_one(e.store.pool())
+    // a recorded pre-read after the unrecorded ones: once its row is there, theirs would be too
+    get(
+        &e,
+        &format!(
+            "/v1/tasks/{}/records/at?path=app/util.py&session=x-3",
+            id(&b)
+        ),
+    )
+    .await;
+    seen(&e, "x-3", 1).await;
+    assert_eq!(sessions(&e).await.len(), 3, "no session, no row");
+    let shows: Vec<(String,)> = sqlx::query_as("SELECT session FROM record_shows")
+        .fetch_all(e.store.pool())
         .await
         .unwrap();
-    assert_eq!(shows.0, 0);
+    assert_eq!(shows, vec![("x-3".to_owned(),)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_too_long_or_with_a_control_character_is_not_recorded() {
+    let e = env().await;
+    let t = start_task(&e, "Louder").await;
+    let long = "s".repeat(201);
+    for session in [long.as_str(), "s%01x"] {
+        get(
+            &e,
+            &format!("/v1/tasks/{}/context?session={session}&tool=codex", id(&t)),
+        )
+        .await;
+    }
+    let longest = "s".repeat(200);
+    get(
+        &e,
+        &format!("/v1/tasks/{}/context?session={longest}", id(&t)),
+    )
+    .await;
+    seen(&e, &longest, 0).await;
+    assert_eq!(sessions(&e).await.len(), 1, "{:?}", sessions(&e).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sessions_route_keeps_to_its_limit_newest_first() {
+    let e = env().await;
+    let t = start_task(&e, "Louder").await;
+    for s in ["l-1", "l-2", "l-3"] {
+        get(&e, &format!("/v1/tasks/{}/context?session={s}", id(&t))).await;
+        seen(&e, s, 0).await;
+    }
+    let two = get(&e, "/v1/repos/demo/sessions?limit=2").await;
+    let names: Vec<&str> = two["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["session"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["l-3", "l-2"], "{two}");
+    assert_eq!(two["limit"], 2, "{two}");
+    assert_eq!(get(&e, "/v1/repos/demo/sessions").await["limit"], 500);
+    let most = get(&e, "/v1/repos/demo/sessions?limit=99999").await;
+    assert_eq!(most["limit"], 5000, "{most}");
+    assert_eq!(most["sessions"].as_array().unwrap().len(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -223,4 +278,37 @@ async fn the_sessions_route_keeps_to_its_days_and_repo() {
     assert_eq!(wide["sessions"].as_array().unwrap().len(), 1, "{wide}");
     let (status, _) = call(&e.app, "GET", "/v1/repos/nope/sessions", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        "/v1/repos",
+        Some(json!({"name": "other", "git_source": e.src_path})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, theirs) = call(
+        &e.app,
+        "POST",
+        "/v1/tasks",
+        Some(
+            json!({"repo": "other", "title": "Other work", "goal": "Make hello louder",
+                    "agent": "claude", "session": "s-2"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{theirs}");
+    get(
+        &e,
+        &format!("/v1/tasks/{}/context?session=theirs-1", id(&theirs)),
+    )
+    .await;
+    eventually("the other repo's session", async || {
+        get(&e, "/v1/repos/other/sessions").await["sessions"][0]["session"] == "theirs-1"
+    })
+    .await;
+    let ours = get(&e, "/v1/repos/demo/sessions?days=41").await;
+    let ours = ours["sessions"].as_array().unwrap();
+    assert_eq!(ours.len(), 1, "{ours:?}");
+    assert_eq!(ours[0]["session"], "old-1", "{ours:?}");
 }

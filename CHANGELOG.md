@@ -9,7 +9,8 @@
   `av hook session-start` and `av hook pre-read` send the tool (`claude-code`, `codex`,
   `cursor`, `grok`, `antigravity`, `opencode`) and the model the host's payload names; the MCP
   `get_context` tool sends the client's name. Only names, model ids, record ids and paths are
-  stored, never text. New route `GET /v1/repos/{name}/sessions?days=N`. One migration (0039).
+  stored, never text; an MCP session is stored as a short digest of its id, not the id. New
+  route `GET /v1/repos/{name}/sessions?days=N&limit=N`. One migration (0039).
 
 ## 0.0.9 (2026-12-15)
 

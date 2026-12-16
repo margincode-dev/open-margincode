@@ -75,18 +75,20 @@ impl PgStore {
         Ok(())
     }
 
-    /// The repo's sessions seen within the last `days`, most recent first.
-    pub async fn sessions(&self, repo: &str, days: u32) -> Result<Vec<AgentSession>> {
+    /// The repo's sessions seen within the last `days`, most recent first, at most `limit`.
+    pub async fn sessions(&self, repo: &str, days: u32, limit: u32) -> Result<Vec<AgentSession>> {
         let rows = sqlx::query(
             "SELECT s.task_id, s.session, s.tool, s.model, s.first_seen, s.last_seen,
                     (SELECT count(*) FROM record_shows r
                       WHERE r.task_id = s.task_id AND r.session = s.session) AS shown
              FROM agent_sessions s JOIN tasks t ON t.id = s.task_id
              WHERE t.repo = $1 AND s.last_seen > now() - make_interval(days => $2)
-             ORDER BY s.last_seen DESC, s.session",
+             ORDER BY s.last_seen DESC, s.session
+             LIMIT $3",
         )
         .bind(repo)
         .bind(days as i32)
+        .bind(i64::from(limit))
         .fetch_all(self.pool())
         .await
         .map_err(serr)?;

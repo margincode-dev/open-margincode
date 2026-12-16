@@ -161,9 +161,11 @@ impl Who {
 /// Which agent tool runs the hook: `AV_HOOK_TOOL` when an integration names itself (OpenCode's
 /// plugin), else Antigravity's or Cursor's payload, Grok's environment, Codex's `turn_id`
 /// (developers.openai.com/codex/hooks: a Codex-specific field on tool events), Claude Code's
-/// `CLAUDE_PROJECT_DIR` (code.claude.com/docs/en/hooks: set for every command hook), and last a
-/// `model` outside session start, which Codex sends on every event and Claude Code only there.
-/// `None` when nothing tells.
+/// `CLAUDE_PROJECT_DIR` (code.claude.com/docs/en/hooks: set for every command hook) when the
+/// payload has no other host's fields, and last a `model` outside session start, which Codex
+/// sends on every event and Claude Code only there. `None` when nothing tells. A guess: a Codex
+/// session started from a shell that inherited `CLAUDE_PROJECT_DIR` reads as Claude Code until
+/// its first tool event (`turn_id`) corrects it.
 fn tool_of(input: &Value, named: Option<String>, grok: bool, claude: bool) -> Option<String> {
     if named.is_some() {
         return named;
@@ -176,7 +178,7 @@ fn tool_of(input: &Value, named: Option<String>, grok: bool, claude: bool) -> Op
         "grok"
     } else if input.get("turn_id").is_some() {
         "codex"
-    } else if claude {
+    } else if claude && !foreign(input) {
         "claude-code"
     } else if input["model"].is_string() && input["hook_event_name"] != "SessionStart" {
         "codex"
@@ -186,15 +188,27 @@ fn tool_of(input: &Value, named: Option<String>, grok: bool, claude: bool) -> Op
     Some(tool.to_owned())
 }
 
+/// Fields of Cursor's common schema besides `cursor_version`: `CLAUDE_PROJECT_DIR`, which a
+/// shell can pass on, does not make such a payload Claude Code's.
+fn foreign(input: &Value) -> bool {
+    ["conversation_id", "generation_id", "workspace_roots"]
+        .iter()
+        .any(|k| input.get(k).is_some())
+}
+
 /// The model the host names in its payload: Claude Code's `model` on SessionStart, Codex's on
 /// every event, Cursor's `model_id` (else its older `model`) on every event. Hosts that send
-/// none get none.
+/// none get none, and Cursor's `default` or `auto` is a choice, not a model.
 fn model_of(input: &Value) -> Option<String> {
-    input["model_id"]
-        .as_str()
-        .or_else(|| input["model"].as_str())
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
+    let named = |k: &str| {
+        input[k]
+            .as_str()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .filter(|m| !m.eq_ignore_ascii_case("default") && !m.eq_ignore_ascii_case("auto"))
+    };
+    named("model_id")
+        .or_else(|| named("model"))
         .map(str::to_owned)
 }
 
@@ -1959,6 +1973,13 @@ mod tests {
         assert_eq!(tool(claude_read, None, false, false), None);
         let cursor = json!({"cursor_version": "1.7", "conversation_id": "c"});
         assert_eq!(tool(cursor, None, false, true).as_deref(), Some("cursor"));
+        let cursor_like = json!({"conversation_id": "c", "generation_id": "g",
+                                 "hook_event_name": "beforeReadFile"});
+        assert_eq!(
+            tool(cursor_like, None, false, true),
+            None,
+            "another host's payload is not labelled claude-code from the environment"
+        );
         let agy = json!({"conversationId": "c"});
         assert_eq!(
             tool(agy, None, false, false).as_deref(),
@@ -1980,6 +2001,13 @@ mod tests {
         assert_eq!(model_of(&json!({"model": " "})), None);
         assert_eq!(model_of(&json!({"model_id": {"id": 1}})), None);
         assert_eq!(model_of(&json!({"session_id": "s"})), None);
+        assert_eq!(model_of(&json!({"model": "default"})), None);
+        assert_eq!(model_of(&json!({"model_id": "Auto"})), None);
+        assert_eq!(
+            model_of(&json!({"model_id": "auto", "model": "gpt-5"})).as_deref(),
+            Some("gpt-5"),
+            "a placeholder is no model"
+        );
     }
 
     #[test]

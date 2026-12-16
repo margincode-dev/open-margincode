@@ -49,7 +49,7 @@ async fn a_session_keeps_its_first_seen_and_a_later_value_never_erases_an_earlie
     s.note_session(t.id, "s-1", None, Some("claude-opus-5"))
         .await
         .unwrap();
-    let first = s.sessions("demo", 30).await.unwrap();
+    let first = s.sessions("demo", 30, 500).await.unwrap();
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].tool.as_deref(), Some("claude-code"));
     assert_eq!(first[0].model.as_deref(), Some("claude-opus-5"));
@@ -57,7 +57,7 @@ async fn a_session_keeps_its_first_seen_and_a_later_value_never_erases_an_earlie
     s.note_session(t.id, "s-1", Some("codex"), None)
         .await
         .unwrap();
-    let again = s.sessions("demo", 30).await.unwrap();
+    let again = s.sessions("demo", 30, 500).await.unwrap();
     assert_eq!(again.len(), 1);
     assert_eq!(
         again[0].tool.as_deref(),
@@ -95,7 +95,7 @@ async fn shown_records_count_once_per_session_and_sessions_stay_in_their_repo() 
     let other = task(&s, "elsewhere", "other").await;
     s.note_session(other.id, "s-9", None, None).await.unwrap();
 
-    let rows = s.sessions("demo", 30).await.unwrap();
+    let rows = s.sessions("demo", 30, 500).await.unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].shown, 2);
     let paths: Vec<(String,)> =
@@ -109,12 +109,12 @@ async fn shown_records_count_once_per_session_and_sessions_stay_in_their_repo() 
         vec![("app/a.py".to_owned(),)],
         "the first show stays"
     );
-    assert_eq!(s.sessions("elsewhere", 30).await.unwrap().len(), 1);
+    assert_eq!(s.sessions("elsewhere", 30, 500).await.unwrap().len(), 1);
 
     sqlx::query("UPDATE agent_sessions SET last_seen = now() - interval '40 days'")
         .execute(s.pool())
         .await
         .unwrap();
-    assert!(s.sessions("demo", 30).await.unwrap().is_empty());
-    assert_eq!(s.sessions("demo", 41).await.unwrap().len(), 1);
+    assert!(s.sessions("demo", 30, 500).await.unwrap().is_empty());
+    assert_eq!(s.sessions("demo", 41, 500).await.unwrap().len(), 1);
 }

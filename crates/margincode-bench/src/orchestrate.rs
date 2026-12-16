@@ -252,7 +252,7 @@ fn open_result(path: &Path, append: bool, private: bool) -> Result<std::fs::File
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn write_result(path: &Path, bytes: impl AsRef<[u8]>, private: bool) -> Result<()> {
+pub(crate) fn write_result(path: &Path, bytes: impl AsRef<[u8]>, private: bool) -> Result<()> {
     open_result(path, false, private)?
         .write_all(bytes.as_ref())
         .map_err(|e| format!("{}: {e}", path.display()))
@@ -507,6 +507,7 @@ fn run_sessions(
                 cost_usd: 0.0,
                 memory_tokens: None,
                 claude_cost_usd: None,
+                changed_files: None,
             }
         } else {
             let worst_text = cfg.hard_cap_usd.map_or_else(String::new, |cap| {
@@ -540,6 +541,7 @@ fn run_sessions(
                 wall_secs: o.wall_secs,
                 memory_tokens: o.memory_tokens,
                 claude_cost_usd: parsed.result.as_ref().and_then(|r| r.cost_usd),
+                changed_files: o.changed_files.clone(),
             }
         };
         worst += worst_case_usd(&row, cfg.session_cap_usd);
@@ -584,6 +586,7 @@ mod tests {
             cost_usd: 0.01,
             memory_tokens: None,
             claude_cost_usd: reported,
+            changed_files: None,
         };
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(worst_case_usd(&row(Some(bad)), 0.11), 0.11, "{bad}");

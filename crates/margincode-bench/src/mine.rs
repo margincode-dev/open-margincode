@@ -44,7 +44,30 @@ pub fn goal_from_message(subject: &str, body: &str) -> String {
 
 pub use margincode_core::history::housekeeping;
 
+/// A commit `mine` keeps: its id, the goal from its message, every path it changed with its
+/// `git diff --name-status` letter, and the lines it added and removed in non-test source files.
+pub struct MinedCommit {
+    pub sha: String,
+    pub goal: String,
+    pub changed: Vec<(String, String)>,
+    pub lines: usize,
+}
+
 pub fn mine(repo: &Path, args: &MineArgs) -> Result<Vec<RetrievalTask>> {
+    Ok(mined_commits(repo, args)?
+        .into_iter()
+        .map(|c| RetrievalTask {
+            name: format!("{}-{}", args.prefix, &c.sha[..7.min(c.sha.len())]),
+            repo_path: args.repo_path.clone().into(),
+            base_rev: format!("{}^", c.sha),
+            fix_rev: c.sha,
+            goal: c.goal,
+        })
+        .collect())
+}
+
+/// Newest first (`git log` order), at most `args.limit`.
+pub fn mined_commits(repo: &Path, args: &MineArgs) -> Result<Vec<MinedCommit>> {
     let mut log_args = vec!["log", "--no-merges", "--format=%H%x00%P%x00%s%x00%b%x1e"];
     let since;
     if let Some(s) = &args.since {
@@ -81,13 +104,16 @@ pub fn mine(repo: &Path, args: &MineArgs) -> Result<Vec<RetrievalTask>> {
                 sha,
             ],
         )?;
-        let modified: Vec<&str> = status
+        let changed: Vec<(String, String)> = status
             .lines()
             .filter_map(|l| l.split_once('\t'))
-            .filter(|(st, p)| st.starts_with('M') && indexable(p) && !is_test_path(p))
-            .map(|(_, p)| p)
+            .map(|(st, p)| (st.to_owned(), p.to_owned()))
             .collect();
-        if modified.is_empty() || modified.len() > args.max_files {
+        let modified = changed
+            .iter()
+            .filter(|(st, p)| st.starts_with('M') && indexable(p) && !is_test_path(p))
+            .count();
+        if modified == 0 || modified > args.max_files {
             continue;
         }
         let lines: usize = numstat
@@ -102,12 +128,11 @@ pub fn mine(repo: &Path, args: &MineArgs) -> Result<Vec<RetrievalTask>> {
         if lines > args.max_lines {
             continue;
         }
-        out.push(RetrievalTask {
-            name: format!("{}-{}", args.prefix, &sha[..7.min(sha.len())]),
-            repo_path: args.repo_path.clone().into(),
-            base_rev: format!("{sha}^"),
-            fix_rev: sha.to_owned(),
+        out.push(MinedCommit {
+            sha: sha.to_owned(),
             goal,
+            changed,
+            lines,
         });
     }
     Ok(out)

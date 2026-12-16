@@ -36,6 +36,7 @@ fn row(task: &str, arm: &str, rep: u32, success: bool, metrics: SessionMetrics) 
         metrics: Some(metrics),
         memory_tokens: None,
         claude_cost_usd: Some(metrics_cost),
+        changed_files: None,
     }
 }
 

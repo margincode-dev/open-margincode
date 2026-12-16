@@ -44,6 +44,10 @@ pub struct Row {
     /// before it was kept; `run --hard-cap-usd` counts both as the session cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_cost_usd: Option<f64>,
+    /// The git arms: the files the session left changed against the base tree
+    /// (`RunOutcome::changed_files`). `None` in the av arms and in older rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_files: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

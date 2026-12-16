@@ -124,6 +124,7 @@
   records" lines count only dead ends, decisions and notes (`records/at`'s `left_out` is now
   counted by kind), and a file whose every record was cut still gets its line and a comment. In
   GitHub Actions a `--soft` failure is also a `::warning::` annotation.
+- **`margincode-bench replay`: try an agent and model on your repository's own past changes.** `replay-tasks --repo PATH [--n 30]` takes the newest small commits `mine` keeps (no merges, no test-only commits, messages of at least 20 characters) as tasks, free and with no key; `replay FILE --model M --hard-cap-usd N [--check CMD] --out DIR` runs one `baseline` session per task at the commit's parent with the cleaned message as the goal (without `--confirm` it prints the plan), and scores the files the agent changed against the commit's (precision and recall, tests apart), the check command's exit, cost, turns and time; `replay-report DIR...` prints a row per label and the paired comparison of labels on the same task file, inconclusive under 10 tasks, in Markdown or JSON. `run`'s rows for the git arms now carry `changed_files`. No memory arm yet: notes written after a change could hold its answer. See `bench/README.md`, "Replay your own history".
 
 ## 0.0.9 (2026-12-15)
 

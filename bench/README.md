@@ -397,6 +397,80 @@ results directory holds one setting. Results from before the option have no valu
   the tests import runs it as root at verify time.
 - The agent inherits the harness's environment (API keys, `AV_TOKEN`), as before.
 
+## Replay your own history (`replay-tasks`, `replay`, `replay-report`)
+
+"Would the new model, or another agent, do our work as well, and what would it cost?" Replay
+answers it on your own repository: it takes N small past commits, gives the agent the tree as it
+was just before each one and the commit's message as the goal, and scores what the agent did
+against what the team merged. It runs on your machine with your key; only `replay --confirm`
+spends money.
+
+```bash
+# 1. free, no key: the newest 30 small commits as tasks (JSONL)
+margincode-bench replay-tasks --repo ~/projects/my-repo --n 30 --out replay-tasks.jsonl
+# 2. the plan: tasks, sessions, worst-case cost; nothing runs
+margincode-bench replay replay-tasks.jsonl --model claude-sonnet-5-5 --hard-cap-usd 20 \
+  --session-cap-usd 1 --check 'python -m pytest -q' --out bench/results/replay-sonnet
+# 3. the same with --confirm (and --av-rev, as `run`); rerun the command to resume
+# 4. one row per label, and the paired comparison of labels that ran the same task file
+margincode-bench replay-report bench/results/replay-sonnet bench/results/replay-opus [--json]
+```
+
+**Tasks.** `replay-tasks` uses `mine`'s selection and goal cleaning: commits with one parent
+(merges and root commits are skipped), not housekeeping (`merge`, `bump`, `docs`, `fmt`, ...),
+whose cleaned message (trailers and links removed) is at least 20 characters, and that modify 1
+to `--max-files` (3) non-test `.py`/`.ts`/`.tsx`/`.rs` files with at most `--max-lines` (200)
+lines changed in them; a commit that changes only tests is skipped. `--since DATE` limits the
+history. It is deterministic: the newest `--n` such commits in `git log` order, newest first. Each
+task has the repo path, the commit, its parent, the goal, every file the commit changed split
+into `source_files` and `test_files` (by `is_test_path`), and the changed-line count.
+
+**Sessions.** `replay` turns each task into a `baseline` session of `run` (one rep): the same
+scrubbed copy (`git clone`, checkout of the parent, collapsed to one orphan commit with every other
+ref, the remote and the reflog removed and the objects pruned, so the real commit and everything
+after it are not in the copy), the same agent command, isolation (`--agent-user`), cost
+accounting, `rows.jsonl` and resume. The prompt is the goal after one fixed line: "Make the change
+this commit message describes, in this working copy. Edit the files; do not commit." Sessions run
+oldest task first. `--confirm` needs `--hard-cap-usd`, which is also the run's budget; as in `run`,
+it refuses a `--session-cap-usd` above it, and sessions stop launching once the worst case so far
+plus one session's cap would pass it (exit 2, the rest `skipped_budget`). `--keep-work` is
+refused: a kept copy of a newer commit's parent holds the answer of every older task. One `--out`
+per label (`--label`, default `VENDOR-MODEL`): a results directory holds one label, model, task
+file and check.
+
+**Scores**, per session, with no model call (`replay.jsonl`, `replay.md`):
+
+- files: the files the agent left changed against the parent's tree (changed, removed, or new and
+  not ignored by `.gitignore`), read through a scratch git directory that borrows the source
+  repo's objects, never through the copy's own `.git` (an agent that commits or removes it is
+  scored the same). Precision and recall against the real change's source files; the real
+  change's test files are scored apart (`test_recall`). Precision is `n/a` when the agent
+  changed no source file;
+- `--check CMD`: run with `sh -c` in the working copy after the session, as `run`'s `verify_cmd`
+  (with `--check-timeout-secs`, as the harness's user); exit 0 = passed;
+- whether anything changed at all, and cost, turns and wall time from the session's result event.
+
+`replay-report` prints one row per label: sessions, changed-anything rate, mean file recall and
+precision, the check pass rate with a 95% Wilson interval, mean and total cost, mean turns. Two
+or more labels over the same task file (by its sha256) are also compared on the tasks both ran:
+recall, cost, and the check passed by both, one or neither. Under 10 sessions, or 10 paired
+tasks, a result is marked inconclusive, the rule `routing-profile` uses.
+
+**What it does not measure.**
+
+- File overlap is not correctness. An agent can solve the task in other files, or touch the right
+  files wrongly. The check command is the only correctness signal, and only as good as your tests
+  at the parent commit (they do not contain the real change's new tests).
+- A public repository's history may be in the model's training data: a good score there can be
+  recall of the real commit.
+- No Margincode memory arm yet. The store's notes may have been written after the change and would
+  leak the answer; a memory arm needs "memory as of a date", which is future work.
+- Without `--agent-user` the agent runs as you and could read the source repository itself,
+  history included; use `--agent-user` for numbers that matter ("Agent isolation" above).
+- Only `--vendor claude` runs with `--confirm`, since the hard cap relies on Claude Code's
+  `--max-budget-usd`. Other models through an Anthropic-compatible endpoint run the same way with
+  `--price-per-mtok`.
+
 ## The ten tasks
 
 All from the bench repo, which is private, so the task files are not included. Each verify

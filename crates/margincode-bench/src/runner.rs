@@ -170,6 +170,11 @@ pub struct RunOutcome {
     /// cl100k tokens of `NOTES.md` (`notes`) or of the pack the av task starts with (`pack.md`), measured before the session; `None` in the other arms.
     #[serde(default)]
     pub memory_tokens: Option<u64>,
+    /// The git arms: every file whose content differs from `base_rev`'s tree after the session
+    /// ([`changed_files`]; `NOTES.md` included in `notes`). `None` in the av arms, and when it
+    /// could not be listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_files: Option<Vec<String>>,
 }
 
 impl RunOutcome {
@@ -590,6 +595,79 @@ pub fn tree_matches(repo: &Path, rev: &str, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The files of `dir` that differ from the tree of `rev` in `repo`: changed, removed, or new and
+/// not ignored by the `.gitignore` files in `dir`. Read through a scratch git directory
+/// (`scratch`, removed after) that borrows `repo`'s objects, never through the git directory in
+/// `dir`: the agent may have committed, rewritten or removed that one.
+pub fn changed_files(repo: &Path, rev: &str, dir: &Path, scratch: &Path) -> Result<Vec<String>> {
+    let listed = list_changes(repo, rev, dir, scratch);
+    if scratch.exists() {
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+    listed
+}
+
+fn list_changes(repo: &Path, rev: &str, dir: &Path, scratch: &Path) -> Result<Vec<String>> {
+    let common = git_in(
+        repo,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let objects = PathBuf::from(String::from_utf8_lossy(&common).trim()).join("objects");
+    let out = Command::new("git")
+        .args(["init", "-q", "--bare", "--template="])
+        .arg(scratch)
+        .output()
+        .map_err(|e| format!("git init: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git init: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let info = scratch.join("objects").join("info");
+    std::fs::create_dir_all(&info).map_err(|e| format!("{}: {e}", info.display()))?;
+    std::fs::write(info.join("alternates"), format!("{}\n", objects.display()))
+        .map_err(|e| format!("{}: {e}", info.display()))?;
+    let git = |args: &[&str]| -> Result<Vec<u8>> {
+        let out = Command::new("git")
+            .arg("--git-dir")
+            .arg(scratch)
+            .arg("--work-tree")
+            .arg(dir)
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.untrackedCache=false",
+            ])
+            .args(args)
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(out.stdout)
+    };
+    git(&["read-tree", "--end-of-options", rev])?;
+    let mut files = BTreeSet::new();
+    for listing in [
+        git(&["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z"])?,
+        git(&["ls-files", "--others", "--exclude-standard", "-z"])?,
+    ] {
+        files.extend(
+            listing
+                .split(|b| *b == 0)
+                .filter(|p| !p.is_empty())
+                .map(|p| String::from_utf8_lossy(p).into_owned()),
+        );
+    }
+    Ok(files.into_iter().collect())
+}
+
 pub struct Daemon {
     url: String,
     token: Option<String>,
@@ -933,6 +1011,7 @@ pub fn run_session(
         claude_killed: false,
         claude_exit: None,
         memory_tokens: None,
+        changed_files: None,
     };
 
     let (workspace, av_task, daemon) = if arm.uses_av() {
@@ -1103,6 +1182,14 @@ pub fn run_session(
             .unwrap_or(0);
         if fired == 0 {
             outcome = invalid(outcome, "the av hooks never fired".into());
+        }
+    }
+
+    if !arm.uses_av() {
+        let base = resolve_rev(&spec.repo_path, &spec.base_rev)?;
+        match changed_files(&spec.repo_path, &base, &workspace, &dir.join("changes.git")) {
+            Ok(files) => outcome.changed_files = Some(files),
+            Err(e) => eprintln!("warning: {}: changed files not listed: {e}", spec.name),
         }
     }
 

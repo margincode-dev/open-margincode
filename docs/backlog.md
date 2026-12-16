@@ -35,6 +35,19 @@ the suspected cause, marked as a guess; the status.
 - **Guess.** The probes run under a time limit and were killed on a loaded machine.
 - **Status.** Open.
 
+## 2026-12-16: `isolation::a_session_cannot_read_the_grading_files_or_an_earlier_session` failed once under load
+
+- **Where.** `cargo test --workspace --no-fail-fast` on the `replay` branch at 78996c9
+  (`crates/margincode-bench/tests/isolation.rs`, the assertion at line 484).
+- **Seen.** `av r1: both hooks fired`: `hook-count` held `["session-start"]`, not
+  `["session-start", "post-edit"]`. One failure in one full run, with another agent's build
+  sharing the 4 CPUs; the other 2069 tests passed. Rerun alone: passed in 13.1 s.
+- **Ruled out.** The branch changes only the git arms (`changed_files` after a baseline, cold or
+  notes session); the failing assertion is about an av arm's hooks.
+- **Guess.** Timing: the post-edit hook did not finish, or did not write its line, before the
+  session ended and the working copy and home were taken back.
+- **Status.** Open.
+
 ## 2026-12-15: `swarm::a_slow_checkpoint_never_overwrites_a_newer_head` failed once under load
 
 - **Where.** `cargo test --workspace --no-fail-fast` on PR 202's branch at d61fb8d

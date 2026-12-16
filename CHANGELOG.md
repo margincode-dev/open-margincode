@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The daemon notes which agent tool and model each session ran, and which records the
+  pre-read hook showed it.** The context and `records/at` routes take optional `tool` and `model`
+  parameters; with a `session` the daemon keeps them per task and session (`agent_sessions`) and
+  each record a `records/at` answer showed, with its path, once per session (`record_shows`).
+  `av hook session-start` and `av hook pre-read` send the tool (`claude-code`, `codex`,
+  `cursor`, `grok`, `antigravity`, `opencode`) and the model the host's payload names; the MCP
+  `get_context` tool sends the client's name. Only names, model ids, record ids and paths are
+  stored, never text. New route `GET /v1/repos/{name}/sessions?days=N`. One migration (0039).
+
 ## 0.0.9 (2026-12-15)
 
 Memory works without tasks. In your own checkout of a repository the daemon has, `av record`,

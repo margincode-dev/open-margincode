@@ -2966,3 +2966,28 @@ async fn with_no_task_expand_reads_a_record_before_its_repo_has_a_memory() {
     let full = text(&tool(&e, &s, "expand", json!({"item_id": handle})).await);
     assert!(full.contains("Upper names: app/util.py"), "{full}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_context_over_mcp_records_the_clients_name_as_the_sessions_tool() {
+    let e = env().await;
+    let s = connect(&e, "claude-code").await;
+    text(
+        &tool(
+            &e,
+            &s,
+            "start_task",
+            json!({"repo": "demo", "title": "Improve greeting", "goal": "Make hello louder"}),
+        )
+        .await,
+    );
+    text(&tool(&e, &s, "get_context", json!({"budget": 2000})).await);
+    eventually("the MCP session to be recorded", async || {
+        let (_, body) = call(&e.app, "GET", "/v1/repos/demo/sessions", None).await;
+        body["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["session"] == s.as_str() && x["tool"] == "claude-code")
+    })
+    .await;
+}

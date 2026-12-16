@@ -11,6 +11,7 @@ mod private;
 mod repos;
 mod routing;
 mod secrets;
+mod sessions;
 mod store;
 mod targets;
 mod verdicts;

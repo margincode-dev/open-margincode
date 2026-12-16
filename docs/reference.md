@@ -1298,6 +1298,40 @@ What the numbers cannot see:
   after the session's ledger was pruned, may be counted as new (a few tokens either way).
 - Records are not measured: there is no signal yet for "this record helped".
 
+### Which agent and model a session ran, and what the pre-read hook showed it
+
+So that agents and models can be compared later (history cannot be filled in afterwards), the
+daemon notes, for each session that asks with a `session`:
+
+- **The session** (table `agent_sessions`, per task and session): the agent tool and the model,
+  when the request names them, and when the session was first and last seen. The context routes
+  (`GET /v1/tasks/{id}/context`, `GET /v1/repos/{name}/context`) and the pre-read routes
+  (`GET /v1/tasks/{id}/records/at`, `GET /v1/repos/{name}/records/at`) take optional `tool` and
+  `model` query parameters. Each is trimmed; one that is empty, longer than 64 characters or holds
+  a control character is dropped (the request still answers). A later value replaces the stored
+  one, an absent one keeps it. A session outside a task is noted on the repo's memory task.
+- **What the pre-read hook showed** (table `record_shows`): each record a `records/at` answer
+  showed, with the path asked about, once per session (the first time). Records a pack sent are
+  in the pack's receipt already and are not repeated here.
+
+Nothing is noted without a `session`. Both are written after the answer, on a task of their own,
+and a failure is only logged. **What is stored: the tool's name, the model id, record ids and a
+file path. No record text, no code, no prompt.**
+
+`av hook session-start` sends `tool` and `model` with the start pack, and `av hook pre-read`
+sends them with each file: `tool` is `claude-code`, `codex`, `cursor`, `grok`, `antigravity` or
+`opencode` (the OpenCode plugin sets `AV_HOOK_TOOL=opencode`; `AV_HOOK_TOOL` names any other),
+and nothing when the hook cannot tell. Claude Code is told by `CLAUDE_PROJECT_DIR`, which it sets
+for every hook; Codex by its `turn_id`, or a `model` on an event other than session start. `model`
+is the host's own field: Claude Code's `model` on `SessionStart` (it may be absent), Codex's
+`model` on every event, Cursor's `model_id` (else `model`). Antigravity, Grok and OpenCode send
+none. The MCP `get_context` tool sends the client's `clientInfo.name` as `tool`, under the MCP
+session.
+
+`GET /v1/repos/{name}/sessions?days=N` (default 30, at most 365) lists the repo's sessions last
+seen within `N` days, most recent first: `{days, sessions: [{task_id, session, tool, model,
+first_seen, last_seen, shown}]}`, `shown` being how many records the pre-read hook showed in it.
+
 ### A second look at records: dreams and verdicts
 
 Records pile up, and a wrong one is trusted by the agent that reads it. A **dream** is an offline

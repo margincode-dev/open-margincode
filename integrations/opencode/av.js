@@ -53,9 +53,10 @@ function parseJsonc(text) {
 // read at each call: the token lives in that file only and reaches the child in its environment,
 // never in its arguments. OpenCode reads opencode.jsonc after opencode.json, and the later file's
 // server wins. No agent name is added: unnamed hooks act as the task's owner, as Claude Code's
-// do, and only the server's own AV_AGENT (`av watch` sets one) names them.
+// do, and only the server's own AV_AGENT (`av watch` sets one) names them. AV_HOOK_TOOL tells
+// the daemon which agent tool the session runs; the hooks used here carry no model.
 async function avEnv() {
-  const env = { ...process.env };
+  const env = { ...process.env, AV_HOOK_TOOL: "opencode" };
   let av;
   for (const name of ["opencode.json", "opencode.jsonc"]) {
     try {

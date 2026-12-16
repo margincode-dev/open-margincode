@@ -67,6 +67,14 @@ pub struct TaskSpec {
     /// The directory of the spec file, which `LocalTest::source` is relative to.
     #[serde(skip)]
     pub spec_dir: PathBuf,
+    /// Files outside `spec_dir` that hold the answer (replay's task file): with an agent user,
+    /// the preflight refuses to run while that user can read one.
+    #[serde(skip)]
+    pub private_files: Vec<PathBuf>,
+    /// `verify_cmd` runs code the agent wrote (replay's `--check`): without credential-like
+    /// variables, with a capped log, and as the agent user when there is one.
+    #[serde(skip)]
+    pub verify_untrusted: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

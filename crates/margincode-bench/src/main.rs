@@ -1232,16 +1232,16 @@ fn main() -> ExitCode {
                     max_lines,
                 },
             )?;
-            let text: String = tasks
-                .iter()
-                .map(|t| serde_json::to_string(t).expect("json") + "\n")
-                .collect();
             match out {
                 Some(p) => {
-                    std::fs::write(expand(&p), text).map_err(|e| e.to_string())?;
-                    eprintln!("{} tasks -> {}", tasks.len(), p.display());
+                    replay::write_tasks(&expand(&p), &tasks)?;
+                    eprintln!("{} tasks -> {} (mode 600)", tasks.len(), p.display());
                 }
-                None => print!("{text}"),
+                None => {
+                    for t in &tasks {
+                        println!("{}", serde_json::to_string(t).expect("json"));
+                    }
+                }
             }
             Ok(0)
         })(),
@@ -1260,7 +1260,8 @@ fn main() -> ExitCode {
             agent_user,
             av_rev,
         } => (|| {
-            let (tasks, sha) = replay::load_tasks(&expand(&tasks))?;
+            let tasks_path = expand(&tasks);
+            let (tasks, sha) = replay::load_tasks(&tasks_path)?;
             for t in &tasks {
                 replay::check_task(t)?;
             }
@@ -1279,6 +1280,7 @@ fn main() -> ExitCode {
                 session_timeout_secs,
                 out: expand(&out),
                 confirm,
+                tasks_path,
                 tasks_sha256: sha,
                 meta: specs_meta,
             };

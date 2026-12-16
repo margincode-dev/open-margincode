@@ -179,7 +179,10 @@ It prints the recommended `AV_TOKEN_FACTOR_CLAUDE`; set it on the bench daemon a
 
 1. **Source**: `git clone --no-hardlinks --no-tags` of the repo, checkout of `base_rev`, collapsed
    to one orphan commit with every other ref, the remote, the reflog and unreachable objects
-   removed. Neither arm can read the real fix or earlier approaches from history.
+   removed. A source cloned with `--shared` or `--reference` (`objects/info/alternates`) is
+   made self-contained first (`git repack -a -d`, then the alternates file goes), or the copy
+   would still read every later commit through it. Neither arm can read the real fix or
+   earlier approaches from history.
 2. **av arms**: that copy goes to the import folder, is registered with the bench daemon as its
    own repo (`b<run>-<task>-<arm>-<rep>`), and a task is started (`pack_mode: task_only` for
    `av_no_packs`). The workspace is checked byte for byte against `base_rev`, the task's
@@ -394,7 +397,7 @@ results directory holds one setting. Results from before the option have no valu
 - **Vendors other than Claude Code.** `--vendor grok` keeps its login in the harness user's
   home, which the agent user cannot read; the option is untested with it.
 - **`verify_cmd` runs what the agent wrote, as the harness's user.** A session that plants code
-  the tests import runs it as root at verify time.
+  the tests import runs it as root at verify time. (`replay --check` runs as the agent user.)
 - The agent inherits the harness's environment (API keys, `AV_TOKEN`), as before.
 
 ## Replay your own history (`replay-tasks`, `replay`, `replay-report`)
@@ -423,7 +426,10 @@ to `--max-files` (3) non-test `.py`/`.ts`/`.tsx`/`.rs` files with at most `--max
 lines changed in them; a commit that changes only tests is skipped. `--since DATE` limits the
 history. It is deterministic: the newest `--n` such commits in `git log` order, newest first. Each
 task has the repo path, the commit, its parent, the goal, every file the commit changed split
-into `source_files` and `test_files` (by `is_test_path`), and the changed-line count.
+into `source_files` and `test_files` (by `is_test_path`), and the changed-line count. Paths are
+read with `git diff -z`, so a path with spaces or non-ASCII characters is kept as it is (`mine`
+itself still reads them as before). The file is an answer key (the real commit, its files, the
+source repository): `--out` writes it mode 600; keep it where the agent cannot read it.
 
 **Sessions.** `replay` turns each task into a `baseline` session of `run` (one rep): the same
 scrubbed copy (`git clone`, checkout of the parent, collapsed to one orphan commit with every other
@@ -431,12 +437,20 @@ ref, the remote and the reflog removed and the objects pruned, so the real commi
 after it are not in the copy), the same agent command, isolation (`--agent-user`), cost
 accounting, `rows.jsonl` and resume. The prompt is the goal after one fixed line: "Make the change
 this commit message describes, in this working copy. Edit the files; do not commit." Sessions run
-oldest task first. `--confirm` needs `--hard-cap-usd`, which is also the run's budget; as in `run`,
+oldest task first, by commit time (an ancestor first at the same time), whatever the file's
+order. `--confirm` needs `--hard-cap-usd`, which is also the run's budget; as in `run`,
 it refuses a `--session-cap-usd` above it, and sessions stop launching once the worst case so far
 plus one session's cap would pass it (exit 2, the rest `skipped_budget`). `--keep-work` is
 refused: a kept copy of a newer commit's parent holds the answer of every older task. One `--out`
-per label (`--label`, default `VENDOR-MODEL`): a results directory holds one label, model, task
-file and check.
+per label (`--label`, default `VENDOR-MODEL`): a results directory holds one label, vendor,
+model, task file, check, `--max-turns`, `--session-cap-usd` and `--price-per-mtok`.
+`replay-meta.json` is written before the first session, so a rerun of an interrupted run with any
+of them changed is refused rather than resumed into the same rows.
+
+With `--agent-user`, the preflight also refuses to run while that user can read the task file or
+enter its directory (as it refuses the source repository). Without it, the plan and `--confirm`
+say so in one line: the agent runs as you and can read the task file and the source repository,
+so numbers that matter need `--agent-user`.
 
 **Scores**, per session, with no model call (`replay.jsonl`, `replay.md`):
 
@@ -446,15 +460,25 @@ file and check.
   scored the same). Precision and recall against the real change's source files; the real
   change's test files are scored apart (`test_recall`). Precision is `n/a` when the agent
   changed no source file;
-- `--check CMD`: run with `sh -c` in the working copy after the session, as `run`'s `verify_cmd`
-  (with `--check-timeout-secs`, as the harness's user); exit 0 = passed;
+- `--check CMD`: run with `sh -c` in the working copy after the session (with
+  `--check-timeout-secs`); exit 0 = passed, and a pass counts only if the agent changed
+  something: the unmodified parent usually passes your tests, so a session that changed nothing
+  is never a pass. The check runs code the agent wrote (your tests import its edits), so it
+  gets the harness's environment without the variables whose names look like credentials
+  (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`, `ANTHROPIC_*`, `OPENAI_*`,
+  `AWS_*`, `CLAUDE_*`), its output is kept up to 1 MiB in `verify.log`, and with `--agent-user`
+  it runs as that user (the working copy lent again and taken back after). Without
+  `--agent-user` it runs as you: run replay in a container you can throw away;
 - whether anything changed at all, and cost, turns and wall time from the session's result event.
 
-`replay-report` prints one row per label: sessions, changed-anything rate, mean file recall and
-precision, the check pass rate with a 95% Wilson interval, mean and total cost, mean turns. Two
-or more labels over the same task file (by its sha256) are also compared on the tasks both ran:
-recall, cost, and the check passed by both, one or neither. Under 10 sessions, or 10 paired
-tasks, a result is marked inconclusive, the rule `routing-profile` uses.
+`replay-report` prints one row per label: sessions, changed-anything rate, the number of
+sessions that changed nothing, mean file recall and precision, the rate of checks passed with a
+change with a 95% Wilson interval, mean and total cost, mean turns. Two or more labels over the
+same task file (by its sha256) are also compared on the tasks both ran: recall, cost, and, when
+both ran the same check command, the check passed with a change by both, one or neither
+(otherwise "different checks, not compared"). Under 10 sessions, 10 checked sessions (for the
+check interval) or 10 paired tasks, a result is marked inconclusive, the rule `routing-profile`
+uses.
 
 **What it does not measure.**
 
@@ -465,8 +489,10 @@ tasks, a result is marked inconclusive, the rule `routing-profile` uses.
   recall of the real commit.
 - No Margincode memory arm yet. The store's notes may have been written after the change and would
   leak the answer; a memory arm needs "memory as of a date", which is future work.
-- Without `--agent-user` the agent runs as you and could read the source repository itself,
-  history included; use `--agent-user` for numbers that matter ("Agent isolation" above).
+- Without `--agent-user` the agent runs as you and could read the task file and the source
+  repository itself, history included; use `--agent-user` for numbers that matter ("Agent
+  isolation" above). Either way the check runs code the agent wrote: as you without it, as the
+  agent user with it; a container you can throw away is the safe place for both.
 - Only `--vendor claude` runs with `--confirm`, since the hard cap relies on Claude Code's
   `--max-budget-usd`. Other models through an Anthropic-compatible endpoint run the same way with
   `--price-per-mtok`.

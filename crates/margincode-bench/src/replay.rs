@@ -12,16 +12,22 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::Result;
+use crate::metrics::Prices;
 use crate::mine::{MineArgs, mined_commits};
 use crate::orchestrate::{RunArgs, RunReport, write_result};
 use crate::report::{Meta, Row, Status};
 use crate::retrieval::is_test_path;
 use crate::runner::{Arm, RunConfig};
-use crate::spec::{TaskSpec, resolve_rev};
+use crate::spec::{TaskSpec, git_in, resolve_rev};
 use crate::stats::wilson_interval;
 
 /// The line put before every goal: the goal is a commit message, so it says what was done.
 pub const INSTRUCTION: &str = "Make the change this commit message describes, in this working copy. Edit the files; do not commit.";
+
+/// In the plan, and on stderr at `--confirm`, when the agent runs as the harness's user.
+pub const RUNS_AS_YOU: &str = "agent isolation: none. The agent runs as you and can read the \
+     task file and the source repository, the real change included: numbers that matter need \
+     --agent-user";
 
 /// Below this many sessions (or paired tasks) a result is `inconclusive`, as in `routing_profile`.
 const MIN_TASKS: usize = 10;
@@ -79,6 +85,7 @@ pub fn replay_tasks(repo: &Path, args: &ReplayTaskArgs) -> Result<Vec<ReplayTask
             max_lines: args.max_lines,
             limit: args.n,
         },
+        true,
     )?;
     let prefix = name_prefix(&args.prefix);
     mined
@@ -107,7 +114,65 @@ pub fn replay_tasks(repo: &Path, args: &ReplayTaskArgs) -> Result<Vec<ReplayTask
         .collect()
 }
 
-/// A task file's tasks and the sha256 of its bytes (labels are paired on the same file).
+/// Writes a task file only the harness's user can read: it names each real change.
+pub fn write_tasks(path: &Path, tasks: &[ReplayTask]) -> Result<()> {
+    let text: String = tasks
+        .iter()
+        .map(|t| serde_json::to_string(t).expect("json") + "\n")
+        .collect();
+    write_result(path, text, true)
+}
+
+fn commit_time(task: &ReplayTask) -> Result<i64> {
+    let out = git_in(
+        &task.repo_path,
+        &[
+            "show",
+            "-s",
+            "--format=%ct",
+            "--end-of-options",
+            &task.commit,
+        ],
+    )
+    .map_err(|e| format!("task {}: {e}", task.name))?;
+    String::from_utf8_lossy(&out)
+        .trim()
+        .parse()
+        .map_err(|e| format!("task {}: commit time: {e}", task.name))
+}
+
+fn is_ancestor(a: &ReplayTask, b: &ReplayTask) -> bool {
+    a.repo_path == b.repo_path
+        && std::process::Command::new("git")
+            .current_dir(&a.repo_path)
+            .args(["merge-base", "--is-ancestor", &a.commit, &b.commit])
+            .output()
+            .is_ok_and(|o| o.status.success())
+}
+
+/// Oldest commit first (an ancestor before its descendant at the same time), whatever order
+/// the task file has: no session's copy may hold a task that runs after it.
+pub fn oldest_first(tasks: Vec<ReplayTask>) -> Result<Vec<ReplayTask>> {
+    let mut timed = tasks
+        .into_iter()
+        .map(|t| Ok((commit_time(&t)?, t)))
+        .collect::<Result<Vec<_>>>()?;
+    timed.sort_by(|(ta, a), (tb, b)| {
+        ta.cmp(tb).then_with(|| {
+            if is_ancestor(a, b) {
+                std::cmp::Ordering::Less
+            } else if is_ancestor(b, a) {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+    });
+    Ok(timed.into_iter().map(|(_, t)| t).collect())
+}
+
+/// A task file's tasks, oldest first, and the sha256 of its bytes (labels are paired on the
+/// same file).
 pub fn load_tasks(path: &Path) -> Result<(Vec<ReplayTask>, String)> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let tasks = String::from_utf8_lossy(&bytes)
@@ -119,7 +184,7 @@ pub fn load_tasks(path: &Path) -> Result<(Vec<ReplayTask>, String)> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    Ok((tasks, sha))
+    Ok((oldest_first(tasks)?, sha))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,7 +219,8 @@ pub struct ReplayRow {
     /// The non-test files the agent changed.
     pub agent_files: Vec<String>,
     pub agent_test_files: Vec<String>,
-    /// The check command's exit was 0; `None` without `--check`.
+    /// The check command's exit was 0; `None` without `--check`. A pass counts in the report
+    /// only with a change ([`passed_with_change`]).
     pub check_passed: Option<bool>,
     pub cost_usd: f64,
     pub turns: Option<u32>,
@@ -206,6 +272,12 @@ fn row_of(task: &ReplayTask, row: &Row, checked: bool) -> ReplayRow {
     }
 }
 
+/// The check passed and the agent changed something: the unmodified parent usually passes the
+/// team's tests, so a session that changed nothing never counts as a pass.
+pub fn passed_with_change(r: &ReplayRow) -> Option<bool> {
+    r.check_passed.map(|p| p && r.changed_any == Some(true))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReplayMeta {
     pub label: String,
@@ -213,6 +285,10 @@ pub struct ReplayMeta {
     pub model: String,
     pub tasks_sha256: String,
     pub check: Option<String>,
+    pub max_turns: u32,
+    pub session_cap_usd: f64,
+    /// `--price-per-mtok`; `None`: Claude Code's own cost.
+    pub prices: Option<Prices>,
 }
 
 pub struct ReplayArgs {
@@ -224,6 +300,9 @@ pub struct ReplayArgs {
     pub session_timeout_secs: u64,
     pub out: PathBuf,
     pub confirm: bool,
+    /// The task file: with an agent user, the preflight refuses to run while that user can
+    /// read it or enter its directory.
+    pub tasks_path: PathBuf,
     pub tasks_sha256: String,
     pub meta: Meta,
 }
@@ -251,11 +330,18 @@ fn spec(task: &ReplayTask, args: &ReplayArgs) -> TaskSpec {
         relay_pair: None,
         relay_rev: None,
         relay_notes: vec![],
-        spec_dir: PathBuf::new(),
+        spec_dir: args
+            .tasks_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default(),
+        private_files: vec![args.tasks_path.clone()],
+        verify_untrusted: true,
     }
 }
 
-/// One results directory holds one label, model, task file and check.
+/// One results directory holds one label, model, task file, check, turn limit, session cap and
+/// price setting.
 fn check_meta(out: &Path, meta: &ReplayMeta) -> Result<()> {
     let Ok(bytes) = std::fs::read(out.join("replay-meta.json")) else {
         return Ok(());
@@ -286,17 +372,36 @@ pub fn run(tasks: &[ReplayTask], args: &ReplayArgs, cfg: &RunConfig) -> Result<R
     if tasks.is_empty() {
         return Err("no replay tasks".into());
     }
+    let tasks = oldest_first(tasks.to_vec())?;
     let meta = ReplayMeta {
         label: args.label.clone(),
         vendor: cfg.vendor.as_str().into(),
         model: args.model.clone(),
         tasks_sha256: args.tasks_sha256.clone(),
         check: args.check.clone(),
+        max_turns: args.max_turns,
+        session_cap_usd: cfg.session_cap_usd,
+        prices: cfg.prices,
     };
+    let private = cfg.agent_user.is_some();
     if args.confirm {
         check_meta(&args.out, &meta)?;
+        if cfg.agent_user.is_none() {
+            eprintln!("margincode-bench: {RUNS_AS_YOU}");
+        }
+        // before the first session, so an interrupted run is resumed only with the same setup
+        match private {
+            true => crate::isolate::private_dir(&args.out)?,
+            false => std::fs::create_dir_all(&args.out)
+                .map_err(|e| format!("{}: {e}", args.out.display()))?,
+        }
+        write_result(
+            &args.out.join("replay-meta.json"),
+            serde_json::to_vec_pretty(&meta).expect("json"),
+            private,
+        )?;
     }
-    let specs: Vec<TaskSpec> = tasks.iter().rev().map(|t| spec(t, args)).collect();
+    let specs: Vec<TaskSpec> = tasks.iter().map(|t| spec(t, args)).collect();
     let run_args = RunArgs {
         out: args.out.clone(),
         arms: vec![Arm::Baseline],
@@ -315,8 +420,12 @@ pub fn run(tasks: &[ReplayTask], args: &ReplayArgs, cfg: &RunConfig) -> Result<R
         },
     };
     let mut report = crate::orchestrate::run(&specs, &run_args, cfg)?;
+    let isolation = match cfg.agent_user {
+        Some(_) => String::new(),
+        None => format!("{RUNS_AS_YOU}\n"),
+    };
     report.plan_text = format!(
-        "replay: label {}, {} {}, {} tasks, oldest first; check: {}\n{}",
+        "replay: label {}, {} {}, {} tasks, oldest first; check: {}\n{isolation}{}",
         args.label,
         meta.vendor,
         args.model,
@@ -336,7 +445,6 @@ pub fn run(tasks: &[ReplayTask], args: &ReplayArgs, cfg: &RunConfig) -> Result<R
             Some(row_of(t, r, args.check.is_some()))
         })
         .collect();
-    let private = cfg.agent_user.is_some();
     let lines: String = rows
         .iter()
         .map(|r| serde_json::to_string(r).expect("json") + "\n")
@@ -384,11 +492,16 @@ pub struct LabelSummary {
     pub changed_any_rate: Option<f64>,
     pub mean_recall: Option<f64>,
     pub mean_precision: Option<f64>,
-    /// Sessions whose check passed, of `checked`; `None` without `--check`.
+    /// Sessions whose check passed with a change ([`passed_with_change`]), of `checked`;
+    /// `None` without `--check`.
     pub check_passed: Option<usize>,
     pub checked: usize,
-    /// 95% Wilson interval of the check pass rate.
+    /// 95% Wilson interval of `check_passed` of `checked`.
     pub check_interval: Option<(f64, f64)>,
+    /// Fewer than 10 sessions checked.
+    pub check_inconclusive: bool,
+    /// Sessions that changed nothing.
+    pub no_change: usize,
     pub mean_cost_usd: Option<f64>,
     pub total_cost_usd: f64,
     pub mean_turns: Option<f64>,
@@ -406,7 +519,9 @@ pub struct Pair {
     pub mean_recall_b: Option<f64>,
     pub mean_cost_a: Option<f64>,
     pub mean_cost_b: Option<f64>,
-    /// Check outcomes on the tasks both checked.
+    /// Both labels ran the same check command; the counts below are zero when not.
+    pub checks_compared: bool,
+    /// Check outcomes (passed with a change) on the tasks both checked.
     pub both_passed: usize,
     pub only_a: usize,
     pub only_b: usize,
@@ -428,7 +543,7 @@ fn mean(values: impl IntoIterator<Item = f64>) -> Option<f64> {
 
 fn label_summary(run: &ReplayRun) -> LabelSummary {
     let rows = &run.rows;
-    let checks: Vec<bool> = rows.iter().filter_map(|r| r.check_passed).collect();
+    let checks: Vec<bool> = rows.iter().filter_map(passed_with_change).collect();
     let passed = checks.iter().filter(|c| **c).count();
     LabelSummary {
         label: run.meta.label.clone(),
@@ -446,6 +561,8 @@ fn label_summary(run: &ReplayRun) -> LabelSummary {
         check_passed: (!checks.is_empty()).then_some(passed),
         checked: checks.len(),
         check_interval: wilson_interval(passed as u64, checks.len() as u64),
+        check_inconclusive: checks.len() < MIN_TASKS,
+        no_change: rows.iter().filter(|r| r.changed_any == Some(false)).count(),
         mean_cost_usd: mean(rows.iter().map(|r| r.cost_usd)),
         total_cost_usd: rows.iter().map(|r| r.cost_usd).sum(),
         mean_turns: mean(rows.iter().filter_map(|r| r.turns.map(f64::from))),
@@ -467,14 +584,18 @@ fn pair(a: &ReplayRun, b: &ReplayRun) -> Pair {
         mean_recall_b: mean(both.iter().filter_map(|(_, y)| y.recall)),
         mean_cost_a: mean(both.iter().map(|(x, _)| x.cost_usd)),
         mean_cost_b: mean(both.iter().map(|(_, y)| y.cost_usd)),
+        checks_compared: a.meta.check == b.meta.check,
         both_passed: 0,
         only_a: 0,
         only_b: 0,
         neither: 0,
         inconclusive: both.len() < MIN_TASKS,
     };
+    if !p.checks_compared {
+        return p;
+    }
     for (x, y) in &both {
-        match (x.check_passed, y.check_passed) {
+        match (passed_with_change(x), passed_with_change(y)) {
             (Some(true), Some(true)) => p.both_passed += 1,
             (Some(true), Some(false)) => p.only_a += 1,
             (Some(false), Some(true)) => p.only_b += 1,
@@ -515,20 +636,29 @@ fn usd(v: Option<f64>) -> String {
 pub fn render(s: &Summary) -> String {
     let mut t = String::from("# Replay\n\n");
     t.push_str(
-        "| label | vendor · model | sessions | changed anything | file recall | file precision | \
-         check passed (95% Wilson) | mean cost | total cost | mean turns |\n\
-         |---|---|---|---|---|---|---|---|---|---|\n",
+        "| label | vendor · model | sessions | changed anything | no change | file recall | \
+         file precision | check passed with a change (95% Wilson) | mean cost | total cost | \
+         mean turns |\n\
+         |---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for l in &s.labels {
         let check = match (l.check_passed, l.check_interval) {
-            (Some(p), Some((lo, hi))) => {
-                format!("{p}/{} [{:.0}%, {:.0}%]", l.checked, lo * 100.0, hi * 100.0)
-            }
+            (Some(p), Some((lo, hi))) => format!(
+                "{p}/{} [{:.0}%, {:.0}%]{}",
+                l.checked,
+                lo * 100.0,
+                hi * 100.0,
+                if l.check_inconclusive {
+                    " (inconclusive: under 10 checked)"
+                } else {
+                    ""
+                }
+            ),
             _ => "no check".into(),
         };
         let _ = writeln!(
             t,
-            "| {} | {} · {} | {}{} | {} | {} | {} | {} | {} | ${:.2} | {} |",
+            "| {} | {} · {} | {}{} | {} | {} | {} | {} | {} | {} | ${:.2} | {} |",
             l.label,
             l.vendor,
             l.model,
@@ -539,6 +669,7 @@ pub fn render(s: &Summary) -> String {
                 ""
             },
             share(l.changed_any_rate),
+            l.no_change,
             frac(l.mean_recall),
             frac(l.mean_precision),
             check,
@@ -554,23 +685,25 @@ pub fn render(s: &Summary) -> String {
         }
         let _ = writeln!(
             t,
-            "- file recall: {} vs {}\n- mean cost: {} vs {}\n- check: both passed {}, only {} {}, \
-             only {} {}, neither {}",
+            "- file recall: {} vs {}\n- mean cost: {} vs {}",
             frac(p.mean_recall_a),
             frac(p.mean_recall_b),
             usd(p.mean_cost_a),
             usd(p.mean_cost_b),
-            p.both_passed,
-            p.a,
-            p.only_a,
-            p.b,
-            p.only_b,
-            p.neither
         );
+        if p.checks_compared {
+            let _ = writeln!(
+                t,
+                "- check, passed with a change: both {}, only {} {}, only {} {}, neither {}",
+                p.both_passed, p.a, p.only_a, p.b, p.only_b, p.neither
+            );
+        } else {
+            t.push_str("- check: different checks, not compared\n");
+        }
     }
     t.push_str(
         "\nFile overlap with the real change is not correctness: the check command is the only \
-         correctness signal. A public repository's history may be in the model's training data.\n",
+         correctness signal, and a session that changed nothing never counts as a pass. A public repository's history may be in the model's training data.\n",
     );
     t
 }

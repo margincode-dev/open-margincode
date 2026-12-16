@@ -256,6 +256,13 @@ pub fn scrubbed_copy(repo: &Path, rev: &str, dest: &Path) -> Result<()> {
     }
     git_ok(dest, &["remote", "remove", "origin"])?;
     git_ok(dest, &["reflog", "expire", "--expire=now", "--all"])?;
+    // a source cloned with `--shared` or `--reference` keeps its objects elsewhere, and so would
+    // the copy, later commits included: what `base` needs is copied in, and the link goes
+    let alternates = dest.join(".git/objects/info/alternates");
+    if alternates.exists() {
+        git_ok(dest, &["repack", "-a", "-d", "-q"])?;
+        std::fs::remove_file(&alternates).map_err(|e| format!("{}: {e}", alternates.display()))?;
+    }
     git_ok(dest, &["gc", "-q", "--prune=now"])?;
     Ok(())
 }
@@ -639,6 +646,9 @@ fn list_changes(repo: &Path, rev: &str, dir: &Path, scratch: &Path) -> Result<Ve
                 "core.fsmonitor=false",
                 "-c",
                 "core.untrackedCache=false",
+                // the host's global ignore file must not hide what the agent added
+                "-c",
+                "core.excludesFile=/dev/null",
             ])
             .args(args)
             .output()
@@ -1186,8 +1196,11 @@ pub fn run_session(
     }
 
     if !arm.uses_av() {
-        let base = resolve_rev(&spec.repo_path, &spec.base_rev)?;
-        match changed_files(&spec.repo_path, &base, &workspace, &dir.join("changes.git")) {
+        // a failure here only loses the list: the session ran and its cost is recorded
+        let listed = resolve_rev(&spec.repo_path, &spec.base_rev).and_then(|base| {
+            changed_files(&spec.repo_path, &base, &workspace, &dir.join("changes.git"))
+        });
+        match listed {
             Ok(files) => outcome.changed_files = Some(files),
             Err(e) => eprintln!("warning: {}: changed files not listed: {e}", spec.name),
         }
@@ -1219,12 +1232,23 @@ pub fn run_session(
         }
         std::fs::copy(&src, &dest).map_err(|e| format!("{}: {e}", src.display()))?;
     }
-    let v = run_with_timeout(
-        shell(&spec.verify_cmd, &workspace, &dir.join("verify.log"))?,
-        Duration::from_secs(spec.verify_timeout_secs),
-    )?;
-    outcome.verify_exit = v.exit;
-    outcome.verify_timed_out = v.killed;
+    if spec.verify_untrusted {
+        match untrusted_verify(spec, &workspace, &dir, user) {
+            Ok(v) => {
+                outcome.verify_exit = v.exit;
+                outcome.verify_timed_out = v.killed;
+            }
+            Err(e) if e.starts_with(TAKE_BACK_FAILED) => return Err(e),
+            Err(e) => outcome = invalid(outcome, format!("the check could not run: {e}")),
+        }
+    } else {
+        let v = run_with_timeout(
+            shell(&spec.verify_cmd, &workspace, &dir.join("verify.log"))?,
+            Duration::from_secs(spec.verify_timeout_secs),
+        )?;
+        outcome.verify_exit = v.exit;
+        outcome.verify_timed_out = v.killed;
+    }
     write_json(
         &dir.join("outcome.json"),
         &serde_json::to_value(&outcome).expect("json"),
@@ -1233,6 +1257,92 @@ pub fn run_session(
         remove_work(&workspace, av_task.as_ref(), daemon.as_ref());
     }
     Ok(outcome)
+}
+
+/// The most of a check's output kept in `verify.log`; the rest is read and dropped.
+pub const CHECK_LOG_MAX: u64 = 1 << 20;
+
+const TAKE_BACK_FAILED: &str = "after the check, taking the working copy back failed";
+
+/// A variable the check must not see: it runs code the agent wrote.
+fn credential_like(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"]
+        .iter()
+        .any(|w| n.contains(w))
+        || ["ANTHROPIC_", "OPENAI_", "AWS_", "CLAUDE_"]
+            .iter()
+            .any(|p| n.starts_with(p))
+}
+
+/// `verify_cmd` when it runs what the agent wrote: credential-like variables removed, the log
+/// capped at [`CHECK_LOG_MAX`], and with an agent user, as that user in the session's home, the
+/// working copy lent again and taken back after.
+fn untrusted_verify(
+    spec: &TaskSpec,
+    workspace: &Path,
+    dir: &Path,
+    user: Option<&AgentUser>,
+) -> Result<margincode_agentrun::process::Waited> {
+    use std::io::Read as _;
+    use std::os::unix::process::CommandExt;
+    let log = isolate::open_private(
+        {
+            let mut o = std::fs::OpenOptions::new();
+            o.create(true).write(true).truncate(true);
+            o
+        },
+        &dir.join("verify.log"),
+    )?;
+    let (reader, writer) = std::io::pipe().map_err(|e| format!("pipe: {e}"))?;
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c")
+        .arg(&spec.verify_cmd)
+        .current_dir(workspace)
+        .stdin(std::process::Stdio::null())
+        .stdout(writer.try_clone().map_err(|e| e.to_string())?)
+        .stderr(writer);
+    for (name, _) in std::env::vars_os() {
+        if credential_like(&name.to_string_lossy()) {
+            cmd.env_remove(name);
+        }
+    }
+    let mut lent = user.map(Lent::new);
+    if let (Some(user), Some(lent)) = (user, &mut lent) {
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join("tmp"))
+            .map_err(|e| format!("{}: {e}", home.display()))?;
+        lent.close.push(dir.to_path_buf());
+        lent.trees.extend([workspace.to_path_buf(), home.clone()]);
+        isolate::set_mode(dir, 0o711)?;
+        for tree in &lent.trees {
+            user.give(tree)?;
+        }
+        cmd.uid(user.uid)
+            .gid(user.gid)
+            .env("HOME", &home)
+            .env("TMPDIR", home.join("tmp"))
+            .env("USER", &user.name)
+            .env("LOGNAME", &user.name);
+        for var in HOME_ENV {
+            cmd.env_remove(var);
+        }
+    }
+    let (done, copied) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut log, mut reader) = (log, reader);
+        let _ = std::io::copy(&mut (&mut reader).take(CHECK_LOG_MAX), &mut log);
+        let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        let _ = done.send(());
+    });
+    let waited = run_with_timeout(cmd, Duration::from_secs(spec.verify_timeout_secs));
+    if let Some(lent) = &mut lent {
+        lent.take_back()
+            .map_err(|e| format!("{TAKE_BACK_FAILED}: {e}"))?;
+    }
+    // a process the check left in the background may hold the pipe open; the log stops here
+    let _ = copied.recv_timeout(Duration::from_secs(5));
+    waited
 }
 
 /// After the take-back: what the hooks wrote in the agent user's home is kept in the session

@@ -35,6 +35,19 @@ the suspected cause, marked as a guess; the status.
 - **Guess.** The probes run under a time limit and were killed on a loaded machine.
 - **Status.** Open.
 
+## 2026-12-16: a scrubbed copy keeps a dangling `refs/remotes/origin/HEAD`
+
+- **Where.** `runner::scrubbed_copy` (the git arms' and replay's working copy), seen with
+  `git fsck --full` in a copy made by hand with the same commands, and in a draft of
+  `replay::a_copy_of_a_shared_clone_holds_no_later_commit`.
+- **Seen.** `error: refs/remotes/origin/HEAD: invalid sha1 pointer 0000000000000000000000000000000000000000`,
+  exit 2. `rev-list --all` lists only `base`; checkout, status and the tests work.
+- **Ruled out.** Not the alternates change: a plain clone without alternates shows it too.
+- **Guess.** `update-ref -d` on the symbolic `refs/remotes/origin/HEAD` deletes its target, and
+  `remote remove origin` leaves the symref file behind. It names the source's default branch,
+  nothing more.
+- **Status.** Open.
+
 ## 2026-12-16: `isolation::a_session_cannot_read_the_grading_files_or_an_earlier_session` failed once under load
 
 - **Where.** `cargo test --workspace --no-fail-fast` on the `replay` branch at 78996c9

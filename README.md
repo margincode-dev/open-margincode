@@ -203,8 +203,8 @@ Bugs and ideas are welcome in [issues](https://github.com/margincode-dev/open-ma
 
 ## What's new
 
-**New in 0.0.9:** memory works without tasks: in your own checkout, `av record` and every
-agent's session-start hook use the repository's memory, and `av init` fills it on day one from
+**New in 0.0.9:** memory works without tasks: in your own checkout, `av record` and the
+session-start hook of every agent but OpenCode use the repository's memory, and `av init` fills it on day one from
 `CLAUDE.md`, `AGENTS.md`, Cursor's rules and git history. Codex and Cursor get av's hooks, the
 Claude Code plugin carries hooks and MCP, `av import claude-mem` brings its notes in, and
 `npx margincode@latest install` installs in one line. **In 0.0.8:** `av login URL` signs in at a shared daemon in the browser, a profile can be

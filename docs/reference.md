@@ -1871,6 +1871,26 @@ a body is kept to 8,000 characters and the first 100 of each path list are looke
 token like every route). It answers `{imported, already, refused: [{key, reason}], unanchored,
 task}`.
 
+### Export (`av export`)
+
+`av export` writes every record of a repository (every task, the holding tasks without a
+workspace, drafts, superseded and judged records, each with its task and verdicts) as
+newline-delimited JSON; the format, every field and its version rule are in
+[docs/record-format.md](record-format.md). It is free and complete, with no account.
+
+```bash
+av export                       # standard output
+av export -o memory.ndjson      # a file; "exported N records of REPO to FILE" on standard error
+av export --repo myrepo         # outside a task or checkout of the repo
+```
+
+The route is `GET /v1/repos/{name}/export` (behind the token like every route; `404` for an
+unknown repository), answering `application/x-ndjson`: a header line `{format, version, repo,
+exported_at, records}`, then one line per record, oldest first. The daemon reads the records 500
+at a time while it writes the answer (`?page=N`, 1 to 500, reads fewer per query), and leaves out
+records written after the export began. A long export may need `AV_TIMEOUT_SECS` above the CLI's
+300 s. Reading the format back in is not there yet.
+
 ### Many agents at once
 
 Run as many agents as you like on one daemon. There is no seat cap: each distinct agent

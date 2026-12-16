@@ -19,7 +19,8 @@ mod target_dir;
 mod taskfile;
 mod watch;
 
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -486,6 +487,16 @@ enum Cmd {
     Health {
         #[arg(long)]
         repo: Option<String>,
+    },
+    /// Every record of a repository, of every task and state, as newline-delimited JSON
+    /// (docs/record-format.md). Free and complete; nothing else is read.
+    Export {
+        /// Default: the task's repo, else the repository of this directory.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Write to this file (default: standard output).
+        #[arg(short = 'o', long = "output", value_name = "FILE")]
+        output: Option<PathBuf>,
     },
     /// Why a line of main is the way it is: the merge that last changed it, its task and goal,
     /// and the task's decisions, dead ends and notes. `path:line`.
@@ -1525,6 +1536,35 @@ fn memory_context(
 }
 
 /// The repository the current directory is a checkout of, for a command run with no task.
+/// Writes `GET /v1/repos/{repo}/export` to `output` (else stdout) as it arrives; a file left
+/// half written is removed.
+fn export(client: &Client, repo: &str, output: Option<&Path>) -> Result<()> {
+    let path = format!("/v1/repos/{}/export", urlencode(repo));
+    let Some(file) = output else {
+        client.get_to(&path, &mut std::io::stdout().lock())?;
+        return Ok(());
+    };
+    let local = |e: std::io::Error| CliError::Local(format!("{}: {e}", file.display()));
+    let mut out = std::io::BufWriter::new(std::fs::File::create(file).map_err(local)?);
+    let written = client
+        .get_to(&path, &mut out)
+        .and_then(|n| out.flush().map(|_| n).map_err(local));
+    match written {
+        Ok(lines) => {
+            eprintln!(
+                "exported {} records of {repo} to {}",
+                lines.saturating_sub(1),
+                file.display()
+            );
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(file);
+            Err(e)
+        }
+    }
+}
+
 fn memory_repo(client: &Client) -> Result<String> {
     local::known_repo(client, &cwd()?)?
         .map(|(_, repo)| repo)
@@ -3476,6 +3516,16 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                     }
                 }
             }
+        }
+        Cmd::Export { repo, output } => {
+            let repo = match repo_for(&cli, &client, repo) {
+                Err(CliError::NoTask) => memory_repo(&client).map_err(|e| match e {
+                    CliError::NoTask => CliError::Local("export needs --repo <name>".into()),
+                    e => e,
+                })?,
+                r => r?,
+            };
+            export(&client, &repo, output.as_deref())?;
         }
         Cmd::Why { target, repo } => {
             let repo = repo_for(&cli, &client, repo)?;

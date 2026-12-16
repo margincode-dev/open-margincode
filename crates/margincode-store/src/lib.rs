@@ -10,5 +10,5 @@ pub use dreams::{
     areas_overlap, promoted_source,
 };
 pub use outcomes::{NewOutcome, OutcomeRow, TaskPacks};
-pub use pg::{PgStore, TaskInFlight, TaskSummary, check_scope_glob};
+pub use pg::{ExportKey, ExportTask, PgStore, TaskInFlight, TaskSummary, check_scope_glob};
 pub use sessions::AgentSession;

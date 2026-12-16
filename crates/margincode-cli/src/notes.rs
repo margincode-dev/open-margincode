@@ -102,7 +102,7 @@ fn home_name(rest: &str, windows: bool) -> usize {
 
 /// Every home directory in `text` as `~`. By pattern rather than this machine's home, because the
 /// block may hold paths from whichever machine validated.
-fn hide_homes(text: &str) -> String {
+pub(crate) fn hide_homes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     for c in HOME.captures_iter(text) {
@@ -157,7 +157,7 @@ pub fn shown<'a>(task: &Value, records: &'a [Value]) -> Vec<&'a Value> {
         .collect()
 }
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     sanitize(&text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
@@ -367,15 +367,16 @@ fn stated_intent(task: &Value, records: &[Value]) -> String {
     }
 }
 
-pub fn find_block(text: &str, task_id: &str) -> Option<std::ops::Range<usize>> {
-    let start = text.find(&start_marker(task_id))?;
-    let end = text[start..].find(END)? + start + END.len();
-    Some(start..end)
+/// Where a block that starts with `start` and ends with `end` sits in `text`.
+pub fn find_block(text: &str, start: &str, end: &str) -> Option<std::ops::Range<usize>> {
+    let from = text.find(start)?;
+    let to = text[from..].find(end)? + from + end.len();
+    Some(from..to)
 }
 
-pub fn replace_block(text: &str, task_id: &str, block: &str) -> String {
+pub fn replace_block(text: &str, start: &str, end: &str, block: &str) -> String {
     let block = block.trim_end_matches('\n');
-    match find_block(text, task_id) {
+    match find_block(text, start, end) {
         Some(r) => format!("{}{block}{}", &text[..r.start], &text[r.end..]),
         None if text.trim().is_empty() => format!("{block}\n"),
         None => format!("{}\n\n{block}\n", text.trim_end()),
@@ -387,6 +388,8 @@ pub enum Posted {
     Created,
     Updated(u64),
     Unchanged(u64),
+    /// No comment held the block and none was to be made.
+    Skipped,
 }
 
 /// The `gh` program (`AV_GH` overrides it, e.g. in tests).
@@ -461,7 +464,15 @@ pub fn current_pr(gh_repo: Option<&str>) -> Result<u64> {
     })
 }
 
-pub fn post(pr: u64, gh_repo: Option<&str>, task_id: &str, block: &str) -> Result<Posted> {
+/// Puts `block` (between `start` and `end`) on pull request `pr`: in the comment that already
+/// holds one, else in a new comment unless `create` is false.
+pub fn post(
+    pr: u64,
+    gh_repo: Option<&str>,
+    (start, end): (&str, &str),
+    block: &str,
+    create: bool,
+) -> Result<Posted> {
     let listed = gh(
         &[
             "api",
@@ -471,11 +482,10 @@ pub fn post(pr: u64, gh_repo: Option<&str>, task_id: &str, block: &str) -> Resul
         gh_repo,
         None,
     )?;
-    let marker = start_marker(task_id);
     let existing = comments_of(&listed).into_iter().find(|c| {
         c["body"]
             .as_str()
-            .is_some_and(|b| b.contains(&marker) && b.contains(END))
+            .is_some_and(|b| find_block(b, start, end).is_some())
     });
     match existing {
         Some(c) => {
@@ -483,7 +493,7 @@ pub fn post(pr: u64, gh_repo: Option<&str>, task_id: &str, block: &str) -> Resul
                 CliError::Local("gh api: a comment without a numeric id".to_owned())
             })?;
             let body = s(&c["body"]).replace("\r\n", "\n");
-            let new = replace_block(&body, task_id, block);
+            let new = replace_block(&body, start, end, block);
             if new == body {
                 return Ok(Posted::Unchanged(id));
             }
@@ -501,6 +511,7 @@ pub fn post(pr: u64, gh_repo: Option<&str>, task_id: &str, block: &str) -> Resul
             )?;
             Ok(Posted::Updated(id))
         }
+        None if !create => Ok(Posted::Skipped),
         None => {
             gh(
                 &[
@@ -809,18 +820,16 @@ mod tests {
         let block = render(&task, &records, &files);
         let other = "<!-- margincode:notes v1 task=other -->\nold\n<!-- /margincode:notes -->";
         let text = format!("Intro by a human.\n\n{other}\n");
-        let once = replace_block(&text, TASK, &block);
+        let marks = (start_marker(TASK), END);
+        let replace = |text: &str, block: &str| replace_block(text, &marks.0, marks.1, block);
+        let once = replace(&text, &block);
         assert!(once.starts_with("Intro by a human.") && once.contains(other));
-        assert_eq!(
-            replace_block(&once, TASK, &block),
-            once,
-            "same block, same text"
-        );
+        assert_eq!(replace(&once, &block), once, "same block, same text");
         let newer = block.replace("Atomic save**", "Atomic save v2**");
-        let twice = replace_block(&once, TASK, &newer);
+        let twice = replace(&once, &newer);
         assert_eq!(twice.matches(&start_marker(TASK)).count(), 1, "{twice}");
         assert!(twice.contains("Atomic save v2") && twice.contains(other));
-        assert_eq!(replace_block("", TASK, &block), block);
+        assert_eq!(replace("", &block), block);
     }
 
     #[test]

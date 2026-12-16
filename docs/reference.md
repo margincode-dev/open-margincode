@@ -2871,6 +2871,38 @@ daemon runs on the developer's machine, out of a GitHub-hosted runner's reach, s
 reach the daemon. Before a merge `av why` has nothing to blame on main, so the block's records on
 the changed files are the pre-merge answer.
 
+### Memory on any pull request
+
+```bash
+av pr-check --base origin/main                  # what memory says about the files this branch changes
+av pr-check --base origin/main --pr 123 --gh-repo owner/name
+av pr-check --base origin/main --json
+```
+
+`av pr-check --base REF [--head REF] [--repo NAME] [--pr [N] [--gh-repo OWNER/REPO]] [--json]`
+needs no task: it works on any branch, from CI or a laptop, and calls no model. The CLI runs
+`git diff --name-status -M --diff-filter=ACMR BASE...HEAD` (`HEAD` by default) in the current
+checkout; for the first 20 files (and a renamed file's old path, where main's records sit) it
+asks `GET /v1/repos/{name}/records/at?path=` with no session, so nothing counts as sent. The repo
+is `--repo`, else the one this checkout is (as `av record` finds it outside a task); none is an
+error. It prints one block between `<!-- margincode:check v1 -->` and `<!-- /margincode:check -->`:
+a summary line (how many records about how many of the changed files, by kind), then **Dead ends
+recorded here**, Decisions and Notes, each grouped by file with the record's `rec:` id, author
+and anchor symbols, and a last line on correcting a record with `--supersedes`. The records are
+the ones the `pre-read` hook would show at those files: from every task of the repository and its
+memory, superseded and hidden ones left out, an unchecked draft marked `(draft, unchecked)`, a
+disputed record `(disputed)`; review findings and handoffs are not listed, and each file shows
+what fits the answer's 400-token cap. With nothing found the block is one line. `--pr` posts
+it as `av notes --pr` does (the same `gh` calls, replaced in place, an unchanged block not sent);
+with nothing found no new comment is made, but an earlier block is replaced by that line.
+`--json` prints `repo`, `base`, `head`, `files`, `looked_up`, `left_out`, `records` and
+`markdown`. Exit codes: `0` printed or posted, never because of what memory says; `1` git, the
+daemon or `gh` failed; `2` usage. The `records/at` answer's `items` field (`id`, `kind`,
+`summary`, `author`, `anchors`, `draft`, `disputed`, one per record in `records`) is what it reads.
+A workflow for GitHub Actions and a GitLab CI snippet are in `integrations/github/README.md`; the
+job's runner must reach the daemon (Margincode Cloud or a self-hosted daemon, not a laptop), and
+fork pull requests get no secrets.
+
 The daemon never runs commands. `margincode runner` fetches each new main through the read API (no
 checkout), runs the command, and posts the result. Because that command comes from the daemon's
 database, the runner refuses to start without `--trust`. While main is red, every context pack

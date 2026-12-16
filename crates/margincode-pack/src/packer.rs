@@ -86,6 +86,24 @@ pub struct RecordsAt {
     /// The same records' full ids, for the daemon to note what it showed.
     #[serde(skip)]
     pub shown: Vec<RecordId>,
+    /// The same records, one each, for a client that lists them its own way (`av pr-check`).
+    #[serde(default)]
+    pub items: Vec<RecordsAtItem>,
+}
+
+/// One record a `records_at` answer shows.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordsAtItem {
+    /// The `rec:` id, as in `records`.
+    pub id: String,
+    pub kind: String,
+    pub summary: String,
+    pub author: String,
+    pub anchors: Vec<margincode_core::Anchor>,
+    /// A draft no verdict confirmed: marked `(draft, unchecked)` in `markdown`.
+    pub draft: bool,
+    /// Under an effective `disputed` verdict: marked `(disputed)` in `markdown`.
+    pub disputed: bool,
 }
 
 /// Most tokens `records_at` returns: it rides along with a file read, so it stays a few lines.
@@ -648,7 +666,7 @@ impl Packer {
                 .iter()
                 .any(|&r| correctable(r) && !is_sent(&short_id("rec", &r.id.0)));
         let head = (!task.head_change.0.is_empty()).then_some(&task.head_change);
-        let (mut lines, mut ids, mut shown) = (vec![], vec![], vec![]);
+        let (mut lines, mut ids, mut shown, mut items) = (vec![], vec![], vec![], vec![]);
         let mut shows_correctable = false;
         for rec in recs {
             let id = short_id("rec", &rec.id.0);
@@ -664,7 +682,9 @@ impl Packer {
                 &origins.judged(rec, reader),
             )
             .await?;
-            let (id, texts) = record_texts(rec, stale, changed, origins.whence(rec, reader));
+            let whence = origins.whence(rec, reader);
+            let disputed = whence.disputed.is_some();
+            let (id, texts) = record_texts(rec, stale, changed, whence);
             // The answer is measured whole: rows joined cost more than the sum of each alone
             // (their line breaks), which over twenty short rows is more than a row.
             lines.push(texts[Tier::Summary as usize].clone());
@@ -674,6 +694,15 @@ impl Packer {
                 lines.pop();
                 break;
             }
+            items.push(RecordsAtItem {
+                id: id.clone(),
+                kind: rec.kind.as_str().to_owned(),
+                summary: rec.summary.clone(),
+                author: rec.author_agent.clone(),
+                anchors: rec.anchors.clone(),
+                draft: origins.unchecked_draft(rec, reader),
+                disputed,
+            });
             ids.push(id);
             shown.push(rec.id);
             shows_correctable |= correctable(rec);
@@ -694,6 +723,7 @@ impl Packer {
             markdown: answer(&lines, hint),
             records: ids,
             shown,
+            items,
         })
     }
 

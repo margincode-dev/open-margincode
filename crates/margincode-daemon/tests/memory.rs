@@ -231,6 +231,58 @@ async fn records_at_shows_memory_and_task_records_once_per_session() {
     assert!(at("r-2").await.contains("names are title case"));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn records_at_lists_what_it_shows_as_items() {
+    let e = env().await;
+    let (_, kept) = remember(&e, decision("names are title case")).await;
+    let (_, old) = remember(&e, decision("names are upper case")).await;
+    let mut newer = decision("names are lower case");
+    newer["supersedes"] = old["id"].clone();
+    assert_eq!(remember(&e, newer).await.0, StatusCode::OK);
+    let draft = json!({"kind": "note", "summary": "made names shorter", "agent": "claude",
+                       "draft": true, "anchors": [{"path": "app/util.py"}]});
+    assert_eq!(remember(&e, draft).await.0, StatusCode::OK);
+    let (status, r) = call(
+        &e.app,
+        "GET",
+        "/v1/repos/demo/records/at?path=app/util.py",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let items = r["items"].as_array().unwrap();
+    let ids: Vec<&Value> = items.iter().map(|i| &i["id"]).collect();
+    let listed: Vec<&Value> = r["records"].as_array().unwrap().iter().collect();
+    assert_eq!(ids, listed, "{r}");
+    let item = |summary: &str| {
+        items
+            .iter()
+            .find(|i| i["summary"] == summary)
+            .unwrap_or_else(|| panic!("{summary} not in {r}"))
+    };
+    let title = item("names are title case");
+    assert_eq!(title["kind"], "decision");
+    assert_eq!(title["author"], "claude");
+    assert_eq!(title["draft"], false);
+    assert_eq!(title["disputed"], false);
+    assert_eq!(
+        title["anchors"],
+        json!([{"path": "app/util.py", "symbol": "format_name"}])
+    );
+    assert!(
+        title["id"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("rec:{}", &kept["id"].as_str().unwrap()[..4])),
+        "{title}"
+    );
+    assert_eq!(item("made names shorter")["draft"], true);
+    assert!(
+        !items.iter().any(|i| i["summary"] == "names are upper case"),
+        "superseded: {r}"
+    );
+}
+
 const PARSE: &str = "def parse_name(n):\n    return n.strip()\n\n\ndef format_name(n):\n    return parse_name(n).upper()\n";
 
 #[tokio::test(flavor = "multi_thread")]

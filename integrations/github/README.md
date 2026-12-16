@@ -24,6 +24,87 @@ Exit codes: `0` printed, posted, updated or already up to date; `1` the daemon c
 reached, the task was not found (or the slug is ambiguous), or `gh` failed (its message is
 printed); `2` a usage error.
 
+## Memory on any pull request: `av pr-check`
+
+`av notes` needs a task. `av pr-check` needs none: on any branch, from CI or a laptop, it posts
+what the repository's memory says about the files the change touches, so a reviewer sees the
+dead ends, decisions and notes before approving.
+
+```bash
+av pr-check --base origin/main                          # print the block (Markdown)
+av pr-check --base origin/main --pr 123 --gh-repo owner/name
+av pr-check --base origin/main --json                   # the records, files and block
+```
+
+The CLI runs `git diff --name-status -M --diff-filter=ACMR BASE...HEAD` in the checkout (a
+renamed file is looked up at its old path too, where main's records sit), and for the first 20
+files asks `GET /v1/repos/{name}/records/at?path=` with no session, so nothing counts as sent.
+No model is called. The repository is `--repo`, else the one this checkout is (as `av record`
+outside a task finds it). With `--pr`, the block is posted or replaced in place the same way as
+`av notes`; when memory has nothing to say, no comment is made, and an earlier block is replaced
+by a one-line "nothing recorded" so it does not go stale. Exit code `0` unless the request
+failed (`1`: git, the daemon or `gh`; `2`: usage): the check never fails a pull request.
+
+**From GitHub Actions**: copy [`margincode-pr-check.yml`](margincode-pr-check.yml) to
+`.github/workflows/` and set the secrets `AV_URL` (and `AV_TOKEN`). It installs av with
+`npx margincode@latest install --no-init`, checks out with `fetch-depth: 0` (the merge base
+must be there) and needs `pull-requests: write`. The runner must reach the daemon: Margincode
+Cloud, or a self-hosted daemon on a reachable address. A daemon on a laptop is out of a
+GitHub-hosted runner's reach. Pull requests from forks get no secrets, so the job skips them.
+
+**From GitLab CI** (untested; the shape of GitLab's merge request notes API, which makes a new
+note each run rather than replacing one):
+
+```yaml
+memory:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - npx --yes margincode@latest install --no-init && export PATH="$HOME/.local/bin:$PATH"
+    - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - av pr-check --base "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --repo "$AV_REPO" > check.md
+    - >
+      curl --fail -sS -X POST -H "PRIVATE-TOKEN: $GITLAB_TOKEN"
+      --data-urlencode "body@check.md"
+      "$CI_API_V4_URL/projects/$CI_PROJECT_ID/merge_requests/$CI_MERGE_REQUEST_IID/notes"
+```
+
+### The block's format
+
+```markdown
+<!-- margincode:check v1 -->
+### Margincode: what memory says about these files
+
+Memory has 3 records about 2 of the 3 files this change touches: 1 dead end, 1 decision, 1 note.
+
+**Dead ends recorded here**
+
+`app/greeter.py`
+- tried caching greetings; stale after a rename (`rec:ee8529f3`, codex) · `Greeter.hello`
+
+**Decisions**
+
+`app/greeter.py`
+- hello returns the name as given (`rec:c6650f35`, claude) · `Greeter.hello`
+
+**Notes**
+
+`INTRO.md`
+- the README is the package's long description (`rec:5c1aed58`, claude)
+
+<sub>Written by `av pr-check` from the repository's memory. If this change makes one wrong, correct it: `av record --kind note --summary "…" --supersedes rec:…`; `av expand rec:…` prints one in full.</sub>
+<!-- /margincode:check -->
+```
+
+Records come from every task of the repository and its memory (open and merged tasks, notes
+mined from git history, imported drafts), as the `pre-read` hook shows them: superseded records
+and those a verdict hides (`outdated`, `duplicate`, or `disputed` on a draft) are left out, a
+draft no verdict confirmed is marked `(draft, unchecked)` and a disputed record `(disputed)`;
+review findings and handoffs are not listed. Each file
+shows what fits the `records/at` answer's 400-token cap. A record anchored to several changed
+files is shown once. Record text is sanitised as in `av notes` (markers escaped, `@name`
+quiet, home directories as `~`). One block per pull request: the markers carry no task.
+
 ## Why the CLI posts, not a GitHub Action
 
 The daemon runs on the developer's machine (`av up`, `127.0.0.1:7420`), so a GitHub-hosted

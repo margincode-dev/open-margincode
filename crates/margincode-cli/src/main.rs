@@ -13,6 +13,7 @@ mod local;
 mod login;
 mod notes;
 mod outcomes;
+mod pr_check;
 mod remote;
 mod rule_check;
 mod runner;
@@ -525,6 +526,31 @@ enum Cmd {
         /// OWNER/NAME of the GitHub repository (default: the one gh finds from this directory).
         #[arg(long, requires = "pr")]
         gh_repo: Option<String>,
+    },
+    /// What the repository's memory holds about the files a change touches (`git diff
+    /// BASE...HEAD` in this checkout): dead ends, decisions and notes from every task and
+    /// session, as a Markdown block for a pull request. No task needed; only reads the daemon.
+    /// With --pr, posts the block through `gh` (or updates the comment it posted before).
+    PrCheck {
+        /// The branch the change goes into, e.g. origin/main.
+        #[arg(long)]
+        base: String,
+        #[arg(long, default_value = "HEAD")]
+        head: String,
+        /// The daemon's repo (default: the one this checkout is).
+        #[arg(long)]
+        repo: Option<String>,
+        /// Post the block as a comment on pull request N (or the current branch's, without N);
+        /// a comment that already holds the block is updated in place, and none is made when
+        /// memory has nothing to say.
+        #[arg(long, value_name = "N", num_args = 0..=1)]
+        pr: Option<Option<u64>>,
+        /// OWNER/NAME of the GitHub repository (default: the one gh finds from this directory).
+        #[arg(long, requires = "pr")]
+        gh_repo: Option<String>,
+        /// Print the records found, the files and the block as JSON.
+        #[arg(long, conflicts_with = "pr")]
+        json: bool,
     },
     /// Print a file at a commit, read from the daemon (no workspace needed).
     Show {
@@ -3668,7 +3694,8 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                         Some(n) => *n,
                         None => notes::current_pr(gh_repo.as_deref())?,
                     };
-                    match notes::post(n, gh_repo.as_deref(), &id, &block)? {
+                    let marks = (notes::start_marker(&id), notes::END);
+                    match notes::post(n, gh_repo.as_deref(), (&marks.0, marks.1), &block, true)? {
                         notes::Posted::Created => println!("notes posted on pull request #{n}"),
                         notes::Posted::Updated(c) => {
                             println!("notes updated on pull request #{n} (comment {c})")
@@ -3676,6 +3703,84 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                         notes::Posted::Unchanged(c) => {
                             println!("notes on pull request #{n} are up to date (comment {c})")
                         }
+                        notes::Posted::Skipped => {}
+                    }
+                }
+            }
+        }
+        Cmd::PrCheck {
+            base,
+            head,
+            repo,
+            pr,
+            gh_repo,
+            json,
+        } => {
+            let dir = cwd()?;
+            let repo = match repo {
+                Some(r) => r.clone(),
+                None => local::known_repo(&client, &dir)?
+                    .map(|(_, r)| r)
+                    .ok_or_else(|| {
+                        CliError::Local(
+                            "this directory is not a checkout of a repository the daemon has; \
+                             pass --repo NAME"
+                                .to_owned(),
+                        )
+                    })?,
+            };
+            let changed = pr_check::changed_files(&dir, base, head)?;
+            let looked_up = &changed[..changed.len().min(notes::MAX_FILES)];
+            let mut found = vec![];
+            for file in looked_up {
+                let mut items = vec![];
+                for path in std::iter::once(&file.path).chain(&file.old) {
+                    // no session: a read that leaves the ledger alone
+                    let at = client.get(
+                        &format!("/v1/repos/{}/records/at", urlencode(&repo)),
+                        &[("path", path)],
+                    )?;
+                    items.extend(at["items"].as_array().cloned().unwrap_or_default());
+                }
+                found.push((file, items));
+            }
+            let shown = pr_check::collect(&found);
+            let block = pr_check::render(&shown, changed.len(), looked_up.len());
+            match pr {
+                None if *json => {
+                    let paths: Vec<&str> = looked_up.iter().map(|f| f.path.as_str()).collect();
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "repo": repo, "base": base, "head": head,
+                            "files": changed.len(), "looked_up": paths,
+                            "left_out": changed.len() - looked_up.len(),
+                            "records": shown, "markdown": block,
+                        }))
+                        .unwrap_or_default()
+                    );
+                }
+                None => print!("{block}"),
+                Some(n) => {
+                    let n = match n {
+                        Some(n) => *n,
+                        None => notes::current_pr(gh_repo.as_deref())?,
+                    };
+                    let marks = (pr_check::START, pr_check::END);
+                    let create = !shown.is_empty();
+                    match notes::post(n, gh_repo.as_deref(), marks, &block, create)? {
+                        notes::Posted::Created => {
+                            println!("memory check posted on pull request #{n}")
+                        }
+                        notes::Posted::Updated(c) => {
+                            println!("memory check updated on pull request #{n} (comment {c})")
+                        }
+                        notes::Posted::Unchanged(c) => println!(
+                            "memory check on pull request #{n} is up to date (comment {c})"
+                        ),
+                        notes::Posted::Skipped => println!(
+                            "memory has nothing about these files; nothing posted on pull request #{n}"
+                        ),
                     }
                 }
             }

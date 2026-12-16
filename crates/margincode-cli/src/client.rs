@@ -449,28 +449,18 @@ impl Client {
         })
     }
 
-    /// `get` whose body is copied to `out` as it arrives; the number of lines it had.
-    pub fn get_to(&self, path: &str, out: &mut dyn std::io::Write) -> Result<u64> {
+    /// `get` whose body is copied to `out` as it arrives.
+    pub fn get_to(&self, path: &str, out: &mut dyn std::io::Write) -> Result<()> {
         self.timed(|| {
             let req = self.request("GET", path, None)?;
             match req.call() {
                 Ok(resp) => {
                     self.check_version(&resp);
-                    let mut reader = resp.into_reader();
-                    let mut buf = [0u8; 64 << 10];
-                    let mut lines = 0;
-                    loop {
-                        let n = std::io::Read::read(&mut reader, &mut buf)
-                            .map_err(|e| CliError::Local(format!("reading {path}: {e}")))?;
-                        if n == 0 {
-                            return Ok(lines);
-                        }
-                        lines += buf[..n].iter().filter(|&&b| b == b'\n').count() as u64;
-                        out.write_all(&buf[..n])
-                            .map_err(|e| CliError::Local(format!("writing {path}: {e}")))?;
-                    }
+                    std::io::copy(&mut resp.into_reader(), out)
+                        .map(|_| ())
+                        .map_err(|e| CliError::Local(format!("copying {path}: {e}")))
                 }
-                other => self.finish(path, other).map(|_| 0),
+                other => self.finish(path, other).map(|_| ()),
             }
         })
     }

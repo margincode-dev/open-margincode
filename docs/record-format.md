@@ -24,8 +24,17 @@ merged and abandoned tasks; records of the holding tasks that have no workspace 
 hidden records. A record's state is data in the export, never a reason to leave it out.
 
 Records are exported as stored: `<private>` text was already replaced by `[private]` before it
-was stored, and a record that looked like it held a key was refused then. The export reads
-nothing else: no code, no workspace files, no context receipts or packs, no sessions, no tokens.
+was stored, and a record that looked like it held a key was refused then (unless the daemon runs
+with `AV_RECORD_SECRET_CHECK` off).
+
+The export reads no code and no workspace files, but a verdict's `evidence` (and a review's)
+can quote some: a dream cites what it judged by, and a `{code, quote}` entry is a short quote of
+a file of the repository, word for word as it was at the dream's commit (`commit` names another
+one when given); `{record, quote}` quotes a record of the same repository and `{rule, quote}` a
+rule's title or text. Evidence is stored as cited, without the checks a record's text has, so the
+export applies them to each `quote`: `<private>` spans become `[private]` and key-shaped strings
+are replaced by `[removed: looks like ...]` (not when the secret check is off). Nothing else is
+read: no context receipts or packs, no sessions, no tokens.
 
 ## The file
 
@@ -35,7 +44,7 @@ ending with `\n`.
 The first line is the header:
 
 ```json
-{"format":"margincode-records","version":1,"repo":"demo","exported_at":"2026-12-16T15:26:45.4Z","records":7}
+{"format":"margincode-records","version":1,"repo":"demo","exported_at":"2026-12-16T15:26:45.401872Z","records":7}
 ```
 
 | Field | Meaning |
@@ -43,8 +52,8 @@ The first line is the header:
 | `format` | Always `margincode-records`. |
 | `version` | The format's version, `1`. |
 | `repo` | The repository's name in the daemon. |
-| `exported_at` | When the export began (RFC 3339, UTC). |
-| `records` | How many records the repository had when the export began: the number of lines that follow. A record written while the export runs is left out. |
+| `exported_at` | When the export began (RFC 3339, UTC, microseconds). |
+| `records` | How many records the repository had when the export began. A record being written at that moment may be left out of the lines, or be among them without being counted, so trust the lines: `av export` warns on standard error when the two differ. Records written after the export began are left out. |
 
 Each following line is one record, oldest first (by `created_at`, then `id`):
 
@@ -104,7 +113,7 @@ a person makes it take effect.
 | `retracts` | For `retracted`: the verdict taken back. |
 | `convention` | For `promote`: `{text, scope_glob}`, the convention it proposes; else `null`. |
 | `against` | For `conflict`: the rule it names (`org:N`, `art:N` or `conv:ID`); absent otherwise. |
-| `evidence` | What it cites, as stored: `{code, quote}`, `{record, quote}`, `{rule, quote}` or `{event}` entries. |
+| `evidence` | What it cites: `{code, quote}` (a file of the repository, `commit` when not the dream's), `{record, quote}`, `{rule, quote}` or `{event}` entries; each `quote` with `<private>` spans and key-shaped strings removed (see above). |
 | `reviews` | Its reviews, oldest first (the newest decides its state): `reviewer`, `agree`, `created_at`, `dream` (the verify run, or `null` for a person) and `evidence`. |
 
 A record is hidden from packs while its verdict in effect is `duplicate` or `outdated`, and

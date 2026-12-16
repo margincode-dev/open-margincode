@@ -7,6 +7,34 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-16: `the_plugin_session_start_hook_says_once_that_setup_is_needed` failed once on a broken pipe
+
+- **Where.** `cargo test -p margincode-store -p margincode-daemon -p margincode-cli` on the
+  `notes-export` branch (`crates/margincode-cli/tests/cli.rs`, the `write_all(payload)` to the
+  hook's stdin, line 2272 then).
+- **Seen.** `called Result::unwrap() on an Err value: Os { code: 32, kind: BrokenPipe }`, one
+  failure among 273 tests while other builds shared the 4 CPUs and the disk was nearly full.
+  Rerun alone three times: three passes, about 0.05 s each.
+- **Ruled out.** The branch does not change the hook. Not reproduced alone.
+- **Guess.** The hook exited before the test wrote its payload, so the write found the pipe
+  closed; the test could ignore a broken pipe on that write and judge the hook by its output.
+- **Status.** Open.
+
+## 2026-12-16: every page of `av export` sorts all of a repository's records again
+
+- **Where.** `GET /v1/repos/{name}/export` (`crates/margincode-daemon/src/export.rs`,
+  `PgStore::export_records`), on the `notes-export` branch, found in review.
+- **Seen.** Each page runs `... WHERE t.repo = $1 AND (r.created_at, r.id) > (...) ORDER BY
+  r.created_at, r.id LIMIT n`. `records` has no index on `(created_at, id)` (only `task_id`,
+  `supersedes` and the text search), so each page reads and sorts the repository's records: an
+  export of N records in pages of P costs about N/P full sorts. Not measured.
+- **Ruled out.** The page size cannot go below 50 (`MIN_PAGE`, default 500), so a caller can no
+  longer ask for one sort per record.
+- **Guess.** An index on `records (created_at, id)` would let each page start where the last one
+  ended. It needs a migration, and another open change holds the next number, so it should come
+  with the next migration rather than one of its own.
+- **Status.** Open.
+
 ## 2026-12-15: `swarm::a_slow_checkpoint_never_overwrites_a_newer_head` failed once under load
 
 - **Where.** `cargo test --workspace --no-fail-fast` on PR 202's branch at d61fb8d

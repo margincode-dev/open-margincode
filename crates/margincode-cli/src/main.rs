@@ -19,7 +19,6 @@ mod target_dir;
 mod taskfile;
 mod watch;
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -1535,36 +1534,142 @@ fn memory_context(
     Ok(())
 }
 
-/// The repository the current directory is a checkout of, for a command run with no task.
-/// Writes `GET /v1/repos/{repo}/export` to `output` (else stdout) as it arrives; a file left
-/// half written is removed.
+/// Writes `GET /v1/repos/{repo}/export` to `output` (else stdout) as it arrives. A regular file
+/// is written beside itself and renamed over only once the export is complete, so a failed
+/// export leaves the previous one as it was.
 fn export(client: &Client, repo: &str, output: Option<&Path>) -> Result<()> {
     let path = format!("/v1/repos/{}/export", urlencode(repo));
     let Some(file) = output else {
-        client.get_to(&path, &mut std::io::stdout().lock())?;
+        let mut out = Tally::new(std::io::stdout().lock());
+        client.get_to(&path, &mut out)?;
+        out.records(repo).map(|_| ())?;
         return Ok(());
     };
     let local = |e: std::io::Error| CliError::Local(format!("{}: {e}", file.display()));
-    let mut out = std::io::BufWriter::new(std::fs::File::create(file).map_err(local)?);
-    let written = client
+    let existing = std::fs::metadata(file).ok();
+    if existing.is_some_and(|m| !m.is_file()) {
+        let mut out = Tally::new(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(file)
+                .map_err(local)?,
+        );
+        client.get_to(&path, &mut out)?;
+        out.records(repo)?;
+        return Ok(());
+    }
+    let (tmp, created) = export_temp(file).map_err(local)?;
+    let mut out = Tally::new(std::io::BufWriter::new(created));
+    let done = client
         .get_to(&path, &mut out)
-        .and_then(|n| out.flush().map(|_| n).map_err(local));
-    match written {
-        Ok(lines) => {
-            eprintln!(
-                "exported {} records of {repo} to {}",
-                lines.saturating_sub(1),
-                file.display()
-            );
+        .and_then(|_| out.records(repo))
+        .and_then(|n| {
+            let f = out.inner.into_inner().map_err(|e| local(e.into_error()))?;
+            f.sync_all().map_err(local)?;
+            std::fs::rename(&tmp, file).map_err(local)?;
+            Ok(n)
+        });
+    match done {
+        Ok(n) => {
+            eprintln!("exported {n} records of {repo} to {}", file.display());
             Ok(())
         }
         Err(e) => {
-            let _ = std::fs::remove_file(file);
+            let _ = std::fs::remove_file(&tmp);
             Err(e)
         }
     }
 }
 
+/// A new file beside `file` for an export to be written to, named so that two runs never share
+/// one.
+fn export_temp(file: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    for n in 0.. {
+        let tmp = file.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(f) => return Ok((tmp, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+/// A writer that keeps an export's first line, the lines it saw and whether the last one ended.
+struct Tally<W> {
+    inner: W,
+    head: Vec<u8>,
+    lines: u64,
+    ended: bool,
+}
+
+impl<W: std::io::Write> Tally<W> {
+    fn new(inner: W) -> Self {
+        Tally {
+            inner,
+            head: Vec::new(),
+            lines: 0,
+            ended: true,
+        }
+    }
+
+    /// The number of record lines, once the stream is checked: an error when it ended before
+    /// its header or in the middle of a line; a warning when the header counted otherwise.
+    fn records(&mut self, repo: &str) -> Result<u64> {
+        self.inner
+            .flush()
+            .map_err(|e| CliError::Local(format!("writing the export: {e}")))?;
+        let broken = |what: &str| {
+            CliError::Local(format!(
+                "the export of {repo} ended {what}: the daemon stopped answering; run it again"
+            ))
+        };
+        if !self.ended {
+            return Err(broken("in the middle of a line"));
+        }
+        let head: serde_json::Value = serde_json::from_slice(&self.head)
+            .ok()
+            .filter(|_| self.lines > 0)
+            .ok_or_else(|| broken("before its header"))?;
+        let records = self.lines - 1;
+        if let Some(said) = head["records"].as_u64()
+            && said != records
+        {
+            eprintln!(
+                "warning: the header of {repo}'s export counts {said} records, {records} were written \
+                 (a record written as the export began); the lines are what was exported"
+            );
+        }
+        Ok(records)
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for Tally<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        let buf = &buf[..n];
+        if self.lines == 0 {
+            let end = buf.iter().position(|&b| b == b'\n').unwrap_or(buf.len());
+            self.head.extend_from_slice(&buf[..end]);
+        }
+        self.lines += buf.iter().filter(|&&b| b == b'\n').count() as u64;
+        if let Some(&last) = buf.last() {
+            self.ended = last == b'\n';
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// The repository the current directory is a checkout of, for a command run with no task.
 fn memory_repo(client: &Client) -> Result<String> {
     local::known_repo(client, &cwd()?)?
         .map(|(_, repo)| repo)

@@ -31,10 +31,14 @@ fn verdict<'a>(record: &Value, kind: &'a str, reason: &'a str) -> NewVerdict<'a>
     }
 }
 
-/// The raw answer: status, content type and body.
+/// The raw answer for `demo`: status, content type and body.
 async fn export(e: &Env, query: &str) -> (StatusCode, String, String) {
+    export_of(e, "demo", query).await
+}
+
+async fn export_of(e: &Env, repo: &str, query: &str) -> (StatusCode, String, String) {
     let req = Request::builder()
-        .uri(format!("/v1/repos/demo/export{query}"))
+        .uri(format!("/v1/repos/{repo}/export{query}"))
         .body(axum::body::Body::empty())
         .unwrap();
     let resp = tower::ServiceExt::oneshot(e.app.clone(), req)
@@ -206,16 +210,185 @@ async fn every_record_of_every_task_is_one_json_line_after_a_header() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_small_page_still_exports_everything_once() {
+async fn records_sharing_a_time_across_pages_come_out_once_in_a_stable_order() {
     let e = env().await;
-    filled(&e).await;
-    let (_, _, whole) = export(&e, "").await;
-    let (status, _, paged) = export(&e, "?page=2").await;
-    assert_eq!(status, StatusCode::OK, "{paged}");
+    let t = start_task(&e, "First work").await;
+    // 120 notes with one created_at: more than two of the smallest page (50) a caller may ask for
+    sqlx::query(
+        "INSERT INTO records (id, task_id, kind, summary, author_agent, created_at)
+         SELECT gen_random_uuid(), $1, 'note', 'tied ' || i, 'claude', '2026-12-01T10:00:00Z'
+         FROM generate_series(1, 120) i",
+    )
+    .bind(id(&t).parse::<uuid::Uuid>().unwrap())
+    .execute(e.store.pool())
+    .await
+    .unwrap();
     let ids =
         |body: &str| -> Vec<Value> { lines(body)[1..].iter().map(|r| r["id"].clone()).collect() };
-    assert!(ids(&paged).len() > 4);
-    assert_eq!(ids(&paged), ids(&whole));
+    let (_, _, whole) = export(&e, "").await;
+    let (status, _, paged) = export(&e, "?page=1").await;
+    assert_eq!(status, StatusCode::OK, "{paged}");
+    let all = ids(&whole);
+    assert_eq!(lines(&whole)[0]["records"], all.len(), "{whole}");
+    assert!(all.len() > 120, "{}", all.len());
+    assert_eq!(
+        ids(&paged),
+        all,
+        "the same records in the same order, page or not"
+    );
+    let once: std::collections::HashSet<_> = all.iter().map(|v| v.to_string()).collect();
+    assert_eq!(once.len(), all.len(), "no record twice");
+    let tied: Vec<String> = lines(&whole)[1..]
+        .iter()
+        .filter(|r| r["summary"].as_str().unwrap().starts_with("tied "))
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(tied.len(), 120);
+    let mut sorted = tied.clone();
+    sorted.sort();
+    assert_eq!(tied, sorted, "a tie is broken by id");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_repository_exports_only_its_own_records_and_tasks() {
+    let e = env().await;
+    filled(&e).await;
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        "/v1/repos",
+        Some(json!({"name": "other", "git_source": e.src_path})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, theirs) = call(
+        &e.app,
+        "POST",
+        "/v1/tasks",
+        Some(
+            json!({"repo": "other", "title": "Other work", "goal": "Make hello louder",
+                    "agent": "claude", "session": "s-2"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{theirs}");
+    post(
+        &e,
+        &format!("/v1/tasks/{}/records", id(&theirs)),
+        note("only in other"),
+    )
+    .await;
+    let task_ids = |rows: &[Value]| -> std::collections::HashSet<String> {
+        rows.iter()
+            .map(|r| r["task"]["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (_, _, demo) = export(&e, "").await;
+    let demo = lines(&demo);
+    let (status, _, other) = export_of(&e, "other", "").await;
+    assert_eq!(status, StatusCode::OK);
+    let other = lines(&other);
+    assert_eq!(other[0]["repo"], "other");
+    assert_eq!(other[0]["records"], other.len() - 1);
+    by_summary(&other[1..], "only in other");
+    assert!(
+        demo[1..].iter().all(|r| r["summary"] != "only in other"),
+        "demo's export holds none of other's records"
+    );
+    for s in ["hello shouts", "greeter is plain"] {
+        assert!(
+            other[1..].iter().all(|r| r["summary"] != s),
+            "{s} is demo's"
+        );
+    }
+    assert!(task_ids(&demo[1..]).is_disjoint(&task_ids(&other[1..])));
+    assert!(task_ids(&other[1..]).contains(&id(&theirs)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_without_records_exports_its_header_alone() {
+    let e = env().await;
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        "/v1/repos",
+        Some(json!({"name": "empty", "git_source": e.src_path})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, body) = export_of(&e, "empty", "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let all = lines(&body);
+    assert_eq!(all.len(), 1, "{body}");
+    assert_eq!(all[0]["records"], 0, "{body}");
+    assert_eq!(all[0]["repo"], "empty");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn evidence_quotes_lose_private_spans_and_key_shaped_strings() {
+    let e = env().await;
+    let t = start_task(&e, "First work").await;
+    let rec = post(
+        &e,
+        &format!("/v1/tasks/{}/records", id(&t)),
+        note("hello is old"),
+    )
+    .await;
+    let key = format!("{}{}", "AKIA", "Z7Q2".repeat(4));
+    let mut v = verdict(&rec, "outdated", "main moved on");
+    v.evidence = json!([{"code": "app/greeter.py",
+                         "quote": format!("x = 1 <private>inner</private> {key}")}]);
+    let made = e.store.insert_verdict(v).await.unwrap();
+    e.store
+        .add_verdict_review(
+            made.id,
+            "owner",
+            None,
+            true,
+            &json!([{"code": "app/greeter.py", "quote": format!("k = {key} <private>no")}]),
+        )
+        .await
+        .unwrap();
+    let (_, _, body) = export(&e, "").await;
+    assert!(!body.contains("inner") && !body.contains(&key), "{body}");
+    let all = lines(&body);
+    let got = &by_summary(&all[1..], "hello is old")["verdicts"][0];
+    let quote = got["evidence"][0]["quote"].as_str().unwrap();
+    assert!(quote.starts_with("x = 1 [private] "), "{quote}");
+    assert_eq!(got["evidence"][0]["code"], "app/greeter.py");
+    let quote = got["reviews"][0]["evidence"][0]["quote"].as_str().unwrap();
+    assert!(quote.ends_with("[private]"), "{quote}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_documented_header_has_the_shape_the_daemon_writes() {
+    let e = env().await;
+    let (_, _, body) = export(&e, "").await;
+    let real = &lines(&body)[0];
+    let doc = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/record-format.md"),
+    )
+    .unwrap();
+    let line = doc
+        .lines()
+        .find(|l| l.starts_with("{\"format\""))
+        .expect("the doc shows a header");
+    let shown: Value = serde_json::from_str(line).unwrap();
+    let keys = |v: &Value| -> Vec<String> {
+        let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
+    assert_eq!(keys(&shown), keys(real), "{line} vs {real}");
+    let shape = |s: &str| -> String {
+        s.chars()
+            .map(|c| if c.is_ascii_digit() { '0' } else { c })
+            .collect()
+    };
+    assert_eq!(
+        shape(shown["exported_at"].as_str().unwrap()),
+        shape(real["exported_at"].as_str().unwrap())
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

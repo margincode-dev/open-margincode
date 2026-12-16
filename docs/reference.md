@@ -1887,8 +1887,12 @@ av export --repo myrepo         # outside a task or checkout of the repo
 The route is `GET /v1/repos/{name}/export` (behind the token like every route; `404` for an
 unknown repository), answering `application/x-ndjson`: a header line `{format, version, repo,
 exported_at, records}`, then one line per record, oldest first. The daemon reads the records 500
-at a time while it writes the answer (`?page=N`, 1 to 500, reads fewer per query), and leaves out
-records written after the export began. A long export may need `AV_TIMEOUT_SECS` above the CLI's
+at a time while it writes the answer (`?page=N`, 50 to 500, reads fewer per query), and leaves out
+records written after the export began; a record being written as it began may be left out or
+added, so `av export` warns when the header's count and the lines differ (trust the lines). With
+`-o FILE` the export goes to a new file beside FILE, renamed over it only once complete: a failed
+export leaves the previous file as it was. An export cut short (before its header or inside a
+line) exits non-zero. A long export may need `AV_TIMEOUT_SECS` above the CLI's
 300 s. Reading the format back in is not there yet.
 
 ### Many agents at once

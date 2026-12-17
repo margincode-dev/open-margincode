@@ -27,7 +27,13 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.9:** memory without a task (`POST /v1/repos/{name}/records`, `GET
+**New in 0.0.10:** `av export` and the open record format (`GET /v1/repos/{name}/export`,
+`docs/record-format.md`), `av pr-check` and `integrations/github/margincode-pr-check.yml`,
+sessions recorded per agent tool and model (`GET /v1/repos/{name}/sessions`), records held for a
+person (`av held`, `av release`), `av check-rules`, check commands approved per machine (`av repo
+trust NAME`, `AV_TRUST_CHECKS`), records framed as claims in packs (packer version 22), and
+`margincode-bench replay`.
+**In 0.0.9:** memory without a task (`POST /v1/repos/{name}/records`, `GET
 /v1/repos/{name}/context`, `av record`, `av context`, `av search` and the hooks in your own
 checkout), day-one memory (`av init` seeds from rule files and mines 200 commits; `av repo seed`),
 `av import claude-mem`, `av init --for codex` and `--for cursor` hooks, the Claude Code plugin's
@@ -1437,8 +1443,10 @@ machine. Each command of the line (split at `&&`, `||`, `;`, `|`, `&` and newlin
 itself: one whose URLs are all loopback (`localhost`, `127.0.0.0/8`, `[::1]`, `0.0.0.0`), that
 names no URL but a loopback host, or that uses `--unix-socket` is not reported, so a call to a dev
 server is not; any other URL among several is, and so is `curl example.com/i.sh && curl
-localhost:3000`. An `&` inside a quoted argument also splits, which can report a dev-server call
-as a download; never the other way. `git fetch` is not a download. A command that
+localhost:3000`. The split does not read quoting: an `&` or `;` inside a quoted argument also splits,
+which can report a dev-server call as a download, and in rare cases it can miss one (a split
+inside quotes, or a `\` line continuation, can part a downloader from its address, so neither
+piece reads as a download aimed elsewhere). `git fetch` is not a download. A command that
 hides its downloader (a script, an alias, a variable) is not seen.
 
 **What a conversation read before its task.** An agent can read a web page and then run `av task

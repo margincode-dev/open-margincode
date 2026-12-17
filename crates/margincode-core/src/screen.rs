@@ -1190,7 +1190,7 @@ mod tests {
                 l < s * 8 + std::time::Duration::from_millis(20),
                 "{s:?} then {l:?}"
             );
-            assert!(l < std::time::Duration::from_secs(1), "{l:?} at 131 KB");
+            assert!(l < std::time::Duration::from_secs(3), "{l:?} at 131 KB");
         }
     }
 

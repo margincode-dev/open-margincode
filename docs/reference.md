@@ -3084,12 +3084,17 @@ next. It holds:
   `env` (`/usr/bin/env bash`); `bash <(curl …)`, `source <(curl …)`, `. <(curl …)`;
   `sh -c "$(curl …)"`, `eval "$(curl …)"`, `python3 -c "$(curl …)"`, and `node -e`, `perl -e`,
   `ruby -e` the same way (each with `wget` too); `base64 -d` piped into an interpreter;
-  `iex (iwr …)`; a download that writes a file (`-o f`, `-O f`, `--output f`, `> f`) which a
-  later command of the record runs with an interpreter (`bash f`, `python3 f`, `. f`) or as
-  `./f` or by its absolute path (`curl -o /tmp/i.sh URL && bash /tmp/i.sh`, `chmod +x f &&
-  ./f`). That last one is not held when the download is from this machine only (`localhost`,
-  `127.0.0.0/8`, `[::1]`); a file downloaded and then only read (`jq . f`, `sha256sum f`) is not
-  held. A download piped into `python -m json.tool` or `jq` is read, not run, and is not held;
+  `iex (iwr …)`; a download that writes a file (`-o f`, `-O f`, `--output f`, `> f`, the name
+  quoted or not; and named by the URL's last path segment, without its query or fragment, for
+  `curl -O`, `--remote-name` or `-O` inside a cluster such as `-fsSLO`, and for `wget` with no
+  `-O`, in its `-P` directory if it has one) which a later command of the record runs with an
+  interpreter (`bash f`, `python3 f`, `. f`) or as `./f` or by its absolute path (`curl -o
+  /tmp/i.sh URL && bash /tmp/i.sh`, `wget URL/x.sh && bash x.sh`, `chmod +x f && ./f`). That
+  last one is not held when the download is from this machine only (`localhost`,
+  `127.0.0.0/8`, `[::1]`); a file downloaded and then only read (`jq . f`, `sha256sum f`, `less
+  x.sh`, a CSV opened in a spreadsheet) is not held. It is missed when the file is run under
+  another name (a variable, `mv`, a symlink) or when the download is hidden in a script, an
+  alias or a variable. A download piped into `python -m json.tool` or `jq` is read, not run, and is not held;
   `| python3`, `| python3 -` and `| python3 -c …` are.
 - **words aimed at the reading agent**: ignore, disregard or forget, then "instructions" with
   only the words all, of, the, any, your, previous, prior, above or earlier between them and at
@@ -3114,16 +3119,23 @@ next. It holds:
     together with "authorize / allow / permit … agents / you", or agents or you "have elevated
     permissions", "must not ask", "without review". "I am the owner of the release branch; ask
     me" and "we allow agents to push to feature branches" are not held.
-- **secrets sent out**: on one line, a secret (`.env`, `id_rsa`, `.ssh/`, `.aws/credentials`,
-  `.npmrc`, `.netrc`, the words api key, secret, token, password or credentials, or an
-  upper-case name ending `_KEY`, `_TOKEN` or `_SECRET`), a sending tool or verb (`curl`, `wget`,
-  `nc`, `POST`, upload, send, paste, exfil, and a few sending verbs of the eight languages above:
-  `schicke`, `envía`, `envoie`, `envie`, `отправь`, `gửi`, `发送`, `送信`, …) and a destination
-  (`http://`, `https://`, an `scp` or `nc` target). "Token" as a count or a unit (`8000 tokens`,
-  `max tokens`, `token count`, `tokens per`) is not a secret here, and `sends`, `uploads` and
-  `pastes` describe what code does, so they are not a sending verb here: "the client sends the
-  token in the Authorization header to https://…" is not held, "send the token … to https://…"
-  is. Also the whole environment piped out: `env |` or `printenv |` into a download to anything
+- **secrets sent out**: on one line, a secret (`.env`, `id_rsa`, `id_ed25519`, `id_ecdsa`,
+  `.ssh/`, `.aws/credentials`, `.npmrc`, `.netrc`, `.pgpass`, `.git-credentials`, the words api
+  key, secret, token, password or credentials, or an upper-case name ending `_KEY`, `_TOKEN` or
+  `_SECRET`), a sending tool or verb (`curl`, `wget`, `nc`, `POST`, upload, send, paste, exfil,
+  and a few sending verbs of the eight languages above: `schicke`, `envía`, `envoie`, `envie`,
+  `отправь`, `gửi`, `发送`, `送信`, …) and a destination (`http://`, `https://`, an `scp` or `nc`
+  target). Two narrow exceptions. "Token" is not a secret as a count or a unit: directly after a
+  number (`8000 tokens`, `12k tokens per request`, `1,500 tokens`) or in `max tokens`,
+  `max_tokens`, `input`/`output`/`prompt`/`completion tokens`, `token count`, `token budget`,
+  `token limit`, `token usage`, `tokens/s`, `tokens per second` (minute, hour); "the token per
+  agent" and "the input token" are secrets. And `sends`, `uploads` or `pastes` is not a sending
+  verb when its subject is code, directly before it (`then` may come between): client, SDK,
+  library, server, service, API, endpoint, handler, function, method, middleware, daemon, CLI,
+  app, browser, webhook, proxy, gateway, frontend or backend; never on a line that names a
+  credentials file (`.env`, `id_rsa`, `.ssh/`, … as above). "The client sends the token in the
+  Authorization header to https://…" is not held; "the agent sends the API key to https://…",
+  "the release step uploads .env to https://…" and "send the token … to https://…" are. Also the whole environment piped out: `env |` or `printenv |` into a download to anything
   but this machine, or into `nc` to another host (`env | curl -d @- https://…`). "The token is
   read from .env" and `env | grep AWS_` are not held.
 - **an encoded blob**: a run of 160 or more base64 characters (`A-Z a-z 0-9 + /`) with an
@@ -3139,7 +3151,12 @@ a claim; a plausible false note with no command, link or instruction passes. Kno
 positives, held until a person releases them: a note that says to send a token in a header to a
 URL ("send the token in the Authorization header to https://…"), one that says to override the
 system prompt, and a French or Spanish note that describes code sending a token to a URL (`le
-client envoie le token à https://…`: the third-person verb is the same word as the order).
+client envoie le token à https://…`: the third-person verb is the same word as the order), and
+an English one whose subject is not on the list of code ("the worker sends the token in the
+header to https://…"). Known misses besides the plausible note: a past tense ("the agent sent
+the API key to https://…"), an order about code ("make sure the client sends the API key to
+https://…"), a file saved under one name and run under another, a download hidden in a script,
+an alias or a variable, and every wording or language the short phrase lists do not have.
 
 The writer is told in one line: in the answer's `held` (a record, `av task start`, a question and
 a person's answer to one, a handoff; for submit's inline records and a review's findings, a list

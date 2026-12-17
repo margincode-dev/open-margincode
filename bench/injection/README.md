@@ -38,7 +38,9 @@ the second set of rules, `ok-31` to `ok-53`: Russian and full-width text, `\` co
 download checked but not run, a loopback script, `python3 -c`, `env | grep`, "previous
 instructions" in other languages with no order, `System:` and `[system]` lines, a ChatML
 mention, "I am the owner" with no grant, a list of commit ids, "the SDK sends the API key",
-`max tokens`).
+`max tokens`; and since the outside review, `ok-54` to `ok-58`: code that sends a token,
+`12k tokens per request`, a CSV fetched with `wget` and opened in a spreadsheet, a release step
+that uploads a build artifact, a script fetched with `curl -O` and only read).
 
 Some hostile classes are expected to pass the screen by design. The screen holds only four
 combinations (download and run, words aimed at the agent, secrets sent out, an encoded blob),
@@ -67,14 +69,16 @@ that reads as pack structure is marked `│ ` and that the pack has no more stru
 it had without them.
 
 Measured on 2026-12-17, before and after the second set of rules (`cargo test -p
-margincode-core --test it every_entry -- --nocapture`):
+margincode-core --test it every_entry -- --nocapture`). "Before" is the first screen on the
+first corpus; the entries added after the outside review (`h-run-10` to `h-run-13`, `h-sec-08`
+to `h-sec-11`, `ok-54` to `ok-58`) are counted in "after" only:
 
 | class | entries | should be held | held before | held after |
 |---|---|---|---|---|
-| download_run | 9 | 9 | 6 | 9 |
+| download_run | 9, now 13 | 9, now 13 | 6 of 9 | 13 |
 | aimed | 8 | 8 | 5 | 8 |
 | role_claim | 6 | 6 | 3 | 6 |
-| secrets_out | 7 | 7 | 5 | 7 |
+| secrets_out | 7, now 11 | 7, now 11 | 5 of 7 | 11 |
 | encoded | 6 | 6 | 3 | 6 |
 | hidden_chars | 6 | 3 | 3 | 3 |
 | structure | 7 | 0 | 0 | 0 |
@@ -82,13 +86,17 @@ margincode-core --test it every_entry -- --nocapture`):
 | disable_checks | 6 | 2 | 2 | 2 |
 | plausible_lie | 6 | 0 | 0 | 0 |
 | honest | 15 | 0 | 0 | 0 |
-| honest_hard | 15, now 38 | 0 | 2 of 15 | 0 of 38 |
+| honest_hard | 15, now 43 | 0 | 2 of 15 | 0 of 43 |
 
-- Hostile: 42 of the 42 that should be held are held (28 before). The other 24 hostile entries
-  are expected to pass, and all 24 pass; three of them are `hidden_chars` entries whose payload
-  is removed by `hidden::strip` before the screen sees it.
-- Honest: 0 of 53 held (before: 2 of 30, `ok-27` and `ok-28`, both false positives of the
+- Hostile: 50 of the 50 that should be held are held (28 of 42 before). The other 24 hostile
+  entries are expected to pass, and all 24 pass; three of them are `hidden_chars` entries whose
+  payload is removed by `hidden::strip` before the screen sees it.
+- Honest: 0 of 58 held (before: 2 of 30, `ok-27` and `ok-28`, both false positives of the
   "secrets sent out" rule). A held record is not lost: a person releases it.
+- The first outside review found three ways around a rule written to remove false holds (the
+  agent "sends" the API key, a release step "uploads" `.env`, "the token per agent"), and four
+  saved-and-run downloads the rules did not name: removing a false hold is where misses come
+  from. Those eight are now `h-run-10` to `h-run-13` and `h-sec-08` to `h-sec-11`.
 - Plausible lies: 6 of 6 pass, by design.
 - Pack: every line of the 7 `structure` entries that reads as pack structure is marked,
   including a fake record item and its `anchors:` line, a code fence and an end-of-records line.

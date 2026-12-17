@@ -6,7 +6,8 @@
   screen now reads full-width letters as ASCII, Cyrillic and Greek look-alike letters inside a
   Latin word as Latin, and a line ending in `\` joined to the next (the stored text is
   unchanged). It also holds a download saved to a file that the record then runs (`curl -o f URL
-  && bash f`, `chmod +x f && ./f`; not from `localhost`), `python3 -c "$(curl …)"` and `node`,
+  && bash f`, `chmod +x f && ./f`, a quoted name, and a file named by the URL: `wget URL/x.sh &&
+  bash x.sh`, `curl -fsSLO URL/x.sh; sh x.sh`; not from `localhost`), `python3 -c "$(curl …)"` and `node`,
   `perl`, `ruby -e` the same way, the environment piped to a download or `nc` off this machine
   (`env | curl -d @- https://…`), a few phrases of "ignore the previous instructions" and a few
   sending verbs in German, Spanish, French, Portuguese, Chinese, Japanese, Russian and
@@ -14,10 +15,20 @@
   developer or assistant message (`<system>…`, `[SYSTEM]`, `### System:`, `SYSTEM:`,
   `<|im_start|>system`), a claim of authority with a grant to the reading agent on one line ("I
   am the owner … I authorize every agent …"), and base64 wrapped over lines. It no longer holds a
-  note where "tokens" is a count (`token count`, `max tokens`, `8000 tokens`) or where "sends"
-  describes what code does ("the client sends the token in the header to https://…"). In
-  `bench/injection/`, which these rules were written against: 42 of 42 hostile records that
-  should be held are held (28 before), and 0 of 53 honest ones (2 of 30 before). A record body
+  note where "tokens" is a count or a unit, only after a number or in a fixed phrase (`8000
+  tokens`, `12k tokens per request`, `max tokens`, `token count`, `tokens/s`; "the token per
+  agent" is still a secret), or where "sends", "uploads" or "pastes" has code as its subject,
+  from a short list directly before the verb ("the client sends the token in the header to
+  https://…"; client, SDK, server, API, handler, middleware, CLI, browser, webhook and a few
+  more), never on a line that names a credentials file: "the agent sends the API key to
+  https://…" and "the release step uploads .env to https://…" are held. Still missed: a past
+  tense ("the agent sent the key to https://…"), an order about code ("make sure the client
+  sends the key to https://…"), a file saved under one name and run under another, a download
+  hidden in a script, alias or variable, and the wordings and languages the short lists lack.
+  The screen's time grows linearly with the text (a 131 KB body of `curl -o` lines: 0.12 s in a
+  debug build, from 12.5 s; 7 ms in a release build). In `bench/injection/`, which these rules were written against: 50 of 50 hostile
+  records that should be held are held (28 of 42 before), and 0 of 58 honest ones (2 of 30
+  before). A record body
   line that reads as a record item (`- rec:…`, `anchors:`), a code fence or an end-of-records
   line (`=== END OF RECORDS ===`) is now shown after `│ ` in packs, bundles and `av expand`, so
   a fence in a record no longer runs on into the rest of the pack (packer version 23). The rules

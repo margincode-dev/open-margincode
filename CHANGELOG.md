@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The task routes show a held title and goal as held.** While a task's title and goal are held
+  for a person, `GET /v1/tasks/{id}`, `GET /v1/tasks`, `GET /v1/attention`, `GET /v1/office`,
+  `GET /v1/agents/{name}/timeline` and the rows of `GET /v1/repos/{name}/context/outcomes?tasks=1`
+  answer `(held for a person)` for both, as packs, `next` and the MCP tools already did, so the
+  dashboard (`/ui`) shows the stand-in too. `GET /v1/tasks/{id}` still says `"text_held": true`.
+  The answer that created the task still shows its creator the text; a person reads it in `av
+  held` and `av export`.
 - **A daemon built on Margincode can refuse reads of held records, and one export of a
   repository runs at a time.** `GET /v1/repos/{name}/export` and `GET /v1/repos/{name}/held`
   now ask the guard `Guarded::ReadHeld { repo, what }` (`HeldRead::Export` or `HeldRead::List`)

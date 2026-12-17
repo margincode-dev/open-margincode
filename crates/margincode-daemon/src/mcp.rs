@@ -727,6 +727,9 @@ fn recorded(r: &Value) -> String {
     for w in r["warnings"].as_array().into_iter().flatten() {
         said.push_str(&format!("\nwarning: {}", w.as_str().unwrap_or_default()));
     }
+    if let Some(held) = r["held"].as_str() {
+        said.push_str(&format!("\n{held}"));
+    }
     said
 }
 

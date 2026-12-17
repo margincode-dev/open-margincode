@@ -191,13 +191,14 @@ pub(crate) async fn why(
                 .await?
                 .into_iter()
                 .filter(|r| {
-                    matches!(
-                        r.kind,
-                        RecordKind::Decision
-                            | RecordKind::Attempt
-                            | RecordKind::Note
-                            | RecordKind::Review
-                    )
+                    !r.held()
+                        && matches!(
+                            r.kind,
+                            RecordKind::Decision
+                                | RecordKind::Attempt
+                                | RecordKind::Note
+                                | RecordKind::Review
+                        )
                 })
                 .collect();
             let ids: Vec<_> = recs.iter().map(|r| r.id).collect();
@@ -222,7 +223,7 @@ pub(crate) async fn why(
             Some(h) => {
                 let mut rows = vec![];
                 for r in st.store.task_records(h.id).await? {
-                    if r.change_id.as_ref().is_none_or(|c| c.0 != change) {
+                    if r.held() || r.change_id.as_ref().is_none_or(|c| c.0 != change) {
                         continue;
                     }
                     let mut v = json!({"id": handle(r.id),

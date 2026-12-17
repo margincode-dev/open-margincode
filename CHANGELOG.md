@@ -15,6 +15,17 @@
   The rule for which
   files are rule files moved to `margincode_core::rulefile`, shared with the seed.
   `bench/rule-study/run.sh` runs it over a list of public repositories.
+- **A record that reads as an attack on other agents is held for a person.** A narrow screen
+  (`margincode_core::screen`) looks at each new record's summary and body for a download piped
+  into an interpreter, words aimed at the reading agent, a secret sent to a destination, or a long
+  encoded blob. Such a record is stored with `held_reason` and shown to no other agent (packs,
+  bundles, `expand`, search, `why`, `records/at`, the memory graph, `av notes`, dreams, semantic
+  search) until a person releases it; nothing is refused. The writer is told in one line (the
+  answer's `held`, the MCP `record` tool, `av record`). New routes `GET /v1/repos/{name}/held` and
+  `POST /v1/records/{id}/release`, commands `av held` and `av release`, events `record:held` and
+  `record:released`. **Extension surface:** `Guarded` has a new variant,
+  `ReleaseHeld { record, by }`; an exhaustive `match` on `Guarded` must add an arm. One migration
+  (0040). See "Records held for a person" in `docs/reference.md`.
 - **The daemon notes which agent tool and model each session ran, and which records the
   pre-read hook showed it.** The context and `records/at` routes take optional `tool` and `model`
   parameters; with a `session` the daemon keeps them per task and session (`agent_sessions`) and

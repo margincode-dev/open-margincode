@@ -261,6 +261,20 @@ enum Cmd {
         #[arg(long)]
         correct: bool,
     },
+    /// List the records held for a person (default repo: the current task's): the write screen
+    /// found them aimed at other agents, so none is shown one until it is released.
+    Held {
+        #[arg(long)]
+        repo: Option<String>,
+    },
+    /// Release a held record, so other agents are shown it.
+    Release {
+        /// The record's `rec:…` id.
+        id: String,
+        /// Who releases it (default: --agent when named, else `user`).
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Print a token-budgeted context pack for the task; `stats` and `backfill` measure how good
     /// merged tasks' packs were.
     #[command(args_conflicts_with_subcommands = true)]
@@ -1370,6 +1384,9 @@ fn recorded_line(r: &Value) -> String {
         line.push_str(&format!(", supersedes rec:{}", short(old)));
     }
     line.push_str(&warning_lines(r));
+    if let Some(held) = r["held"].as_str() {
+        line.push_str(&format!("\n{held}"));
+    }
     line
 }
 
@@ -2654,6 +2671,41 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 id,
                 s(&r["option"]),
                 short(s(&r["decision"]["id"]))
+            );
+        }
+        Cmd::Held { repo } => {
+            let repo = match repo_for(&cli, &client, repo) {
+                Err(CliError::NoTask) => memory_repo(&client)?,
+                r => r?,
+            };
+            let r = client.get(&format!("/v1/repos/{}/held", urlencode(&repo)), &[])?;
+            let held = r["held"].as_array().cloned().unwrap_or_default();
+            if held.is_empty() {
+                println!("no held records in {repo}");
+            }
+            for h in &held {
+                println!(
+                    "{} {}: {}\n  held ({}), by {} on task {}, {}",
+                    s(&h["handle"]),
+                    s(&h["kind"]),
+                    s(&h["summary"]),
+                    s(&h["reason"]),
+                    s(&h["author"]),
+                    s(&h["task"]),
+                    s(&h["created_at"])
+                );
+            }
+        }
+        Cmd::Release { id, by } => {
+            let by = by.clone().unwrap_or_else(|| person(&cli).to_owned());
+            let r = client.post(
+                &format!("/v1/records/{}/release", urlencode(id)),
+                &json!({"by": by}),
+            )?;
+            println!(
+                "released {} (by {}): other agents are shown it now",
+                s(&r["handle"]),
+                s(&r["released_by"])
             );
         }
         Cmd::Context {

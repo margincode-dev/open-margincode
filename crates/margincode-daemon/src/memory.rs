@@ -113,6 +113,7 @@ pub(crate) async fn post_record(
     out["receipt"] = receipt;
     out["warnings"] = json!(warnings);
     out["task"] = json!(format!("{repo}/{}", task.slug));
+    crate::api::tell_held(&mut out, &record);
     Ok(Json(out))
 }
 

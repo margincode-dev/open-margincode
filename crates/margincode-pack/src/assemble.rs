@@ -81,8 +81,9 @@ impl Origins {
         self.facts.get(&rec.id)?.verdict.as_ref()
     }
 
+    /// Held for a person (`Record::held`), its own task's reader included, or hidden by a verdict.
     pub(crate) fn hidden(&self, rec: &Record, reader: TaskId) -> bool {
-        hides_record(self.verdict(rec, reader), rec.draft)
+        rec.held() || hides_record(self.verdict(rec, reader), rec.draft)
     }
 
     /// A draft no `confirmed` verdict checked; the reader's own drafts are always unchecked.
@@ -1725,7 +1726,7 @@ async fn merge_hits(
                 };
                 // A vector is marked superseded a moment after the store is (the outbox), so a hit can still say
                 // `superseded: false`; dropped here, it does not count toward the cap first.
-                if rec.superseded_by.is_some() || rec.kind == RecordKind::Question {
+                if rec.superseded_by.is_some() || rec.kind == RecordKind::Question || rec.held() {
                     continue;
                 }
                 if !(rec.kind == RecordKind::Intent && rec.task_id == task.id) {
@@ -2239,7 +2240,27 @@ mod tests {
             anchors: vec![],
             anchor_hashes: vec![],
             draft: false,
+            held_reason: None,
+            released_at: None,
+            released_by: None,
         }
+    }
+
+    #[test]
+    fn a_held_record_is_hidden_from_every_reader_until_released() {
+        let held = Record {
+            held_reason: Some("download and run".into()),
+            ..rec("claude")
+        };
+        let origins = super::Origins::default();
+        assert!(origins.hidden(&held, held.task_id));
+        assert!(origins.hidden(&held, TaskId(uuid::Uuid::from_u128(1))));
+        let released = Record {
+            released_at: Some(chrono::Utc::now()),
+            released_by: Some("ana".into()),
+            ..held
+        };
+        assert!(!origins.hidden(&released, TaskId(uuid::Uuid::from_u128(1))));
     }
 
     #[test]

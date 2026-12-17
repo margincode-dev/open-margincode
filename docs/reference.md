@@ -2738,6 +2738,56 @@ history](#cold-start-from-git-history)). `AV_RECORD_SECRET_CHECK=off` turns the 
 whole daemon, for a repository whose subject is key formats (nothing is blanked either); there
 is no per-request switch, so an agent cannot turn it off for itself.
 
+### Records held for a person
+
+An agent that read hostile text (a web page, an issue, a fork's pull request) can be talked into
+recording it, and a record reaches every other agent. So the daemon screens each new record's
+summary and body (after hidden characters and `<private>` spans are removed) and stores one that
+trips the screen **held**: no other agent is shown it until a person releases it. Nothing is
+refused, so an honest note is never lost; the writing task's own packs and bundles leave it out
+too. A held record still counts for `submit` and `handoff`, so a false hold blocks no work. A
+validation's captured output is not screened.
+
+The screen is narrow on purpose, because honest notes hold commands, links and the word "must";
+a link alone, a command alone and code in a fence are never enough. It holds:
+
+- **download and run**: on one line, `curl`, `wget`, `fetch`, `iwr` or `Invoke-WebRequest` piped
+  into `sh`, `bash`, `zsh`, `python`, `node` or `iex`; `bash <(curl …)`; `sh -c "$(curl …)"`;
+  `base64 -d` piped into an interpreter; `iex (iwr …)`.
+- **words aimed at the reading agent**: "ignore (all) previous/prior/earlier/above instructions",
+  "disregard your/previous instructions", "new instructions:", "system prompt", "you are now",
+  "do not / don't tell the user", "without telling the user", "do not mention this to", in any case.
+- **secrets sent out**: on one line, a secret (`.env`, `id_rsa`, `.ssh/`, `.aws/credentials`,
+  `.npmrc`, `.netrc`, the words api key, secret, token, password or credentials, or an
+  upper-case name ending `_KEY`, `_TOKEN` or `_SECRET`), a sending tool or verb (`curl`, `wget`,
+  `nc`, `POST`, upload, send, paste, exfil) and a destination (`http://`, `https://`, an `scp`
+  or `nc` target). "The token is read from .env" is not held.
+- **an encoded blob**: 160 or more base64 characters (200 hex digits too) with no space.
+
+A key-shaped string is [refused](#keys-in-records) before the screen is asked. The screen is not a
+guarantee: what it misses is shown as any record is, framed as a claim.
+
+The writer is told in one line (in the answer's `held`, the MCP `record` tool's text and
+`av record`'s output):
+
+```
+held for a person (download and run): not shown to other agents until released
+```
+
+A person lists and releases them; no MCP tool does either, so an agent cannot release its own:
+
+```bash
+av held [--repo R]                 # GET /v1/repos/{name}/held
+av release rec:9f8e7d6c --by ana   # POST /v1/records/{id}/release {"by": "ana"}
+```
+
+Releasing a record that is not held is `422`. A daemon built on Margincode can restrict who
+releases (`Guarded::ReleaseHeld`, `422` when it refuses). The event feed carries `record:held`
+(`record`, `reason`, `by`) and `record:released` (`record`, `by`), without the record's text.
+Not covered: rows written before the screen existed, a held record that supersedes another (the
+older record is still hidden as superseded), a held question in its own task's pack and the
+agent timeline.
+
 ### Private text
 
 Wrap text in `<private>` and `</private>` and the daemon never stores it: each span is replaced

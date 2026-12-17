@@ -330,6 +330,15 @@ impl NewRecord {
         Ok(self)
     }
 
+    /// Why the record, as stored (`as_stored`), is held for a person (`screen::screen`). A
+    /// validation's captured output is not authored text and is not screened.
+    pub fn held(&self) -> Option<crate::screen::Held> {
+        if self.kind == RecordKind::Validation {
+            return None;
+        }
+        crate::screen::screen(&self.summary, &self.body)
+    }
+
     /// A credential-shaped string in the record's free text (`secretscan::in_record`).
     pub fn secret_like(&self) -> Option<crate::secretscan::SecretKind> {
         crate::secretscan::in_record(&self.summary, &self.body, &self.anchors)
@@ -382,6 +391,21 @@ pub struct Record {
     /// See `NewRecord::draft`.
     #[serde(default)]
     pub draft: bool,
+    /// Why the screen held it (`NewRecord::held`); `None` when it was not held.
+    #[serde(default)]
+    pub held_reason: Option<String>,
+    /// When and by whom a person released a held record.
+    #[serde(default)]
+    pub released_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub released_by: Option<String>,
+}
+
+impl Record {
+    /// Held for a person and not yet released: no other agent is shown it.
+    pub fn held(&self) -> bool {
+        self.held_reason.is_some() && self.released_at.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

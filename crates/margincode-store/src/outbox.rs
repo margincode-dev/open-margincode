@@ -3,7 +3,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
-use crate::pg::{PgStore, RECORD_COLS, serr};
+use crate::pg::{NOT_HELD, PgStore, RECORD_COLS, serr};
 
 impl PgStore {
     pub async fn enqueue<'a, E>(executor: E, row: &NewOutbox) -> Result<()>
@@ -163,12 +163,12 @@ impl PgStore {
             .map_err(serr)
     }
 
-    /// Includes superseded records so a rebuild can mark them.
+    /// Includes superseded records so a rebuild can mark them; held ones wait for their release.
     pub async fn list_records_for_embed(&self, repo: Option<&str>) -> Result<Vec<Record>> {
         let rows = sqlx::query(&format!(
             "SELECT {RECORD_COLS} FROM records r
              JOIN tasks t ON t.id = r.task_id
-             WHERE $1::text IS NULL OR t.repo = $1
+             WHERE ($1::text IS NULL OR t.repo = $1) AND {NOT_HELD}
              ORDER BY r.created_at, r.id"
         ))
         .bind(repo)

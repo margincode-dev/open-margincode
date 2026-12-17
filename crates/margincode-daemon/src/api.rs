@@ -76,6 +76,7 @@ const ROUTE_FAMILIES: &[&str] = &[
     "tasks",
     "receipts",
     "events",
+    "records",
     "maintenance",
     "agents",
     "backlog",
@@ -210,6 +211,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(crate::constitution::routes())
         .merge(crate::outcomes::routes())
         .merge(crate::questions::routes())
+        .merge(crate::held::routes())
 }
 
 const PRUNE_IDLE: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
@@ -737,10 +739,12 @@ async fn list_tasks(
     Ok(Json(json!({ "tasks": tasks })))
 }
 
-/// Every record of a task, oldest first, superseded ones included (`superseded_by` says so).
+/// Every record of a task, oldest first, superseded ones included (`superseded_by` says so);
+/// held ones are left out (`GET /v1/repos/{name}/held` lists them for a person).
 async fn list_records(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<Value> {
     let task = st.store.get_task(task_id(id)).await?;
-    let records = st.store.task_records(task.id).await?;
+    let mut records = st.store.task_records(task.id).await?;
+    records.retain(|r| !r.held());
     Ok(Json(
         json!({ "records": with_standing(&st, records).await? }),
     ))
@@ -1189,7 +1193,15 @@ async fn add_record(
     let mut out = serde_json::to_value(&record).map_err(|e| AvError::Store(e.to_string()))?;
     out["receipt"] = receipt;
     out["warnings"] = json!(warnings);
+    tell_held(&mut out, &record);
     Ok(Json(out))
+}
+
+/// A held record's answer says so in one line (`held`), for the agent that wrote it.
+pub(crate) fn tell_held(out: &mut Value, record: &Record) {
+    if let Some(reason) = record.held_reason.as_deref().filter(|_| record.held()) {
+        out["held"] = json!(margincode_core::screen::told(reason));
+    }
 }
 
 #[derive(Deserialize)]

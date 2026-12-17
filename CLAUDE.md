@@ -85,6 +85,8 @@ The full rules, with the functions that enforce them, are in `docs/architecture.
 - Record summaries ≤ 200 chars; records are append-only (newer ones *supersede*;
   `margincode_core::supersede_refusal` is the one rule for what may supersede what).
 - `submit`/`handoff` need an intent plus at least one decision/attempt/note/handoff record.
+- A record the write screen holds (`margincode_core::screen`) reaches no other agent until a
+  person releases it (`pg::NOT_HELD`, `Record::held`); nothing is refused.
 - `main` advances only via `merge`, `revert` (adds a commit), or fast-forward from the backup
   remote.
 - The daemon never runs repository commands: validations are attestations reported by clients;

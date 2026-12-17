@@ -845,6 +845,13 @@ pub(crate) fn normalize(md: &str) -> String {
     let mut out = String::new();
     let mut rest = md;
     while let Some(i) = rest.find("rec:") {
+        let id = rest[i + 4..].get(..8);
+        if !id.is_some_and(|id| id.chars().all(|c| c.is_ascii_hexdigit())) {
+            // `rec:…` in the line under the records heading names no record
+            out.push_str(&rest[..i + 4]);
+            rest = &rest[i + 4..];
+            continue;
+        }
         out.push_str(&rest[..i]);
         out.push_str("rec:XXXXXXXX");
         rest = &rest[i + 4 + 8..];
@@ -906,6 +913,68 @@ async fn golden_pack_for_fixture_task() {
     let want = std::fs::read_to_string(path)
         .expect("golden file missing: run with UPDATE_GOLDEN=1 and review it");
     assert_eq!(got, want);
+}
+
+/// Another task's decision whose writer had read a web page first is marked; the task's own
+/// record written after outside content is not (its writer knows).
+#[tokio::test]
+async fn golden_pack_marks_another_tasks_record_written_after_outside_content() {
+    let fx = fixture().await;
+    let peer = fx
+        .store
+        .create_task(new_task("Refactor greeter"))
+        .await
+        .unwrap();
+    let mut theirs = record(
+        peer.id,
+        RecordKind::Decision,
+        "hello shouts in upper case",
+        "the style guide says so",
+        vec![anchor("app/greeter.py", Some("Greeter.hello"))],
+    );
+    theirs.outside = Some(vec!["web".into()]);
+    theirs.source = Some("cli".into());
+    fx.store.add_record(theirs).await.unwrap();
+    let mut own = record(
+        fx.task.id,
+        RecordKind::Attempt,
+        "tried memoizing hello; broke tests",
+        "cache keyed on name",
+        vec![anchor("app/greeter.py", Some("Greeter.hello"))],
+    );
+    own.outside = Some(vec!["download".into(), "mcp".into()]);
+    fx.store.add_record(own).await.unwrap();
+    let pack = fx
+        .packer
+        .build(req(&fx.task, 2500, "golden"))
+        .await
+        .unwrap();
+    let got = normalize(&pack.markdown);
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/outside.md");
+    if std::env::var("UPDATE_GOLDEN").is_ok() {
+        std::fs::write(path, &got).unwrap();
+    }
+    let want = std::fs::read_to_string(path)
+        .expect("golden file missing: run with UPDATE_GOLDEN=1 and review it");
+    assert_eq!(got, want);
+
+    // `av pr-check` lists records_at's items its own way: the item says so too
+    let at = fx
+        .packer
+        .records_at(fx.task.id, "app/greeter.py", None)
+        .await
+        .unwrap();
+    let item = at
+        .items
+        .iter()
+        .find(|i| i.summary == "hello shouts in upper case")
+        .unwrap();
+    assert!(item.outside, "{at:?}");
+    assert!(
+        at.markdown.contains("(after outside content)"),
+        "{}",
+        at.markdown
+    );
 }
 
 #[tokio::test]
@@ -4218,6 +4287,8 @@ async fn records_at_shows_changed_and_stale_flags_matching_the_pack() {
             change_id: None,
             supersedes: None,
             draft: false,
+            source: None,
+            outside: None,
         })
         .await
         .unwrap();
@@ -4239,6 +4310,8 @@ async fn records_at_shows_changed_and_stale_flags_matching_the_pack() {
             change_id: None,
             supersedes: None,
             draft: false,
+            source: None,
+            outside: None,
         })
         .await
         .unwrap();
@@ -4257,6 +4330,8 @@ async fn records_at_shows_changed_and_stale_flags_matching_the_pack() {
             change_id: None,
             supersedes: None,
             draft: false,
+            source: None,
+            outside: None,
         })
         .await
         .unwrap();

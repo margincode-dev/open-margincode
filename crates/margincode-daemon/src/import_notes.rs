@@ -184,6 +184,8 @@ fn note(it: &Item, task: margincode_core::TaskId, on_main: &HashSet<String>) -> 
         author_agent: AUTHOR.to_owned(),
         anchors: found,
         draft: true,
+        source: crate::provenance::imported(SOURCE).source,
+        outside: None,
     })
 }
 

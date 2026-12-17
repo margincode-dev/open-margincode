@@ -77,6 +77,7 @@ async fn sections_become_drafts_anchored_to_the_paths_they_name_and_once_only() 
         assert_eq!(rec.kind, margincode_core::RecordKind::Note);
         assert!(rec.draft, "{rec:?}");
         assert_eq!(rec.author_agent, "rules");
+        assert_eq!(rec.source.as_deref(), Some("import:rule-files"));
     }
     let commands = find(&recs, "Commands (CLAUDE.md)");
     assert_eq!(paths(commands), vec!["app/greeter.py", "app/util.py"]);

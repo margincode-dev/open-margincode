@@ -33,6 +33,8 @@ async fn note(s: &PgStore, t: &Task, summary: &str) -> RecordId {
         author_agent: "claude".into(),
         anchors: vec![],
         draft: false,
+        source: None,
+        outside: None,
     })
     .await
     .unwrap()
@@ -117,4 +119,117 @@ async fn shown_records_count_once_per_session_and_sessions_stay_in_their_repo() 
         .unwrap();
     assert!(s.sessions("demo", 30, 500).await.unwrap().is_empty());
     assert_eq!(s.sessions("demo", 41, 500).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn outside_marks_gather_kinds_and_tools_and_keep_the_first_time() {
+    let (_db, s) = store().await;
+    let t = task(&s, "demo", "a").await;
+    let row = |all: Vec<margincode_core::provenance::SessionOutside>, id: &str| {
+        all.into_iter().find(|r| r.session == id)
+    };
+    assert!(s.task_outside(t.id).await.unwrap().is_empty());
+    s.note_session(t.id, "s-1", Some("claude-code"), None)
+        .await
+        .unwrap();
+    let none = row(s.task_outside(t.id).await.unwrap(), "s-1").unwrap();
+    assert_eq!(none.tool.as_deref(), Some("claude-code"));
+    assert!(none.kinds.is_empty());
+    assert!(!none.outside_hook, "until its start hook says so");
+    s.note_outside_hook(t.id, "s-1").await.unwrap();
+    s.note_session(t.id, "s-1", Some("claude-code"), None)
+        .await
+        .unwrap();
+    assert!(
+        row(s.task_outside(t.id).await.unwrap(), "s-1")
+            .unwrap()
+            .outside_hook,
+        "kept by a later context request"
+    );
+
+    s.note_outside(t.id, "s-1", "web", None).await.unwrap();
+    s.note_outside(t.id, "s-1", "mcp", Some("mcp__web__fetch"))
+        .await
+        .unwrap();
+    s.note_outside(t.id, "s-1", "web", None).await.unwrap();
+    s.note_outside(t.id, "s-1", "mcp", Some("mcp__web__fetch"))
+        .await
+        .unwrap();
+    let marked = row(s.task_outside(t.id).await.unwrap(), "s-1").unwrap();
+    assert_eq!(marked.kinds, vec!["mcp", "web"], "sorted, each once");
+    let rows = s.sessions("demo", 30, 500).await.unwrap();
+    assert_eq!(rows[0].outside_kinds, vec!["mcp", "web"]);
+    assert_eq!(rows[0].outside_tools, vec!["mcp__web__fetch"]);
+    let (first, last) = (
+        rows[0].outside_first.unwrap(),
+        rows[0].outside_last.unwrap(),
+    );
+    assert!(first <= last);
+    assert_eq!(
+        rows[0].tool.as_deref(),
+        Some("claude-code"),
+        "a mark keeps the tool"
+    );
+
+    // a mark alone makes the session's row; an MCP session's row is listed too
+    s.note_outside(t.id, "s-2", "download", None).await.unwrap();
+    s.note_session(t.id, "mcp-0123456789abcdef", Some("codex"), None)
+        .await
+        .unwrap();
+    let all = s.task_outside(t.id).await.unwrap();
+    assert_eq!(all.len(), 3, "{all:?}");
+    let alone = row(all.clone(), "s-2").unwrap();
+    assert_eq!(
+        (alone.tool, alone.kinds, alone.outside_hook),
+        (None, vec!["download".to_owned()], false)
+    );
+    assert!(row(all, "mcp-0123456789abcdef").is_some());
+}
+
+#[tokio::test]
+async fn a_record_keeps_its_source_and_tells_unknown_from_none_seen() {
+    let (_db, s) = store().await;
+    let t = task(&s, "demo", "a").await;
+    let with = |source: Option<&str>, outside: Option<Vec<String>>| NewRecord {
+        task_id: t.id,
+        kind: RecordKind::Note,
+        summary: "a note".into(),
+        body: String::new(),
+        change_id: None,
+        supersedes: None,
+        author_agent: "claude".into(),
+        anchors: vec![],
+        draft: false,
+        source: source.map(str::to_owned),
+        outside,
+    };
+    let unknown = s.add_record(with(None, None)).await.unwrap();
+    let none = s.add_record(with(Some("cli"), Some(vec![]))).await.unwrap();
+    let kinds = s
+        .add_record(with(
+            Some("mcp"),
+            Some(vec!["web".into(), "download".into()]),
+        ))
+        .await
+        .unwrap();
+    let read = |id: RecordId| {
+        let s = &s;
+        async move { s.get_record(id).await.unwrap() }
+    };
+    let u = read(unknown.id).await;
+    assert_eq!((u.source, u.outside), (None, None));
+    let n = read(none.id).await;
+    assert_eq!(
+        (n.source.as_deref(), n.outside),
+        (Some("cli"), Some(vec![]))
+    );
+    let k = read(kinds.id).await;
+    assert_eq!(k.source.as_deref(), Some("mcp"));
+    assert_eq!(
+        k.outside,
+        Some(vec!["download".to_owned(), "web".to_owned()]),
+        "stored sorted"
+    );
+    let listed = s.task_records(t.id).await.unwrap();
+    assert_eq!(listed.iter().filter(|r| r.outside.is_some()).count(), 2);
 }

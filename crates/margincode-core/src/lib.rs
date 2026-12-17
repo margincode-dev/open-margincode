@@ -4,6 +4,7 @@ pub mod history;
 pub mod lifecycle;
 pub mod outcome;
 pub mod private;
+pub mod provenance;
 pub mod question;
 pub mod routing;
 pub mod rulefile;

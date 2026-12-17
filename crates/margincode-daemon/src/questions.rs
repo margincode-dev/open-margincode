@@ -40,12 +40,17 @@ struct AskBody {
     state: Option<QuestionState>,
     anchors: Option<Vec<Anchor>>,
     agent: Option<String>,
+    /// The asking agent's session and a lost outside report, as on a record (`RecordBody`).
+    session: Option<String>,
+    #[serde(default)]
+    outside_lost: bool,
 }
 
 async fn ask(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
+    ext: axum::http::Extensions,
     Json(b): Json<AskBody>,
 ) -> ApiResult<Value> {
     // checked as it will be stored: `<private>` spans gone, so no limit counts them and no
@@ -113,6 +118,9 @@ async fn ask(
         level,
     };
     let hashes = st.packer.anchor_hashes(task.id, &anchors).await?;
+    let stamp = crate::provenance::Writer::of(&ext, &headers)
+        .stamp(&st, &task, b.session.as_deref(), false, b.outside_lost)
+        .await?;
     let record = st
         .store
         .add_record_with(
@@ -126,6 +134,8 @@ async fn ask(
                 author_agent: agent.clone(),
                 anchors,
                 draft: false,
+                source: stamp.source,
+                outside: stamp.outside,
             },
             &hashes,
             None,
@@ -211,6 +221,8 @@ struct AnswerBody {
 async fn answer(
     State(st): State<AppState>,
     Path(named): Path<String>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
     Json(b): Json<AnswerBody>,
 ) -> ApiResult<Value> {
     let by = b.by.trim().to_owned();
@@ -325,6 +337,9 @@ async fn answer(
     let replaced = earlier.as_ref().unwrap_or(&q);
     guard_supersede(&st, &task, replaced, &by, true).await?;
     let (summary, body) = answer_record(&asked.question, &option, comment);
+    let stamp = crate::provenance::Writer::of(&ext, &headers)
+        .stamp_foreign(&st, &task)
+        .await?;
     let decision = st
         .store
         .add_record_with(
@@ -338,6 +353,8 @@ async fn answer(
                 author_agent: by.clone(),
                 anchors: q.anchors.clone(),
                 draft: false,
+                source: stamp.source,
+                outside: stamp.outside,
             },
             &q.anchor_hashes,
             None,

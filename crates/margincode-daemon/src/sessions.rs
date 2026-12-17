@@ -25,7 +25,7 @@ const MAX_LIMIT: u32 = 5000;
 
 /// A tool or model name as a hook sent it, trimmed. An empty one, one over 64 characters or one
 /// with a control character is dropped, not refused: a hook must never fail for it.
-fn label(v: Option<&str>) -> Option<String> {
+pub(crate) fn label(v: Option<&str>) -> Option<String> {
     let v = v?.trim();
     let fits =
         !v.is_empty() && v.chars().count() <= MAX_LABEL_CHARS && !v.chars().any(char::is_control);
@@ -37,6 +37,7 @@ pub(crate) struct Seen {
     session: String,
     tool: Option<String>,
     model: Option<String>,
+    outside_hook: bool,
 }
 
 impl Seen {
@@ -57,7 +58,14 @@ impl Seen {
             session: session.to_owned(),
             tool: label(tool),
             model: label(model),
+            outside_hook: false,
         })
+    }
+
+    /// The session-start hook said av's outside hook is installed beside it.
+    pub(crate) fn with_outside_hook(mut self, outside_hook: bool) -> Self {
+        self.outside_hook = outside_hook;
+        self
     }
 
     /// Stores the session and, from `records/at`, the records it was shown at `path`, on a task
@@ -83,6 +91,9 @@ impl Seen {
             let mut done = pg
                 .note_session(task, s, self.tool.as_deref(), self.model.as_deref())
                 .await;
+            if done.is_ok() && self.outside_hook {
+                done = pg.note_outside_hook(task, s).await;
+            }
             if let (Ok(()), Some((path, ids))) = (&done, &shown) {
                 done = pg.note_shown(task, s, path, ids).await;
             }

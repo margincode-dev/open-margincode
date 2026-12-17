@@ -26,6 +26,7 @@ mod memory;
 mod memory_graph;
 mod office;
 mod outcomes;
+mod provenance;
 mod questions;
 mod reindex;
 mod remote;

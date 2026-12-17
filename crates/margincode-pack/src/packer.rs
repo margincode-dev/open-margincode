@@ -107,6 +107,10 @@ pub struct RecordsAtItem {
     pub anchors: Vec<margincode_core::Anchor>,
     /// A draft no verdict confirmed: marked `(draft, unchecked)` in `markdown`.
     pub draft: bool,
+    /// Its writer had read outside content first: marked `(after outside content)` in
+    /// `markdown`.
+    #[serde(default)]
+    pub outside: bool,
     /// Under an effective `disputed` verdict: marked `(disputed)` in `markdown`.
     pub disputed: bool,
     /// An anchored symbol or file is gone: `(anchor_stale)` in `markdown`.
@@ -740,6 +744,7 @@ impl Packer {
                 author: rec.author_agent.clone(),
                 anchors: rec.anchors.clone(),
                 draft: origins.unchecked_draft(rec, reader),
+                outside: whence.outside,
                 disputed,
                 stale,
                 changed: changed && !stale,

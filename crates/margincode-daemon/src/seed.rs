@@ -306,6 +306,8 @@ fn note(
         author_agent: AUTHOR.to_owned(),
         anchors: anchors(&s.text, globs, file, on_main),
         draft: true,
+        source: crate::provenance::imported(SLUG).source,
+        outside: None,
     })
 }
 

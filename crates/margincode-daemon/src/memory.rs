@@ -84,6 +84,8 @@ pub(crate) async fn follow_main(st: &AppState, task: &Task) -> Result<Task> {
 pub(crate) async fn post_record(
     State(st): State<AppState>,
     Path(repo): Path<String>,
+    headers: axum::http::HeaderMap,
+    ext: axum::http::Extensions,
     Json(mut b): Json<RecordBody>,
 ) -> ApiResult<Value> {
     st.vcs.trunk(&repo).await?;
@@ -104,7 +106,8 @@ pub(crate) async fn post_record(
         crate::api::guard_supersede(&st, &task, &old, &agent, false).await?;
     }
     let receipt_arg = b.receipt.clone();
-    let (record, warnings) = write_record(&st, &task, b).await?;
+    let writer = crate::provenance::Writer::of(&ext, &headers);
+    let (record, warnings) = write_record(&st, &task, b, writer).await?;
     let receipt = match &receipt_arg {
         Some(r) => st.store.get_receipt(r).await?["id"].clone(),
         None => Value::Null,

@@ -1003,12 +1003,20 @@ enum HookCmd {
         /// may open.
         #[arg(long)]
         max_code: Option<usize>,
+        /// Written by an install that also has `av hook outside`: the daemon may then store this
+        /// session's records that follow no report as "nothing outside read", not "unknown".
+        #[arg(long)]
+        outside_hook: bool,
     },
     /// Checkpoint the task, at most every 2 s (Claude Code `PostToolUse` on edits).
     PostEdit,
     /// Print what other tasks recorded about the file being opened (Claude Code `PreToolUse` on
     /// reads and edits), each record once per session.
     PreRead,
+    /// Tell the daemon the session read outside content (Claude Code `PostToolUse` on web fetch
+    /// and search, other MCP servers' tools and shell commands): only the session, the kind and
+    /// an MCP tool's name are sent, never a URL, a query, arguments or content.
+    Outside,
     /// Claude Code `Stop`: ask once per agent session to record the changes no record explains;
     /// then, if av has work that fits this agent, keep it going (waits up to AV_HOOK_WAIT_SECS,
     /// default 600, 0 = off; at most AV_HOOK_MAX_CONTINUES, default 20, continues per session).
@@ -1816,6 +1824,21 @@ fn memory_repo(client: &Client) -> Result<String> {
     local::known_repo(client, &cwd()?)?
         .map(|(_, repo)| repo)
         .ok_or(CliError::NoTask)
+}
+
+/// How a held record was written and what outside content its writer had read, for the person
+/// who judges it: `null` is unknown (no hook told av), `[]` none seen.
+fn provenance_line(h: &Value) -> String {
+    let via = h["source"].as_str().unwrap_or("unknown");
+    let outside = match h["outside"].as_array() {
+        None => "outside content unknown".to_owned(),
+        Some(kinds) if kinds.is_empty() => "no outside content seen".to_owned(),
+        Some(kinds) => {
+            let kinds: Vec<&str> = kinds.iter().filter_map(Value::as_str).collect();
+            format!("written after outside content: {}", kinds.join(", "))
+        }
+    };
+    format!("via {via}; {outside}")
 }
 
 fn resolve_task(cli: &Cli) -> Result<(String, String)> {
@@ -2868,19 +2891,21 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                     ));
                 }
             };
-            let task = match resolve_task(&cli) {
+            let (task, session) = match resolve_task(&cli) {
                 Err(CliError::NoTask) => {
                     let repo = memory_repo(&client)?;
                     fit_summaries("records", &mut items);
                     return record_to_memory(&cli, &client, &repo, items, receipt);
                 }
-                r => r?.0,
+                r => r?,
             };
             // anchors are hashed against the daemon's workspace: send a remote checkout's edits
             remote::push_if_remote(&client, &task, generation_for(&cli, &task)?, &cwd()?)?;
             fit_summaries("records", &mut items);
             for mut item in items {
                 item["agent"] = json!(cli.agent);
+                item["session"] = json!(session);
+                item["outside_lost"] = json!(hook::outside_unknown(&client, &task, &session));
                 if item["receipt"].is_null() {
                     item["receipt"] = json!(receipt);
                 }
@@ -2903,7 +2928,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             remaining,
             anchors,
         } => {
-            let (task, _) = resolve_task(&cli)?;
+            let (task, session) = resolve_task(&cli)?;
             // anchors are hashed against the daemon's workspace: send a remote checkout's edits
             remote::push_if_remote(&client, &task, generation_for(&cli, &task)?, &cwd()?)?;
             let anchors: Vec<Value> = anchors.iter().map(|a| parse_anchor(a)).collect();
@@ -2913,7 +2938,8 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                         "why": why, "depends": depends, "undo": undo, "anchors": anchors,
                         "state": {"done": done.clone().unwrap_or_default(),
                                   "remaining": remaining.clone().unwrap_or_default()},
-                        "agent": cli.agent}),
+                        "agent": cli.agent, "session": session,
+                        "outside_lost": hook::outside_unknown(&client, &task, &session)}),
                 generation_for(&cli, &task)?,
             )?;
             println!(
@@ -2983,6 +3009,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                     s(&h["task"]),
                     s(&h["created_at"])
                 );
+                println!("  {}", provenance_line(h));
             }
         }
         Cmd::Release { id, by } => {
@@ -3368,9 +3395,13 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 .iter()
                 .map(|r| parse_record_spec(r))
                 .collect::<Result<Vec<_>>>()?;
-            let (task, _) = resolve_task(&cli)?;
+            let (task, session) = resolve_task(&cli)?;
             remote::push_if_remote(&client, &task, generation_for(&cli, &task)?, &cwd()?)?;
             fit_summaries("records", &mut records);
+            for r in &mut records {
+                r["session"] = json!(session);
+                r["outside_lost"] = json!(hook::outside_unknown(&client, &task, &session));
+            }
             let mut body = json!({"agent": cli.agent});
             if !records.is_empty() {
                 body["records"] = Value::Array(records);
@@ -3671,14 +3702,15 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             needs,
             prefer,
         } => {
-            let (task, _) = resolve_task(&cli)?;
+            let (task, session) = resolve_task(&cli)?;
             let checkout =
                 remote::push_if_remote(&client, &task, generation_for(&cli, &task)?, &cwd()?)?;
             let r = client.post_as(
                 &format!("/v1/tasks/{task}/handoff"),
                 &json!({"agent": cli.agent, "done": done, "remaining": remaining,
                         "broken": broken, "questions": questions, "budget": budget,
-                        "needs": needs, "prefer": prefer, "remote_checkout": checkout}),
+                        "needs": needs, "prefer": prefer, "remote_checkout": checkout,
+                        "session": session, "outside_lost": hook::outside_unknown(&client, &task, &session)}),
                 generation_for(&cli, &task)?,
             )?;
             println!(
@@ -3696,6 +3728,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 code,
                 no_map,
                 max_code,
+                outside_hook,
             } => hook::session_start(
                 &client,
                 &hook::hook_agent(&cli.agent),
@@ -3703,9 +3736,11 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 code,
                 !*no_map,
                 *max_code,
+                *outside_hook,
             ),
             HookCmd::PostEdit => hook::post_edit(&client, &hook::hook_agent(&cli.agent)),
             HookCmd::PreRead => hook::pre_read(&client),
+            HookCmd::Outside => hook::outside(&client),
             HookCmd::Stop => hook::stop(&client, &hook::hook_agent(&cli.agent)),
         },
         Cmd::Search { query, repo, limit } => {
@@ -3728,10 +3763,11 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                     None => format!("task {}", short(s(&h["task_id"]))),
                 };
                 println!(
-                    "rec:{} {}: {}{} ({home})",
+                    "rec:{} {}: {}{}{} ({home})",
                     short(s(&h["id"])),
                     margincode_core::standing::kind_from_json(&h),
                     s(&h["summary"]),
+                    margincode_core::standing::outside_mark_from_json(&h),
                     margincode_core::standing::verdict_mark_from_json(&h),
                 );
             }
@@ -4033,10 +4069,11 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 println!("task {}: {}", s(&r["task"]["slug"]), s(&r["task"]["goal"]));
                 for rec in r["records"].as_array().into_iter().flatten() {
                     println!(
-                        "- {} {}: {}{}{}",
+                        "- {} {}: {}{}{}{}",
                         s(&rec["id"]),
                         margincode_core::standing::kind_from_json(rec),
                         s(&rec["summary"]),
+                        margincode_core::standing::outside_mark_from_json(rec),
                         margincode_core::standing::verdict_mark_from_json(rec),
                         margincode_core::superseded_mark_from_json(rec),
                     );
@@ -4786,6 +4823,22 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_held_records_provenance_tells_unknown_from_none_seen() {
+        assert_eq!(
+            provenance_line(&json!({"source": null, "outside": null})),
+            "via unknown; outside content unknown"
+        );
+        assert_eq!(
+            provenance_line(&json!({"source": "cli", "outside": []})),
+            "via cli; no outside content seen"
+        );
+        assert_eq!(
+            provenance_line(&json!({"source": "mcp", "outside": ["mcp", "web"]})),
+            "via mcp; written after outside content: mcp, web"
+        );
+    }
+
     #[test]
     fn a_goal_held_for_a_person_is_not_printed() {
         let t = |held: bool| {

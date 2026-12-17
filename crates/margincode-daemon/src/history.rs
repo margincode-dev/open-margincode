@@ -205,6 +205,8 @@ pub(crate) async fn mine(st: &AppState, repo: &str, limit: usize) -> Result<Mine
                 .map(|path| Anchor { path, symbol: None })
                 .collect(),
             draft: false,
+            source: crate::provenance::imported(HISTORY_SLUG).source,
+            outside: None,
         };
         // a commit message holding a key is left in git, not copied into a record
         if st.pg.check_record(&note).is_err() {

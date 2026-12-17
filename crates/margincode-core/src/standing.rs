@@ -125,6 +125,10 @@ pub fn unchecked_draft(verdict: Option<&EffectiveVerdict>, draft: bool) -> bool 
 /// What an unchecked draft's line says after its summary.
 pub const DRAFT_MARK: &str = " (draft, unchecked)";
 
+/// What another task's record says after its summary when its writer had read outside content
+/// first (`Record::outside`, `margincode_core::provenance`).
+pub const OUTSIDE_MARK: &str = " (after outside content)";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectiveVerdict {
     pub id: uuid::Uuid,
@@ -197,6 +201,15 @@ pub fn verdict_mark_from_json(rec: &serde_json::Value) -> String {
     let overruled: Vec<Overruling> =
         serde_json::from_value(rec["overruled"].clone()).unwrap_or_default();
     verdict_marks(verdict.as_ref(), &overruled).1
+}
+
+/// `OUTSIDE_MARK` for a record JSON object whose `outside` names a kind; else nothing (unknown
+/// and none seen look alike on a line).
+pub fn outside_mark_from_json(rec: &serde_json::Value) -> &'static str {
+    match rec["outside"].as_array() {
+        Some(kinds) if !kinds.is_empty() => OUTSIDE_MARK,
+        _ => "",
+    }
 }
 
 /// A record JSON object's `kind` as a line prints it: `note (draft)` for a draft.
@@ -520,6 +533,17 @@ mod tests {
             DISPUTED_FACTOR
         );
         assert_eq!(factor(&facts(None, vec![])), 1.0);
+    }
+
+    #[test]
+    fn the_outside_mark_is_for_kinds_only() {
+        let mark = |outside: serde_json::Value| {
+            outside_mark_from_json(&serde_json::json!({"outside": outside}))
+        };
+        assert_eq!(mark(serde_json::json!(["web"])), OUTSIDE_MARK);
+        assert_eq!(mark(serde_json::json!([])), "");
+        assert_eq!(mark(serde_json::Value::Null), "");
+        assert_eq!(outside_mark_from_json(&serde_json::json!({})), "");
     }
 
     #[test]

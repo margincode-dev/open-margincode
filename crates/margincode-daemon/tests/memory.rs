@@ -315,6 +315,8 @@ async fn records_at_items_carry_the_lines_marks() {
                 symbol: None,
             }],
             draft: false,
+            source: None,
+            outside: None,
         })
         .await
         .unwrap();
@@ -545,6 +547,8 @@ async fn the_memory_pack_brings_the_repos_other_records_without_a_focus() {
             author_agent: margincode_core::history::MINED_AUTHOR.into(),
             anchors: vec![],
             draft: false,
+            source: None,
+            outside: None,
         })
         .await
         .unwrap();
@@ -694,6 +698,8 @@ async fn imported_and_mined_notes_never_crowd_agents_records_out_of_the_memory_p
                 author_agent: margincode_core::history::MINED_AUTHOR.into(),
                 anchors: vec![],
                 draft: false,
+                source: None,
+                outside: None,
             })
             .await
             .unwrap();

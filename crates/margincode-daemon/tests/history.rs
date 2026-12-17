@@ -165,6 +165,7 @@ async fn import_mines_commits_worth_keeping_into_anchored_notes() {
     for r in &recs {
         assert_eq!(r.kind, margincode_core::RecordKind::Note);
         assert_eq!(r.author_agent, "git");
+        assert_eq!(r.source.as_deref(), Some("import:git-history"));
         let sha = r.change_id.as_ref().unwrap().0.clone();
         assert_eq!(
             git_out(src.path(), &["log", "-1", "--format=%s", &sha]),

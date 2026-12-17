@@ -39,6 +39,8 @@ async fn record(s: &PgStore, summary: &str) -> Record {
             symbol: None,
         }],
         draft: false,
+        source: None,
+        outside: None,
     })
     .await
     .unwrap()

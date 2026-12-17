@@ -4,8 +4,8 @@ use std::sync::Arc;
 use chrono::Utc;
 use futures::future::join_all;
 use margincode_core::standing::{
-    DRAFT_MARK, EffectiveVerdict, Origin, OriginFacts, Overruling, Standing, VerdictKind,
-    hides_record, standing, unchecked_draft, without_origin,
+    DRAFT_MARK, EffectiveVerdict, OUTSIDE_MARK, Origin, OriginFacts, Overruling, Standing,
+    VerdictKind, hides_record, standing, unchecked_draft, without_origin,
 };
 use margincode_core::*;
 use margincode_index::{AnchorResolution, CodeIndex, IndexedSymbol, ScopeView};
@@ -120,6 +120,7 @@ impl Origins {
                 .filter(|v| v.kind == VerdictKind::Disputed),
             overruled: self.overruled(rec, reader),
             draft: self.unchecked_draft(rec, reader),
+            outside: rec.task_id != reader && rec.outside.as_ref().is_some_and(|k| !k.is_empty()),
         }
     }
 
@@ -142,6 +143,8 @@ pub(crate) struct Whence<'a> {
     pub disputed: Option<&'a EffectiveVerdict>,
     pub overruled: &'a [Overruling],
     pub draft: bool,
+    /// Another task's record whose writer had read outside content first (`Record::outside`).
+    pub outside: bool,
 }
 
 pub(crate) struct Gathered {
@@ -434,7 +437,12 @@ pub(crate) fn record_texts(
         },
     };
     let (short, long) = margincode_core::standing::verdict_marks(whence.disputed, whence.overruled);
-    let draft = if whence.draft { DRAFT_MARK } else { "" };
+    let draft = match (whence.draft, whence.outside) {
+        (true, true) => format!("{DRAFT_MARK}{OUTSIDE_MARK}"),
+        (true, false) => DRAFT_MARK.to_owned(),
+        (false, true) => OUTSIDE_MARK.to_owned(),
+        (false, false) => String::new(),
+    };
     let one = one_line(&rec.summary);
     let handle = format!("- {id} {kind}: {}{flag}{draft}{short}", clip(&one, 70));
     let mut summary = format!("- {id} {kind}: {one}{flag}{draft}{long}");
@@ -2247,6 +2255,8 @@ mod tests {
             held_reason: None,
             released_at: None,
             released_by: None,
+            source: None,
+            outside: None,
         }
     }
 
@@ -2458,6 +2468,45 @@ mod tests {
     }
 
     #[test]
+    fn another_tasks_record_written_after_outside_content_is_marked_on_every_tier() {
+        let reader = TaskId(uuid::Uuid::from_u128(1));
+        let after = Record {
+            outside: Some(vec!["web".into()]),
+            change_id: None,
+            ..rec("claude")
+        };
+        let origins = super::Origins::default();
+        let (_, texts) = super::record_texts(&after, false, false, origins.whence(&after, reader));
+        for text in &texts {
+            assert!(
+                text.starts_with(
+                    "- rec:00000000 note: Parse config files as TOML (after outside content)"
+                ),
+                "{text}"
+            );
+        }
+        // the reader's own record, one with none seen and one unknown: no mark
+        for quiet in [
+            Record {
+                task_id: reader,
+                ..after.clone()
+            },
+            Record {
+                outside: Some(vec![]),
+                ..after.clone()
+            },
+            Record {
+                outside: None,
+                ..after.clone()
+            },
+        ] {
+            let (_, [handle, _, _]) =
+                super::record_texts(&quiet, false, false, origins.whence(&quiet, reader));
+            assert!(!handle.contains("outside"), "{handle}");
+        }
+    }
+
+    #[test]
     fn a_disputed_records_handle_says_disputed_and_its_longer_tiers_say_why() {
         let verdict = standing::EffectiveVerdict {
             id: uuid::Uuid::from_u128(0xabcdef12 << 96),
@@ -2476,6 +2525,7 @@ mod tests {
             disputed: Some(&verdict),
             overruled: &[],
             draft: false,
+            outside: false,
         };
         let (_, [handle, summary, full]) = super::record_texts(&disputed, false, false, whence);
         assert_eq!(
@@ -2518,6 +2568,7 @@ mod tests {
                 disputed,
                 overruled,
                 draft: false,
+                outside: false,
             };
             super::record_texts(&record, false, false, whence).1
         };

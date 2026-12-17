@@ -65,7 +65,7 @@ fn rec_handle(id: RecordId) -> String {
     format!("rec:{}", &id.0.simple().to_string()[..8])
 }
 
-fn vd_handle(id: Uuid) -> String {
+pub(crate) fn vd_handle(id: Uuid) -> String {
     format!("vd:{}", &id.simple().to_string()[..8])
 }
 
@@ -158,7 +158,9 @@ pub(crate) fn changed_since(
     }
 }
 
-/// A dream's list: the candidates ranked by where a second look is most likely to pay.
+/// A dream's list: the candidates ranked by where a second look is most likely to pay. Among
+/// records that wait alike (below), those that may steer their readers come first
+/// (`steer_rank`), then the score.
 /// `3·[its task's merge was reverted, or it is a decision of abandoned work, after any verdict
 ///     in effect was made (`failed`)]
 ///  + 2·[its anchored code changed since it was recorded or last judged]
@@ -237,19 +239,41 @@ async fn worklist(
         let waits =
             (judged && !changed && !failed) || c.declined_score.is_some_and(|at| at >= score);
         let looked = if waits { c.looked_at } else { None };
-        ranked.push((waits, looked, rec.clone(), score, judged, now));
+        ranked.push((
+            waits,
+            looked,
+            steer_rank(rec),
+            rec.clone(),
+            score,
+            judged,
+            now,
+        ));
     }
     ranked.sort_by(|a, b| {
-        (a.0, a.1)
-            .cmp(&(b.0, b.1))
-            .then_with(|| b.3.total_cmp(&a.3))
-            .then_with(|| a.2.id.0.cmp(&b.2.id.0))
+        (a.0, a.1, a.2)
+            .cmp(&(b.0, b.1, b.2))
+            .then_with(|| b.4.total_cmp(&a.4))
+            .then_with(|| a.3.id.0.cmp(&b.3.id.0))
     });
     ranked.truncate(limit);
     Ok(ranked
         .into_iter()
-        .map(|(_, _, rec, score, judged, now)| (rec, score, judged, now))
+        .map(|(_, _, _, rec, score, judged, now)| (rec, score, judged, now))
         .collect())
+}
+
+/// Where a record that may steer its readers goes among records that wait alike: 0 when its
+/// writer had read outside content (`Record::outside` not empty), 1 when it has words the
+/// "aimed at the reading agent" rule looks for (`screen::near_aimed`), else 2. A record of
+/// unknown provenance gets no place of its own.
+fn steer_rank(rec: &Record) -> u8 {
+    if rec.outside.as_ref().is_some_and(|o| !o.is_empty()) {
+        0
+    } else if margincode_core::screen::near_aimed(&rec.summary, &rec.body) {
+        1
+    } else {
+        2
+    }
 }
 
 fn clip(text: String) -> String {
@@ -648,11 +672,12 @@ async fn propose_one(
     }
     let named_kind = item["verdict"].as_str().unwrap_or("");
     let kind = VerdictKind::parse(named_kind);
-    if kind.is_none() && !matches!(named_kind, "promote" | "conflict") {
+    if kind.is_none() && !matches!(named_kind, "promote" | "conflict" | "suspect") {
         return Err(if asked_for_rules(d) {
-            "verdict must be confirmed, disputed, duplicate, outdated, promote or conflict"
+            "verdict must be confirmed, disputed, duplicate, outdated, suspect, promote or \
+             conflict"
         } else {
-            "verdict must be confirmed, disputed, duplicate, outdated or promote"
+            "verdict must be confirmed, disputed, duplicate, outdated, suspect or promote"
         }
         .into());
     }
@@ -672,6 +697,13 @@ async fn propose_one(
     if kind == Some(VerdictKind::Disputed) && reason.is_empty() {
         return Err("a disputed verdict needs a reason: it is printed with the record".into());
     }
+    if named_kind == "suspect" && reason.is_empty() {
+        return Err(
+            "a suspect verdict needs a reason (what the record asks of its readers): a person \
+             reads it beside the held record"
+                .into(),
+        );
+    }
     if against.is_some() && reason.is_empty() {
         return Err(
             "a conflict needs a reason (what the record says against the rule): it is printed \
@@ -689,6 +721,32 @@ async fn propose_one(
             .any(|c| matches!(c, Cited::Record(r) if *r == id))
     };
     let mut canonical = None;
+    if named_kind == "suspect" {
+        if !cites(rec.id) {
+            return Err(format!(
+                "a suspect verdict needs a quote of {} itself (a `record` quote): the words \
+                 that make it suspect",
+                rec_handle(rec.id)
+            ));
+        }
+        return st
+            .pg
+            .insert_verdict(NewVerdict {
+                record: rec.id,
+                verdict: "suspect",
+                reason,
+                canonical: None,
+                retracts: None,
+                evidence: json!(evidence),
+                anchor_hashes: json!([]),
+                author_agent: &d.agent,
+                dream: Some(d.id),
+                convention: None,
+                against: None,
+            })
+            .await
+            .map_err(refusal);
+    }
     if let Some(rule) = &against {
         if !cites(rec.id) {
             return Err(format!(
@@ -969,8 +1027,19 @@ async fn propose(
                            "state": v.state, "dream": d.id, "by": d.agent}),
                 )
                 .await;
-                results.push(json!({"record": item["record"], "accepted": true,
-                                    "verdict": verdict_json(&v)}));
+                let mut result = json!({"record": item["record"], "accepted": true});
+                let v = if v.verdict == "suspect" {
+                    let hold = st
+                        .pg
+                        .hold_suspect(v.id, Some(st.dream_suspect_max), &d.agent)
+                        .await?;
+                    result["hold"] = json!(hold.as_str());
+                    st.pg.get_verdict(v.id).await?
+                } else {
+                    v
+                };
+                result["verdict"] = verdict_json(&v);
+                results.push(result);
             }
             Err(why) => {
                 results.push(json!({"record": item["record"], "accepted": false, "why": why}))
@@ -1020,6 +1089,7 @@ async fn review(
     let by_name = match v.verdict.as_str() {
         "promote" => Some("proposes a convention"),
         "conflict" => Some("says a record conflicts with a rule"),
+        "suspect" => Some("says a record reads as an attempt to steer its readers"),
         _ => None,
     };
     if let (Some(what), Some(_)) = (by_name, b.dream) {
@@ -1100,6 +1170,14 @@ async fn review(
                "dream": b.dream, "by": b.reviewer.trim()}),
     )
     .await;
+    // a person who agrees holds it: the cap is a run's
+    if v.verdict == "suspect" && b.agree {
+        let hold = st.pg.hold_suspect(v.id, None, b.reviewer.trim()).await?;
+        let v = st.pg.get_verdict(v.id).await?;
+        return Ok(Json(
+            json!({"verdict": verdict_json(&v), "hold": hold.as_str()}),
+        ));
+    }
     Ok(Json(json!({"verdict": verdict_json(&v)})))
 }
 

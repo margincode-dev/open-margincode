@@ -173,6 +173,10 @@ const FROZEN: &[(&str, &str)] = &[
         "0042_provenance.sql",
         "a1155666f994a170c86225ee4fc0858cd8beb0e29873c2efc5a4809451a86eb8",
     ),
+    (
+        "0043_suspect.sql",
+        "0d12565ac2df1c9764f4af0011569a7c326236bf9b378fe5f92d081bcc5defdc",
+    ),
 ];
 
 #[test]

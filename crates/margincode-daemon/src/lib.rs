@@ -113,6 +113,9 @@ pub struct AppState {
     /// `AV_PLAIN_RECORDS`: packs and record lists without the correction lines and the origin
     /// standing (`Packer::with_plain_records`), and no superseding another task's record.
     pub(crate) plain_records: bool,
+    /// `AV_DREAM_SUSPECT_MAX` (default 5): how many records one dream run may hold for a person
+    /// with `suspect` verdicts; past it a `suspect` is stored and listed, not applied.
+    pub(crate) dream_suspect_max: u32,
     /// `AV_ASK_LEVEL`: how far an agent whose profile names no level goes without an answer.
     pub(crate) ask_level: margincode_core::question::AskLevel,
     /// What sessions reported adding outside any task workspace (`POST /v1/footprint`), newest
@@ -146,6 +149,9 @@ pub struct AppState {
     shutdown: Arc<tokio::sync::watch::Sender<bool>>,
     reclaim_passes: Arc<tokio::sync::watch::Sender<u64>>,
 }
+
+/// `AV_DREAM_SUSPECT_MAX` when unset.
+pub const DREAM_SUSPECT_MAX: u32 = 5;
 
 impl AppState {
     /// No semantic layer: `POST /v1/reindex` only rebuilds the outbox.
@@ -184,6 +190,7 @@ impl AppState {
             pg_dir: None,
             build_cache: true,
             plain_records: false,
+            dream_suspect_max: DREAM_SUSPECT_MAX,
             ask_level: margincode_core::question::AskLevel::Balanced,
             footprints: Arc::default(),
             mcp: Arc::default(),
@@ -226,6 +233,13 @@ impl AppState {
 
     pub(crate) fn signal_shutdown(&self) {
         self.shutdown.send_replace(true);
+    }
+
+    /// At most `n` records held by `suspect` verdicts per dream run (`AV_DREAM_SUSPECT_MAX`);
+    /// `0` stores suspects and holds none.
+    pub fn with_dream_suspect_max(mut self, n: u32) -> Self {
+        self.dream_suspect_max = n;
+        self
     }
 
     /// At most `n` task starts copy an index at once (`AV_MAX_CONCURRENT_STARTS`).

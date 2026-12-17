@@ -14,6 +14,16 @@
 - `av context backfill` leaves out holding tasks (the repository's memory, its rule files, its
   git history, an import): they are no one's work, so there is no pack outcome to measure.
   Outcomes an earlier backfill stored for them stay, so `av context stats` still counts them.
+- **The npm package is published without a token.** The release workflow's npm job uses npm
+  trusted publishing (OIDC: `id-token: write`, npm 11.5.1 or later, no `registry-url` in
+  `setup-node`), with provenance, instead of the secret `NPM_TOKEN`; it no longer skips when
+  that secret is absent. The package's Trusted Publisher on npmjs.com must name
+  `margincode-dev/open-margincode` and `release.yml`. "npm" in `docs/install.md`.
+- **The release workflow no longer replaces a published release's files silently.** A run for a
+  tag whose release is published (with files) fails before uploading unless started by hand with
+  `replace_assets`; a draft or empty release is still filled in, so a failed upload can be re-run.
+  A new input `npm_only` publishes only the npm package for an existing release (no build, no
+  upload): `gh workflow run release.yml -f tag=release/X.Y.Z -f npm_only=true`.
 
 ## 0.0.9 (2026-12-15)
 

@@ -1,0 +1,43 @@
+## Per results directory (the counts replay-report shows)
+
+| directory | label | model | task file | valid | failed | invalid | not run | passed / checked |
+|---|---|---|---|---|---|---|---|---|
+| haiku-a | haiku-a | claude-haiku-5-5 | aaaaaaaaaaaa | 10 | 1 | 0 | 1 | 6 / 10 |
+| haiku-b | haiku-b | claude-haiku-5-5 | bbbbbbbbbbbb | 11 | 0 | 1 | 0 | 6 / 11 |
+| sonnet-a | sonnet-a | claude-sonnet-5-5 | aaaaaaaaaaaa | 12 | 0 | 0 | 0 | 11 / 12 |
+| local-a | local-a | local-model | aaaaaaaaaaaa | 12 | 0 | 0 | 0 | 3 / 12 |
+| local-b | local-b | local-model | bbbbbbbbbbbb | 12 | 0 | 0 | 0 | 2 / 12 |
+
+## Primary: check passed with a change, per model
+
+| model | sessions | valid | failed | invalid | not run | passed / checked | share | 95% interval |
+|---|---|---|---|---|---|---|---|---|
+| claude-haiku-5-5 | 24 | 21 | 1 | 1 | 1 | 12 / 21 | 57% | 37% to 76% |
+| claude-sonnet-5-5 | 12 | 12 | 0 | 0 | 0 | 11 / 12 | not shown (under 20 valid) | - |
+| local-model | 24 | 24 | 0 | 0 | 0 | 5 / 24 | 21% | 9% to 40% |
+
+Rule (a), ceiling and floor: **the tasks discriminate; rankings only as the paired comparisons below say**.
+
+## Paired comparisons (rule (c): same task file, same check, tasks both ran)
+
+| A | B | tasks | both | only A | only B | neither | p (exact) | reading |
+|---|---|---|---|---|---|---|---|---|
+| claude-haiku-5-5 | claude-sonnet-5-5 | 10 | 6 | 0 | 4 | 0 | 0.125 | not compared: a model is not shown |
+| claude-haiku-5-5 | local-model | 21 | 3 | 9 | 2 | 7 | 0.065 | no difference shown |
+| claude-sonnet-5-5 | local-model | 12 | 3 | 8 | 0 | 1 | 0.008 | not compared: a model is not shown |
+
+## Secondary, per model (valid sessions; total cost holds every session)
+
+| model | mean recall | mean precision | mean cost | total cost | cost per passed task |
+|---|---|---|---|---|---|
+| claude-haiku-5-5 | 1.00 | 0.50 | $0.050 | $1.150 | $0.096 |
+| claude-sonnet-5-5 | 0.92 | 0.50 | $0.112 | $1.340 | $0.122 |
+| local-model | 1.00 | 0.50 | $0.000 | $0.000 | $0.000 |
+
+## Per repository, passed / checked (descriptive, no rule)
+
+| model | made-up | other |
+|---|---|---|
+| claude-haiku-5-5 | 6 / 10 | 6 / 11 |
+| claude-sonnet-5-5 | 11 / 12 | 0 / 0 |
+| local-model | 3 / 12 | 2 / 12 |

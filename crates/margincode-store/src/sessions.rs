@@ -26,6 +26,8 @@ pub struct AgentSession {
     pub outside_tools: Vec<String>,
     pub outside_first: Option<DateTime<Utc>>,
     pub outside_last: Option<DateTime<Utc>>,
+    /// Its start hook said av's outside hook is installed beside it.
+    pub outside_hook: bool,
 }
 
 /// Most MCP tool names kept per session.
@@ -124,32 +126,26 @@ impl PgStore {
         Ok(())
     }
 
-    /// What `session` of `task` reported, `None` when av never heard of the session.
-    pub async fn session_outside(
-        &self,
-        task: TaskId,
-        session: &str,
-    ) -> Result<Option<SessionOutside>> {
-        let row: Option<(Option<String>, Option<Vec<String>>)> = sqlx::query_as(
-            "SELECT tool, outside_kinds FROM agent_sessions WHERE task_id = $1 AND session = $2",
+    /// Notes that the start hook of `session` of `task` said the outside hook is installed.
+    pub async fn note_outside_hook(&self, task: TaskId, session: &str) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO agent_sessions (task_id, session, outside_hook) VALUES ($1, $2, true)
+             ON CONFLICT (task_id, session) DO UPDATE SET outside_hook = true",
         )
         .bind(task.0)
         .bind(session)
-        .fetch_optional(self.pool())
+        .execute(self.pool())
         .await
         .map_err(serr)?;
-        Ok(row.map(|(tool, kinds)| SessionOutside {
-            tool,
-            kinds: kinds.unwrap_or_default(),
-        }))
+        Ok(())
     }
 
-    /// What every session of `task` its hooks noted reported: the MCP sessions (`mcp-` digests)
-    /// are left out, since no hook reports for them.
+    /// What every session of `task` reported, MCP sessions (`mcp-` digests) included.
     pub async fn task_outside(&self, task: TaskId) -> Result<Vec<SessionOutside>> {
-        let rows: Vec<(Option<String>, Option<Vec<String>>)> = sqlx::query_as(
-            "SELECT tool, outside_kinds FROM agent_sessions
-             WHERE task_id = $1 AND session NOT LIKE 'mcp-%' ORDER BY session",
+        type Row = (String, Option<String>, Option<Vec<String>>, bool);
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT session, tool, outside_kinds, outside_hook FROM agent_sessions
+             WHERE task_id = $1 ORDER BY session",
         )
         .bind(task.0)
         .fetch_all(self.pool())
@@ -157,9 +153,11 @@ impl PgStore {
         .map_err(serr)?;
         Ok(rows
             .into_iter()
-            .map(|(tool, kinds)| SessionOutside {
+            .map(|(session, tool, kinds, outside_hook)| SessionOutside {
+                session,
                 tool,
                 kinds: kinds.unwrap_or_default(),
+                outside_hook,
             })
             .collect())
     }
@@ -169,6 +167,7 @@ impl PgStore {
         let rows = sqlx::query(
             "SELECT s.task_id, s.session, s.tool, s.model, s.first_seen, s.last_seen,
                     s.outside_kinds, s.outside_tools, s.outside_first, s.outside_last,
+                    s.outside_hook,
                     (SELECT count(*) FROM record_shows r
                       WHERE r.task_id = s.task_id AND r.session = s.session) AS shown
              FROM agent_sessions s JOIN tasks t ON t.id = s.task_id
@@ -202,6 +201,7 @@ impl PgStore {
                         .unwrap_or_default(),
                     outside_first: r.try_get("outside_first").map_err(serr)?,
                     outside_last: r.try_get("outside_last").map_err(serr)?,
+                    outside_hook: r.try_get("outside_hook").map_err(serr)?,
                 })
             })
             .collect()

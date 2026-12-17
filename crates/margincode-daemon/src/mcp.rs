@@ -476,7 +476,7 @@ async fn inner(
     body: Option<Value>,
     generation: Option<i64>,
 ) -> (StatusCode, Value) {
-    inner_with(st, method, uri, body, generation, None, false).await
+    inner_with(st, method, uri, body, generation, None, None).await
 }
 
 async fn inner_with(
@@ -486,16 +486,17 @@ async fn inner_with(
     body: Option<Value>,
     generation: Option<i64>,
     phase: Option<crate::routing_api::NextPhase>,
-    named: bool,
+    session: Option<&McpSession>,
 ) -> (StatusCode, Value) {
+    let client = session.and_then(|s| s.client.as_deref());
     let mut req = Request::builder()
         .method(method)
         .uri(uri)
-        .extension(crate::provenance::ViaMcp);
+        .extension(crate::provenance::ViaMcp::of(client));
     if let Some(phase) = phase {
         req = req.extension(phase);
     }
-    if named {
+    if session.is_some_and(|s| s.named) {
         req = req.extension(crate::task_file::NamedByAgent);
     }
     if let Some(g) = generation {
@@ -1409,7 +1410,7 @@ async fn run_tool(
             }
         }
     };
-    let (status, mut out) = inner_with(st, method, &uri, body, generation, phase, s.named).await;
+    let (status, mut out) = inner_with(st, method, &uri, body, generation, phase, Some(s)).await;
     // a render is a plain `fn`, so the daemon's path it would print is replaced here
     if args["checkout"] == true
         && ["start_task", "claim_task"].contains(&name)

@@ -923,6 +923,10 @@ pub(crate) struct RecordBody {
     /// record's `outside` (`provenance::Writer::outside`).
     #[serde(default)]
     pub(crate) session: Option<String>,
+    /// The writer's hooks could not deliver an outside report (`av` keeps it until they do):
+    /// without a kind on the task, the record's `outside` is unknown.
+    #[serde(default)]
+    pub(crate) outside_lost: bool,
 }
 
 /// Everything `write_record` could refuse on that does not depend on the write itself, so a batch
@@ -1118,7 +1122,7 @@ pub(crate) async fn write_record(
     let warnings = qualify_anchors(st, task, &mut anchors).await?;
     let hashes = st.packer.anchor_hashes(task.id, &anchors).await?;
     let stamp = writer
-        .stamp(st, task, b.session.as_deref(), b.draft)
+        .stamp(st, task, b.session.as_deref(), b.draft, b.outside_lost)
         .await?;
     let record = st
         .store
@@ -1370,6 +1374,10 @@ pub(crate) struct ContextQuery {
     /// The agent tool asking (`claude-code`, `codex`, ...) and its model, noted with the session.
     tool: Option<String>,
     model: Option<String>,
+    /// The session-start hook says av's outside hook is installed beside it
+    /// (`provenance::outside_of`).
+    #[serde(default)]
+    outside_hook: bool,
 }
 
 async fn context(
@@ -1392,6 +1400,7 @@ impl ContextQuery {
             self.tool.as_deref(),
             self.model.as_deref(),
         )
+        .map(|seen| seen.with_outside_hook(self.outside_hook))
     }
 
     pub(crate) fn pack_request(self, task_id: TaskId) -> PackRequest {

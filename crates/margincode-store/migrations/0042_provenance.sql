@@ -12,3 +12,6 @@ ALTER TABLE agent_sessions ADD COLUMN outside_kinds text[];
 ALTER TABLE agent_sessions ADD COLUMN outside_tools text[];
 ALTER TABLE agent_sessions ADD COLUMN outside_first timestamptz;
 ALTER TABLE agent_sessions ADD COLUMN outside_last timestamptz;
+-- The session's start hook said av's outside hook is installed beside it (written by an `av`
+-- that installs both): only then can "nothing reported" mean nothing was read.
+ALTER TABLE agent_sessions ADD COLUMN outside_hook boolean NOT NULL DEFAULT false;

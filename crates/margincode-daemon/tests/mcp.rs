@@ -3148,3 +3148,77 @@ async fn an_mcp_write_is_sourced_mcp_and_takes_its_tasks_hook_marks() {
     assert_eq!(source.as_deref(), Some("mcp"));
     assert_eq!(outside, None, "a repo's memory is every agent's");
 }
+
+/// An MCP session of `client` acting as `agent`.
+async fn named_client(e: &Env, agent: &str, client: &str) -> String {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header("content-type", "application/json")
+        .header("x-av-agent", agent)
+        .body(Body::from(
+            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": client, "version": "1"}}})
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = e.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    resp.headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// `[]` over MCP needs a Claude Code client beside a covered hook session of the task; a Codex
+/// agent continuing the task over MCP, which no hook of av's watches, writes unknown, and so
+/// does any later write once its session has been on the task.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quiet_mcp_write_is_none_seen_only_from_claude_code_beside_its_hooks() {
+    let e = env().await;
+    let t = start_task(&e, "Improve greeting").await;
+    let task = margincode_core::TaskId(id(&t).parse().unwrap());
+    e.store
+        .note_session(task, "s-1", Some("claude-code"), None)
+        .await
+        .unwrap();
+    e.store.note_outside_hook(task, "s-1").await.unwrap();
+    let record = |summary: &str| json!({"kind": "note", "summary": summary});
+    let claude = named_client(&e, "claude", "claude-code").await;
+    text(&tool(&e, &claude, "record", record("from claude code")).await);
+    let codex = named_client(&e, "claude", "codex").await;
+    text(&tool(&e, &codex, "record", record("from codex")).await);
+    text(&tool(&e, &codex, "get_context", json!({})).await);
+    let mut mixed = None;
+    for _ in 0..50 {
+        text(&tool(&e, &claude, "record", record("after codex")).await);
+        let records = margincode_core::IntentStore::task_records(&*e.store, task)
+            .await
+            .unwrap();
+        let last = records
+            .iter()
+            .rfind(|r| r.summary == "after codex")
+            .unwrap()
+            .outside
+            .clone();
+        if last.is_none() {
+            mixed = Some(last);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let records = margincode_core::IntentStore::task_records(&*e.store, task)
+        .await
+        .unwrap();
+    let by = |s: &str| records.iter().find(|r| r.summary == s).unwrap().clone();
+    assert_eq!(by("from claude code").outside, Some(vec![]));
+    assert_eq!(
+        by("from codex").outside,
+        None,
+        "no hook of av's watches codex"
+    );
+    assert_eq!(mixed, Some(None), "codex's session has been on the task");
+}

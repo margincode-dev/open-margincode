@@ -65,6 +65,8 @@ impl Env {
                 author_agent: "a".into(),
                 anchors: vec![],
                 draft: false,
+                source: None,
+                outside: None,
             })
             .await
             .unwrap()

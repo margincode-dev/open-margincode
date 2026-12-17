@@ -670,6 +670,8 @@ impl PgStore {
                 held_reason: r.try_get("held_reason").map_err(serr)?,
                 released_at: r.try_get("released_at").map_err(serr)?,
                 released_by: r.try_get("released_by").map_err(serr)?,
+                source: r.try_get("source").map_err(serr)?,
+                outside: r.try_get("outside").map_err(serr)?,
             });
         }
         let ids: Vec<Uuid> = out.iter().map(|r| r.id.0).collect();
@@ -811,7 +813,7 @@ pub struct ExportTask {
 }
 
 pub(crate) const RECORD_COLS: &str = "r.id, r.task_id, r.kind, r.summary, r.body, r.change_id, r.supersedes, r.author_agent, r.created_at, r.draft,
-    r.held_reason, r.released_at, r.released_by,
+    r.held_reason, r.released_at, r.released_by, r.source, r.outside,
     (SELECT n.id FROM records n WHERE n.supersedes = r.id AND (n.held_reason IS NULL OR n.released_at IS NOT NULL)
      ORDER BY n.created_at LIMIT 1) AS superseded_by";
 
@@ -2786,6 +2788,11 @@ async fn insert_record(
 ) -> Result<RecordId> {
     let id = Uuid::new_v4();
     let held = r.held();
+    let outside = r.outside.clone().map(|mut kinds| {
+        kinds.sort();
+        kinds.dedup();
+        kinds
+    });
     let repo: String = sqlx::query_scalar("SELECT repo FROM tasks WHERE id = $1")
         .bind(r.task_id.0)
         .fetch_optional(&mut **tx)
@@ -2866,10 +2873,10 @@ async fn insert_record(
     };
     sqlx::query(
         "INSERT INTO records (id, task_id, kind, summary, body, change_id, supersedes, author_agent,
-                              receipt_id, draft, held_reason)
+                              receipt_id, draft, held_reason, source, outside)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,
                  (SELECT c.id FROM context_receipts c
-                  WHERE replace(c.id::text, '-', '') LIKE $9 LIMIT 1), $10, $11)",
+                  WHERE replace(c.id::text, '-', '') LIKE $9 LIMIT 1), $10, $11, $12, $13)",
     )
     .bind(id)
     .bind(r.task_id.0)
@@ -2882,6 +2889,8 @@ async fn insert_record(
     .bind(receipt_hex)
     .bind(r.draft)
     .bind(held.map(|h| h.as_str()))
+    .bind(&r.source)
+    .bind(outside)
     .execute(&mut **tx)
     .await
     .map_err(serr)?;
@@ -3054,6 +3063,8 @@ impl PgStore {
             author_agent: row.try_get("author_agent").map_err(serr)?,
             anchors: vec![],
             draft: false,
+            source: None,
+            outside: None,
         };
         let repo: String = row.try_get("repo").map_err(serr)?;
         let change_id = row

@@ -125,6 +125,10 @@ pub fn unchecked_draft(verdict: Option<&EffectiveVerdict>, draft: bool) -> bool 
 /// What an unchecked draft's line says after its summary.
 pub const DRAFT_MARK: &str = " (draft, unchecked)";
 
+/// What another task's record says after its summary when its writer had read outside content
+/// first (`Record::outside`, `margincode_core::provenance`).
+pub const OUTSIDE_MARK: &str = " (after outside content)";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectiveVerdict {
     pub id: uuid::Uuid,

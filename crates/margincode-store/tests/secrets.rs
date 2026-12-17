@@ -28,6 +28,8 @@ fn note(task: TaskId, body: &str) -> NewRecord {
         author_agent: "claude".into(),
         anchors: vec![],
         draft: false,
+        source: None,
+        outside: None,
     }
 }
 

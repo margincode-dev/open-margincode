@@ -293,6 +293,13 @@ pub struct NewRecord {
     /// unchecked until a verdict confirms it. Always a `note`; it explains nothing.
     #[serde(default)]
     pub draft: bool,
+    /// How the write reached the daemon (`provenance::Source`); `None` when it cannot tell.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The kinds of outside content (`provenance::OUTSIDE_KINDS`) the writing session had read
+    /// by then: empty when none was reported, `None` when unknown.
+    #[serde(default)]
+    pub outside: Option<Vec<String>>,
 }
 
 impl NewRecord {
@@ -399,6 +406,12 @@ pub struct Record {
     pub released_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub released_by: Option<String>,
+    /// See `NewRecord::source`.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// See `NewRecord::outside`.
+    #[serde(default)]
+    pub outside: Option<Vec<String>>,
 }
 
 impl Record {
@@ -929,6 +942,8 @@ mod tests {
             author_agent: "test".into(),
             anchors: vec![],
             draft: false,
+            source: None,
+            outside: None,
         }
     }
 

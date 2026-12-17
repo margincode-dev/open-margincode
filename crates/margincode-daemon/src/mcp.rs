@@ -488,7 +488,10 @@ async fn inner_with(
     phase: Option<crate::routing_api::NextPhase>,
     named: bool,
 ) -> (StatusCode, Value) {
-    let mut req = Request::builder().method(method).uri(uri);
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .extension(crate::provenance::ViaMcp);
     if let Some(phase) = phase {
         req = req.extension(phase);
     }

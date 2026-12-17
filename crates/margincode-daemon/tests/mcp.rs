@@ -3087,3 +3087,64 @@ async fn the_record_tool_says_when_a_record_is_held_for_a_person() {
         "{said}"
     );
 }
+
+/// No hook can name an MCP session, so an MCP write to a task takes what the task's hook
+/// sessions reported, and one to a repo's memory stays unknown.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_write_is_sourced_mcp_and_takes_its_tasks_hook_marks() {
+    let e = env().await;
+    let t = start_task(&e, "Improve greeting").await;
+    let s = named(&e, "claude").await;
+    let before = text(
+        &tool(
+            &e,
+            &s,
+            "record",
+            json!({"kind": "note", "summary": "first"}),
+        )
+        .await,
+    );
+    assert!(before.starts_with("recorded rec:"), "{before}");
+    let (status, _) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/outside", id(&t)),
+        Some(json!({"session": "s-1", "kind": "web"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    text(
+        &tool(
+            &e,
+            &s,
+            "record",
+            json!({"kind": "note", "summary": "second"}),
+        )
+        .await,
+    );
+    let other = named(&e, "nobody").await;
+    text(
+        &tool(
+            &e,
+            &other,
+            "record",
+            json!({"kind": "note", "summary": "remembered", "repo": "demo"}),
+        )
+        .await,
+    );
+    let task = margincode_core::TaskId(id(&t).parse().unwrap());
+    let records = margincode_core::IntentStore::task_records(&*e.store, task)
+        .await
+        .unwrap();
+    let by = |s: &str| records.iter().find(|r| r.summary == s).unwrap().clone();
+    assert_eq!(by("first").source.as_deref(), Some("mcp"));
+    assert_eq!(by("first").outside, None, "no hook session of the task yet");
+    assert_eq!(by("second").outside, Some(vec!["web".to_owned()]));
+    let (source, outside): (Option<String>, Option<Vec<String>>) =
+        sqlx::query_as("SELECT source, outside FROM records WHERE summary = 'remembered'")
+            .fetch_one(e.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(source.as_deref(), Some("mcp"));
+    assert_eq!(outside, None, "a repo's memory is every agent's");
+}

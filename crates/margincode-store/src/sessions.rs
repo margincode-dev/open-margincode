@@ -1,7 +1,9 @@
 //! Which agent tool and model each session came from (`agent_sessions`) and which records the
-//! pre-read hook showed in it (`record_shows`). Names, ids and paths only, never text.
+//! pre-read hook showed in it (`record_shows`), and what outside content its hooks reported it
+//! read (migration 0042). Names, ids, paths and kinds only, never text.
 
 use chrono::{DateTime, Utc};
+use margincode_core::provenance::SessionOutside;
 use margincode_core::*;
 use serde::Serialize;
 use sqlx::Row;
@@ -18,7 +20,16 @@ pub struct AgentSession {
     pub last_seen: DateTime<Utc>,
     /// Records the pre-read hook showed in this session.
     pub shown: i64,
+    /// The kinds of outside content its hooks reported (`provenance::OUTSIDE_KINDS`), sorted.
+    pub outside_kinds: Vec<String>,
+    /// Other MCP servers' tools it called.
+    pub outside_tools: Vec<String>,
+    pub outside_first: Option<DateTime<Utc>>,
+    pub outside_last: Option<DateTime<Utc>>,
 }
+
+/// Most MCP tool names kept per session.
+const MAX_OUTSIDE_TOOLS: i32 = 32;
 
 impl PgStore {
     /// Notes that `session` of `task` asked for context: moves `last_seen`, and a given tool or
@@ -75,10 +86,89 @@ impl PgStore {
         Ok(())
     }
 
+    /// Notes that `session` of `task` read outside content of `kind` (and, for `mcp`, called
+    /// `tool`): adds the kind and the tool once each, keeps the first time and moves the last.
+    pub async fn note_outside(
+        &self,
+        task: TaskId,
+        session: &str,
+        kind: &str,
+        tool: Option<&str>,
+    ) -> Result<()> {
+        let tools: Vec<&str> = tool.into_iter().collect();
+        sqlx::query(
+            "INSERT INTO agent_sessions (task_id, session, outside_kinds, outside_tools,
+                                         outside_first, outside_last)
+             VALUES ($1, $2, ARRAY[$3], $4, now(), now())
+             ON CONFLICT (task_id, session) DO UPDATE
+               SET outside_kinds = ARRAY(SELECT DISTINCT k FROM unnest(
+                       coalesce(agent_sessions.outside_kinds, '{}') || $3) AS k ORDER BY k),
+                   outside_tools = CASE
+                       WHEN cardinality($4::text[]) = 0
+                         OR $4 <@ coalesce(agent_sessions.outside_tools, '{}')
+                         OR cardinality(agent_sessions.outside_tools) >= $5
+                       THEN agent_sessions.outside_tools
+                       ELSE coalesce(agent_sessions.outside_tools, '{}') || $4 END,
+                   outside_first = coalesce(agent_sessions.outside_first, now()),
+                   outside_last = now(),
+                   last_seen = now()",
+        )
+        .bind(task.0)
+        .bind(session)
+        .bind(kind)
+        .bind(&tools)
+        .bind(MAX_OUTSIDE_TOOLS)
+        .execute(self.pool())
+        .await
+        .map_err(serr)?;
+        Ok(())
+    }
+
+    /// What `session` of `task` reported, `None` when av never heard of the session.
+    pub async fn session_outside(
+        &self,
+        task: TaskId,
+        session: &str,
+    ) -> Result<Option<SessionOutside>> {
+        let row: Option<(Option<String>, Option<Vec<String>>)> = sqlx::query_as(
+            "SELECT tool, outside_kinds FROM agent_sessions WHERE task_id = $1 AND session = $2",
+        )
+        .bind(task.0)
+        .bind(session)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(serr)?;
+        Ok(row.map(|(tool, kinds)| SessionOutside {
+            tool,
+            kinds: kinds.unwrap_or_default(),
+        }))
+    }
+
+    /// What every session of `task` its hooks noted reported: the MCP sessions (`mcp-` digests)
+    /// are left out, since no hook reports for them.
+    pub async fn task_outside(&self, task: TaskId) -> Result<Vec<SessionOutside>> {
+        let rows: Vec<(Option<String>, Option<Vec<String>>)> = sqlx::query_as(
+            "SELECT tool, outside_kinds FROM agent_sessions
+             WHERE task_id = $1 AND session NOT LIKE 'mcp-%' ORDER BY session",
+        )
+        .bind(task.0)
+        .fetch_all(self.pool())
+        .await
+        .map_err(serr)?;
+        Ok(rows
+            .into_iter()
+            .map(|(tool, kinds)| SessionOutside {
+                tool,
+                kinds: kinds.unwrap_or_default(),
+            })
+            .collect())
+    }
+
     /// The repo's sessions seen within the last `days`, most recent first, at most `limit`.
     pub async fn sessions(&self, repo: &str, days: u32, limit: u32) -> Result<Vec<AgentSession>> {
         let rows = sqlx::query(
             "SELECT s.task_id, s.session, s.tool, s.model, s.first_seen, s.last_seen,
+                    s.outside_kinds, s.outside_tools, s.outside_first, s.outside_last,
                     (SELECT count(*) FROM record_shows r
                       WHERE r.task_id = s.task_id AND r.session = s.session) AS shown
              FROM agent_sessions s JOIN tasks t ON t.id = s.task_id
@@ -102,6 +192,16 @@ impl PgStore {
                     first_seen: r.try_get("first_seen").map_err(serr)?,
                     last_seen: r.try_get("last_seen").map_err(serr)?,
                     shown: r.try_get("shown").map_err(serr)?,
+                    outside_kinds: r
+                        .try_get::<Option<Vec<String>>, _>("outside_kinds")
+                        .map_err(serr)?
+                        .unwrap_or_default(),
+                    outside_tools: r
+                        .try_get::<Option<Vec<String>>, _>("outside_tools")
+                        .map_err(serr)?
+                        .unwrap_or_default(),
+                    outside_first: r.try_get("outside_first").map_err(serr)?,
+                    outside_last: r.try_get("outside_last").map_err(serr)?,
                 })
             })
             .collect()

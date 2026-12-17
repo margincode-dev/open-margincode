@@ -31,7 +31,8 @@ async fn list(State(st): State<AppState>, Path(repo): Path<String>) -> ApiResult
         held.push(json!({
             "id": r.id, "handle": rec_handle(r.id), "kind": r.kind.as_str(),
             "summary": r.summary, "reason": r.held_reason, "author": r.author_agent,
-            "task": task.slug, "created_at": r.created_at,
+            "task": task.slug, "created_at": r.created_at, "source": r.source,
+            "outside": r.outside,
         }));
     }
     Ok(Json(json!({ "held": held })))

@@ -2247,6 +2247,8 @@ mod tests {
             held_reason: None,
             released_at: None,
             released_by: None,
+            source: None,
+            outside: None,
         }
     }
 

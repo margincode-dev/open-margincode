@@ -30,6 +30,8 @@ fn rec(task: TaskId, kind: RecordKind, summary: &str, anchors: Vec<Anchor>) -> N
         author_agent: "claude".into(),
         anchors,
         draft: false,
+        source: None,
+        outside: None,
     }
 }
 

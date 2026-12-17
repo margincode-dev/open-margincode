@@ -63,6 +63,8 @@ async fn notes_arrive_as_drafts_anchored_to_files_main_has_and_once_only() {
         assert_eq!(rec.kind, margincode_core::RecordKind::Note);
         assert!(rec.draft, "{rec:?}");
         assert_eq!(rec.author_agent, "claude-mem");
+        assert_eq!(rec.source.as_deref(), Some("import:claude-mem"));
+        assert_eq!(rec.outside, None);
         assert!(rec.summary.chars().count() <= 200, "{}", rec.summary);
     }
     let first = recs

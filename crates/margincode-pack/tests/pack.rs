@@ -4218,6 +4218,8 @@ async fn records_at_shows_changed_and_stale_flags_matching_the_pack() {
             change_id: None,
             supersedes: None,
             draft: false,
+            source: None,
+            outside: None,
         })
         .await
         .unwrap();
@@ -4239,6 +4241,8 @@ async fn records_at_shows_changed_and_stale_flags_matching_the_pack() {
             change_id: None,
             supersedes: None,
             draft: false,
+            source: None,
+            outside: None,
         })
         .await
         .unwrap();
@@ -4257,6 +4261,8 @@ async fn records_at_shows_changed_and_stale_flags_matching_the_pack() {
             change_id: None,
             supersedes: None,
             draft: false,
+            source: None,
+            outside: None,
         })
         .await
         .unwrap();

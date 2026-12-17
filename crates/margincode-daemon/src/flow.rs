@@ -238,6 +238,7 @@ pub(crate) async fn submit(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
+    ext: axum::http::Extensions,
     Json(body): Json<SubmitBody>,
 ) -> ApiResult<SubmitReport> {
     // held until the transition, so no checkpoint moves the head between the gate and the status
@@ -309,7 +310,8 @@ pub(crate) async fn submit(
     let mut warnings = vec![];
     let mut written = Vec::with_capacity(inline.len());
     for r in inline {
-        let (rec, said) = write_record(&st, &task, r).await?;
+        let writer = crate::provenance::Writer::of(&ext, &headers);
+        let (rec, said) = write_record(&st, &task, r, writer).await?;
         recorded.push(rec.id);
         warnings.extend(said);
         written.push(rec);
@@ -490,6 +492,8 @@ pub(crate) async fn validate(
             author_agent: b.agent,
             anchors: vec![],
             draft: false,
+            source: None,
+            outside: None,
         })
         .await?;
     let task = st.store.get_task(task.id).await?;
@@ -800,6 +804,8 @@ pub(crate) async fn carry_approval(st: &AppState, task: &Task) -> Result<Option<
                 author_agent: CARRIER.into(),
                 anchors: vec![],
                 draft: false,
+                source: None,
+                outside: None,
             },
         )
         .await?;
@@ -1135,6 +1141,8 @@ pub(crate) async fn review(
                 author_agent: b.reviewer.clone(),
                 anchors,
                 draft: false,
+                source: None,
+                outside: None,
             })
             .await?;
         findings.push(finding);
@@ -1455,6 +1463,8 @@ pub(crate) async fn revert(
                 author_agent: b.agent,
                 anchors: vec![],
                 draft: false,
+                source: None,
+                outside: None,
             },
         )
         .await?;
@@ -1515,6 +1525,8 @@ pub(crate) async fn undo(
             author_agent: b.agent,
             anchors: vec![],
             draft: false,
+            source: None,
+            outside: None,
         })
         .await?;
     Ok(Json(
@@ -1590,6 +1602,9 @@ pub(crate) struct HandoffBody {
     /// The caller works in its own checkout (`av handoff` there): the bundle names it.
     #[serde(default)]
     remote_checkout: bool,
+    /// The writing agent's session, as on a record (`RecordBody::session`).
+    #[serde(default)]
+    session: Option<String>,
 }
 
 /// Snapshots, checks the record gate on the records that already exist, then stores the state as a
@@ -1599,6 +1614,7 @@ pub(crate) async fn handoff(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
+    ext: axum::http::Extensions,
     Json(mut b): Json<HandoffBody>,
 ) -> ApiResult<Value> {
     // as stored, before the summary is picked and cut
@@ -1656,6 +1672,9 @@ pub(crate) async fn handoff(
         .chars()
         .take(200)
         .collect();
+    let stamp = crate::provenance::Writer::of(&ext, &headers)
+        .stamp(&st, &task, b.session.as_deref(), false)
+        .await?;
     let (status, record) = st
         .store
         .transition_with_record(
@@ -1671,6 +1690,8 @@ pub(crate) async fn handoff(
                 author_agent: b.agent,
                 anchors: vec![],
                 draft: false,
+                source: stamp.source,
+                outside: stamp.outside,
             },
         )
         .await?;

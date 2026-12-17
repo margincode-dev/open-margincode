@@ -201,6 +201,8 @@ pub fn record(
         author_agent: "claude".into(),
         anchors,
         draft: false,
+        source: None,
+        outside: None,
     }
 }
 

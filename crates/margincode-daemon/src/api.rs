@@ -153,6 +153,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v1/repos/{name}/diff", get(diff))
         .route("/v1/tasks/{id}/records", post(add_record).get(list_records))
         .route("/v1/tasks/{id}/records/at", get(records_at))
+        .route("/v1/tasks/{id}/outside", post(crate::provenance::mark))
         .route("/v1/tasks/{id}/context", get(context))
         .route("/v1/tasks/{id}/items/{item_id}", get(expand))
         .route("/v1/receipts/{id}", get(get_receipt))
@@ -651,6 +652,8 @@ pub(crate) async fn create_started(
             author_agent: agent,
             anchors: vec![],
             draft: false,
+            source: None,
+            outside: None,
         })
         .await?;
     st.store
@@ -916,6 +919,10 @@ pub(crate) struct RecordBody {
     /// av wrote it from the agent's closing words (the Stop hook): a note that explains nothing.
     #[serde(default)]
     pub(crate) draft: bool,
+    /// The writing agent's session (`.av-task`'s): what its hooks reported it read decides the
+    /// record's `outside` (`provenance::Writer::outside`).
+    #[serde(default)]
+    pub(crate) session: Option<String>,
 }
 
 /// Everything `write_record` could refuse on that does not depend on the write itself, so a batch
@@ -1097,6 +1104,7 @@ pub(crate) async fn write_record(
     st: &AppState,
     task: &Task,
     b: RecordBody,
+    writer: crate::provenance::Writer,
 ) -> Result<(Record, Vec<String>)> {
     refuse_question(b.kind)?;
     let old = match b.supersedes.as_deref() {
@@ -1109,6 +1117,9 @@ pub(crate) async fn write_record(
     }
     let warnings = qualify_anchors(st, task, &mut anchors).await?;
     let hashes = st.packer.anchor_hashes(task.id, &anchors).await?;
+    let stamp = writer
+        .stamp(st, task, b.session.as_deref(), b.draft)
+        .await?;
     let record = st
         .store
         .add_record_with(
@@ -1122,6 +1133,8 @@ pub(crate) async fn write_record(
                 author_agent: b.agent,
                 anchors,
                 draft: b.draft,
+                source: stamp.source,
+                outside: stamp.outside,
             },
             &hashes,
             b.receipt.as_deref(),
@@ -1191,6 +1204,7 @@ async fn add_record(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
+    ext: axum::http::Extensions,
     Json(b): Json<RecordBody>,
 ) -> ApiResult<Value> {
     refuse_question(b.kind)?;
@@ -1208,7 +1222,8 @@ async fn add_record(
         let old = superseded_by_task(&st, &task, named, b.kind, &b.agent).await?;
         guard_supersede(&st, &task, &old, &b.agent, false).await?;
     }
-    let (record, warnings) = write_record(&st, &task, b).await?;
+    let writer = crate::provenance::Writer::of(&ext, &headers);
+    let (record, warnings) = write_record(&st, &task, b, writer).await?;
     let receipt = match &receipt_arg {
         Some(r) => st.store.get_receipt(r).await?["id"].clone(),
         None => Value::Null,

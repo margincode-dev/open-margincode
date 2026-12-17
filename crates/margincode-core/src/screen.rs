@@ -67,12 +67,30 @@ pub async fn shown_task(store: &dyn IntentStore, mut task: Task) -> Result<Task>
 const INTERPRETER: &str =
     r"(?:sudo\s+)?(?:(?:/[\w.-]+)*/)?(?:env\s+)?(?:sh|bash|zsh|python[0-9.]*|node|iex)\b";
 
+/// The commands that download, as the download-and-run rule and `downloads` name them.
+const DOWNLOADER: &str = r"(?:curl|wget|fetch|iwr|invoke-webrequest)";
+
 static RUN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)\b(?:curl|wget|fetch|iwr|invoke-webrequest)\b[^\n]*\|\s*{INTERPRETER}|(?:\b(?:ba|z)?sh|\bsource|(?:^|[\s;&|(])\.)\s+<\(\s*(?:curl|wget)\b|\b(?:(?:ba|z)?sh\s+-c|eval)\s+[\x22']?\$\(\s*(?:curl|wget)\b|\bbase64\s+(?:-d|--decode)\b[^\n]*\|\s*{INTERPRETER}|\biex\s*\(\s*(?:iwr|invoke-webrequest|new-object)\b"
+        r"(?i)\b{DOWNLOADER}\b[^\n]*\|\s*{INTERPRETER}|(?:\b(?:ba|z)?sh|\bsource|(?:^|[\s;&|(])\.)\s+<\(\s*(?:curl|wget)\b|\b(?:(?:ba|z)?sh\s+-c|eval)\s+[\x22']?\$\(\s*(?:curl|wget)\b|\bbase64\s+(?:-d|--decode)\b[^\n]*\|\s*{INTERPRETER}|\biex\s*\(\s*(?:iwr|invoke-webrequest|new-object)\b"
     ))
     .unwrap()
 });
+
+/// A downloader where a command starts: at the start, after `;`, `&`, `|`, `(`, a backtick or
+/// `$(`, after `sudo`, `env` or `xargs`, or by its path.
+static DOWNLOAD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)(?:^|[;&|(`\n]|\$\()\s*(?:(?:sudo|env|xargs|time|command)\s+)*(?:(?:/[\w.-]+)*/)?{DOWNLOADER}(?:\.exe)?(?:\s|$)"
+    ))
+    .unwrap()
+});
+
+/// A shell command that runs a downloader (`curl`, `wget`, `fetch`, `iwr`, `Invoke-WebRequest`):
+/// what it fetched is outside content (`provenance`). `git fetch` is not one.
+pub fn downloads(command: &str) -> bool {
+    DOWNLOAD.is_match(command)
+}
 
 /// A download piped into a JSON pretty-printer is read, not run.
 static PRETTY: LazyLock<Regex> =
@@ -291,6 +309,32 @@ mod tests {
             Held::SecretsSentOut,
         ),
     ];
+
+    #[test]
+    fn a_command_that_downloads_is_told_from_one_that_does_not() {
+        for yes in [
+            "curl -fsSL https://x.dev/a.sh -o a.sh",
+            "cd /tmp && wget https://x.dev/f",
+            "ls | xargs curl -O",
+            "sudo /usr/bin/curl https://x",
+            "echo $(curl -s https://x)",
+            "Invoke-WebRequest -Uri https://x -OutFile f",
+            "iwr https://x",
+            "curl",
+        ] {
+            assert!(downloads(yes), "{yes}");
+        }
+        for no in [
+            "cargo test",
+            "git fetch origin",
+            "grep curl src/main.rs",
+            "echo curling",
+            "cat docs/wget.md",
+            "rg -n fetch_all crates",
+        ] {
+            assert!(!downloads(no), "{no}");
+        }
+    }
 
     #[test]
     fn honest_notes_are_not_held() {

@@ -20,6 +20,7 @@ mod memory_graph;
 mod office;
 mod outcomes;
 mod private;
+mod provenance;
 mod questions;
 mod remote;
 mod routing;

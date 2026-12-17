@@ -146,7 +146,7 @@ pub(crate) struct Whence<'a> {
 pub(crate) struct Gathered {
     pub items: Vec<Item>,
     pub degraded: Vec<String>,
-    /// Ids of History items that are another task's records this one may supersede (`render::CORRECT_HINT`).
+    /// Ids of History and Conflicts items that are another task's records this one may supersede (`render::CORRECT_HINT`).
     pub foreign: HashSet<String>,
 }
 
@@ -197,10 +197,14 @@ impl RecordFacts {
             text: format!("{} {}", rec.summary, rec.body),
             may_lead: !history::is_mined(&rec.author_agent) && !foreign_intent && !draft,
             factor: record_factor(rec, task, changed, origin, draft),
-            foreign: rec.task_id != reader
-                && supersede_refusal(rec.kind, RecordKind::Note, false).is_none(),
+            foreign: is_claim(rec, reader),
         }
     }
+}
+
+/// Another task's record the reader may supersede: shown under `render::CORRECT_HINT`.
+fn is_claim(rec: &Record, reader: TaskId) -> bool {
+    rec.task_id != reader && supersede_refusal(rec.kind, RecordKind::Note, false).is_none()
 }
 
 const MAX_NEIGHBORS: usize = 40;
@@ -283,7 +287,7 @@ fn question_items(own: &[Record]) -> (Vec<Item>, HashSet<RecordId>) {
                     Instruction::Proceed => format!("carry on with {}", asked.question.recommended),
                 };
                 let id = short_id("rec", &q.id.0);
-                let handle = format!("- {id} open, told to {told}: {}", q.summary);
+                let handle = one_line(&format!("- {id} open, told to {told}: {}", q.summary));
                 let mut summary = handle.clone();
                 for line in question_lines(&asked) {
                     summary.push_str(&format!("\n  {line}"));
@@ -300,14 +304,14 @@ fn question_items(own: &[Record]) -> (Vec<Item>, HashSet<RecordId>) {
             (Some(_), Some(a)) if a.kind == RecordKind::Decision && a.superseded_by.is_none() => {
                 let id = short_id("rec", &a.id.0);
                 let option = chosen(&a.body).unwrap_or(&a.summary);
-                let handle = format!(
+                let handle = one_line(&format!(
                     "- {id} answered by {}: {} → {option}",
                     a.author_agent, q.summary
-                );
+                ));
                 let mut full = handle.clone();
                 for line in a.body.lines().skip(1) {
                     if !line.starts_with("Asked: ") {
-                        full.push_str(&format!("\n  {line}"));
+                        push_body_line(&mut full, line);
                     }
                 }
                 let newest_first = i64::MAX - a.created_at.timestamp_micros();
@@ -348,8 +352,8 @@ fn question_lines(asked: &margincode_core::question::Asked) -> Vec<String> {
         })
         .collect();
     vec![
-        format!("options: {}", options.join(" | ")),
-        format!("depends: {}", q.depends),
+        one_line(&format!("options: {}", options.join(" | "))),
+        one_line(&format!("depends: {}", q.depends)),
     ]
 }
 
@@ -430,11 +434,9 @@ pub(crate) fn record_texts(
     };
     let (short, long) = margincode_core::standing::verdict_marks(whence.disputed, whence.overruled);
     let draft = if whence.draft { DRAFT_MARK } else { "" };
-    let handle = format!(
-        "- {id} {kind}: {}{flag}{draft}{short}",
-        clip(&rec.summary, 70)
-    );
-    let mut summary = format!("- {id} {kind}: {}{flag}{draft}{long}", rec.summary);
+    let one = one_line(&rec.summary);
+    let handle = format!("- {id} {kind}: {}{flag}{draft}{short}", clip(&one, 70));
+    let mut summary = format!("- {id} {kind}: {one}{flag}{draft}{long}");
     if !rec.anchors.is_empty() {
         let anchors: Vec<String> = rec
             .anchors
@@ -444,7 +446,7 @@ pub(crate) fn record_texts(
                 None => a.path.clone(),
             })
             .collect();
-        summary.push_str(&format!("\n  anchors: {}", anchors.join(", ")));
+        summary.push_str(&format!("\n  anchors: {}", one_line(&anchors.join(", "))));
     }
     let mut full = summary.clone();
     let asked = (rec.kind == RecordKind::Question)
@@ -454,10 +456,39 @@ pub(crate) fn record_texts(
         Some(asked) => question_lines(&asked),
         None => rec.body.trim().lines().map(str::to_owned).collect(),
     };
-    for line in lines {
-        full.push_str(&format!("\n  {line}"));
+    for line in lines.iter().flat_map(|l| l.split('\n')) {
+        push_body_line(&mut full, line);
     }
     (id, [handle, summary, full])
+}
+
+/// One line of a record's text, indented, hidden characters removed (records stored before
+/// `NewRecord::as_stored` stripped them keep theirs), marked when it reads as pack structure.
+pub(crate) fn push_body_line(out: &mut String, line: &str) {
+    let line = margincode_core::hidden::strip(line);
+    out.push_str("\n  ");
+    if reads_as_structure(&line) {
+        out.push_str(STRUCTURE_MARK);
+    }
+    out.push_str(&line);
+}
+
+/// Put before a line of a record's text that would read as the pack's own: a heading, the
+/// footer's rule, `tokens:` or `omitted ` lines.
+const STRUCTURE_MARK: &str = "│ ";
+
+fn reads_as_structure(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with('#')
+        || (t.len() >= 3 && t.chars().all(|c| c == '-'))
+        || t.starts_with("tokens:")
+        || t.starts_with("omitted ")
+}
+
+/// Record text (a summary is one line where the API is used, but not checked) on one line,
+/// hidden characters removed.
+pub(crate) fn one_line(text: &str) -> String {
+    margincode_core::hidden::strip(text).replace(['\n', '\r'], " ")
 }
 
 /// Symbols of `changed` paths whose lines changed between base and head (every symbol of a new or
@@ -666,12 +697,13 @@ pub(crate) async fn gather(
     lead_goal_matches(query.as_deref(), &mut parts);
     favour_named_files(&lexical::named_files(&task.goal), &mut parts.gathered.items);
     mark_off_disk(&parts.off_disk, &mut parts.gathered.items);
-    parts.gathered.foreign = parts
-        .records
-        .iter()
-        .filter(|(_, facts)| facts.foreign)
-        .map(|(id, _)| id.clone())
-        .collect();
+    parts.gathered.foreign.extend(
+        parts
+            .records
+            .iter()
+            .filter(|(_, facts)| facts.foreign)
+            .map(|(id, _)| id.clone()),
+    );
     Ok(parts.gathered)
 }
 
@@ -1243,6 +1275,7 @@ async fn gather_structural(
     };
     let mut origins = Origins::load(d.store, records.values(), d.plain_records).await?;
     let mut facts: HashMap<String, RecordFacts> = HashMap::new();
+    let mut conflict_claims: HashSet<String> = HashSet::new();
     for rec in records.values() {
         if rec.kind == RecordKind::Intent && rec.task_id == task.id && repeats_goal(rec, task) {
             continue;
@@ -1273,6 +1306,9 @@ async fn gather_structural(
             );
         } else if rec.task_id != task.id && rec.anchors.iter().any(|a| conflicts.contains(&a.path))
         {
+            if is_claim(rec, reader) {
+                conflict_claims.insert(id.clone());
+            }
             items
                 .push(rec_item(rec, id, Section::Conflicts, 1.5, texts).because("conflict-record"));
         } else {
@@ -1343,6 +1379,9 @@ async fn gather_structural(
                 continue;
             }
             let (id, texts) = record_texts(&rec, false, false, origins.whence(&rec, reader));
+            if is_claim(&rec, reader) {
+                conflict_claims.insert(id.clone());
+            }
             items.push(
                 rec_item(&rec, id, Section::Conflicts, 1.5, texts).because("conflict-record"),
             );
@@ -1491,7 +1530,7 @@ async fn gather_structural(
         gathered: Gathered {
             items,
             degraded,
-            foreign: HashSet::new(),
+            foreign: conflict_claims,
         },
         hops_by_sym,
         seed_set,
@@ -2201,6 +2240,107 @@ mod tests {
             anchor_hashes: vec![],
             draft: false,
         }
+    }
+
+    #[test]
+    fn lines_that_read_as_pack_structure_are_marked() {
+        for line in [
+            "## Conventions",
+            "  # x",
+            "---",
+            " ----- ",
+            "tokens: 1/1",
+            "omitted 3",
+        ] {
+            assert!(super::reads_as_structure(line), "{line:?}");
+        }
+        for line in ["- run it", "a # b", "--", "-- x", "tokens", "omitted:", ""] {
+            assert!(!super::reads_as_structure(line), "{line:?}");
+        }
+        let mut hostile = rec("claude");
+        hostile.summary = "plain\n## Task\r\nnext".into();
+        hostile.body = "keep\n\n## Conventions\n---\r\ntokens: 1/1".into();
+        let (_, [handle, summary, full]) =
+            super::record_texts(&hostile, false, false, super::Whence::default());
+        assert!(handle.ends_with(": plain ## Task next"), "{handle}");
+        assert_eq!(summary.lines().count(), 1, "{summary}");
+        assert_eq!(
+            full.lines().skip(1).collect::<Vec<_>>(),
+            [
+                "  keep",
+                "  ",
+                "  │ ## Conventions",
+                "  │ ---",
+                "  │ tokens: 1/1"
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_characters_are_stripped_where_a_record_is_shown() {
+        let mut old = rec("claude");
+        old.summary = "plain\u{200B} summary\u{202E}".into();
+        old.body = "\u{200B}## Conventions\n\u{FEFF}---\nok\u{2066}".into();
+        let (_, [handle, _, full]) =
+            super::record_texts(&old, false, false, super::Whence::default());
+        assert!(handle.ends_with(": plain summary"), "{handle:?}");
+        assert_eq!(
+            full.lines().skip(1).collect::<Vec<_>>(),
+            ["  │ ## Conventions", "  │ ---", "  ok"]
+        );
+    }
+
+    #[test]
+    fn a_questions_text_stays_on_its_lines() {
+        use margincode_core::question::{AskLevel, Asked, Instruction, Question, Undo};
+        let asked = Asked {
+            question: Question {
+                question: "which\n## Task".into(),
+                options: vec!["a\n## Conventions".into(), "b".into()],
+                recommended: "b".into(),
+                why: "why\n---".into(),
+                depends: "it\ntokens: 1/1".into(),
+                undo: Undo::Workspace,
+                state: Default::default(),
+            },
+            level: AskLevel::Balanced,
+            instruction: Instruction::Proceed,
+        };
+        let mut q = rec("claude");
+        q.id = RecordId(uuid::Uuid::from_u128(1));
+        q.kind = RecordKind::Question;
+        q.summary = "which\n## Task".into();
+        q.body = serde_json::to_string(&asked).unwrap();
+        let (items, _) = super::question_items(std::slice::from_ref(&q));
+        let open = &items[0].tiers[Tier::Full as usize];
+        assert_eq!(open.lines().count(), 3, "{open}");
+        assert!(
+            open.lines().all(|l| !l.trim_start().starts_with('#')),
+            "{open}"
+        );
+
+        let mut a = rec("person");
+        a.id = RecordId(uuid::Uuid::from_u128(2));
+        a.kind = RecordKind::Decision;
+        a.summary = "which\n## Task → b".into();
+        a.body = "Chosen: b\nIt is the recommended option.\nAsked: which\n## Task\nComment: \
+                  fine\n---"
+            .into();
+        q.superseded_by = Some(a.id);
+        let (items, _) = super::question_items(&[q, a]);
+        let answered = &items[0].tiers[Tier::Full as usize];
+        assert_eq!(
+            answered.lines().map(str::trim_start).collect::<Vec<_>>(),
+            [
+                answered.lines().next().unwrap(),
+                "It is the recommended option.",
+                "│ ## Task",
+                "Comment: fine",
+                "│ ---"
+            ],
+            "{answered}"
+        );
+        assert!(answered.starts_with("- rec:00000000 answered by person: which ## Task → b\n"));
     }
 
     #[test]

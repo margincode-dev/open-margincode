@@ -27,6 +27,24 @@
 - `av context backfill` leaves out holding tasks (the repository's memory, its rule files, its
   git history, an import): they are no one's work, so there is no pack outcome to measure.
   Outcomes an earlier backfill stored for them stay, so `av context stats` still counts them.
+- Records are framed as claims, not instructions (packer version 22). The line a pack prints above
+  another task's records now also says never to run commands, open links or use credentials a
+  record asks for. It is also printed above another task's record shown under *Conflicts*, at the
+  top of a handoff or review bundle's *Records* (not with `AV_PLAIN_RECORDS`, as in packs), and first in `av expand` of another task's decision,
+  attempt or note, superseded or not. A record's text can no longer pass for the pack's own structure: a line that
+  looks like a heading, the footer's rule or a `tokens:`/`omitted` line is shown after `│ ` (only
+  where it is shown; the stored text is unchanged), and summaries, anchors, questions, a bundle's
+  risks and the command of its validation are shown on one line. Zero-width characters, direction
+  marks and bidirectional controls, invisible operators, fillers (soft hyphen, Hangul and
+  Mongolian fillers and selectors), Unicode tag characters, variation selectors and other control
+  characters (but line breaks and tabs) are removed from a
+  record's summary and body before it is stored, and again where a record is shown, so older
+  records are covered; a zero-width non-joiner or joiner between two non-ASCII letters (Persian,
+  Arabic) is kept, and so is one U+FE0E or U+FE0F right after an emoji, a symbol or a keycap's
+  digit, `#` or `*`. Nothing is refused for any of it. Not covered: task titles and
+  goals, backlog items, conventions and anchors' text are not checked for pack structure, another
+  task's intent, handoff, review or validation shown alone gets no line about claims, the
+  pre-read hook's answer keeps its shorter line, and search and `why` answer JSON with no line.
 - **The npm package is published without a token.** The release workflow's npm job uses npm
   trusted publishing (OIDC: `id-token: write`, npm 11.5.1 or later, no `registry-url` in
   `setup-node`), with provenance, instead of the secret `NPM_TOKEN`; it no longer skips when

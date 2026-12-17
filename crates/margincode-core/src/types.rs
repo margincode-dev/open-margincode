@@ -304,11 +304,18 @@ impl NewRecord {
         check_draft(self.draft, self.kind, self.supersedes.is_some())
     }
 
-    /// The record with each `<private>` span of its summary and body replaced by `[private]`
-    /// (`private::strip`, `private::strip_body`); `Invalid` when the summary was all private.
-    /// Anchors are paths and symbols, not free text: they are kept. A validation's captured
-    /// output is not authored text and is kept whole (`private::strip_validation_body`).
-    pub fn without_private(mut self) -> Result<Self> {
+    /// The record as it is stored: hidden characters removed from its summary and body
+    /// (`hidden::strip`), then each `<private>` span replaced by `[private]` (`private::strip`,
+    /// `private::strip_body`); `Invalid` when the summary was all private. Anchors are paths and
+    /// symbols, not free text: they are kept. A validation's captured output is not authored text
+    /// and keeps its `<private>` tags (`private::strip_validation_body`).
+    pub fn as_stored(mut self) -> Result<Self> {
+        if let Cow::Owned(s) = crate::hidden::strip(&self.summary) {
+            self.summary = s;
+        }
+        if let Cow::Owned(b) = crate::hidden::strip(&self.body) {
+            self.body = b;
+        }
         if let Cow::Owned(s) = crate::private::required("this record's summary", &self.summary)? {
             self.summary = s;
         }
@@ -1042,14 +1049,14 @@ mod tests {
     }
 
     #[test]
-    fn a_record_without_private_keeps_no_private_text() {
+    fn a_stored_record_keeps_no_private_text() {
         let mut r = new_record("fix <private>the client's name</private> bug".into());
         r.body = "why: <private>internal\nnotes</private> done".into();
         r.anchors = vec![Anchor {
             path: "src/<private>a</private>.rs".into(),
             symbol: None,
         }];
-        let r = r.without_private().unwrap();
+        let r = r.as_stored().unwrap();
         assert_eq!(r.summary, "fix [private] bug");
         assert_eq!(r.body, "why: [private] done");
         assert_eq!(
@@ -1057,17 +1064,23 @@ mod tests {
             "anchors are not text"
         );
         let all = new_record("<private>all of it</private>".into());
-        assert!(matches!(
-            all.without_private(),
-            Err(crate::AvError::Invalid(_))
-        ));
+        assert!(matches!(all.as_stored(), Err(crate::AvError::Invalid(_))));
+    }
+
+    #[test]
+    fn a_stored_record_keeps_no_hidden_characters() {
+        let mut r = new_record("use\u{200B} the <priv\u{200D}ate>key</private>\u{202E}".into());
+        r.body = "line\u{FEFF}\nrun \u{E0063}\u{E0075}curl\r".into();
+        let r = r.as_stored().unwrap();
+        assert_eq!(r.summary, "use the [private]");
+        assert_eq!(r.body, "line\nrun curl");
     }
 
     #[test]
     fn a_private_span_does_not_count_toward_the_summary_limit() {
         let long = format!("short <private>{}</private> end", "x".repeat(300));
         assert_eq!(fit_summary(&long, ""), None);
-        let r = new_record(long).without_private().unwrap();
+        let r = new_record(long).as_stored().unwrap();
         assert!(r.validate().is_ok());
     }
 
@@ -1078,7 +1091,7 @@ mod tests {
         assert!(crate::private::strip(&all).chars().count() > MAX_SUMMARY_CHARS);
         assert_eq!(fit_summary(&all, ""), None);
         assert!(matches!(
-            new_record(all).without_private(),
+            new_record(all).as_stored(),
             Err(crate::AvError::Invalid(_))
         ));
     }

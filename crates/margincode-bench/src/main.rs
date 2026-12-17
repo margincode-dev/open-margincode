@@ -11,6 +11,7 @@ use margincode_bench::isolate::AgentUser;
 use margincode_bench::mine::{MineArgs, mine};
 use margincode_bench::noise::{add_noise, anchors_at, generate};
 use margincode_bench::orchestrate::{RunArgs, run};
+use margincode_bench::replay;
 use margincode_bench::report::{Meta, read_rows, render_report};
 use margincode_bench::retrieval::{self, RetrievalArgs};
 use margincode_bench::runner::{
@@ -428,6 +429,72 @@ enum Cmd {
         /// Output `.jsonl` (stdout when omitted).
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Replay tasks from a repo's own history: the newest small commits to non-test source
+    /// files (`mine`'s selection), as JSONL. No key, no agent.
+    ReplayTasks {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long, default_value_t = 30)]
+        n: usize,
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long, default_value_t = 3)]
+        max_files: usize,
+        #[arg(long, default_value_t = 200)]
+        max_lines: usize,
+        /// Task name prefix [default: the repo's directory name].
+        #[arg(long)]
+        prefix: Option<String>,
+        /// Output `.jsonl` (stdout when omitted).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Run one session per replay task at the commit's parent, scored against the real change.
+    /// Without --confirm this only prints the plan; --confirm needs --hard-cap-usd.
+    Replay {
+        /// A file `replay-tasks` wrote.
+        tasks: PathBuf,
+        #[command(flatten)]
+        session: SessionArgs,
+        #[arg(long)]
+        model: String,
+        /// Names this agent and model in the report [default: VENDOR-MODEL].
+        #[arg(long)]
+        label: Option<String>,
+        /// Run with `sh -c` in the working copy after the session, with the parent's tests put
+        /// back and only PATH, HOME, LANG, LC_* and a few more variables; exit 0 = passed.
+        #[arg(long)]
+        check: Option<String>,
+        #[arg(long, default_value_t = 600)]
+        check_timeout_secs: u64,
+        #[arg(long, default_value_t = 40)]
+        max_turns: u32,
+        #[arg(long, default_value_t = 1800)]
+        session_timeout_secs: u64,
+        /// As `run --hard-cap-usd`; required with --confirm. Also the run's budget.
+        #[arg(long)]
+        hard_cap_usd: Option<f64>,
+        /// Results directory, one per label; rerun to resume.
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        confirm: bool,
+        /// As `run --agent-user`.
+        #[arg(long)]
+        agent_user: Option<String>,
+        /// As `run --av-rev`.
+        #[arg(long, env = "AV_BENCH_REV")]
+        av_rev: Option<String>,
+    },
+    /// The replay table of one or more `replay --out` directories, and the paired comparison of
+    /// labels that ran the same task file.
+    ReplayReport {
+        #[arg(required = true)]
+        results: Vec<PathBuf>,
+        /// Print JSON instead of Markdown.
+        #[arg(long)]
+        json: bool,
     },
     /// Print the E-G1 table, Wilson intervals and `av agent set` commands.
     /// No daemon and no network. The file is JSONL (one cell per line; `#` comments allowed)
@@ -1138,6 +1205,113 @@ fn main() -> ExitCode {
                     eprintln!("{} tasks -> {}", tasks.len(), p.display());
                 }
                 None => print!("{text}"),
+            }
+            Ok(0)
+        })(),
+        Cmd::ReplayTasks {
+            repo,
+            n,
+            since,
+            max_files,
+            max_lines,
+            prefix,
+            out,
+        } => (|| {
+            let repo = expand(&repo);
+            let prefix = prefix.unwrap_or_else(|| {
+                repo.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+            let tasks = replay::replay_tasks(
+                &repo,
+                &replay::ReplayTaskArgs {
+                    prefix,
+                    n,
+                    since,
+                    max_files,
+                    max_lines,
+                },
+            )?;
+            match out {
+                Some(p) => {
+                    replay::write_tasks(&expand(&p), &tasks)?;
+                    eprintln!("{} tasks -> {} (mode 600)", tasks.len(), p.display());
+                }
+                None => {
+                    for t in &tasks {
+                        println!("{}", serde_json::to_string(t).expect("json"));
+                    }
+                }
+            }
+            Ok(0)
+        })(),
+        Cmd::Replay {
+            tasks,
+            session,
+            model,
+            label,
+            check,
+            check_timeout_secs,
+            max_turns,
+            session_timeout_secs,
+            hard_cap_usd,
+            out,
+            confirm,
+            agent_user,
+            av_rev,
+        } => (|| {
+            let tasks_path = expand(&tasks);
+            let (tasks, sha) = replay::load_tasks(&tasks_path)?;
+            for t in &tasks {
+                replay::check_task(t)?;
+            }
+            let cfg = RunConfig {
+                agent_user: agent_user.as_deref().map(AgentUser::resolve).transpose()?,
+                hard_cap_usd,
+                ..config(&session)
+            };
+            let specs_meta = meta(&cfg, &[], 1, av_rev.as_deref());
+            let args = replay::ReplayArgs {
+                label: label.unwrap_or_else(|| format!("{}-{model}", cfg.vendor.as_str())),
+                model,
+                check,
+                check_timeout_secs,
+                max_turns,
+                session_timeout_secs,
+                out: expand(&out),
+                confirm,
+                tasks_path,
+                tasks_sha256: sha,
+                meta: specs_meta,
+            };
+            let r = replay::run(&tasks, &args, &cfg)?;
+            print!("{}", r.plan_text);
+            match r.exit_code {
+                3 => println!("dry run: nothing launched (pass --confirm to run)"),
+                code => {
+                    println!("report: {}", args.out.join("replay.md").display());
+                    match &r.hard_cap_stop {
+                        Some(stop) => println!("{}", stop.line()),
+                        None if code == 2 => {
+                            println!("some sessions were skipped: the budget ran out")
+                        }
+                        None => {}
+                    }
+                }
+            }
+            Ok(if r.exit_code == 3 { 0 } else { r.exit_code })
+        })(),
+        Cmd::ReplayReport { results, json } => (|| {
+            let runs = results
+                .iter()
+                .map(|d| replay::read_run(&expand(d)))
+                .collect::<Result<Vec<_>, _>>()?;
+            let s = replay::summarize(&runs);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&s).expect("json"));
+            } else {
+                print!("{}", replay::render(&s));
             }
             Ok(0)
         })(),

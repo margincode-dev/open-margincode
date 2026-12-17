@@ -10,7 +10,8 @@
 //!
 //! File permissions only. Still open, and named in `bench/README.md`: the daemon answers any
 //! session about any repository, the network, directories every user may write (`/tmp`), and
-//! `verify_cmd`, which runs what the agent wrote as the harness's user.
+//! `verify_cmd`, which runs what the agent wrote as the harness's user (replay's `--check` runs
+//! as the agent user, `TaskSpec::verify_untrusted`).
 
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, lchown};
@@ -833,6 +834,10 @@ fn check(
                 &pool,
                 "the relay notes of every arm",
             );
+        }
+        for f in &s.private_files {
+            let what = format!("the task file of {}, which names the fix", s.name);
+            add(&mut deny, Access::Read, &absolute(f)?, what);
         }
         let repo = absolute(&s.repo_path)?;
         let what = format!("the source repo of {}, which holds the fix", s.name);

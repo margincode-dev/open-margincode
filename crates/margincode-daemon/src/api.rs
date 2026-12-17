@@ -20,6 +20,7 @@ use crate::indexing::{
     index_change, init_task_overlay, overlay_needs_reconcile, reconcile_task_overlay,
     update_overlay_changed,
 };
+use crate::sessions::Seen;
 
 /// Budget of a work pack (start, `context`) when the client names none: agents get small packs and ask for more.
 pub(crate) const DEFAULT_BUDGET: u32 = 800;
@@ -177,6 +178,7 @@ pub(crate) fn routes() -> Router<AppState> {
             get(crate::memory::records_at),
         )
         .route("/v1/repos/{name}/context", get(crate::memory::context))
+        .route("/v1/repos/{name}/sessions", get(crate::sessions::list))
         .route(
             "/v1/repos/{name}/items/{item_id}",
             get(crate::memory::expand),
@@ -793,6 +795,9 @@ async fn with_standing(st: &AppState, records: Vec<Record>) -> Result<Vec<Value>
 pub(crate) struct RecordsAtQuery {
     pub(crate) path: String,
     pub(crate) session: Option<String>,
+    /// The agent tool asking (`claude-code`, `codex`, ...), noted with the session.
+    pub(crate) tool: Option<String>,
+    pub(crate) model: Option<String>,
 }
 
 /// What other tasks recorded about one file: for a hook to show an agent as it opens the file, so the why
@@ -806,8 +811,9 @@ async fn records_at(
     let path = q.path.trim().trim_start_matches("./");
     let answer = st.packer.records_at(task_id(id), path, session).await?;
     // without a session it is not an agent opening the file (`av notes` asks for each changed one)
-    if session.is_some() {
+    if let Some(seen) = Seen::of(session, q.tool.as_deref(), q.model.as_deref()) {
         crate::outcomes::note_read(&st, task_id(id), path, false);
+        seen.note(&st, task_id(id), Some((path, &answer.shown)));
     }
     Ok(Json(answer))
 }
@@ -1302,6 +1308,9 @@ pub(crate) struct ContextQuery {
     /// names that checkout, not the daemon's workspace path, which may not exist on its host.
     #[serde(default)]
     remote_checkout: bool,
+    /// The agent tool asking (`claude-code`, `codex`, ...) and its model, noted with the session.
+    tool: Option<String>,
+    model: Option<String>,
 }
 
 async fn context(
@@ -1309,11 +1318,23 @@ async fn context(
     Path(id): Path<Uuid>,
     Query(q): Query<ContextQuery>,
 ) -> ApiResult<Pack> {
+    let seen = q.seen();
     let (_, pack) = pack_for_task(&st, task_id(id), q.pack_request(task_id(id))).await?;
+    if let Some(seen) = seen {
+        seen.note(&st, task_id(id), None);
+    }
     Ok(Json(with_main_health(&st, task_id(id), pack).await))
 }
 
 impl ContextQuery {
+    pub(crate) fn seen(&self) -> Option<Seen> {
+        Seen::of(
+            self.session.as_deref(),
+            self.tool.as_deref(),
+            self.model.as_deref(),
+        )
+    }
+
     pub(crate) fn pack_request(self, task_id: TaskId) -> PackRequest {
         PackRequest {
             task_id,

@@ -2704,6 +2704,8 @@ fn av_stdin_env(url: &str, cwd: &Path, env: &[(&str, &str)], args: &[&str], stdi
         .env_remove("AV_DRAFT_NOTES")
         .env("AV_FOOTPRINT", "off")
         .env_remove("CLAUDE_ENV_FILE")
+        .env_remove("CLAUDE_PROJECT_DIR")
+        .env_remove("AV_HOOK_TOOL")
         .env_remove("AV_FOOTPRINT_ROOTS")
         .env_remove("AV_WS_ROOT");
     // a test that gives the command a home of its own keeps its av home there
@@ -2783,6 +2785,95 @@ fn hook_pre_read_adds_what_other_tasks_recorded_about_the_file() {
         serde_json::json!({"tool_input": {"file_path": ws.join("app/util.py")}}).to_string();
     let o = av_stdin(&d, &ws, &["hook", "pre-read"], &input);
     assert_eq!((ok(o).as_str()), "");
+}
+
+/// The repo's session named `session` once the daemon lists it with `shown` records.
+fn session_row(d: &Daemon, session: &str, shown: u64) -> serde_json::Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let all = get_json(d, "/v1/repos/demo/sessions");
+        let row = all["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["session"] == session && s["shown"] == shown)
+            .cloned();
+        if let Some(row) = row {
+            return row;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no session {session}: {all}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn hooks_send_claude_codes_tool_and_model_with_the_session() {
+    let (d, ws, scratch) = started();
+    ok(av(
+        &d,
+        scratch.path(),
+        &[
+            "task",
+            "start",
+            "--repo",
+            "demo",
+            "--title",
+            "Earlier try",
+            "--goal",
+            "Cache names",
+        ],
+    ));
+    let claude = [("CLAUDE_PROJECT_DIR", ws.to_str().unwrap())];
+    let start = serde_json::json!({"session_id": "cc-1", "hook_event_name": "SessionStart",
+                                   "source": "startup", "cwd": ws, "model": "claude-opus-5"})
+    .to_string();
+    ok(av_stdin_env(
+        &d.url,
+        &ws,
+        &claude,
+        &["hook", "session-start"],
+        &start,
+    ));
+    let session = task_file(&ws)["session"].as_str().unwrap().to_owned();
+    let row = session_row(&d, &session, 0);
+    assert_eq!(row["tool"], "claude-code", "{row}");
+    assert_eq!(row["model"], "claude-opus-5", "{row}");
+
+    // written after the pack, so the pre-read shows it
+    ok(av(
+        &d,
+        &d.ws.join("demo/earlier-try"),
+        &[
+            "record",
+            "--kind",
+            "attempt",
+            "--summary",
+            "tried caching hello; greetings went stale",
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+
+    let read = serde_json::json!({"session_id": "cc-1", "hook_event_name": "PreToolUse",
+                                  "tool_name": "Read", "cwd": ws,
+                                  "tool_input": {"file_path": ws.join("app/greeter.py")}})
+    .to_string();
+    let said = ok(av_stdin_env(
+        &d.url,
+        &ws,
+        &claude,
+        &["hook", "pre-read"],
+        &read,
+    ));
+    assert!(said.contains("greetings went stale"), "{said}");
+    let row = session_row(&d, &session, 1);
+    assert_eq!(
+        row["model"], "claude-opus-5",
+        "a read without a model keeps it: {row}"
+    );
 }
 
 #[test]
@@ -6493,6 +6584,8 @@ fn opencode_plugin_puts_the_pack_once_and_again_after_compaction() {
         assert!(pack.contains("Improve greeting"), "{pack}");
         assert!(!pack.contains("sent earlier"), "sent in full: {pack}");
     }
+    let session = task_file(&ws)["session"].as_str().unwrap().to_owned();
+    assert_eq!(session_row(&d, &session, 0)["tool"], "opencode");
 }
 
 #[cfg(unix)]

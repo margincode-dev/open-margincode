@@ -2,6 +2,7 @@
 
 use crate::common::*;
 use axum::body::Body;
+use sha2::Digest;
 use tower::ServiceExt;
 
 struct Reply {
@@ -2970,4 +2971,37 @@ async fn with_no_task_expand_reads_a_record_before_its_repo_has_a_memory() {
     let s = named(&e, "claude").await;
     let full = text(&tool(&e, &s, "expand", json!({"item_id": handle})).await);
     assert!(full.contains("Upper names: app/util.py"), "{full}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_context_over_mcp_records_the_clients_name_under_a_digest_of_the_session() {
+    let e = env().await;
+    let s = connect(&e, "claude-code").await;
+    text(
+        &tool(
+            &e,
+            &s,
+            "start_task",
+            json!({"repo": "demo", "title": "Improve greeting", "goal": "Make hello louder"}),
+        )
+        .await,
+    );
+    text(&tool(&e, &s, "get_context", json!({"budget": 2000})).await);
+    // the Mcp-Session-Id is a handle that acts as the session: only a digest of it is listed
+    let digest = sha2::Sha256::digest(s.as_bytes());
+    let short: String = format!("mcp-{}", &format!("{digest:x}")[..16]);
+    eventually("the MCP session to be recorded", async || {
+        let (_, body) = call(&e.app, "GET", "/v1/repos/demo/sessions", None).await;
+        body["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["session"] == short.as_str() && x["tool"] == "claude-code")
+    })
+    .await;
+    let stored: Vec<(String,)> = sqlx::query_as("SELECT session FROM agent_sessions")
+        .fetch_all(e.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(stored, vec![(short,)], "the handle itself is never stored");
 }

@@ -140,12 +140,16 @@ pub(crate) async fn context(
 ) -> ApiResult<Pack> {
     // `pack_for_task` follows main under the task's lock
     let task = memory_task(&st, &repo).await?;
+    let seen = q.seen();
     let req = PackRequest {
         own_checkout: true,
         remote_checkout: false,
         ..q.pack_request(task.id)
     };
     let (_, pack) = crate::api::pack_for_task(&st, task.id, req).await?;
+    if let Some(seen) = seen {
+        seen.note(&st, task.id, None);
+    }
     // after the pack, which reads main as it is: the next one reads the advanced main
     follow_checkout(&st, &repo).await;
     Ok(Json(with_main_health(&st, task.id, pack).await))
@@ -164,8 +168,9 @@ pub(crate) async fn records_at(
     let session = q.session.as_deref().filter(|s| !s.trim().is_empty());
     let path = q.path.trim().trim_start_matches("./");
     let answer = st.packer.memory_records_at(task.id, path, session).await?;
-    if session.is_some() {
+    if let Some(seen) = crate::sessions::Seen::of(session, q.tool.as_deref(), q.model.as_deref()) {
         crate::outcomes::note_read(&st, task.id, path, false);
+        seen.note(&st, task.id, Some((path, &answer.shown)));
     }
     Ok(Json(answer))
 }

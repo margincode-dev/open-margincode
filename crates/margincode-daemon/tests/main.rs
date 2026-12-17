@@ -25,5 +25,6 @@ mod routing;
 mod secrets;
 mod seed;
 mod serve;
+mod sessions;
 mod swarm;
 mod worker;

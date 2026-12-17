@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use margincode_core::{
     AgentFamily, AvError, ConstitutionLevel, IntentStore, NewReceipt, PackMode, ReceiptItem,
-    Result, Semantic, TaskId, Tier, Vcs, history,
+    RecordId, Result, Semantic, TaskId, Tier, Vcs, history,
 };
 use margincode_index::{CodeIndex, ScopeView};
 use serde::{Deserialize, Serialize};
@@ -83,6 +83,9 @@ pub struct RecordsAt {
     pub markdown: String,
     /// `rec:` ids of the records in `markdown`.
     pub records: Vec<String>,
+    /// The same records' full ids, for the daemon to note what it showed.
+    #[serde(skip)]
+    pub shown: Vec<RecordId>,
 }
 
 /// Most tokens `records_at` returns: it rides along with a file read, so it stays a few lines.
@@ -645,7 +648,7 @@ impl Packer {
                 .iter()
                 .any(|&r| correctable(r) && !is_sent(&short_id("rec", &r.id.0)));
         let head = (!task.head_change.0.is_empty()).then_some(&task.head_change);
-        let (mut lines, mut ids) = (vec![], vec![]);
+        let (mut lines, mut ids, mut shown) = (vec![], vec![], vec![]);
         let mut shows_correctable = false;
         for rec in recs {
             let id = short_id("rec", &rec.id.0);
@@ -672,6 +675,7 @@ impl Packer {
                 break;
             }
             ids.push(id);
+            shown.push(rec.id);
             shows_correctable |= correctable(rec);
         }
         if ids.is_empty() {
@@ -689,6 +693,7 @@ impl Packer {
         Ok(RecordsAt {
             markdown: answer(&lines, hint),
             records: ids,
+            shown,
         })
     }
 

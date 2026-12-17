@@ -30,6 +30,7 @@ mod remote;
 mod routing_api;
 mod seed;
 mod serve;
+mod sessions;
 mod task_file;
 mod ui;
 mod wiring;

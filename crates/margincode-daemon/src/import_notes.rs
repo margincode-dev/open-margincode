@@ -219,7 +219,7 @@ async fn import(st: &AppState, repo: &str, items: Vec<Item>) -> Result<Imported>
         }
         let checked = note(&it, task.id, &on_main).and_then(|n| {
             // a key-shaped string: refused here, never copied into a record
-            st.pg.check_record(&n.clone().without_private()?)?;
+            st.pg.check_record(&n.clone().as_stored()?)?;
             Ok(n)
         });
         let n = match checked {

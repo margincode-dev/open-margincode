@@ -7,11 +7,11 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use margincode_core::lifecycle::{Event, next};
-use margincode_core::private;
 use margincode_core::{
     AgentFamily, Anchor, AvError, ChangeId, Convention, HandoffState, MergeOutcome, MergeState,
     NewRecord, RecordId, RecordKind, Result, Task, TaskId, TaskStatus, Verdict,
 };
+use margincode_core::{hidden, private};
 use margincode_pack::BundleRequest;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -938,17 +938,19 @@ pub(crate) struct Finding {
     anchors: Vec<Anchor>,
 }
 
-/// The findings as the store will keep them: `<private>` spans gone, so the checks and the
-/// retry's comparison with stored findings see what is stored.
-fn without_private(findings: Vec<Finding>) -> Result<Vec<Finding>> {
+/// The findings as the store will keep them (`NewRecord::as_stored`): hidden characters and
+/// `<private>` spans gone, so the checks and the retry's comparison with stored findings see what
+/// is stored.
+fn as_stored(findings: Vec<Finding>) -> Result<Vec<Finding>> {
     findings
         .into_iter()
         .enumerate()
         .map(|(i, f)| {
-            let summary = private::required(&format!("findings[{i}]'s summary"), &f.summary)?;
+            let summary = hidden::strip(&f.summary);
+            let summary = private::required(&format!("findings[{i}]'s summary"), &summary)?;
             Ok(Finding {
                 summary: summary.into_owned(),
-                body: private::strip_body(&f.body).into_owned(),
+                body: private::strip_body(&hidden::strip(&f.body)).into_owned(),
                 anchors: f.anchors,
             })
         })
@@ -998,7 +1000,7 @@ pub(crate) async fn review(
     Path(id): Path<Uuid>,
     Json(mut b): Json<ReviewBody>,
 ) -> ApiResult<Value> {
-    b.findings = without_private(b.findings)?;
+    b.findings = as_stored(b.findings)?;
     // two reviews of one task never interleave: the second sees the first one's verdict
     let _task_guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;

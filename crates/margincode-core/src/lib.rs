@@ -1,4 +1,5 @@
 mod error;
+pub mod hidden;
 pub mod history;
 pub mod lifecycle;
 pub mod outcome;

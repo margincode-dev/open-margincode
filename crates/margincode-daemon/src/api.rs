@@ -1327,7 +1327,9 @@ async fn task_checks(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiRes
         })
         .collect();
     // `av validate` expands a check's `{crates}` from these
-    Ok(Json(json!({"checks": checks, "changed": changed})))
+    Ok(Json(
+        json!({"checks": checks, "changed": changed, "repo": task.repo}),
+    ))
 }
 
 async fn get_receipt(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {

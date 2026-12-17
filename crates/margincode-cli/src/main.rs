@@ -18,6 +18,7 @@ mod rule_check;
 mod runner;
 mod target_dir;
 mod taskfile;
+mod trust;
 mod watch;
 
 use std::path::{Path, PathBuf};
@@ -1147,6 +1148,11 @@ enum RepoCmd {
         #[arg(long)]
         branch: Option<String>,
     },
+    /// Approve, on this machine, the repo's check commands that are new or changed here (the
+    /// post-merge check, and every required convention's and article's check): `av validate`,
+    /// `av runner` and `av bisect` run a command from the daemon only once a person approved it.
+    /// Asks at the terminal; refused without one.
+    Trust { name: String },
     /// Show the repo's policy, or change it: which files may differ after a conflict
     /// resolution without a new review (--carry-glob, repeatable), and the post-merge check.
     Settings {
@@ -1163,6 +1169,14 @@ enum RepoCmd {
     },
 }
 
+/// The handle `av validate` names a check by.
+fn check_handle(c: &Value) -> String {
+    c["handle"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("conv:{}", c["convention_id"]))
+}
+
 /// `av bisect`: the first commit of main (oldest first) whose check fails, with its task.
 fn bisect(
     client: &Client,
@@ -1177,6 +1191,8 @@ fn bisect(
         .filter(|c| !c.trim().is_empty())
         .ok_or_else(|| CliError::Local(format!("repo {repo} has no check command")))?
         .to_owned();
+    let check = trust::Check::new(runner::REPO_CHECK, &command, &settings);
+    trust::gate(client.base(), repo, &[check])?;
     let limit_s = limit.to_string();
     let log = client.get(
         &format!("/v1/repos/{repo}/log"),
@@ -2576,6 +2592,34 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             println!("{}", advance_line(&r));
         }
         Cmd::Repo {
+            cmd: RepoCmd::Trust { name },
+        } => {
+            let mut checks = vec![];
+            let settings = client.get(&format!("/v1/repos/{name}/settings"), &[])?;
+            if let Some(c) = settings["check_command"].as_str() {
+                checks.push(trust::Check::new(runner::REPO_CHECK, c, &settings));
+            }
+            let conventions = client.get(&format!("/v1/repos/{name}/conventions"), &[])?;
+            for c in conventions["conventions"].as_array().into_iter().flatten() {
+                if let Some(cmd) = c["check_command"]
+                    .as_str()
+                    .filter(|_| c["required"] == true)
+                {
+                    checks.push(trust::Check::new(check_handle(c), cmd, &Value::Null));
+                }
+            }
+            let constitution = client.get(&format!("/v1/repos/{name}/constitution"), &[])?;
+            for a in constitution["articles"].as_array().into_iter().flatten() {
+                if let Some(cmd) = a["check"].as_str() {
+                    checks.push(trust::Check::new(s(&a["handle"]), cmd, &Value::Null));
+                }
+            }
+            match trust::approve(client.base(), name, &checks)? {
+                0 => println!("every check command of {name} is approved on this machine"),
+                n => println!("approved {n} check command(s) of {name} on this machine"),
+            }
+        }
+        Cmd::Repo {
             cmd:
                 RepoCmd::Settings {
                     name,
@@ -2594,6 +2638,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 }
                 if let Some(c) = check {
                     body["check_command"] = json!(c);
+                    body["by"] = json!(person(&cli));
                 }
                 if let Some(p) = agent_posts {
                     body["agent_posts"] = json!(p);
@@ -3346,6 +3391,14 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                     "av: `{owner}` owns this task: validating its head as it is, without a checkpoint"
                 ),
             }
+            let wanted = client.get(&format!("/v1/tasks/{task}/checks"), &[])?;
+            let from_daemon: Vec<trust::Check> = wanted["checks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|c| trust::Check::new(check_handle(c), s(&c["command"]), c))
+                .collect();
+            trust::gate(client.base(), s(&wanted["repo"]), &from_daemon)?;
             // the command and the checks are the build: they run while a host build slot is held
             let slot = max_builds
                 .map(|n| {
@@ -3364,7 +3417,6 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 &root,
                 &command[0],
             )?;
-            let wanted = client.get(&format!("/v1/tasks/{task}/checks"), &[])?;
             let changed: Vec<String> = strings(&wanted["changed"])
                 .into_iter()
                 .map(str::to_owned)
@@ -3382,10 +3434,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                     &root,
                     cmd,
                 )?;
-                let handle = c["handle"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("conv:{}", c["convention_id"]));
+                let handle = check_handle(c);
                 println!(
                     "check {handle} {} (`{cmd}`, exit {exit})",
                     if exit == 0 { "passed" } else { "FAILED" }

@@ -2905,7 +2905,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             for mut item in items {
                 item["agent"] = json!(cli.agent);
                 item["session"] = json!(session);
-                item["outside_lost"] = json!(hook::outside_lost(&task));
+                item["outside_lost"] = json!(hook::outside_unknown(&client, &task, &session));
                 if item["receipt"].is_null() {
                     item["receipt"] = json!(receipt);
                 }
@@ -2939,7 +2939,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                         "state": {"done": done.clone().unwrap_or_default(),
                                   "remaining": remaining.clone().unwrap_or_default()},
                         "agent": cli.agent, "session": session,
-                        "outside_lost": hook::outside_lost(&task)}),
+                        "outside_lost": hook::outside_unknown(&client, &task, &session)}),
                 generation_for(&cli, &task)?,
             )?;
             println!(
@@ -3400,7 +3400,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             fit_summaries("records", &mut records);
             for r in &mut records {
                 r["session"] = json!(session);
-                r["outside_lost"] = json!(hook::outside_lost(&task));
+                r["outside_lost"] = json!(hook::outside_unknown(&client, &task, &session));
             }
             let mut body = json!({"agent": cli.agent});
             if !records.is_empty() {
@@ -3710,7 +3710,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 &json!({"agent": cli.agent, "done": done, "remaining": remaining,
                         "broken": broken, "questions": questions, "budget": budget,
                         "needs": needs, "prefer": prefer, "remote_checkout": checkout,
-                        "session": session, "outside_lost": hook::outside_lost(&task)}),
+                        "session": session, "outside_lost": hook::outside_unknown(&client, &task, &session)}),
                 generation_for(&cli, &task)?,
             )?;
             println!(

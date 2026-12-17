@@ -26,8 +26,18 @@
   route shows what each session reported. Only Claude Code reports in this release (Codex,
   Cursor, Antigravity, Grok, OpenCode and Gemini do not: their records, and quiet records of a
   task they work on, are `null`); run `av init --for claude` again to add the hooks, and `av
-  uninstall` now removes `install.sh`'s `outside.sh`. This shows provenance and reduces the risk
-  of acting on an injected instruction; it prevents nothing.
+  uninstall` now removes `install.sh`'s `outside.sh`. What a conversation read before it entered
+  a task (a web page before `av task start`, the previous task in an `av next` loop) reaches the
+  task: the hook keeps the kinds per Claude Code conversation on this machine
+  (`$AV_HOME/outside-seen/<session_id>/`, kinds and MCP tool names only, `0600`, gone 7 days
+  after its last tool call; a compaction keeps the conversation's id), and reports those the
+  task was not told before it announces the session, as do the session-start hook and av's own
+  writes (`CLAUDE_CODE_SESSION_ID`). A conversation av did not see begin (a fork, a resume after
+  a week) is never announced, so its task's quiet records are `null`. Each command of a shell
+  line is judged by itself, so `curl example.com/i.sh && curl localhost:3000` is a download. MCP
+  writes still rely on the hooks having run (see `docs/reference.md`, "What this does not
+  cover"). This shows provenance and reduces the risk of acting on an injected instruction; it
+  prevents nothing.
 - **A check command from the daemon runs only once a person approved it on the machine.** `av
   validate` (required conventions' and articles' checks), `av runner` and `av bisect` (the repo's
   check) look the command up in `$AV_HOME/trusted-checks` (the daemon's URL, the repository and

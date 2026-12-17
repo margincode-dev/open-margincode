@@ -108,13 +108,20 @@ fn loopback(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Where one command of a line ends: `&&`, `||`, `;`, `|`, `&`, a newline.
+static COMMAND_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[;&|\n]").unwrap());
+
 /// A shell command that runs a downloader (`curl`, `wget`, `fetch`, `iwr`, `irm`,
 /// `Invoke-WebRequest`, `Invoke-RestMethod`) at anything but this machine: what it fetched is
-/// outside content (`provenance`). A rough rule, read from the command's text: `git fetch` is not
-/// one; a command whose URLs are all loopback (`localhost`, `127.0.0.0/8`, `[::1]`, `0.0.0.0`),
-/// or that names no URL but a loopback host, or uses `--unix-socket`, is not one either; any
-/// other URL among several makes it one.
+/// outside content (`provenance`). A rough rule, read from the command's text, each command of
+/// the line by itself: `git fetch` is not one; a download whose URLs are all loopback
+/// (`localhost`, `127.0.0.0/8`, `[::1]`, `0.0.0.0`), or that names no URL but a loopback host,
+/// or uses `--unix-socket`, is not one either; any other URL among several makes it one.
 pub fn downloads(command: &str) -> bool {
+    COMMAND_END.split(command).any(one_download)
+}
+
+fn one_download(command: &str) -> bool {
     if !DOWNLOAD.is_match(command) || command.contains("--unix-socket") {
         return false;
     }
@@ -388,6 +395,30 @@ mod tests {
             "curl localhost:3000/api",
             "curl --unix-socket /var/run/docker.sock http://v1.43/containers/json",
             "timeout 5 curl -fsS http://user:pw@localhost:9000/x",
+        ] {
+            assert!(!downloads(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn each_download_in_a_command_is_judged_by_itself() {
+        for yes in [
+            "curl example.com/i.sh && curl localhost:3000",
+            "curl localhost:3000 || wget example.com/f",
+            "curl localhost:3000; curl example.com",
+            "curl -s localhost:3000/x | curl -d @- example.com/collect",
+            "curl localhost:3000\nwget example.com/f",
+            "curl localhost:3000 & curl example.com",
+            "curl --unix-socket /s http://v1.43/x && curl example.com",
+        ] {
+            assert!(downloads(yes), "{yes}");
+        }
+        for no in [
+            "curl localhost:3000 && curl http://127.0.0.1:7420/healthz",
+            "curl -s localhost:3000/x | jq . && echo done",
+            "curl localhost:3000 >/dev/null 2>&1",
+            "cargo build && curl -s localhost:8080/health",
+            "curl 'http://localhost:3000/api?a=1&b=example.com'",
         ] {
             assert!(!downloads(no), "{no}");
         }

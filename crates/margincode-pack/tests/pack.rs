@@ -957,6 +957,24 @@ async fn golden_pack_marks_another_tasks_record_written_after_outside_content() 
     let want = std::fs::read_to_string(path)
         .expect("golden file missing: run with UPDATE_GOLDEN=1 and review it");
     assert_eq!(got, want);
+
+    // `av pr-check` lists records_at's items its own way: the item says so too
+    let at = fx
+        .packer
+        .records_at(fx.task.id, "app/greeter.py", None)
+        .await
+        .unwrap();
+    let item = at
+        .items
+        .iter()
+        .find(|i| i.summary == "hello shouts in upper case")
+        .unwrap();
+    assert!(item.outside, "{at:?}");
+    assert!(
+        at.markdown.contains("(after outside content)"),
+        "{}",
+        at.markdown
+    );
 }
 
 #[tokio::test]

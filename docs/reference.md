@@ -1370,9 +1370,9 @@ which is the handle that acts as the session.
 `GET /v1/repos/{name}/sessions?days=N&limit=N` (`days`: default 30, at most 365; `limit`: default
 500, at most 5000) lists the repo's sessions last seen within `days`, most recent first, at most
 `limit` of them: `{days, limit, sessions: [{task_id, session, tool, model, first_seen, last_seen,
-shown, outside_kinds, outside_tools, outside_first, outside_last}]}`, `shown` being how many
-records the pre-read hook showed in it, and the `outside_` fields what its hooks reported it read
-(below).
+shown, outside_kinds, outside_tools, outside_first, outside_last, outside_hook}]}`, `shown` being
+how many records the pre-read hook showed in it, and the `outside_` fields what its hooks reported
+it read and whether its outside hook is known to be installed (below).
 
 ### Where a record came from: source and outside content
 
@@ -1385,53 +1385,99 @@ Older records cannot be filled in: both fields are `null` for them, which means 
   requests, so this one is known); `cli` for one from `av`, and `hook` for the Stop hook's draft
   (`av` sends `X-Av-Client: cli` on every request: in Community this is a claim, and raw HTTP
   can send it too); `import:git-history`, `import:rule-files` and `import:claude-mem` for mined,
-  seeded and imported notes; `null` for raw HTTP without the header and for records the daemon
-  writes itself (a task's intent, reviews, validations, merge, revert and undo notes, a question
-  and its answer). No value says "a person": the daemon cannot tell one from an agent.
-- **`outside`**: the kinds the writing session reported before the write, sorted: `web` (a web
-  fetch or search), `mcp` (a tool of an MCP server other than av's), `download` (a shell command
-  that runs `curl`, `wget`, `fetch`, `iwr` or `Invoke-WebRequest`, as the write screen names
-  downloaders; `git fetch` is not one). `[]` means the session runs Claude Code and reported
-  nothing. `null` means unknown: no session was sent, the session runs an agent whose hooks do
-  not report (below), or the record went to a repository's memory over MCP.
+  seeded and imported notes; `null` for raw HTTP without the header. Records an agent or a person
+  writes through `av` or MCP get a source: notes, decisions, dead ends, handoffs, drafts,
+  questions, answers to them and review findings. The records the daemon writes itself are
+  `null` in both fields: a task's first intent (from its goal), validation records, the approval
+  carried over a rebase, and the notes of a merge, a revert and an undo. No value says "a
+  person": the daemon cannot tell one from an agent.
+- **`outside`**: what the task's sessions had read by the write. These fields cannot be filled in
+  later, so `[]` is stored only when it is known; when in doubt the record is `null`.
+
+  | stored | when |
+  |---|---|
+  | the kinds, sorted: `web` (a web fetch or search), `mcp` (a tool of an MCP server other than av's), `download` (below) | any session of the task reported one before the write, whichever session writes; a compaction or `/clear` gives the workspace a new session, and what the old one read still counts |
+  | `[]`, nothing outside read | no session of the task reported a kind, the writer said no report was lost, the writer is covered, and so is every other session of the task |
+  | `null`, unknown | anything else |
+
+  A session is **covered** when its agent tool is Claude Code and av's outside hook is known to
+  run in it (`outside_hook` on its row, below). The writer is covered when the session it names
+  (`av record`, `submit`, `handoff`, `ask` and the Stop hook's draft send the workspace's
+  `.av-task` session) is covered; an MCP writer, when its client named itself `claude-code`
+  (`clientInfo.name`) and the task has a covered hook session (an MCP session of Claude Code
+  counts as covered beside one). So a Codex, Cursor or other agent working on the task, over MCP
+  or through `av`, leaves every later quiet write `null`, and so does a session from an install
+  without the outside hook. A review finding and an answer to a question are written by someone
+  who is not one of the task's sessions: they take the task's kinds, else `null`. A record to a
+  repository's memory is always `null`. The session a write names is the caller's own claim, so
+  `outside` is a claim too, as `source` is.
 
 **The hook.** `av hook outside` runs as Claude Code's `PostToolUse` hook on
-`^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$` and, in a task, posts `POST
-/v1/tasks/{id}/outside` with `{"session", "kind"}`, plus `"tool"` (the MCP tool's name, at most
-64 characters of `A-Z a-z 0-9 _ - . :`) for `mcp`. **It never sends a URL, a search query, a
-command, a tool's arguments or anything a tool answered.** av's own MCP tools (`mcp__av__*`,
-`mcp__plugin_margincode_av__*`) and a shell command that does not download send nothing. It has a
-2 s budget (`AV_HOOK_OUTSIDE_SECS`), prints nothing to the agent and never fails the tool call.
-Outside a task it sends nothing. The daemon adds the kind to the session's row
-(`agent_sessions`: `outside_kinds`, `outside_tools`, at most 32 names, `outside_first`,
-`outside_last`); a kind other than `web`, `mcp`, `download` or a session that is blank, over 200
-characters or holds a control character is `400`.
+`^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$`, and on `PostToolUseFailure` with the same
+matcher: Claude Code runs `PostToolUse` only after a tool call that succeeded and
+`PostToolUseFailure` after one that failed (code.claude.com/docs/en/hooks), so a download that
+exits non-zero is reported too. In a task it posts `POST /v1/tasks/{id}/outside` with
+`{"session", "kind"}`, plus `"tool"` (the MCP tool's name, at most 64 characters of
+`A-Z a-z 0-9 _ - . :`) for `mcp`. **It never sends a URL, a search query, a command, a tool's
+arguments or anything a tool answered.** av's own MCP tools (`mcp__av__*`,
+`mcp__plugin_margincode_av__*`) and a shell command that does not download report nothing. It has
+a 2 s budget (`AV_HOOK_OUTSIDE_SECS`), prints nothing to the agent and never fails the tool call.
+Outside a task, or with nothing to send, it sends and writes nothing. The daemon adds the kind to
+the session's row (`agent_sessions`: `outside_kinds`, `outside_tools`, at most 32 names,
+`outside_first`, `outside_last`); a kind other than `web`, `mcp`, `download`, a body with neither
+`kind` nor `installed`, or a session that is blank, over 200 characters or holds a control
+character is `400`.
 
-**Which session a write counts as.** `av record`, `av submit` (its inline records), `av handoff`
-and the Stop hook's draft send the session of the workspace's `.av-task` (`session` in the body,
-as the hooks use it), and the record takes that session's report. An MCP session cannot be tied
-to the hooks' session, so a record written over MCP to a task takes what every hook session of
-that task reported (MCP sessions themselves left out), and one written over MCP to a repository's
-memory is `null`. `av record` outside a task sends no session: `null`.
+`download` is a rough rule read from the command's text: `curl`, `wget`, `fetch`, `iwr`, `irm`,
+`Invoke-WebRequest` or `Invoke-RestMethod` where a command starts (after `;`, `&`, `|`, `(`, a
+backtick, `$(` or `bash -c "`/`sh -c '`, behind `VAR=value`, `sudo` and its flags, `env`,
+`xargs`, `time`, `nohup`, `timeout N` or `command`, or by its path), aimed anywhere but this
+machine. A command whose URLs are all loopback (`localhost`, `127.0.0.0/8`, `[::1]`, `0.0.0.0`),
+that names no URL but a loopback host, or that uses `--unix-socket` is not reported, so a call to a
+dev server is not; any other URL among several is. `git fetch` is not a download. A command that
+hides its downloader (a script, an alias, a variable) is not seen.
+
+**How a session becomes covered.** Two ways, both written only by an `av` that installs the
+outside hook. The session-start hook it installs runs `av hook session-start --outside-hook`, and
+the flag goes to the daemon with the pack request (`outside_hook=true`), on the session that hook
+starts (at start-up, after a compaction or `/clear`). And the outside hook itself, the first time
+it runs in a session (any matched tool call, `cargo test` included), posts `{"session",
+"installed": "claude-code"}` to the same route once (remembered beside the session's footprint
+file), which covers a session whose workspace `av next` or `av task start` handed it after its
+start hook ran elsewhere; a record written before that first run is `null`. An install from before
+this release sends neither, so its sessions stay `null` until `av init --for claude` (or
+`install.sh`) is run again.
+
+**A report that did not arrive.** When the daemon does not take a report (down, older, slower than
+the budget, or skipped for 30 s after a timeout), the hook keeps it on this machine
+(`$AV_HOME/outside-lost/<task>/`, the kind and tool only) and sends it again on its next run in the
+task (any matched tool call), with the session of that run; a kept report is deleted only once
+delivered. Until then every write av makes to the task (`av record`, `submit`, `handoff`, `ask`,
+the Stop hook's draft) says `"outside_lost": true`, and the daemon stores `null` for it unless the
+task already has kinds. An MCP write cannot say so: an MCP write while a report waits may be
+stored `[]`.
 
 **Covered agents.** Claude Code, through `av init --for claude`, `integrations/claude-code/install.sh`
 and the plugin; run `av init --for claude` again (or `install.sh`) after upgrading, which replaces
-av's hooks and adds this one once. An install from before this release has no outside hook, so its
-Claude Code sessions read as `[]` until it is reinstalled. Not covered in this release: Codex
-(its `PostToolUse` matches `apply_patch` only), Cursor (`postToolUse` on `Write|Delete`),
-Antigravity (edits only), Grok, OpenCode and Gemini, and agents with no hooks: their records
-are `null`.
+av's hooks and adds this one once. Not covered in this release: Codex (its `PostToolUse` matches
+`apply_patch` only), Cursor (`postToolUse` on `Write|Delete`), Antigravity (edits only), Grok,
+OpenCode and Gemini, and agents with no hooks: their quiet records, and those of any task they
+work on, are `null`.
 
-**What readers see.** A pack, a handoff or review bundle, `expand` and the pre-read hook mark
-another task's record with a non-empty `outside` ` (after outside content)` after its summary,
-beside ` (draft, unchecked)`; a task's own records are not marked. `av held` and `GET
-/v1/repos/{name}/held` show each held record's `source` and `outside`, and the export carries
-both (`docs/record-format.md`). The write screen's rules do not change.
+**What readers see.** A pack, a handoff or review bundle, `expand`, the pre-read hook, `av notes`
+(through `records/at`) and `av pr-check` (`records/at`'s `items[].outside`) mark another task's
+record with a non-empty `outside` ` (after outside content)` after its summary, beside
+` (draft, unchecked)`. `av search` and `av why` mark every record they print with one, and `av
+notes` marks the task's own records too (a person reviewing the pull request reads them). `av
+held` and `GET /v1/repos/{name}/held` show each held record's `source` and `outside`, and the
+export carries both (`docs/record-format.md`). The write screen's rules do not change. Not marked
+yet: a task's own records in its own pack, even when another agent or session reads them (the
+daemon does not know the reader's session there) and the web view at `/ui`.
 
 The mark shows provenance, so a reader can weigh a record whose writer had just read a web page;
 it reduces the risk of acting on an injected instruction and prevents nothing. A session can read
 outside content in ways no hook sees (a file another process downloaded, a tool av does not
-match), and `cli` and `hook` are claims.
+match, a downloader the rough rule misses), and `source`, the session and `outside` are claims.
 
 ### A second look at records: dreams and verdicts
 

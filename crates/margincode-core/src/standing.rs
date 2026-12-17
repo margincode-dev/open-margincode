@@ -203,6 +203,15 @@ pub fn verdict_mark_from_json(rec: &serde_json::Value) -> String {
     verdict_marks(verdict.as_ref(), &overruled).1
 }
 
+/// `OUTSIDE_MARK` for a record JSON object whose `outside` names a kind; else nothing (unknown
+/// and none seen look alike on a line).
+pub fn outside_mark_from_json(rec: &serde_json::Value) -> &'static str {
+    match rec["outside"].as_array() {
+        Some(kinds) if !kinds.is_empty() => OUTSIDE_MARK,
+        _ => "",
+    }
+}
+
 /// A record JSON object's `kind` as a line prints it: `note (draft)` for a draft.
 pub fn kind_from_json(rec: &serde_json::Value) -> String {
     let kind = rec["kind"].as_str().unwrap_or_default();
@@ -524,6 +533,17 @@ mod tests {
             DISPUTED_FACTOR
         );
         assert_eq!(factor(&facts(None, vec![])), 1.0);
+    }
+
+    #[test]
+    fn the_outside_mark_is_for_kinds_only() {
+        let mark = |outside: serde_json::Value| {
+            outside_mark_from_json(&serde_json::json!({"outside": outside}))
+        };
+        assert_eq!(mark(serde_json::json!(["web"])), OUTSIDE_MARK);
+        assert_eq!(mark(serde_json::json!([])), "");
+        assert_eq!(mark(serde_json::Value::Null), "");
+        assert_eq!(outside_mark_from_json(&serde_json::json!({})), "");
     }
 
     #[test]

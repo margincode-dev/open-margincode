@@ -3763,10 +3763,11 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                     None => format!("task {}", short(s(&h["task_id"]))),
                 };
                 println!(
-                    "rec:{} {}: {}{} ({home})",
+                    "rec:{} {}: {}{}{} ({home})",
                     short(s(&h["id"])),
                     margincode_core::standing::kind_from_json(&h),
                     s(&h["summary"]),
+                    margincode_core::standing::outside_mark_from_json(&h),
                     margincode_core::standing::verdict_mark_from_json(&h),
                 );
             }
@@ -4068,10 +4069,11 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 println!("task {}: {}", s(&r["task"]["slug"]), s(&r["task"]["goal"]));
                 for rec in r["records"].as_array().into_iter().flatten() {
                     println!(
-                        "- {} {}: {}{}{}",
+                        "- {} {}: {}{}{}{}",
                         s(&rec["id"]),
                         margincode_core::standing::kind_from_json(rec),
                         s(&rec["summary"]),
+                        margincode_core::standing::outside_mark_from_json(rec),
                         margincode_core::standing::verdict_mark_from_json(rec),
                         margincode_core::superseded_mark_from_json(rec),
                     );

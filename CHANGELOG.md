@@ -2,21 +2,32 @@
 
 ## Unreleased
 
-- **A record says how it was written and whether its writer had just read outside content.**
+- **A record says how it was written and whether its task's agents had read outside content.**
   Migration 0042 adds `source` (`mcp`, `cli`, `hook`, `import:git-history`, `import:rule-files`,
-  `import:claude-mem`; `null` when the daemon cannot tell) and `outside` (the kinds `web`, `mcp`,
-  `download` the writing session reported before the write; `[]` none seen; `null` unknown) to
-  every record from now on; older records are unknown. A new Claude Code `PostToolUse` hook, `av
-  hook outside` on web fetch and search, shell commands and MCP tools, tells the daemon (`POST
+  `import:claude-mem`; `null` when the daemon cannot tell and for the records it writes itself)
+  and `outside` to every record from now on; older records are unknown. `outside` cannot be
+  filled in later, so `[]` (nothing outside read) is stored only when known: it holds the kinds
+  `web`, `mcp`, `download` any session of the task reported before the write (a compaction's new
+  session keeps what the old one read); `[]` only when none did, no report was lost, and the
+  writer and every session of the task are Claude Code with av's outside hook installed; else
+  `null`. A Claude Code hook, `av hook outside` on `PostToolUse` and `PostToolUseFailure` for web
+  fetch and search, shell commands that download (a rough rule; loopback targets and
+  `--unix-socket` are not downloads) and MCP tools, tells the daemon (`POST
   /v1/tasks/{id}/outside`) the task's session and the kind, and an MCP tool's name; never a URL,
-  a query, arguments or content. `av record`, `submit`, `handoff` and the Stop hook's draft send
-  the session; every `av` request sends `X-Av-Client: cli` (a claim). Packs, bundles, `expand`
-  and the pre-read hook mark another task's record ` (after outside content)`; `av held`, `GET
+  a query, arguments or content. Its first run in a session, and `av hook session-start
+  --outside-hook` (which `av init` writes beside it), tell the daemon the hook is installed. A
+  report the daemon did not take is kept under `$AV_HOME/outside-lost/` and sent again; until
+  then `av record`, `submit`, `handoff`, `ask` and the Stop hook's draft say `outside_lost` and
+  are stored `null`. Every `av` request sends `X-Av-Client: cli` (a claim); questions, answers
+  and review findings are stamped too. Packs, bundles, `expand`, the pre-read hook, `av notes`
+  and `av pr-check` mark another task's record ` (after outside content)`, and `av search`, `av
+  why` and `av notes` mark any record they print with one; `av held`, `GET
   /v1/repos/{name}/held` and `av export` show both fields (format version stays 1); the sessions
   route shows what each session reported. Only Claude Code reports in this release (Codex,
-  Cursor, Antigravity, Grok, OpenCode and Gemini do not: their records are `null`); run `av init
-  --for claude` again to add the hook. This shows provenance and reduces the risk of acting on an
-  injected instruction; it prevents nothing.
+  Cursor, Antigravity, Grok, OpenCode and Gemini do not: their records, and quiet records of a
+  task they work on, are `null`); run `av init --for claude` again to add the hooks, and `av
+  uninstall` now removes `install.sh`'s `outside.sh`. This shows provenance and reduces the risk
+  of acting on an injected instruction; it prevents nothing.
 - **A check command from the daemon runs only once a person approved it on the machine.** `av
   validate` (required conventions' and articles' checks), `av runner` and `av bisect` (the repo's
   check) look the command up in `$AV_HOME/trusted-checks` (the daemon's URL, the repository and

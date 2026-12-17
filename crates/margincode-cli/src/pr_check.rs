@@ -115,6 +115,8 @@ pub struct Shown {
     /// The record's anchor symbols in that file.
     pub symbols: Vec<String>,
     pub draft: bool,
+    /// Its writer had read outside content first.
+    pub outside: bool,
     pub disputed: bool,
     pub stale: bool,
     pub changed: bool,
@@ -175,6 +177,7 @@ pub fn collect(found: &[Found]) -> Vec<Shown> {
                 file: file.path.clone(),
                 symbols,
                 draft: flag("draft"),
+                outside: flag("outside"),
                 disputed: flag("disputed"),
                 stale: flag("stale"),
                 changed: flag("changed"),
@@ -198,6 +201,9 @@ fn caveats(r: &Shown) -> String {
     let mut out = String::new();
     if r.draft {
         out.push_str(margincode_core::standing::DRAFT_MARK);
+    }
+    if r.outside {
+        out.push_str(margincode_core::standing::OUTSIDE_MARK);
     }
     if r.disputed {
         out.push_str(" (disputed)");
@@ -647,6 +653,7 @@ mod tests {
         );
         open["origin"] = json!("abandoned");
         open["disputed"] = json!(true);
+        open["outside"] = json!(true);
         let found = vec![Found {
             file: &gone,
             items: vec![rec, mined, open],
@@ -655,7 +662,7 @@ mod tests {
         let got = render(&collect(&found), &found, &scope(1, 1));
         for want in [
             "`app/old.py` (deleted in this change)\n- a cache here served stale names (its anchor is gone) (overruled by art:1) (`rec:a1000000`, claude) · `load`",
-            "- keep load lazy (draft, unchecked) (disputed) (task abandoned) (`rec:c3000000`, claude)",
+            "- keep load lazy (draft, unchecked) (after outside content) (disputed) (task abandoned) (`rec:c3000000`, claude)",
             "- split out of greeter (code changed since recorded) (mined from git abcdef1) (`rec:b2000000`, git)",
             "_2 more records on `app/old.py` not shown: each file's answer is capped._",
         ] {

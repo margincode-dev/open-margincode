@@ -364,6 +364,10 @@ pub fn render(task: &Value, records: &[Value], files: &[FileNotes]) -> String {
             } else {
                 ""
             };
+            let mark = format!(
+                "{mark}{}",
+                margincode_core::standing::outside_mark_from_json(r)
+            );
             out.push(format!(
                 "- {text}{mark} (`{rid}`, {}){}",
                 one_line(s(&r["author_agent"])),
@@ -920,6 +924,45 @@ mod tests {
             "{md}"
         );
         assert!(md.contains("No decisions, dead ends or notes"), "{md}");
+    }
+
+    /// The task's own records, read by the person reviewing the pull request: one written after
+    /// outside content says so; unknown (`null`) and none seen (`[]`) say nothing.
+    #[test]
+    fn a_record_written_after_outside_content_is_marked() {
+        let (task, _, _) = fixture();
+        let rec = |id: &str, summary: &str, outside: Value| {
+            json!({"id": id, "kind": "decision", "summary": summary, "body": "",
+                   "author_agent": "claude", "anchors": [], "superseded_by": null,
+                   "outside": outside})
+        };
+        let md = render(
+            &task,
+            &[
+                rec(
+                    "c1000000-0000-4000-8000-000000000000",
+                    "read the docs",
+                    json!(["web"]),
+                ),
+                rec(
+                    "c2000000-0000-4000-8000-000000000000",
+                    "unknown",
+                    Value::Null,
+                ),
+                rec(
+                    "c3000000-0000-4000-8000-000000000000",
+                    "none seen",
+                    json!([]),
+                ),
+            ],
+            &[],
+        );
+        assert!(
+            md.contains("- read the docs (after outside content) ("),
+            "{md}"
+        );
+        assert!(md.contains("- unknown (`"), "{md}");
+        assert!(md.contains("- none seen (`"), "{md}");
     }
 
     #[test]

@@ -1698,7 +1698,12 @@ reviewer is `--agent` when one is named, else `user`.
   script, is run as given: `av dream` passes the environment above and the flags you asked for
   (`--budget-usd`, `--model`, `--effort`), and your command decides its tools. An `--also-read`
   directory is outside the run's directory, so Claude Code needs `--add-dir` for it, as before.
-  These limits were not tried in a real Claude Code run. Claude Code's permissions page says a
+  These limits were checked once, with Claude Code 2.1.351 on Windows, the dream's exact flags, a
+  stub in place of the model and a stand-in `av`: the four reads (`av show PATH`, `av log --path
+  PATH`, `av why PATH:LINE`, `av search "words"`) were allowed; the same read with `--repo
+  $AV_REPO`, other `av` subcommands, `curl`, a redirect and a write to another file were denied,
+  and a write to `verdicts.json` was allowed. Other Claude Code versions may differ. Claude Code's
+  permissions page says a
   Bash rule matches the whole command text, that a rule such as `Bash(av show *)` does not cover
   a command joined to another (`&&`, `|`, `;` and the like), and that an allow rule does not
   match past a leading assignment of a variable it does not know; it does not say how a `$VAR`

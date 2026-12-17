@@ -1,6 +1,6 @@
 {
   "name": "margincode",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "description": "Installs Margincode (av), context-first version control for coding agents, from its GitHub release and connects your agent",
   "license": "MIT",
   "type": "module",

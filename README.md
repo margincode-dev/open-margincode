@@ -210,7 +210,13 @@ Bugs and ideas are welcome in [issues](https://github.com/margincode-dev/open-ma
 
 ## What's new
 
-**New in 0.0.9:** memory works without tasks: in your own checkout, `av record` and the
+**New in 0.0.10:** `av export` writes every record in an open format (`docs/record-format.md`),
+`av pr-check` puts the repository's memory on any pull request (with a GitHub workflow), the
+daemon notes which agent tool and model each session ran, and `margincode-bench replay` tries an
+agent and model on your repository's own past changes. A record that reads as an attack on
+other agents is held for a person, `av check-rules` finds what rule files name that the code no
+longer has, and a check command from the daemon runs only once a person approved it on the
+machine (see the upgrade note in `CHANGELOG.md`). **In 0.0.9:** memory works without tasks: in your own checkout, `av record` and the
 session-start hooks of Claude Code, Codex, Grok Build, Cursor and Antigravity use the
 repository's memory, and `av init` fills it on day one from `CLAUDE.md`, `AGENTS.md`, Cursor's
 rules and git history. Codex and Cursor get av's hooks, the

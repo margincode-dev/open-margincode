@@ -99,7 +99,7 @@ page.
   it reached the hooks without embeddings as often as with them (10 of 10 on both, at 0 and 500
   noise notes), on ten tasks. A note with no anchor never did without embeddings (0 of 10), even
   when the goal shares words with the note, and did with them (10 of 10, and 8 of 10 with 500
-  noise notes). A later change (unreleased) looks records up by the goal's words in that case: 0
+  noise notes). A later change (released in 0.0.9) looks records up by the goal's words in that case: 0
   to 8 of 10 at both noise levels in an unregistered replay without embeddings
   ([AFTER-FTS.md](../bench/results/2026-12-no-embeddings/AFTER-FTS.md)).
 

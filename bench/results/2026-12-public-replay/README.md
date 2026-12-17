@@ -1,4 +1,4 @@
-# Public replay: models on real past changes of six public repositories
+# Public replay: models on real past changes of five public repositories
 
 **Prepared, not run.** `PREREG.md` is the registration: the question, the 50 tasks, the check,
 the models, the money ($10 at most) and the decision rules. This file holds the commands. No
@@ -179,6 +179,9 @@ margincode-bench replay "${B[@]}" --hard-cap-usd 2 --confirm
 ```
 
 ### (5) Sonnet: file A ($3.75 at most)
+
+Skip this step if the parent gate left fewer than 20 tasks in file A (`PREREG.md`, rule (b)):
+Sonnet could not be shown, so it is not paid for.
 
 ```bash
 M=claude-sonnet-5-5

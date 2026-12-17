@@ -1651,3 +1651,41 @@ async fn a_pack_rebuilt_when_main_moves_does_not_reference_the_discarded_pack() 
     let md2 = pack2["markdown"].as_str().unwrap();
     assert!(md2.contains("sent earlier"), "{md2}");
 }
+
+/// Writes straight to the store, past the daemon's task lock: the store's own row lock keeps
+/// the cap exact.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_writes_never_pass_a_tasks_record_cap() {
+    let e = env_with_store(|p| p.with_task_records_max(5)).await;
+    let t = start_as(&e, "Busy", "a").await;
+    let task = margincode_core::TaskId(t["task"]["id"].as_str().unwrap().parse().unwrap());
+    let writes = (0..20).map(|n| {
+        let store = e.store.clone();
+        async move {
+            store
+                .add_record(margincode_core::NewRecord {
+                    task_id: task,
+                    kind: margincode_core::RecordKind::Note,
+                    summary: format!("greeter note {n}"),
+                    body: String::new(),
+                    change_id: None,
+                    supersedes: None,
+                    author_agent: "a".into(),
+                    anchors: vec![],
+                    draft: false,
+                    source: None,
+                    outside: None,
+                })
+                .await
+                .unwrap()
+        }
+    });
+    let written = join_all(writes.map(tokio::spawn)).await;
+    let shown = written
+        .into_iter()
+        .map(Result::unwrap)
+        .filter(|r| !r.held())
+        .count();
+    // the intent is one of the five
+    assert_eq!(shown, 4);
+}

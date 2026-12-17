@@ -7505,6 +7505,92 @@ async fn a_record_held_by_hand_supersedes_nothing_until_released() {
     assert!(!live(&e).await, "released: superseded again");
 }
 
+async fn note_on(e: &Env, t: &Value, summary: &str) -> Value {
+    let (status, body) = post(
+        e,
+        t,
+        "records",
+        json!({"kind": "note", "summary": summary, "agent": "claude"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn records_past_a_tasks_cap_are_held_not_refused() {
+    let e = env_with_store(|p| p.with_task_records_max(3)).await;
+    let t = start_task(&e, "Busy").await;
+    // the intent is the first of the three
+    let second = note_on(&e, &t, "greeter note two").await;
+    let third = note_on(&e, &t, "greeter note three").await;
+    assert!(
+        second.get("held").is_none() && third.get("held").is_none(),
+        "{third}"
+    );
+    let fourth = note_on(&e, &t, "greeter note four").await;
+    assert_eq!(
+        fourth["held"],
+        "held for a person (many records from one task): not shown to other agents until released",
+        "{fourth}"
+    );
+    let fifth = note_on(&e, &t, "greeter note five").await;
+    assert!(fifth["held"].is_string(), "held ones count too: {fifth}");
+
+    let other = start_task(&e, "Quiet").await;
+    let theirs = note_on(&e, &other, "greeter note elsewhere").await;
+    assert!(theirs.get("held").is_none(), "{theirs}");
+
+    let (_, list) = call(&e.app, "GET", "/v1/repos/demo/held", None).await;
+    let held: Vec<&str> = list["held"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(held, ["many records from one task"; 2], "{list}");
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/records/{}/release", rec_of(&fourth)),
+        Some(json!({"by": "ana"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, search) = call(&e.app, "GET", "/v1/repos/demo/search?q=four", None).await;
+    assert_eq!(search["records"].as_array().unwrap().len(), 1, "{search}");
+
+    edit_greeter(&e, &t);
+    let (status, body) = submit(&e, &t).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "held records count for submit: {body}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cap_of_zero_holds_nothing_and_memory_is_not_capped() {
+    let e = env_with_store(|p| p.with_task_records_max(0)).await;
+    let t = start_task(&e, "Busy").await;
+    for n in 0..5 {
+        let r = note_on(&e, &t, &format!("greeter note {n}")).await;
+        assert!(r.get("held").is_none(), "{r}");
+    }
+    let e = env_with_store(|p| p.with_task_records_max(2)).await;
+    for n in 0..4 {
+        let (status, r) = call(
+            &e.app,
+            "POST",
+            "/v1/repos/demo/records",
+            Some(json!({"kind": "note", "summary": format!("memory note {n}"), "agent": "claude"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+        assert!(r.get("held").is_none(), "a repo's memory is shared: {r}");
+    }
+}
+
 struct NoHold;
 
 #[async_trait::async_trait]

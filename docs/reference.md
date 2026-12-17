@@ -545,6 +545,7 @@ anchored near the task (not marked degraded).
 | `AV_COMMIT_AUTHOR` | `Margincode <margincode@localhost>` | `Name <email>`: the author and committer of every commit the daemon writes (merges, reverts, snapshots). It is one value for the whole daemon; who did a task's work is in the merge message's trailers (`Av-Owner`, `Av-Reviewer`, `Av-Merged-By`). Both parts non-empty; no quotes, backslashes, angle brackets or control characters, and no space in the email: the daemon refuses to start otherwise. The daemon holds no key, so commits are not signed |
 | `AV_PLAIN_RECORDS` | off | `on`: serve records as they were before an agent could correct another task's records and before a record carried its task's outcome, for a benchmark arm that measures those two. Packs, handoff and review bundles and `records/at` print no line inviting `--supersedes`, a record's rank and line ignore what became of its task (verdicts still mark, lower and hide records), record lists carry no `standing`, and superseding another task's record is refused (422). `GET /v1/version` says `plain_records`, and `margincode-bench run` writes it into `meta.json`. |
 | `AV_RECORD_SECRET_CHECK` | `refuse` | `off`: store key-shaped text in records as it comes ([Keys in records](#keys-in-records)). Any other value than `refuse` or `off` stops the daemon at start. |
+| `AV_TASK_RECORDS_MAX` | `200` | a task with this many records (of every kind, held ones too) has every further one held for a person, `many records from one task` ([Records held for a person](#records-held-for-a-person)); `0`: no cap. Not a whole number: the daemon stops at start. |
 | `AV_DATABASE_URL` | (none) | use this Postgres instead of the daemon's own |
 | `AV_PG_DIR` | `$AV_HOME/pg` | data, password and binaries of the daemon's own Postgres |
 | `AV_PG_INSTALL_DIR` | (none) | an existing PostgreSQL 16 installation (the directory holding `bin/`, e.g. `/usr/lib/postgresql/16`) instead of the bundled or downloaded one |
@@ -759,6 +760,7 @@ Defaults (override with environment variables before `up`):
 | `AV_COMMIT_AUTHOR` | (unset: `Margincode <margincode@localhost>`) | `Name <email>`: the author and committer of every commit the daemon writes. |
 | `AV_PLAIN_RECORDS` | off | `on`: serve records as they were before an agent could correct another task's records and before a record carried its task's outcome, for a benchmark arm that measures those two. Packs, handoff and review bundles and `records/at` print no line inviting `--supersedes`, a record's rank and line ignore what became of its task (verdicts still mark, lower and hide records), record lists carry no `standing`, and superseding another task's record is refused (422). `GET /v1/version` says `plain_records`, and `margincode-bench run` writes it into `meta.json`. |
 | `AV_RECORD_SECRET_CHECK` | `refuse` | `off`: store key-shaped text in records as it comes ([Keys in records](#keys-in-records)). Any other value than `refuse` or `off` stops the daemon at start. |
+| `AV_TASK_RECORDS_MAX` | `200` | a task with this many records (of every kind, held ones too) has every further one held for a person, `many records from one task` ([Records held for a person](#records-held-for-a-person)); `0`: no cap. Not a whole number: the daemon stops at start. |
 | `AV_INDEX_MAX_FANOUT` | (none) | a call whose bare name more than N other symbols define (`new`, `get`) links to none of them in the code graph. Cuts the edges of big repos (tokio: 71% at 64) without a measured loss in packs (`bench/results/2026-11-03-e1-fanout-cap/`). Set it before importing: stored edges keep the cap they were built with, and `reindex` skips unchanged files. |
 
 ### Docker Desktop without WSL integration
@@ -3079,6 +3081,14 @@ trips the screen **held**: no other agent is shown it until a person releases it
 refused, so an honest note is never lost; the writing task's own packs and bundles leave it out
 too. A held record still counts for `submit` and `handoff`, so a false hold blocks no work. A
 validation's captured output is not screened.
+
+A task also has a cap on its records: once it has `AV_TASK_RECORDS_MAX` records (default 200,
+of every kind, held ones and its intent included), every further record of it is stored held
+with the reason `many records from one task`, so one task cannot flood memory. Nothing is
+refused and the writer's answer says `held` as for a screened record. The count and the insert
+take a lock on the task's row, so writes at once do not pass the cap. A repo's memory, mined
+history, a seeded rule file and an import are shared by every agent and not capped. `0` turns
+the cap off.
 
 The screen is narrow on purpose, because honest notes hold commands, links and the word "must";
 a link alone and a command alone are never enough. It does not look at code fences: a fenced

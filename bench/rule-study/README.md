@@ -18,7 +18,9 @@ bench/rule-study/run.sh summarize bench/rule-study/results/<UTC date>
   interrupted. Nothing from a clone is run.
 - **Output:** `<out>/<owner>__<name>.json` is `av check-rules --json`'s object with `repo` and
   `sha` (the commit checked) added; `<out>/failures.txt` lists each repository that could not be
-  cloned or checked, with why. `<out>` defaults to `bench/rule-study/results/<UTC date>`.
+  cloned or checked, with why. `<out>` defaults to `bench/rule-study/results/<UTC date>`, which
+  the repository's `.gitignore` leaves out: results name other projects' files, so they are not
+  committed by accident.
 - **Summary:** `run.sh summarize <out>` prints a markdown table (repo, sha, rule files,
   references checked, findings by kind) and the totals: repositories checked, with a rule file,
   with at least one finding, and that share.

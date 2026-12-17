@@ -9,7 +9,8 @@
   found something (`--exit-zero` for 0). It leaves out anything it cannot be sure of: templates,
   examples, gitignored and generated paths, paths of another repository or of a user's project,
   makefiles that include others. It treats the checkout as hostile input: its work is bounded
-  (`truncated` and `walk_complete` in the JSON say when a limit stopped it), rule files it
+  (`truncated`, `walk_complete` and `ignores_complete` in the JSON say when a limit stopped it,
+  and the report then says the check is incomplete), rule files it
   cannot read are listed as skipped, and names are printed with control characters escaped.
   The rule for which
   files are rule files moved to `margincode_core::rulefile`, shared with the seed.

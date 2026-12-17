@@ -4,7 +4,7 @@
 //! is wrong, so every doubt (a template, an example, a generated file, a makefile that can make
 //! more than it lists) means no finding.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -13,15 +13,22 @@ use std::sync::LazyLock;
 
 use margincode_core::rulefile::is_rule_file;
 use regex::Regex;
+use regex::bytes::{Regex as BytesRegex, RegexBuilder};
 use serde::Serialize;
 
 pub const MAX_FILES: usize = 200;
 pub const MAX_FILE_BYTES: u64 = 256 << 10;
 const MAX_MANIFEST_BYTES: u64 = 4 << 20;
-/// A longer `.gitignore` line, or more lines than this in all, and no path is flagged: a pattern
-/// not read might have ignored it.
+/// A longer `.gitignore` line, more lines or pattern bytes than this in all, or a pattern whose
+/// regex is over `MAX_IGNORE_REGEX`, and no path is flagged: a pattern not read might have
+/// ignored it. Measured on a release build (regex 1.13.1): before the byte regex and these caps,
+/// 500 lines of 1,023 `?` took 519 MiB; under them the worst case found took 71 MiB.
 const MAX_IGNORE_PATTERN: usize = 1024;
 const MAX_IGNORE_LINES: usize = 5_000;
+const MAX_IGNORE_BYTES: usize = 256 << 10;
+const MAX_IGNORE_REGEX: usize = 64 << 10;
+/// A longer code span or link target is not a path to check.
+const MAX_PATH_CLAIM: usize = 1024;
 /// A name with more dots than this is not indexed by its dotted prefixes.
 const MAX_STEM_DOTS: usize = 8;
 
@@ -194,6 +201,8 @@ pub struct Report {
     pub truncated: bool,
     /// False when the walk stopped early or a directory could not be read: nothing is flagged.
     pub walk_complete: bool,
+    /// False when a `.gitignore` could not be read in full: no path is flagged.
+    pub ignores_complete: bool,
     pub skipped: Vec<Skipped>,
     pub files: Vec<FileReport>,
 }
@@ -263,6 +272,7 @@ pub fn check_with(root: &Path, limits: Limits) -> io::Result<Report> {
         findings: files.iter().map(|f| f.findings.len()).sum(),
         truncated: co.truncated.get() || files.iter().any(|f| f.truncated),
         walk_complete: co.complete,
+        ignores_complete: co.ignores_complete,
         skipped,
         files,
     })
@@ -299,6 +309,10 @@ pub fn render(r: &Report) -> String {
         out += "the tree was not read in full (over the entry limit, or a directory could not be \
                 read): nothing is flagged\n";
     }
+    if !r.ignores_complete {
+        out += "a .gitignore was not read in full (unreadable, not UTF-8, a pattern too long or \
+                not understood, or past the limits): no path is flagged\n";
+    }
     if r.truncated {
         out += "stopped early at a work limit (references per file, in all, or lookups): \
                 findings are a floor\n";
@@ -311,7 +325,9 @@ pub fn render(r: &Report) -> String {
         plural(r.checked),
         r.findings
     );
-    if r.findings == 0 {
+    if r.findings == 0 && (r.truncated || !r.walk_complete) {
+        out += "nothing found, but the check is incomplete (above)\n";
+    } else if r.findings == 0 {
         out += "nothing wrong found\n";
     }
     out += "av checks a team's memory against the code like this every night: av init, then av dream --if-due 24h\n";
@@ -345,13 +361,15 @@ struct Checkout {
     /// Indices into `paths` by last segment, and by each dotted prefix of it (`x.d.ts`: `x`,
     /// `x.d`), so a suffix lookup reads one list, not the tree.
     by_name: HashMap<String, Vec<usize>>,
-    by_stem: HashMap<String, Vec<usize>>,
+    /// Built on first use: most checks never need it.
+    by_stem: OnceCell<HashMap<String, Vec<usize>>>,
     /// False when the walk stopped early or a directory could not be read.
     complete: bool,
     rule_files: Vec<String>,
     /// Each `.gitignore` pattern with its directory, as an anchored regex.
-    ignores: Vec<(String, Regex)>,
-    /// False when an ignore line was too long, did not compile or was past the line cap.
+    ignores: Vec<(String, BytesRegex)>,
+    /// False when a `.gitignore` could not be read, or a line was too long, did not compile or
+    /// was past a cap.
     ignores_complete: bool,
     /// Submodule paths: empty in a clone made without them.
     submodules: Vec<String>,
@@ -391,13 +409,9 @@ impl Checkout {
         let (walked, complete) = walk(root, limits.entries);
         let (paths, is_dir): (Vec<String>, Vec<bool>) = walked.into_iter().unzip();
         let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
-        let mut by_stem: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, p) in paths.iter().enumerate() {
             let name = p.rsplit('/').next().unwrap_or(p);
             by_name.entry(name.to_owned()).or_default().push(i);
-            for (at, _) in name.match_indices('.').take(MAX_STEM_DOTS) {
-                by_stem.entry(name[..at].to_owned()).or_default().push(i);
-            }
         }
         let mut rule_files: Vec<String> = paths
             .iter()
@@ -499,25 +513,31 @@ impl Checkout {
 
         let mut ignores = Vec::new();
         let mut ignores_complete = true;
-        for p in named(&[".gitignore"]) {
+        let mut ignore_bytes = 0;
+        'files: for p in named(&[".gitignore"]) {
+            // Git reads neither a symlinked `.gitignore` nor a directory of that name.
+            if fs::symlink_metadata(root.join(p)).is_ok_and(|m| !m.is_file()) {
+                continue;
+            }
             let dir = p.rsplit_once('/').map_or("", |(d, _)| d);
-            let Some(text) = read(p) else { continue };
+            let Some(text) = read(p) else {
+                ignores_complete = false;
+                break;
+            };
             let lines = text
                 .lines()
                 .map(str::trim)
                 .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!'));
             for l in lines {
-                if ignores.len() >= MAX_IGNORE_LINES {
+                ignore_bytes += l.len();
+                let re = (ignores.len() < MAX_IGNORE_LINES && ignore_bytes <= MAX_IGNORE_BYTES)
+                    .then(|| ignore_regex(l))
+                    .flatten();
+                let Some(re) = re else {
                     ignores_complete = false;
-                    break;
-                }
-                match ignore_regex(l) {
-                    Some(re) => ignores.push((dir.to_owned(), re)),
-                    None => ignores_complete = false,
-                }
-            }
-            if !ignores_complete {
-                break;
+                    break 'files;
+                };
+                ignores.push((dir.to_owned(), re));
             }
         }
 
@@ -547,13 +567,26 @@ impl Checkout {
             paths,
             is_dir,
             by_name,
-            by_stem,
+            by_stem: OnceCell::new(),
             steps: Cell::new(0),
             step_limit: limits.steps,
             claims_per_file: limits.claims_per_file,
             memo: RefCell::new(HashMap::new()),
             truncated: Cell::new(too_many_rule_files || !ignores_complete),
         }
+    }
+
+    fn by_stem(&self) -> &HashMap<String, Vec<usize>> {
+        self.by_stem.get_or_init(|| {
+            let mut by_stem: HashMap<String, Vec<usize>> = HashMap::new();
+            for (i, p) in self.paths.iter().enumerate() {
+                let name = p.rsplit('/').next().unwrap_or(p);
+                for (at, _) in name.match_indices('.').take(MAX_STEM_DOTS) {
+                    by_stem.entry(name[..at].to_owned()).or_default().push(i);
+                }
+            }
+            by_stem
+        })
     }
 
     /// Spends one step; false once the budget is gone.
@@ -654,7 +687,7 @@ impl Checkout {
         if name.matches('.').count() >= MAX_STEM_DOTS {
             return None;
         }
-        let found = self.any_in(&self.by_stem, name, |i| {
+        let found = self.any_in(self.by_stem(), name, |i| {
             let q_dir = self.paths[i].rsplit_once('/').map_or("", |(d, _)| d);
             q_dir == parent || q_dir.ends_with(&parent_tail)
         })?;
@@ -688,7 +721,7 @@ impl Checkout {
                     None => continue,
                 }
             };
-            if !self.step() || re.is_match(rel) {
+            if !self.step() || re.is_match(rel.as_bytes()) {
                 return true;
             }
         }
@@ -1039,6 +1072,9 @@ fn code_spans(line: &str) -> (Vec<(usize, &str)>, String) {
 /// directory (a user's `.claude/`), or two names without an extension (`json/jsonc`, a
 /// `module.function`) unless written as a directory (`src/shell/`).
 fn normalize_path(raw: &str) -> Option<String> {
+    if raw.len() > MAX_PATH_CLAIM {
+        return None;
+    }
     let mut s = raw.trim();
     while let Some(r) = s.strip_prefix("./") {
         s = r;
@@ -1230,34 +1266,94 @@ fn just_recipes(text: &str) -> Option<HashSet<String>> {
     Some(recipes)
 }
 
-/// A `.gitignore` line as a regex over a path relative to its directory: `*` and `?` within a
-/// segment, `**` across segments, a leading or inner `/` anchors it, a trailing `/` is dropped.
-/// The regex crate matches in linear time, so no line can make a check slow. `None`: too long.
-fn ignore_regex(line: &str) -> Option<Regex> {
+/// A `.gitignore` line as a byte regex over a path relative to its directory, read as git's
+/// wildmatch reads it, byte by byte: `*`, `?` and `[...]` within a segment, `**` across segments,
+/// `\x` for `x`; a leading or inner `/` anchors it, a trailing `/` is dropped. The regex crate
+/// matches in linear time, and the size cap bounds each regex's memory. `None`: too long, a
+/// pattern git would match nothing with or that is not read here, or over the cap.
+fn ignore_regex(line: &str) -> Option<BytesRegex> {
     if line.len() > MAX_IGNORE_PATTERN {
         return None;
     }
     let pat = line.trim_end_matches('/');
     let anchored = pat.contains('/');
     let mut rest = pat.trim_start_matches('/');
-    let mut re = String::from(if anchored { "^" } else { "(?:^|/)" });
+    let mut re = String::from(if anchored { "(?s-u)^" } else { "(?s-u)(?:^|/)" });
     while let Some(c) = rest.chars().next() {
-        let (piece, len) = if rest.starts_with("**/") {
-            ("(?:.*/)?".to_owned(), 3)
+        let len = if rest.starts_with("**/") {
+            re += "(?:.*/)?";
+            3
         } else if rest.starts_with("**") {
-            (if anchored { ".*" } else { "[^/]*" }.to_owned(), 2)
+            re += if anchored { ".*" } else { "[^/]*" };
+            2
         } else if c == '*' {
-            ("[^/]*".to_owned(), 1)
+            re += "[^/]*";
+            1
         } else if c == '?' {
-            ("[^/]".to_owned(), 1)
+            re += "[^/]";
+            1
+        } else if c == '[' {
+            let (class, len) = ignore_class(rest)?;
+            re += &class;
+            len
+        } else if c == '\\' {
+            let x = rest[1..].chars().next()?;
+            re += &regex::escape(&rest[1..1 + x.len_utf8()]);
+            1 + x.len_utf8()
         } else {
-            (regex::escape(&rest[..c.len_utf8()]), c.len_utf8())
+            re += &regex::escape(&rest[..c.len_utf8()]);
+            c.len_utf8()
         };
-        re += &piece;
         rest = &rest[len..];
     }
     re += "(?:/|$)";
-    Regex::new(&re).ok()
+    RegexBuilder::new(&re)
+        .size_limit(MAX_IGNORE_REGEX)
+        .dfa_size_limit(MAX_IGNORE_REGEX)
+        .build()
+        .ok()
+}
+
+/// The `[...]` that starts `s` as a byte class that never matches `/`, and its length. `None`
+/// when unclosed (git then matches nothing), a range runs backwards, or it holds a non-ASCII
+/// byte or a `[:name:]` class.
+fn ignore_class(s: &str) -> Option<(String, usize)> {
+    let b = s.as_bytes();
+    let negated = matches!(b.get(1), Some(b'!' | b'^'));
+    let mut i = if negated { 2 } else { 1 };
+    let mut members = String::new();
+    loop {
+        let mut lo = *b.get(i)?;
+        if lo == b']' && !members.is_empty() {
+            let class = if negated {
+                format!("[^/{members}]")
+            } else {
+                format!("[{members}&&[^/]]")
+            };
+            return Some((class, i + 1));
+        }
+        if lo == b'[' && b.get(i + 1) == Some(&b':') {
+            return None;
+        }
+        if lo == b'\\' {
+            i += 1;
+            lo = *b.get(i)?;
+        }
+        i += 1;
+        let mut hi = lo;
+        if b.get(i) == Some(&b'-') && b.get(i + 1).is_some_and(|&n| n != b']') {
+            hi = b[i + 1];
+            i += 2;
+            if hi == b'\\' {
+                hi = *b.get(i)?;
+                i += 1;
+            }
+        }
+        if !lo.is_ascii() || !hi.is_ascii() || hi < lo {
+            return None;
+        }
+        members += &format!("\\x{lo:02X}-\\x{hi:02X}");
+    }
 }
 
 #[cfg(test)]
@@ -1659,6 +1755,8 @@ mod tests {
             "\"rule_files\"",
             "\"checked\"",
             "\"findings\"",
+            "\"walk_complete\"",
+            "\"ignores_complete\"",
             "\"files\"",
         ]
         .iter()
@@ -1914,6 +2012,125 @@ mod tests {
             ),
         ]);
         assert_eq!(got, vec!["a/b/gone.rs", "src/gone.rs"]);
+    }
+
+    #[test]
+    fn many_long_wildcard_gitignore_lines_stop_at_the_byte_cap_fast() {
+        let line = "?".repeat(500);
+        let text: String = (0..600).map(|_| format!("{line}\n")).collect();
+        let dir = tree(&[
+            ("src/lib.rs", ""),
+            (".gitignore", &text),
+            ("CLAUDE.md", "`src/gone.rs`\n"),
+        ]);
+        let started = std::time::Instant::now();
+        let r = check(dir.path()).unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!((r.findings, r.truncated), (0, true));
+        assert_eq!((r.walk_complete, r.ignores_complete), (true, false));
+        let re = ignore_regex(&line).unwrap();
+        assert!(re.is_match("é".repeat(250).as_bytes()));
+        assert!(!re.is_match(b"short"));
+        assert!(ignore_regex(&"?".repeat(MAX_IGNORE_PATTERN - 1)).is_none());
+    }
+
+    #[test]
+    fn a_gitignore_that_cannot_be_read_flags_no_path() {
+        let dir = tree(&[("src/lib.rs", ""), ("CLAUDE.md", "`src/gone.rs`\n")]);
+        fs::write(dir.path().join(".gitignore"), [b'x', 0xff, b'\n']).unwrap();
+        let r = check(dir.path()).unwrap();
+        assert_eq!((r.checked, r.findings, r.truncated), (1, 0, true));
+        assert!(!r.ignores_complete);
+        assert!(
+            render(&r).contains("a .gitignore was not read in full"),
+            "{}",
+            render(&r)
+        );
+    }
+
+    #[test]
+    fn a_path_candidate_over_1024_bytes_is_not_checked() {
+        let long = format!("src/{}.rs", "a".repeat(1100));
+        let dir = tree(&[
+            ("src/lib.rs", ""),
+            ("CLAUDE.md", &format!("`{long}` `src/gone.rs`\n")),
+        ]);
+        let r = check(dir.path()).unwrap();
+        assert_eq!((r.checked, r.findings), (1, 1));
+    }
+
+    #[test]
+    fn an_incomplete_check_that_found_nothing_does_not_say_nothing_wrong() {
+        let dir = tree(&[
+            ("CLAUDE.md", "`src/gone.rs`\n"),
+            ("src/lib.rs", ""),
+            ("src/b.rs", ""),
+        ]);
+        let partial = Limits {
+            entries: 2,
+            ..LIMITS
+        };
+        let short = Limits {
+            claims: 0,
+            ..LIMITS
+        };
+        for limits in [partial, short] {
+            let out = render(&check_with(dir.path(), limits).unwrap());
+            assert!(!out.contains("nothing wrong found"), "{out}");
+            assert!(out.contains("the check is incomplete"), "{out}");
+        }
+        let fine = tree(&[("CLAUDE.md", "`src/lib.rs`\n"), ("src/lib.rs", "")]);
+        let out = render(&check(fine.path()).unwrap());
+        assert!(out.contains("nothing wrong found"), "{out}");
+        assert!(!out.contains("incomplete"), "{out}");
+    }
+
+    #[test]
+    fn gitignore_character_classes_and_escapes_are_read_as_git_does() {
+        let got = claims(&[
+            ("src/lib.rs", ""),
+            ("Gen/a.rs", ""),
+            ("xen/a.rs", ""),
+            (".gitignore", "[Gx]en/\n*.py[cod]\nsrc/[!a-c]z.rs\n"),
+            (
+                "CLAUDE.md",
+                "`Gen/x.rs` `xen/x.rs` `src/x.pyc` `src/x.pyd` `src/x.pyz` `src/dz.rs` `src/az.rs`\n",
+            ),
+        ]);
+        assert_eq!(got, vec!["src/x.pyz", "src/az.rs"]);
+        let m = |pat: &str, path: &str| ignore_regex(pat).unwrap().is_match(path.as_bytes());
+        assert!(m("\\#x", "#x") && !m("\\#x", "\\#x"));
+        assert!(m("a\\*b", "a*b") && !m("a\\*b", "axb"));
+        assert!(m("[]a]", "]") && m("[!]]", "a") && !m("[!]]", "]"));
+        assert!(m("[^a]x", "bx") && !m("[^a]x", "ax"));
+        assert!(m("[a-]", "-") && m("[\\]]", "]"));
+        assert!(m("a[/x]b", "axb") && !m("a[/x]b", "a/b") && !m("a[!x]b", "a/b"));
+        assert!(m("é?", "éx") && !m("x?", "xé") && m("x??", "xé"));
+        for bad in ["src/[ab", "[]", "[z-a]", "[é]", "[[:alpha:]]", "x\\"] {
+            assert!(ignore_regex(bad).is_none(), "{bad}");
+        }
+        let got = claims(&[
+            ("src/lib.rs", ""),
+            (".gitignore", "src/[ab\n"),
+            ("CLAUDE.md", "`src/gone.rs`\n"),
+        ]);
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn the_stem_index_is_built_only_when_a_lookup_needs_it() {
+        let dir = tree(&[("src/lib.rs", ""), ("src/x.rs", "")]);
+        let co = Checkout::load(&dir.path().canonicalize().unwrap(), LIMITS);
+        assert!(co.by_stem.get().is_none());
+        assert!(!co.path_missing("src/lib.rs", ""));
+        assert!(co.by_stem.get().is_none());
+        assert!(!co.path_missing("src/x", ""));
+        assert!(co.by_stem.get().is_some());
+        assert!(co.path_missing("src/gone", ""));
     }
 
     #[cfg(unix)]

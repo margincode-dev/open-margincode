@@ -1806,8 +1806,10 @@ left out: a count is a floor.
   `...`); placeholders (`path/to`, `foo`, `your`, `my`, `example`, `NNNN`, `COMPONENT_NAME`,
   ...); build output and dependency directories as the first segment; per-machine files
   (`.env*`, `*.local.*`); gitignored paths (every `.gitignore`) and submodule paths
-  (`.gitmodules`; `.gitignore` patterns support `*`, `?`, `**`, a leading or inner `/` and a
-  trailing `/`, matched in linear time); a span right after a possessive (Prettier's `src/main/core.js`); and any
+  (`.gitmodules`; `.gitignore` patterns are read byte by byte as git reads them: `*`, `?`,
+  `**`, `[...]` classes with `!` or `^`, ranges and `\]`, `\x` for a literal `x`, a leading or
+  inner `/` and a trailing `/`, matched in linear time; `!` lines are not read, so a re-included
+  path stays unchecked; a symlinked `.gitignore` is not read, as git does not); a span right after a possessive (Prettier's `src/main/core.js`); and any
   path on a line whose prose (code spans aside) speaks of history, plans, examples or another
   repository (`removed`, `was `, `create`, `new `, `e.g.`, `if `, `never`, `output`, `repo`,
   `repository`, `upstream`, `installed`, `inside that`, ...). The rest are counted as checked.
@@ -1843,16 +1845,27 @@ left out: a count is a floor.
   kind is flagged, since a script, target or path might be in the part not seen:
   `walk_complete: false`); 2,000 references checked per rule file and 20,000 in all; 5,000,000
   index entries and ignore patterns compared in all (paths are looked up by name in an index of
-  the tree, and each path is looked up once per directory); 5,000 `.gitignore` lines, each at
-  most 1,024 bytes. A limit that is hit sets `truncated` (no path is flagged when an ignore line
-  was skipped), and the count is a floor.
+  the tree, and each path is looked up once per directory); a code span or link target over
+  1,024 bytes is not a path (not counted); 5,000 `.gitignore` lines and 256 KiB of patterns in
+  all, each line at most 1,024 bytes and its compiled regex at most 64 KiB (about 800 `?`).
+  A `.gitignore` that cannot be read (over 4 MiB, not UTF-8, an IO error) or a line that is
+  skipped (too long, past a cap, over the regex cap, or not understood: an unclosed `[`, a
+  backward range, a non-ASCII byte or a `[:name:]` in a class, a trailing `\`) sets
+  `ignores_complete: false` and `truncated`, and then no path is flagged. A limit that is hit
+  sets `truncated`, and the count is a floor. Measured on a release build with a hostile
+  `.gitignore`: 500 lines of 1,023 `?` took 519 MiB and 2.7 s before these caps, 13 MiB and
+  under 0.1 s after; the worst case under them (lines of 813 `?` up to 256 KiB) 42 MiB and
+  0.2 s, and 5,000 one-word lines 71 MiB.
 - **Output.** A line per finding, e.g. ``AGENTS.md:42  missing path  `src/old/mod.rs`  no such
   file or directory in this checkout``, then `N rule files, M references checked, K not
-  supported by the code`, a line when a limit stopped the checks and one per skipped rule file
-  (`skipped PATH: not UTF-8`). File names and claims are printed with control and bidi
+  supported by the code`, a line when a limit stopped the checks or a `.gitignore` was not read
+  in full, and one per skipped rule file (`skipped PATH: not UTF-8`). With nothing found, the
+  last line is `nothing wrong found` only when the check was complete; otherwise `nothing found,
+  but the check is incomplete (above)`. File names and claims are printed with control and bidi
   characters escaped as `\u{..}`, so a file name cannot carry terminal escapes. The same claim
   of the same kind is reported once per file, at its first line. `--json` prints one object,
-  `{root, rule_files, checked, findings, truncated, walk_complete, skipped: [{path, reason}],
+  `{root, rule_files, checked, findings, truncated, walk_complete, ignores_complete,
+  skipped: [{path, reason}],
   files: [{path, lines, checked, truncated, findings: [{line, kind, claim, reason}]}]}`, every
   rule file read listed, findings in line order; its strings are JSON-escaped, not altered.
 - **Exit status.** 0: nothing found (also with no rule file); 1: something found, or an error

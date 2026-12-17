@@ -1387,6 +1387,15 @@ fn json_help() -> String {
 
 /// The items of `av record --json`: a JSON list read from FILE or stdin (`-`); anchors are
 /// `path[:Symbol]` strings.
+/// An answer's `held` (one line, or one per held record), as the daemon wrote it.
+fn print_held(r: &Value) {
+    match &r["held"] {
+        Value::String(h) => println!("{h}"),
+        Value::Array(lines) => lines.iter().for_each(|h| println!("{}", s(h))),
+        _ => {}
+    }
+}
+
 /// What `av record` prints for one stored record: its handle and kind, and the record it
 /// superseded when it corrected one.
 fn recorded_line(r: &Value) -> String {
@@ -2647,6 +2656,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                         "remote_checkout": checkout.is_some()}),
             )?;
             let task = &r["task"];
+            print_held(&r);
             if let Some(dir) = checkout {
                 remote::clone(&client, s(&task["id"]), dir, &session)?;
                 println!("checkout: {}", dir.display());
@@ -2812,6 +2822,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 r["open"],
                 margincode_core::question::MAX_OPEN_QUESTIONS
             );
+            print_held(&r);
         }
         Cmd::Answer { id: None, repo, .. } => {
             let query: Vec<(&str, &str)> = repo.iter().map(|r| ("repo", r.as_str())).collect();
@@ -2848,6 +2859,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 s(&r["option"]),
                 short(s(&r["decision"]["id"]))
             );
+            print_held(&r);
         }
         Cmd::Held { repo } => {
             let repo = match repo_for(&cli, &client, repo) {
@@ -3277,6 +3289,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             if recorded > 0 {
                 println!("recorded {recorded}{}", warning_lines(&r));
             }
+            print_held(&r);
             if let Some(next) = r["next"].as_str().filter(|n| !n.is_empty()) {
                 println!("{next}");
             }
@@ -3424,6 +3437,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 s(&r["head"]).chars().take(12).collect::<String>(),
                 s(&r["status"])
             );
+            print_held(&r);
         }
         Cmd::Merge { task_id } => {
             let task = match task_id {
@@ -3561,10 +3575,12 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 generation_for(&cli, &task)?,
             )?;
             println!(
-                "{} · head {} · another agent continues with `av claim {task}`\n",
+                "{} · head {} · another agent continues with `av claim {task}`",
                 s(&r["status"]),
                 s(&r["head"]).chars().take(12).collect::<String>()
             );
+            print_held(&r);
+            println!();
             println!("{}", s(&r["bundle"]["markdown"]));
         }
         Cmd::Hook { cmd } => match cmd {

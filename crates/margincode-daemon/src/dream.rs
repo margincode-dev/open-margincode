@@ -274,6 +274,7 @@ async fn bundle_item(
     on_list: &HashSet<RecordId>,
 ) -> Result<Value> {
     let task = st.store.get_task(rec.task_id).await?;
+    let task = margincode_core::screen::shown_task(&*st.store, task).await?;
     let facts = st.store.record_origins(&[rec.id]).await?;
     let stands = facts
         .get(&rec.id)

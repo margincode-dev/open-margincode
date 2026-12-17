@@ -473,6 +473,10 @@ struct StartTask {
 struct Started {
     task: Task,
     pack: Pack,
+    /// The title and goal are held for a person (`screen::task_text_held`): this answer is the
+    /// only one that shows them to an agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held: Option<String>,
 }
 
 /// Test seam (`AppState::with_extension`): when `armed`, after workspace init start notifies
@@ -532,7 +536,9 @@ async fn start_task(
     pause_before_pack(&st).await;
     let pack_req = first_pack_request(task.id, req.budget, req.session, req.remote_checkout);
     let (task, pack) = pack_for_task(&st, task.id, pack_req).await?;
-    Ok(Json(Started { task, pack }))
+    let held = margincode_core::screen::screen(&task.title, &task.goal)
+        .map(|h| margincode_core::screen::told(h.as_str()));
+    Ok(Json(Started { task, pack, held }))
 }
 
 pub(crate) fn first_pack_request(
@@ -619,11 +625,20 @@ pub(crate) async fn create_started(
     let first = goal.lines().find(|l| !private::only_private(l));
     let summary = clip_chars(first.unwrap_or("").trim(), 200);
     // the body only carries what the summary does not
-    let body = if goal.trim() == summary {
+    let mut body = if goal.trim() == summary {
         String::new()
     } else {
         goal
     };
+    // the intent holds the title too when only the title trips the screen, so a person who
+    // releases the intent releases the title (`screen::task_text_held`)
+    if screen::screen(&task.title, &task.goal).is_some()
+        && screen::screen(&summary, &body).is_none()
+    {
+        body = format!("Title: {}\n\n{body}", task.title)
+            .trim_end()
+            .to_owned();
+    }
     st.store
         .add_record(NewRecord {
             task_id: task.id,
@@ -684,7 +699,8 @@ async fn changed_for(st: &AppState, task: &Task) -> Result<Vec<String>> {
 
 async fn get_task(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<Value> {
     let task = st.store.get_task(task_id(id)).await?;
-    let record_count = st.store.task_records(task.id).await?.len();
+    let records = st.store.task_records(task.id).await?;
+    let record_count = records.len();
     let changed = changed_for(&st, &task).await?;
     let merge = st.store.merge_state(task.id).await?;
     let verdict = st.store.latest_verdict(task.id, &task.head_change).await?;
@@ -702,6 +718,10 @@ async fn get_task(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult
     });
     if let Some(next) = next {
         answer["next"] = json!(next);
+    }
+    // `av notes` publishes neither (`screen::task_text_held`)
+    if screen::task_text_held(&task, &records) {
+        answer["text_held"] = json!(true);
     }
     Ok(Json(answer))
 }

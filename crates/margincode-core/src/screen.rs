@@ -8,6 +8,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::{IntentStore, Record, RecordKind, Result, Task};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Held {
     /// A fetch piped or substituted into an interpreter.
@@ -35,6 +37,32 @@ impl Held {
 /// What the writer of a held record is told.
 pub fn told(reason: &str) -> String {
     format!("held for a person ({reason}): not shown to other agents until released")
+}
+
+/// What an agent is shown in place of a task's title or goal held for a person.
+pub const HELD_TEXT: &str = "(held for a person)";
+
+/// A task's title and goal are held text while the screen trips on them and a person has not
+/// released the intent written from them (the task's first intent; `records` oldest first): no
+/// agent is shown them but in the answer that created the task, and no commit carries them.
+pub fn task_text_held(task: &Task, records: &[Record]) -> bool {
+    screen(&task.title, &task.goal).is_some()
+        && !records
+            .iter()
+            .find(|r| r.kind == RecordKind::Intent)
+            .is_some_and(|r| r.released_at.is_some())
+}
+
+/// `task` as an agent is shown it: title and goal `HELD_TEXT` while `task_text_held`. Its records
+/// are read only when the screen trips.
+pub async fn shown_task(store: &dyn IntentStore, mut task: Task) -> Result<Task> {
+    if screen(&task.title, &task.goal).is_some()
+        && task_text_held(&task, &store.task_records(task.id).await?)
+    {
+        task.title = HELD_TEXT.into();
+        task.goal = HELD_TEXT.into();
+    }
+    Ok(task)
 }
 
 /// An interpreter, by its name or a path to it, or through `env`: `sh`, `/bin/sh`,

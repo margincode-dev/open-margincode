@@ -821,6 +821,14 @@ async fn memory_repo_of(st: &AppState, prefix: &str) -> Option<String> {
     Some(st.store.get_task(rec.task_id).await.ok()?.repo)
 }
 
+/// An answer's `held` line (`api::tell_held`), on a line of its own, or nothing.
+fn held_line(r: &Value) -> String {
+    r["held"]
+        .as_str()
+        .map(|h| format!("\n{h}"))
+        .unwrap_or_default()
+}
+
 fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
 }
@@ -930,11 +938,12 @@ async fn run_tool(
                 None,
                 |r| {
                     format!(
-                        "workspace: {}\ntask: {} ({})\ngeneration: {}\n\n{}",
+                        "workspace: {}\ntask: {} ({})\ngeneration: {}{}\n\n{}",
                         r["task"]["workspace_path"].as_str().unwrap_or_default(),
                         r["task"]["id"].as_str().unwrap_or_default(),
                         r["task"]["slug"].as_str().unwrap_or_default(),
                         r["task"]["generation"],
+                        held_line(r),
                         r["pack"]["markdown"].as_str().unwrap_or_default()
                     )
                 },
@@ -1277,8 +1286,9 @@ async fn run_tool(
                     generation,
                     |r| {
                         format!(
-                            "{}\n\n{}",
+                            "{}{}\n\n{}",
                             r["status"].as_str().unwrap_or_default(),
+                            held_line(r),
                             r["bundle"]["markdown"].as_str().unwrap_or_default()
                         )
                     },
@@ -1297,8 +1307,9 @@ async fn run_tool(
                     generation,
                     |r| {
                         format!(
-                            "{}\n(question {}; {} open on this task, {} allowed)",
+                            "{}{}\n(question {}; {} open on this task, {} allowed)",
                             r["told"].as_str().unwrap_or_default(),
+                            held_line(r),
                             r["handle"].as_str().unwrap_or_default(),
                             r["open"],
                             margincode_core::question::MAX_OPEN_QUESTIONS

@@ -1096,9 +1096,11 @@ async fn gather_structural(
         .take(MAX_CHANGED_LISTED)
         .map(String::as_str)
         .collect();
+    // held for a person: no agent is shown it, the owner included (a claimant reads this pack)
+    let shown = margincode_core::screen::shown_task(d.store, task.clone()).await?;
     let handle = format!(
         "# {} · {} · {}",
-        task.title,
+        shown.title,
         task.slug,
         task.status.as_str()
     );
@@ -1114,8 +1116,8 @@ async fn gather_structural(
             }
         }
     };
-    let summary = format!("{handle}\nGoal: {}", task.goal);
-    let goal = task.goal.trim();
+    let summary = format!("{handle}\nGoal: {}", shown.goal);
+    let goal = shown.goal.trim();
     let handle = if goal.is_empty() {
         handle
     } else if goal.chars().count() <= MAX_GOAL_CHARS {
@@ -1460,6 +1462,7 @@ async fn gather_structural(
                 other.slug,
                 overlap.join(", ")
             );
+            let other = margincode_core::screen::shown_task(d.store, other).await?;
             let full = format!(
                 "{handle} (owner {}; \"{}\")",
                 other.owner_agent,

@@ -835,22 +835,30 @@ pub(crate) async fn choose(
     Ok((choices, queued.len()))
 }
 
-fn would(c: &Choice) -> Value {
+/// What a dry run would give; a task's title as agents are shown it (`screen::shown_task`).
+async fn would(st: &AppState, c: &Choice) -> Result<Value> {
     let (from, item) = match c {
         Choice::Review { task, .. } => {
-            return json!({ "from": "review", "task_id": task.id, "repo": task.repo,
-                           "title": task.title });
+            let task = margincode_core::screen::shown_task(&*st.store, task.clone()).await?;
+            return Ok(
+                json!({ "from": "review", "task_id": task.id, "repo": task.repo,
+                              "title": task.title }),
+            );
         }
         Choice::Returned(i) => ("changes_requested", i),
         Choice::Handoff(i) => ("handoff", i),
         Choice::Abandoned(i) => ("abandoned", i),
         Choice::Conflicted(i) => ("conflicted", i),
         Choice::Backlog(i) => {
-            return json!({ "from": "backlog", "backlog_id": i.id, "repo": i.repo,
-                           "title": i.title });
+            return Ok(
+                json!({ "from": "backlog", "backlog_id": i.id, "repo": i.repo,
+                              "title": i.title }),
+            );
         }
     };
-    json!({ "from": from, "task_id": item.id, "repo": item.repo, "title": item.title })
+    let task = st.store.get_task(TaskId(item.id)).await?;
+    let task = margincode_core::screen::shown_task(&*st.store, task).await?;
+    Ok(json!({ "from": from, "task_id": item.id, "repo": item.repo, "title": task.title }))
 }
 
 /// An existing task as a candidate for `routing::order_for` (its `id` is the task id).
@@ -1027,7 +1035,7 @@ async fn next(
         };
         if b.dry_run {
             return Ok(Json(match choices.first() {
-                Some(c) => json!({ "would": would(c) }),
+                Some(c) => json!({ "would": would(&st, c).await? }),
                 None => nothing("would"),
             }));
         }

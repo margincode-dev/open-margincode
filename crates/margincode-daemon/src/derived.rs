@@ -182,7 +182,10 @@ pub(crate) async fn why(
         .as_ref()
         .map(|c| c.description.clone())
         .unwrap_or_default();
-    let task = crate::checks::task_of(&st, &description).await;
+    let task = match crate::checks::task_of(&st, &description).await {
+        Some(t) => Some(margincode_core::screen::shown_task(&*st.store, t).await?),
+        None => None,
+    };
     let records: Vec<Value> = match &task {
         Some(t) => {
             let recs: Vec<_> = st

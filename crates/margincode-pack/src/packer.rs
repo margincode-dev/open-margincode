@@ -370,10 +370,11 @@ impl Packer {
         } else {
             None
         };
+        let shown = margincode_core::screen::shown_task(&*self.store, task.clone()).await?;
         crate::bundle::build(
             self.vcs.as_ref(),
             BundleInputs {
-                task: &task,
+                task: &shown,
                 records: &records,
                 changed: &changed,
                 symbols: &symbols,
@@ -855,6 +856,7 @@ impl Packer {
         }
         if let Some(slug) = item_id.strip_prefix("task:") {
             let t = self.store.task_by_slug(&task.repo, slug).await?;
+            let t = margincode_core::screen::shown_task(&*self.store, t).await?;
             let mut out = format!(
                 "# {} · {} · {}\nOwner: {}\nGoal: {}",
                 t.title,

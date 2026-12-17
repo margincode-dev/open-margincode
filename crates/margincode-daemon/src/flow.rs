@@ -210,7 +210,26 @@ pub(crate) struct SubmitReport {
     recorded: Vec<RecordId>,
     /// What their anchors did not match (`api::write_record`).
     warnings: Vec<String>,
+    /// One line for each that is held for a person (`held_lines`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    held: Vec<String>,
     next: &'static str,
+}
+
+/// `rec:<hex>: held for a person (...)` for each held record, for the agent that wrote them.
+fn held_lines<'a>(records: impl IntoIterator<Item = &'a margincode_core::Record>) -> Vec<String> {
+    records
+        .into_iter()
+        .filter(|r| r.held())
+        .filter_map(|r| {
+            let reason = r.held_reason.as_deref()?;
+            Some(format!(
+                "{}: {}",
+                crate::api::rec_handle(r.id),
+                margincode_core::screen::told(reason)
+            ))
+        })
+        .collect()
 }
 
 /// Snapshot, then refuse unless there is something to review and the task explains it: besides
@@ -288,10 +307,12 @@ pub(crate) async fn submit(
     // written before the gate, so they count toward it
     let mut recorded = Vec::with_capacity(inline.len());
     let mut warnings = vec![];
+    let mut written = Vec::with_capacity(inline.len());
     for r in inline {
         let (rec, said) = write_record(&st, &task, r).await?;
         recorded.push(rec.id);
         warnings.extend(said);
+        written.push(rec);
     }
     let unrecorded = gate(&st, &task, "submitting").await?;
     let status = st.store.transition(task.id, Event::Submit).await?;
@@ -303,6 +324,7 @@ pub(crate) async fn submit(
         unrecorded_symbols: unrecorded,
         recorded,
         warnings,
+        held: held_lines(&written),
         next: NEXT_IN_REVIEW,
     }))
 }
@@ -1093,6 +1115,7 @@ pub(crate) async fn review(
             .map(|r| (r.summary, r.body, sorted_anchors(r.anchors)))
             .collect()
     };
+    let mut findings = vec![];
     for f in b.findings {
         let key = (f.summary, f.body, sorted_anchors(f.anchors));
         if stored.contains(&key) {
@@ -1100,7 +1123,8 @@ pub(crate) async fn review(
         }
         stored.push(key.clone());
         let (summary, body, anchors) = key;
-        st.store
+        let finding = st
+            .store
             .add_record(NewRecord {
                 task_id: task.id,
                 kind: RecordKind::Review,
@@ -1113,6 +1137,7 @@ pub(crate) async fn review(
                 draft: false,
             })
             .await?;
+        findings.push(finding);
     }
     // after the findings: a write that fails among them leaves no verdict either
     st.store
@@ -1136,11 +1161,16 @@ pub(crate) async fn review(
     } else {
         st.store.transition(task.id, Event::Approve).await?
     };
-    Ok(Json(json!({
+    let mut out = json!({
         "status": status.as_str(),
         "verdict": b.verdict.as_str(),
         "head": head,
-    })))
+    });
+    let held = held_lines(&findings);
+    if !held.is_empty() {
+        out["held"] = json!(held);
+    }
+    Ok(Json(out))
 }
 
 /// A finding's anchors in one order (by path, then symbol, a path-only anchor first), so the same
@@ -1178,17 +1208,32 @@ async fn merged_already(st: &AppState, task: &Task) -> Result<Option<(ChangeId, 
 }
 
 /// What the task says it does now: once the intent made from its goal was superseded, its newest
-/// live intent; until then the goal. A held intent is not stated (`Record::held`).
-fn stated_intent(task: &Task, records: &[margincode_core::Record]) -> String {
+/// live intent that is not held (`Record::held`); until then the goal. `None` when that is the
+/// goal and the goal is held for a person (`screen::task_text_held`).
+fn stated_intent(task: &Task, records: &[margincode_core::Record]) -> Option<String> {
     let intents: Vec<_> = records
         .iter()
-        .filter(|r| r.kind == RecordKind::Intent && !r.held())
+        .filter(|r| r.kind == RecordKind::Intent)
         .collect();
     let restated = intents.first().is_some_and(|r| r.superseded_by.is_some());
-    match intents.iter().rev().find(|r| r.superseded_by.is_none()) {
-        Some(live) if restated && live.body.trim().is_empty() => live.summary.clone(),
-        Some(live) if restated => format!("{}\n\n{}", live.summary, live.body.trim()),
-        _ => task.goal.clone(),
+    let live = intents
+        .iter()
+        .rev()
+        .find(|r| r.superseded_by.is_none() && !r.held());
+    match live {
+        Some(live) if restated && live.body.trim().is_empty() => Some(live.summary.clone()),
+        Some(live) if restated => Some(format!("{}\n\n{}", live.summary, live.body.trim())),
+        _ if margincode_core::screen::task_text_held(task, records) => None,
+        _ => Some(task.goal.clone()),
+    }
+}
+
+/// The task's title in a commit message: `task <slug>` while it is held for a person.
+fn commit_title(task: &Task, records: &[margincode_core::Record]) -> String {
+    if margincode_core::screen::task_text_held(task, records) {
+        format!("task {}", task.slug)
+    } else {
+        task.title.clone()
     }
 }
 
@@ -1247,10 +1292,12 @@ pub(crate) async fn merge(
     };
     let records = st.store.task_records(task.id).await?;
     // git trailers: the last paragraph, after the marker `merged_already` looks for
+    let stated = stated_intent(&task, &records)
+        .map(|s| format!("{s}\n\n"))
+        .unwrap_or_default();
     let message = format!(
-        "{}\n\n{}\n\n{} ({})\n\nAv-Owner: {}\nAv-Reviewer: {}\nAv-Merged-By: {}",
-        task.title,
-        stated_intent(&task, &records),
+        "{}\n\n{stated}{} ({})\n\nAv-Owner: {}\nAv-Reviewer: {}\nAv-Merged-By: {}",
+        commit_title(&task, &records),
         merge_marker(&task),
         task.slug,
         one_line(&task.owner_agent),
@@ -1355,9 +1402,10 @@ pub(crate) async fn revert(
     let Some(merged) = state.merge_commit.clone() else {
         return Err(AvError::IllegalState("this task has no merge to revert".into()).into());
     };
+    let records = st.store.task_records(task.id).await?;
     let message = format!(
         "Revert {}\n\n{}{}\n{} ({})",
-        task.title,
+        commit_title(&task, &records),
         if reason.is_empty() { "" } else { &reason },
         if reason.is_empty() { "" } else { "\n" },
         revert_marker(&task),
@@ -1642,12 +1690,14 @@ pub(crate) async fn handoff(
             remote_checkout: b.remote_checkout,
         })
         .await?;
-    Ok(Json(json!({
+    let mut out = json!({
         "status": status.as_str(),
         "head": head,
         "record": record.id,
         "bundle": bundle,
-    })))
+    });
+    crate::api::tell_held(&mut out, &record);
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -768,32 +768,22 @@ async fn list_tasks(
     Ok(Json(json!({ "tasks": tasks })))
 }
 
-/// `rows` with each task as an agent is shown it (`screen::shown_task`).
+/// `rows` with each task as an agent is shown it (`screen::shown_tasks`).
 pub(crate) async fn shown_rows(
     st: &AppState,
-    rows: Vec<margincode_store::TaskSummary>,
+    mut rows: Vec<margincode_store::TaskSummary>,
 ) -> Result<Vec<margincode_store::TaskSummary>> {
-    let mut out = Vec::with_capacity(rows.len());
-    for mut r in rows {
-        r.task = screen::shown_task(&*st.store, r.task).await?;
-        out.push(r);
-    }
-    Ok(out)
+    screen::shown_tasks(&*st.store, rows.iter_mut().map(|r| &mut r.task)).await?;
+    Ok(rows)
 }
 
-/// The title of each task in `ids` as an agent is shown it (`screen::shown_task`).
-pub(crate) async fn shown_titles(
-    st: &AppState,
-    mut ids: Vec<Uuid>,
-) -> Result<HashMap<Uuid, String>> {
-    ids.sort();
-    ids.dedup();
-    let mut out = HashMap::new();
-    for id in ids {
-        let task = st.store.get_task(TaskId(id)).await?;
-        out.insert(id, screen::shown_task(&*st.store, task).await?.title);
+/// `title` as an agent is shown it, for a task of `held` (`IntentStore::tasks_text_held`).
+pub(crate) fn shown_title(held: &HashSet<TaskId>, task: Uuid, title: String) -> String {
+    if held.contains(&TaskId(task)) {
+        screen::HELD_TEXT.into()
+    } else {
+        title
     }
-    Ok(out)
 }
 
 /// Every record of a task, oldest first, superseded ones included (`superseded_by` says so);

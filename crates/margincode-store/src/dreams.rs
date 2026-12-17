@@ -37,7 +37,9 @@ const VERDICT_COLS: &str = "v.id, v.record_id, v.verdict, v.reason, v.canonical,
     v.scope_glob, v.holds, (SELECT CASE WHEN c.article IS NULL THEN 'conv:' || c.id
                                WHEN c.repo = '' THEN 'org:' || c.article
                                ELSE 'art:' || c.article END
-                     FROM conventions c WHERE c.id = v.against) AS against";
+                     FROM conventions c WHERE c.id = v.against) AS against,
+    (SELECT h.held_reason IS NOT NULL AND h.released_at IS NULL
+       FROM records h WHERE h.id = v.record_id) AS record_held";
 
 const DREAM_COLS: &str = "id, repo, mode, area, agent, instructions_sha, status, worklist, counts,
     started_at, finished_at, lease_expires";
@@ -100,6 +102,10 @@ pub struct VerdictRow {
     /// takes that hold back. Left out when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub holds: bool,
+    /// Its record is held for a person now (`Record::held`): what the verdict quotes of it is
+    /// held text too.
+    #[serde(skip)]
+    pub record_held: bool,
 }
 
 /// What a `suspect` verdict did to its record (`PgStore::hold_suspect`).
@@ -243,6 +249,7 @@ fn verdict_from(r: &PgRow) -> Result<VerdictRow> {
         },
         against: r.try_get("against").map_err(serr)?,
         holds: r.try_get("holds").map_err(serr)?,
+        record_held: r.try_get("record_held").map_err(serr)?,
     })
 }
 

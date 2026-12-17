@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use async_trait::async_trait;
@@ -485,6 +485,17 @@ pub trait IntentStore: Send + Sync {
         receipt: Option<&str>,
     ) -> Result<Record>;
     async fn task_records(&self, id: TaskId) -> Result<Vec<Record>>;
+    /// The tasks of `ids` whose title and goal are held for a person
+    /// (`screen::task_text_held`), for a list of tasks. The default reads each task's records.
+    async fn tasks_text_held(&self, ids: &[TaskId]) -> Result<HashSet<TaskId>> {
+        let mut held = HashSet::new();
+        for &id in ids {
+            if crate::screen::task_text_held(&self.task_records(id).await?) {
+                held.insert(id);
+            }
+        }
+        Ok(held)
+    }
     /// How many records `id` holds, superseded ones included.
     async fn count_task_records(&self, id: TaskId) -> Result<i64>;
     /// Excludes superseded records.

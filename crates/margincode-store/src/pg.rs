@@ -2151,7 +2151,7 @@ impl IntentStore for PgStore {
              FROM records r JOIN tasks t ON t.id = r.task_id
              LEFT JOIN LATERAL (
                SELECT v.id, v.verdict, v.reason, v.anchor_hashes FROM record_verdicts v
-               WHERE v.record_id = r.id AND v.verdict NOT IN ('promote', 'conflict')
+               WHERE v.record_id = r.id AND v.verdict NOT IN ('promote', 'conflict', 'suspect')
                  AND ({state}) = 'effective'
                ORDER BY v.created_at DESC, v.id LIMIT 1
              ) ev ON true
@@ -2711,7 +2711,7 @@ fn event_from_row(r: &PgRow) -> Result<AvEvent> {
     })
 }
 
-async fn insert_event(
+pub(crate) async fn insert_event(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &str,
     kind: &str,
@@ -2925,7 +2925,7 @@ async fn insert_record(
     Ok(record_id)
 }
 
-async fn enqueue_supersede(
+pub(crate) async fn enqueue_supersede(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &str,
     old: RecordId,
@@ -2951,7 +2951,7 @@ async fn enqueue_supersede(
     .await
 }
 
-async fn enqueue_record_upsert(
+pub(crate) async fn enqueue_record_upsert(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &str,
     record_id: RecordId,

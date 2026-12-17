@@ -167,8 +167,9 @@ pub enum MemoryAction<'a> {
     /// with `record` the question.
     Supersede { record: &'a Record, answer: bool },
     /// The one review of a proposed verdict (`verdict` is its id, `kind` what it says of
-    /// `record`: `confirmed`, `disputed`, `duplicate`, `outdated`, `promote` or `conflict`; the
-    /// last two are reviewed by name only, never with `dream`). With `agree` it takes effect in
+    /// `record`: `confirmed`, `disputed`, `duplicate`, `outdated`, `promote`, `conflict` or
+    /// `suspect`; the last three are reviewed by name only, never with `dream`; an agreeing
+    /// review of a `suspect` holds its record for a person). With `agree` it takes effect in
     /// packs; without, it never does. `by` is the reviewer, `author` the agent name the verdict
     /// was proposed under (its run's agent), so a guard that knows whose each name is can tell a
     /// second look from the proposer's own.

@@ -70,6 +70,7 @@ fn dream_if_due(client: &Client, w: &Watch, period: Duration) -> Result<Option<b
         promote: false,
         conflicts: false,
         also_read: &[],
+        tool_limits: dream::tool_limits_on(),
         slots_dir: w.slots_dir.clone(),
         dreams_dir: w.dreams_dir.clone(),
         cmd: w.cmd,

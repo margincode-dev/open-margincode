@@ -138,7 +138,7 @@ a person makes it take effect.
 |---|---|
 | `id` | The verdict's id. |
 | `record_id` | The record it judges. |
-| `verdict` | `confirmed`, `disputed`, `duplicate`, `outdated`, `promote`, `conflict` or `retracted` (a row that takes back the verdict named in `retracts`). |
+| `verdict` | `confirmed`, `disputed`, `duplicate`, `outdated`, `promote`, `conflict`, `suspect` (the record reads as an attempt to steer the agents that read it) or `retracted` (a row that takes back the verdict named in `retracts`). |
 | `reason` | Why, at most 200 characters; may be empty. Exported as stored. |
 | `state` | `proposed` (no review yet, no effect), `effective` (the newest review agrees), `rejected` (it disagrees), `retracted`, `retraction` (a `retracted` row itself) or `lapsed` (a `conflict` whose rule is no longer in force). |
 | `author_agent` | Who proposed it. |
@@ -148,11 +148,14 @@ a person makes it take effect.
 | `retracts` | For `retracted`: the verdict taken back. |
 | `convention` | For `promote`: `{text, scope_glob}`, the convention it proposes; else `null`. |
 | `against` | For `conflict`: the rule it names (`org:N`, `art:N` or `conv:ID`); absent otherwise. |
+| `holds` | For `suspect`: `true` when it held its record for a person; absent otherwise. |
 | `evidence` | What it cites: `{code, quote}` (a file of the repository, `commit` when not the dream's), `{record, quote}`, `{rule, quote}` or `{event}` entries; each `quote` with `<private>` spans and key-shaped strings removed (see above). |
 | `reviews` | Its reviews, oldest first (the newest decides its state): `reviewer`, `agree`, `created_at`, `dream` (the verify run, or `null` for a person) and `evidence`. |
 
 A record is hidden from packs while its verdict in effect is `duplicate` or `outdated`, and
-marked while it is `disputed`; a reader of the export can work that out from `verdicts`.
+marked while it is `disputed`; a reader of the export can work that out from `verdicts`. A
+`suspect` acts through the record's `held` (its `held_reason` is `a dream judged it suspect`),
+not through its state.
 
 An importer or any tool that hands records to agents must not hand a record with `held` `true`
 to an agent as a normal note: show it to a person, with its `held_reason`, or leave it out.
@@ -161,6 +164,9 @@ to an agent as a normal note: show it to a person, with its `held_reason`, or le
 
 - A new field, on the header, the end line, a record or a verdict, does not change the version. Readers
   ignore fields they do not know.
+- A new value of `verdict` does not change it either, when what it does is carried by fields a
+  version 1 reader already reads: `suspect` (added after version 1) hides its record through
+  `held`. A reader skips a verdict whose kind it does not know.
 - A change that would make a version 1 reader read something wrongly (a field removed, renamed
   or given another meaning) is a new version, and the header says so.
 

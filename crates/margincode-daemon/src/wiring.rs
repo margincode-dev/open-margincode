@@ -327,6 +327,18 @@ pub(crate) fn ask_level_from(value: Option<&str>) -> Result<margincode_core::que
     }
 }
 
+/// `AV_DREAM_SUSPECT_MAX`: a whole number, `crate::DREAM_SUSPECT_MAX` when unset or blank.
+pub(crate) fn suspect_max_from(value: Option<&str>) -> Result<u32> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(crate::DREAM_SUSPECT_MAX),
+        Some(v) => v.parse().map_err(|_| {
+            AvError::Invalid(format!(
+                "AV_DREAM_SUSPECT_MAX must be a whole number (0 holds none), got {v}"
+            ))
+        }),
+    }
+}
+
 /// `AV_RECORD_SECRET_CHECK`: `refuse` (also when unset or blank) is `true`, `off` is `false`.
 pub(crate) fn record_secret_check_from(value: Option<&str>) -> Result<bool> {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
@@ -482,6 +494,10 @@ pub async fn build_state(cfg: &Config, database_url: &str) -> Result<AppState> {
     .with_ask_level(ask_level_from(
         std::env::var("AV_ASK_LEVEL").ok().as_deref(),
     )?)
+    // read here, not into `Config`, for the reason `AV_ALLOWED_HOSTS` is
+    .with_dream_suspect_max(suspect_max_from(
+        std::env::var("AV_DREAM_SUSPECT_MAX").ok().as_deref(),
+    )?)
     .with_disk_paths(
         Some(cfg.store_root.clone()),
         cfg.database_url.is_none().then(|| cfg.pg_dir.clone()),
@@ -519,6 +535,16 @@ pub async fn build_state(cfg: &Config, database_url: &str) -> Result<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dream_suspect_cap_is_five_unless_set_and_zero_holds_none() {
+        assert_eq!(suspect_max_from(None).unwrap(), 5);
+        assert_eq!(suspect_max_from(Some(" ")).unwrap(), 5);
+        assert_eq!(suspect_max_from(Some("0")).unwrap(), 0);
+        assert_eq!(suspect_max_from(Some(" 12 ")).unwrap(), 12);
+        assert!(suspect_max_from(Some("-1")).is_err());
+        assert!(suspect_max_from(Some("many")).is_err());
+    }
 
     #[test]
     fn the_record_secret_check_refuses_unless_turned_off() {

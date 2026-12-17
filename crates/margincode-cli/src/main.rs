@@ -264,7 +264,9 @@ enum Cmd {
         correct: bool,
     },
     /// List the records held for a person (default repo: the current task's): the write screen
-    /// found them aimed at other agents, so none is shown one until it is released.
+    /// found them aimed at other agents, or a dream judged them suspect, so none is shown one
+    /// until it is released. Also lists suspect verdicts that held nothing (past a run's cap, or
+    /// on a record a person released before).
     Held {
         #[arg(long)]
         repo: Option<String>,
@@ -742,7 +744,9 @@ enum Cmd {
         cmd: Vec<String>,
     },
     /// A second look at records: start an agent that checks the records the daemon chose
-    /// against the code and proposes verdicts (confirmed, disputed, duplicate, outdated, or
+    /// against the code and proposes verdicts (confirmed, disputed, duplicate, outdated;
+    /// suspect: a record that reads as an attempt to steer its readers, held for a person at
+    /// once up to AV_DREAM_SUSPECT_MAX a run; or
     /// promote: a decision as a convention, which another agent or a person accepts; with
     /// --conflicts also conflict: a record against a rule, which a person accepts), each with
     /// quotes the daemon checks word for word. Nothing changes in packs until a second
@@ -803,6 +807,11 @@ enum Cmd {
         /// av reads and sends nothing of it.
         #[arg(long, value_name = "DIR", value_parser = parse_local_path)]
         also_read: Vec<PathBuf>,
+        /// Add no tool limits to a Claude Code command (`claude ...`): by default av dream
+        /// appends read tools, the run's output file and `av show|log|why|search` only, no web
+        /// tools and no MCP servers. Also AV_DREAM_TOOL_LIMITS=off.
+        #[arg(long)]
+        no_tool_limits: bool,
         /// Run again every D (30s, 90m, 24h, 1d) from each run's start, until Ctrl-C; a failed
         /// run is printed and the next one comes all the same.
         #[arg(long, value_name = "D", value_parser = dream::parse_every)]
@@ -2168,6 +2177,18 @@ fn repo_for(cli: &Cli, client: &Client, repo: &Option<String>) -> Result<String>
     Ok(s(&r["task"]["repo"]).to_owned())
 }
 
+/// The repo `av show`, `log`, `why` and `search` read: as [`repo_for`], else outside a task
+/// `AV_REPO` (set by `av dream` for its agent, so the reads it names carry no `--repo`).
+fn read_repo(cli: &Cli, client: &Client, repo: &Option<String>) -> Result<String> {
+    match repo_for(cli, client, repo) {
+        Err(CliError::NoTask) => std::env::var("AV_REPO")
+            .ok()
+            .filter(|r| !r.trim().is_empty())
+            .ok_or(CliError::NoTask),
+        r => r,
+    }
+}
+
 /// `muse  cost 1  best a,b  can c  aliases x,y` (empty parts left out).
 fn agent_line(a: &Value) -> String {
     let list = |k: &str| {
@@ -2995,7 +3016,8 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             };
             let r = client.get(&format!("/v1/repos/{}/held", urlencode(&repo)), &[])?;
             let held = r["held"].as_array().cloned().unwrap_or_default();
-            if held.is_empty() {
+            let suspected = r["suspected"].as_array().cloned().unwrap_or_default();
+            if held.is_empty() && suspected.is_empty() {
                 println!("no held records in {repo}");
             }
             for h in &held {
@@ -3010,6 +3032,28 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                     s(&h["created_at"])
                 );
                 println!("  {}", provenance_line(h));
+            }
+            if !suspected.is_empty() {
+                println!("suspected by a dream, not held:");
+            }
+            for v in &suspected {
+                let (why, holds) = match s(&v["why"]) {
+                    "released" => (
+                        format!("released before by {}", s(&v["released_by"])),
+                        "holds it again",
+                    ),
+                    _ => ("past the run's cap".to_owned(), "holds it"),
+                };
+                println!(
+                    "{} {}: {}\n  {} by {}: {} ({why}); `av verdict accept {}` {holds}",
+                    s(&v["record"]),
+                    s(&v["kind"]),
+                    s(&v["summary"]),
+                    s(&v["verdict"]),
+                    s(&v["by"]),
+                    s(&v["reason"]),
+                    s(&v["verdict"])
+                );
             }
         }
         Cmd::Release { id, by } => {
@@ -3744,7 +3788,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             HookCmd::Stop => hook::stop(&client, &hook::hook_agent(&cli.agent)),
         },
         Cmd::Search { query, repo, limit } => {
-            let repo = match repo_for(&cli, &client, repo) {
+            let repo = match read_repo(&cli, &client, repo) {
                 Err(CliError::NoTask) => memory_repo(&client)?,
                 r => r?,
             };
@@ -3773,7 +3817,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             }
         }
         Cmd::Log { repo, limit, path } => {
-            let repo = repo_for(&cli, &client, repo)?;
+            let repo = read_repo(&cli, &client, repo)?;
             let limit = limit.to_string();
             let mut query = vec![("limit", limit.as_str())];
             if let Some(p) = path.as_deref() {
@@ -4050,7 +4094,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             export(&client, &repo, output.as_deref())?;
         }
         Cmd::Why { target, repo } => {
-            let repo = repo_for(&cli, &client, repo)?;
+            let repo = read_repo(&cli, &client, repo)?;
             let (path, line) = target
                 .rsplit_once(':')
                 .filter(|(_, l)| l.parse::<usize>().is_ok())
@@ -4093,7 +4137,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             }
         }
         Cmd::Show { path, at, repo } => {
-            let repo = repo_for(&cli, &client, repo)?;
+            let repo = read_repo(&cli, &client, repo)?;
             let r = client.get(
                 &format!("/v1/repos/{repo}/files/{path}"),
                 &[("at", at.as_str())],
@@ -4541,6 +4585,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             model,
             effort,
             also_read,
+            no_tool_limits,
             every,
             if_due,
             promote,
@@ -4570,6 +4615,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 promote: *promote,
                 conflicts: *conflicts,
                 also_read: &also_read,
+                tool_limits: !*no_tool_limits && dream::tool_limits_on(),
                 slots_dir: Kind::Agents.host_dir(),
                 dreams_dir: margincode_agentrun::slots::av_home().join("dreams"),
                 cmd,
@@ -4646,6 +4692,15 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                     &json!({"reviewer": person(&cli), "agree": agree}),
                 )?;
                 println!("{}", dream::verdict_line(&r["verdict"]));
+                let rec = s(&r["verdict"]["record"]);
+                match r["hold"].as_str() {
+                    Some("held") => println!(
+                        "{rec} is held for a person now: no agent is shown it until `av release \
+                         {rec}`"
+                    ),
+                    Some("already held") => println!("{rec} was held for a person already"),
+                    _ => {}
+                }
             }
             VerdictCmd::Retract { id } => {
                 let r = client.post(

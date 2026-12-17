@@ -1370,7 +1370,68 @@ which is the handle that acts as the session.
 `GET /v1/repos/{name}/sessions?days=N&limit=N` (`days`: default 30, at most 365; `limit`: default
 500, at most 5000) lists the repo's sessions last seen within `days`, most recent first, at most
 `limit` of them: `{days, limit, sessions: [{task_id, session, tool, model, first_seen, last_seen,
-shown}]}`, `shown` being how many records the pre-read hook showed in it.
+shown, outside_kinds, outside_tools, outside_first, outside_last}]}`, `shown` being how many
+records the pre-read hook showed in it, and the `outside_` fields what its hooks reported it read
+(below).
+
+### Where a record came from: source and outside content
+
+Injected instructions reach an agent through content from outside the repository: a web page, a
+search result, another MCP server's answer, a downloaded file. From this release on (migration
+0042) each record says how it was written and whether its writer had read such content first.
+Older records cannot be filled in: both fields are `null` for them, which means unknown.
+
+- **`source`**: `mcp` for a write through av's MCP server (the daemon marks its own in-process
+  requests, so this one is known); `cli` for one from `av`, and `hook` for the Stop hook's draft
+  (`av` sends `X-Av-Client: cli` on every request: in Community this is a claim, and raw HTTP
+  can send it too); `import:git-history`, `import:rule-files` and `import:claude-mem` for mined,
+  seeded and imported notes; `null` for raw HTTP without the header and for records the daemon
+  writes itself (a task's intent, reviews, validations, merge, revert and undo notes, a question
+  and its answer). No value says "a person": the daemon cannot tell one from an agent.
+- **`outside`**: the kinds the writing session reported before the write, sorted: `web` (a web
+  fetch or search), `mcp` (a tool of an MCP server other than av's), `download` (a shell command
+  that runs `curl`, `wget`, `fetch`, `iwr` or `Invoke-WebRequest`, as the write screen names
+  downloaders; `git fetch` is not one). `[]` means the session runs Claude Code and reported
+  nothing. `null` means unknown: no session was sent, the session runs an agent whose hooks do
+  not report (below), or the record went to a repository's memory over MCP.
+
+**The hook.** `av hook outside` runs as Claude Code's `PostToolUse` hook on
+`^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$` and, in a task, posts `POST
+/v1/tasks/{id}/outside` with `{"session", "kind"}`, plus `"tool"` (the MCP tool's name, at most
+64 characters of `A-Z a-z 0-9 _ - . :`) for `mcp`. **It never sends a URL, a search query, a
+command, a tool's arguments or anything a tool answered.** av's own MCP tools (`mcp__av__*`,
+`mcp__plugin_margincode_av__*`) and a shell command that does not download send nothing. It has a
+2 s budget (`AV_HOOK_OUTSIDE_SECS`), prints nothing to the agent and never fails the tool call.
+Outside a task it sends nothing. The daemon adds the kind to the session's row
+(`agent_sessions`: `outside_kinds`, `outside_tools`, at most 32 names, `outside_first`,
+`outside_last`); a kind other than `web`, `mcp`, `download` or a session that is blank, over 200
+characters or holds a control character is `400`.
+
+**Which session a write counts as.** `av record`, `av submit` (its inline records), `av handoff`
+and the Stop hook's draft send the session of the workspace's `.av-task` (`session` in the body,
+as the hooks use it), and the record takes that session's report. An MCP session cannot be tied
+to the hooks' session, so a record written over MCP to a task takes what every hook session of
+that task reported (MCP sessions themselves left out), and one written over MCP to a repository's
+memory is `null`. `av record` outside a task sends no session: `null`.
+
+**Covered agents.** Claude Code, through `av init --for claude`, `integrations/claude-code/install.sh`
+and the plugin; run `av init --for claude` again (or `install.sh`) after upgrading, which replaces
+av's hooks and adds this one once. An install from before this release has no outside hook, so its
+Claude Code sessions read as `[]` until it is reinstalled. Not covered in this release: Codex
+(its `PostToolUse` matches `apply_patch` only), Cursor (`postToolUse` on `Write|Delete`),
+Antigravity (edits only), Grok, OpenCode and Gemini, and agents with no hooks: their records
+are `null`.
+
+**What readers see.** A pack, a handoff or review bundle, `expand` and the pre-read hook mark
+another task's record with a non-empty `outside` ` (after outside content)` after its summary,
+beside ` (draft, unchecked)`; a task's own records are not marked. `av held` and `GET
+/v1/repos/{name}/held` show each held record's `source` and `outside`, and the export carries
+both (`docs/record-format.md`). The write screen's rules do not change.
+
+The mark shows provenance, so a reader can weigh a record whose writer had just read a web page;
+it reduces the risk of acting on an injected instruction and prevents nothing. A session can read
+outside content in ways no hook sees (a file another process downloaded, a tool av does not
+match), and `cli` and `hook` are claims.
 
 ### A second look at records: dreams and verdicts
 
@@ -2890,7 +2951,7 @@ shared `AV_TOKEN`, so anything that holds the token (an agent running `av releas
 too) can call them: by default nothing tells a person from an agent here.
 
 ```bash
-av held [--repo R]                 # GET /v1/repos/{name}/held
+av held [--repo R]                 # GET /v1/repos/{name}/held (with each one's source and outside)
 av release rec:9f8e7d6c --by ana   # POST /v1/records/{id}/release {"by": "ana"}
 ```
 
@@ -3201,10 +3262,11 @@ opens with a warning naming the culprit merge.
   session it ends with how a wrong one is corrected, `av record --supersedes <id>`) as
   `additionalContext`, so the why arrives when the file is opened instead of up front
   (`GET /v1/tasks/{id}/records/at?path=…&session=…`). `PostToolUse` on `Edit|Write|MultiEdit` checkpoints at most
-  every 2 s. `Stop` checkpoints and, when changed symbols have no record of the task anchored to them (what
+  every 2 s, and `PostToolUse` on `^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$` tells the daemon the
+  session read outside content (session and kind only; see [Where a record came from](#where-a-record-came-from-source-and-outside-content)). `Stop` checkpoints and, when changed symbols have no record of the task anchored to them (what
   `submit` would list, `GET /v1/tasks/{id}/unrecorded`), blocks the stop once per agent session and asks for the
-  decisions and dead ends behind them in one call, then a one-line end without a recap. All four are silent outside a task and never fail the agent
-  (`margincode hook session-start`, `margincode hook pre-read`, `margincode hook post-edit`, `margincode hook stop`).
+  decisions and dead ends behind them in one call, then a one-line end without a recap. All five are silent outside a task and never fail the agent
+  (`margincode hook session-start`, `margincode hook pre-read`, `margincode hook post-edit`, `margincode hook outside`, `margincode hook stop`).
 
   **Disk.** In a task, `SessionStart` also creates a scratch dir and exports it to the session's Bash
   commands as `$AV_SCRATCH` (through `$CLAUDE_ENV_FILE`); it is removed with the task. Task or not, it

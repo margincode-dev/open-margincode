@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **A record says how it was written and whether its writer had just read outside content.**
+  Migration 0042 adds `source` (`mcp`, `cli`, `hook`, `import:git-history`, `import:rule-files`,
+  `import:claude-mem`; `null` when the daemon cannot tell) and `outside` (the kinds `web`, `mcp`,
+  `download` the writing session reported before the write; `[]` none seen; `null` unknown) to
+  every record from now on; older records are unknown. A new Claude Code `PostToolUse` hook, `av
+  hook outside` on web fetch and search, shell commands and MCP tools, tells the daemon (`POST
+  /v1/tasks/{id}/outside`) the task's session and the kind, and an MCP tool's name; never a URL,
+  a query, arguments or content. `av record`, `submit`, `handoff` and the Stop hook's draft send
+  the session; every `av` request sends `X-Av-Client: cli` (a claim). Packs, bundles, `expand`
+  and the pre-read hook mark another task's record ` (after outside content)`; `av held`, `GET
+  /v1/repos/{name}/held` and `av export` show both fields (format version stays 1); the sessions
+  route shows what each session reported. Only Claude Code reports in this release (Codex,
+  Cursor, Antigravity, Grok, OpenCode and Gemini do not: their records are `null`); run `av init
+  --for claude` again to add the hook. This shows provenance and reduces the risk of acting on an
+  injected instruction; it prevents nothing.
 - **A check command from the daemon runs only once a person approved it on the machine.** `av
   validate` (required conventions' and articles' checks), `av runner` and `av bisect` (the repo's
   check) look the command up in `$AV_HOME/trusted-checks` (the daemon's URL, the repository and

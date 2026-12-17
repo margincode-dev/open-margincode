@@ -27,7 +27,13 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.10:** `av export` and the open record format (`GET /v1/repos/{name}/export`,
+**New in 0.0.11:** each record's `source` and `outside` (migration 0042) and the Claude Code
+outside hook (`av hook outside`, `POST /v1/tasks/{id}/outside`), the dream's `suspect` verdict
+(migration 0043, `AV_DREAM_SUSPECT_MAX`) and its tool limits (`--no-tool-limits`,
+`AV_DREAM_TOOL_LIMITS`), held titles, goals and verdict words shown as held on the task and
+verdict routes, the guard's `Guarded::ReadHeld` for the export and the held list, and one export
+of a repository at a time.
+**In 0.0.10:** `av export` and the open record format (`GET /v1/repos/{name}/export`,
 `docs/record-format.md`), `av pr-check` and `integrations/github/margincode-pr-check.yml`,
 sessions recorded per agent tool and model (`GET /v1/repos/{name}/sessions`), records held for a
 person (`av held`, `av release`), `av check-rules`, check commands approved per machine (`av repo

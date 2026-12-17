@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.0.11 (2026-12-17)
+
 - **A dream's verdicts on a held record show its words as held.** While a verdict's record is
   held for a person, `GET /v1/repos/{repo}/verdicts`, `GET /v1/verdicts/{id}`,
   `GET /v1/dreams/{id}`, and the answers of a proposal, a review and a retraction show

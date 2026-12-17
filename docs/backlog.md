@@ -7,6 +7,20 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-17: a verdict on one record can quote another record's held words
+
+- **Where.** The verdict routes (`GET /v1/repos/{repo}/verdicts`, `GET /v1/verdicts/{id}`,
+  `GET /v1/dreams/{id}`, the answers of a proposal, a review and a retraction;
+  `crates/margincode-daemon/src/dream.rs`, `verdict_json`), pull request 225, found in review.
+- **Seen.** A verdict's words are shown as `(held for a person)` only while the verdict's own
+  record is held (`VerdictRow::record_held`). A dream's verdict on record A whose evidence quotes
+  record B (a dream can write such a quote for a conflict) still shows B's words on those routes
+  after B is held. Not observed in use.
+- **Ruled out.** Nothing tried.
+- **Guess.** Resolving the records an evidence entry names at read time, and holding its quote
+  when any of them is held, would close it.
+- **Status.** Open.
+
 ## 2026-12-17: a client that stops reading holds a repository's export permit
 
 - **Where.** `GET /v1/repos/{name}/export` (`crates/margincode-daemon/src/export.rs`, `Permit`),

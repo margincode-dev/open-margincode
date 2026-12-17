@@ -9,9 +9,9 @@ use margincode_core::{
 use margincode_index::IndexedSymbol;
 use serde::{Deserialize, Serialize};
 
-use crate::assemble::{record_texts, symbol_handle, workspace_line};
+use crate::assemble::{one_line, push_body_line, record_texts, symbol_handle, workspace_line};
 use crate::budget::{Item, Section, allocate_with_shares};
-use crate::render::{fit, push_footer, push_section};
+use crate::render::{CORRECT_HINT, fit, push_footer, push_section_noted};
 use crate::tokens::estimate_tokens;
 
 /// (group, share %, heading) in fill and render order.
@@ -69,7 +69,8 @@ fn item(id: String, group: &str, score: f32, tiers: [String; 3]) -> Item {
     }
 }
 
-/// `label: text` as handle (first line, clipped), summary (first three lines) and full text.
+/// `label: text` as handle (first line, clipped), summary (first three lines) and full text; the
+/// lines after the first as a record's body lines (`push_body_line`).
 fn labelled(label: &str, text: &str) -> [String; 3] {
     let lines: Vec<&str> = text.trim().lines().collect();
     let first = lines.first().copied().unwrap_or("");
@@ -82,15 +83,10 @@ fn labelled(label: &str, text: &str) -> [String; 3] {
         format!("{label}: {first}")
     };
     let block = |n: usize| {
-        let mut s = format!(
-            "{label}: {}",
-            lines
-                .iter()
-                .take(n)
-                .copied()
-                .collect::<Vec<_>>()
-                .join("\n  ")
-        );
+        let mut s = format!("{label}: {first}");
+        for line in lines.iter().take(n).skip(1) {
+            push_body_line(&mut s, line);
+        }
         if lines.len() > n {
             s.push_str("\n  …");
         }
@@ -323,7 +319,7 @@ fn tests_item(task: &Task, records: &[Record]) -> Item {
     }) {
         Some(r) => {
             let body: serde_json::Value = serde_json::from_str(&r.body).unwrap_or_default();
-            let command = body["command"].as_str().unwrap_or(&r.summary);
+            let command = one_line(body["command"].as_str().unwrap_or(&r.summary));
             match body["exit_code"].as_i64() {
                 Some(0) => format!("Tests: `{command}` passed at head {head}"),
                 code => format!(
@@ -384,7 +380,7 @@ fn risk_items(
             let (id, _) = record_texts(d, false, false, crate::assemble::Whence::default());
             let h = format!(
                 "- ⚠ {id} decision with no alternatives recorded: {}",
-                d.summary
+                one_line(&d.summary)
             );
             out.push(item(
                 format!("risk:{id}"),
@@ -426,6 +422,8 @@ fn checklist_items(conventions: &[Convention]) -> Vec<Item> {
         .collect()
 }
 
+/// The Records section starts with `CORRECT_HINT` when it shows a record: whoever reads a
+/// bundle, the next agent or a reviewer, reads another agent's claims.
 fn render_bundle(
     layout: &Layout,
     chosen: &[(Item, Tier)],
@@ -440,7 +438,8 @@ fn render_bundle(
             .iter()
             .filter(|(i, _)| i.group.as_deref() == Some(*group))
             .collect();
-        push_section(&mut out, heading, &items, true);
+        let hint = (*group == "records" && !items.is_empty()).then_some(CORRECT_HINT);
+        push_section_noted(&mut out, heading, hint, &items, true);
     }
     push_footer(&mut out, omitted, omitted_total, tokens, budget);
     out
@@ -488,10 +487,15 @@ pub(crate) async fn build(
         None => HANDOFF,
     };
 
+    let hint = items.iter().any(|i| i.group.as_deref() == Some("records"));
     let skeleton = estimate_tokens(
         &render_bundle(layout, &[], &[], 99_999, 99_999, 99_999),
         req.family,
-    );
+    ) + if hint {
+        estimate_tokens(&format!("{CORRECT_HINT}\n"), req.family)
+    } else {
+        0
+    };
     let shares: Vec<(String, u8)> = layout
         .iter()
         .map(|(k, p, _)| ((*k).to_owned(), *p))

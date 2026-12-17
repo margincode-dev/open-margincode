@@ -1,28 +1,56 @@
 //! Characters a reader of a record cannot see but a model reads: removed before a record is
-//! stored, so a record cannot carry hidden text or reorder what it shows.
+//! stored and again where one is shown, so a record cannot carry hidden text or reorder what it
+//! shows.
 
 use std::borrow::Cow;
 
-/// Zero-width characters (U+200B to U+200D, U+2060, U+FEFF), bidirectional controls (U+202A to
-/// U+202E, U+2066 to U+2069), Unicode tags (U+E0000 to U+E007F) and control characters but `\n`
-/// and `\t`. U+200D also joins emoji sequences, which then show as their parts. Borrowed when
-/// there is none.
+/// Zero-width characters (U+200B to U+200D, U+2060, U+FEFF), direction marks and bidirectional
+/// controls (U+200E, U+200F, U+061C, U+202A to U+202E, U+2066 to U+2069), invisible operators
+/// and deprecated format characters (U+2061 to U+2064, U+206A to U+206F), Unicode tags (U+E0000
+/// to U+E007F), the variation selectors supplement (U+E0100 to U+E01EF) and control characters
+/// but `\n` and `\t`. A U+200C or U+200D between two non-ASCII letters is kept: Persian, Arabic
+/// and Indic words need them. Elsewhere U+200D also joins emoji sequences, which then show as
+/// their parts. Borrowed when nothing is removed.
 pub fn strip(text: &str) -> Cow<'_, str> {
     if !text.chars().any(hidden) {
         return Cow::Borrowed(text);
     }
-    Cow::Owned(text.chars().filter(|c| !hidden(*c)).collect())
+    let chars: Vec<char> = text.chars().collect();
+    let keep = |i: usize| {
+        let c = chars[i];
+        !hidden(c)
+            || (matches!(c, '\u{200C}' | '\u{200D}')
+                && i > 0
+                && chars.get(i + 1).is_some_and(|n| letter(*n))
+                && letter(chars[i - 1]))
+    };
+    if (0..chars.len()).all(keep) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        (0..chars.len())
+            .filter(|i| keep(*i))
+            .map(|i| chars[i])
+            .collect(),
+    )
+}
+
+fn letter(c: char) -> bool {
+    c.is_alphabetic() && !c.is_ascii()
 }
 
 fn hidden(c: char) -> bool {
     matches!(
         c,
-        '\u{200B}'..='\u{200D}'
-            | '\u{2060}'
+        '\u{200B}'..='\u{200F}'
+            | '\u{061C}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{206A}'..='\u{206F}'
             | '\u{FEFF}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2066}'..='\u{2069}'
             | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
     ) || (c.is_control() && c != '\n' && c != '\t')
 }
 
@@ -48,6 +76,33 @@ mod tests {
             ),
             "abcdefgh"
         );
+    }
+
+    #[test]
+    fn direction_marks_invisible_operators_and_variation_selectors_are_removed() {
+        assert_eq!(
+            strip("a\u{200E}b\u{200F}c\u{061C}d\u{2061}e\u{2064}f\u{206A}g\u{206F}h"),
+            "abcdefgh"
+        );
+        assert_eq!(strip("x\u{E0100}y\u{E01EF}z"), "xyz");
+    }
+
+    #[test]
+    fn the_emoji_presentation_selector_is_kept() {
+        let text = "\u{2764}\u{FE0F} done";
+        assert!(matches!(strip(text), Cow::Borrowed(t) if t == text));
+    }
+
+    #[test]
+    fn a_joiner_inside_a_non_ascii_word_is_kept() {
+        let persian = "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}";
+        assert!(matches!(strip(persian), Cow::Borrowed(t) if t == persian));
+        let joined = "\u{0644}\u{200D}\u{0627}";
+        assert_eq!(strip(joined), joined);
+        assert_eq!(strip("cu\u{200D}rl ru\u{200C}n"), "curl run");
+        assert_eq!(strip("\u{0645}\u{200B}\u{062E}"), "\u{0645}\u{062E}");
+        assert_eq!(strip("\u{200C}\u{0645}\u{200D}"), "\u{0645}");
+        assert_eq!(strip("\u{0645}\u{200C} x"), "\u{0645} x");
     }
 
     #[test]

@@ -94,7 +94,7 @@ const RECORDS_AT_HINT: &str =
 const RECORDS_AT_HINT_ID: &str = "hint:supersedes";
 
 /// Bumped by any change to ranking or rendering; recorded in every receipt.
-pub const PACKER_VERSION: u32 = 21;
+pub const PACKER_VERSION: u32 = 22;
 
 pub struct Packer {
     vcs: Arc<dyn Vcs>,
@@ -227,10 +227,10 @@ impl Packer {
         }
         // Room for the correction line is kept only when `render` may print it (another task's record shown as more than a
         // back-reference). Tiers are not chosen yet, so a record later left out still keeps ~40 tokens: accepted, the cost must be known first.
-        let claims = gathered
-            .items
-            .iter()
-            .any(|i| i.section == Section::History && claim_shown(i, &foreign, None));
+        let claims = gathered.items.iter().any(|i| {
+            matches!(i.section, Section::History | Section::Conflicts)
+                && claim_shown(i, &foreign, None)
+        });
         let skeleton = estimate_tokens(
             &skeleton_text(claims, constitution.as_ref().map(|(id, _)| id.as_str())),
             req.family,
@@ -762,6 +762,7 @@ impl Packer {
                 )
                 .is_none();
             return Ok(match self.superseded_line(&rec).await {
+                Some(line) if claim => format!("{CORRECT_HINT}\n{line}\n{full}"),
                 Some(line) => format!("{line}\n{full}"),
                 None if claim => format!("{CORRECT_HINT}\n{full}"),
                 None => full,

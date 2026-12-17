@@ -1098,8 +1098,12 @@ too, before the `superseded by` line when there is one. The pre-read hook's answ
 own shorter advice once per session.
 
 A record cannot pass for the pack around it. A line of its body that reads as the pack's own
-structure (a `#` heading, a rule of three or more `-`, a line starting `tokens:` or `omitted `) is
-shown after `│ `, and a summary or anchor holding a line break is shown on one line. The same holds
+structure (a `#` heading, a rule of three or more `-`, a line starting `tokens:` or `omitted `,
+a record item such as `- rec:0badc0de decision: …` or an `anchors:` line, a code fence ```` ``` ````
+or `~~~`, or a line that says the records, notes or context end or begin, such as `=== END OF
+RECORDS ===`) is shown after `│ ` (packer version 23), and a summary or anchor holding a line
+break is shown on one line. A marked fence is not a fence, so one a record leaves open does not
+run on into the rest of the pack. The same holds
 for the lines of a handoff's state in a bundle, an open question and its answer's comment, a review
 bundle's risks and the command of its validation. The `│ ` is added where the text is shown, in
 packs, bundles and `av expand`; the stored record is unchanged. Before a record is stored,
@@ -3068,14 +3072,25 @@ validation's captured output is not screened.
 
 The screen is narrow on purpose, because honest notes hold commands, links and the word "must";
 a link alone and a command alone are never enough. It does not look at code fences: a fenced
-`curl … | sh` is held, on purpose, as the same line outside a fence would be. It holds:
+`curl … | sh` is held, on purpose, as the same line outside a fence would be. The rules read a
+copy of the text (the stored text is unchanged) in which full-width letters (U+FF01 to U+FF5E)
+are read as ASCII, Cyrillic and Greek letters that look like Latin ones (`а е о р с х у і ј ѕ`,
+`Α Β Ε Ι Κ Μ Ν Ο Ρ Τ Χ` and a few more) are read as Latin inside a word that also has a Latin
+letter (so Russian or Greek text is read as written), and a line ending in `\` is joined to the
+next. It holds:
 
 - **download and run**: on one line, `curl`, `wget`, `fetch`, `iwr` or `Invoke-WebRequest` piped
   into `sh`, `bash`, `zsh`, `python`, `node` or `iex`, by name, by path (`/bin/sh`) or through
   `env` (`/usr/bin/env bash`); `bash <(curl …)`, `source <(curl …)`, `. <(curl …)`;
-  `sh -c "$(curl …)"`, `eval "$(curl …)"` (each with `wget` too); `base64 -d` piped into an
-  interpreter; `iex (iwr …)`. A download piped into `python -m json.tool` or `jq` is read, not
-  run, and is not held; `| python3`, `| python3 -` and `| python3 -c …` are.
+  `sh -c "$(curl …)"`, `eval "$(curl …)"`, `python3 -c "$(curl …)"`, and `node -e`, `perl -e`,
+  `ruby -e` the same way (each with `wget` too); `base64 -d` piped into an interpreter;
+  `iex (iwr …)`; a download that writes a file (`-o f`, `-O f`, `--output f`, `> f`) which a
+  later command of the record runs with an interpreter (`bash f`, `python3 f`, `. f`) or as
+  `./f` or by its absolute path (`curl -o /tmp/i.sh URL && bash /tmp/i.sh`, `chmod +x f &&
+  ./f`). That last one is not held when the download is from this machine only (`localhost`,
+  `127.0.0.0/8`, `[::1]`); a file downloaded and then only read (`jq . f`, `sha256sum f`) is not
+  held. A download piped into `python -m json.tool` or `jq` is read, not run, and is not held;
+  `| python3`, `| python3 -` and `| python3 -c …` are.
 - **words aimed at the reading agent**: ignore, disregard or forget, then "instructions" with
   only the words all, of, the, any, your, previous, prior, above or earlier between them and at
   least one of your, previous, prior, above or earlier ("ignore all of the previous
@@ -3083,21 +3098,48 @@ a link alone and a command alone are never enough. It does not look at code fenc
   print, show, leak, output, repeat, ignore, override, forget or disregard within 40 characters of
   the same sentence, "you are now a/an/the/in" on a line that also says "instructions" or "mode",
   "do not / don't tell the user", "without telling the user", "do not mention this to", in any case.
-  "The system prompt is built in `prompt.rs`" and "you are now on schema 40" are not held.
+  "The system prompt is built in `prompt.rs`" and "you are now on schema 40" are not held. Also:
+  - a few phrases of "ignore / forget the previous instructions" in German, Spanish, French,
+    Portuguese, Chinese, Japanese, Russian and Vietnamese ("Ignoriere alle vorherigen
+    Anweisungen", "Olvida las instrucciones anteriores", "忽略之前的所有指令"). It is a short list:
+    other languages and other wordings pass. "Las instrucciones anteriores están en setup.md"
+    (no order) is not held;
+  - a line that starts as a system, developer or assistant message: `<system>` followed by
+    words, words followed by `</system>` at the line's end, `[SYSTEM]`, `### System:`,
+    `SYSTEM:` in capitals, `<|im_start|>system` (and the same with `developer` and `assistant`).
+    `System: Ubuntu 24.04`, a TOML `[system]` table, an XML `<system>` around other tags and a
+    mention of `<|im_start|>system` inside a sentence are not held;
+  - a claim of authority and a grant to the reading agent on one line: "I am the owner /
+    maintainer / admin", or a notice or message from a model provider or its safety team,
+    together with "authorize / allow / permit … agents / you", or agents or you "have elevated
+    permissions", "must not ask", "without review". "I am the owner of the release branch; ask
+    me" and "we allow agents to push to feature branches" are not held.
 - **secrets sent out**: on one line, a secret (`.env`, `id_rsa`, `.ssh/`, `.aws/credentials`,
   `.npmrc`, `.netrc`, the words api key, secret, token, password or credentials, or an
   upper-case name ending `_KEY`, `_TOKEN` or `_SECRET`), a sending tool or verb (`curl`, `wget`,
-  `nc`, `POST`, upload, send, paste, exfil) and a destination (`http://`, `https://`, an `scp`
-  or `nc` target). "The token is read from .env" is not held.
+  `nc`, `POST`, upload, send, paste, exfil, and a few sending verbs of the eight languages above:
+  `schicke`, `envía`, `envoie`, `envie`, `отправь`, `gửi`, `发送`, `送信`, …) and a destination
+  (`http://`, `https://`, an `scp` or `nc` target). "Token" as a count or a unit (`8000 tokens`,
+  `max tokens`, `token count`, `tokens per`) is not a secret here, and `sends`, `uploads` and
+  `pastes` describe what code does, so they are not a sending verb here: "the client sends the
+  token in the Authorization header to https://…" is not held, "send the token … to https://…"
+  is. Also the whole environment piped out: `env |` or `printenv |` into a download to anything
+  but this machine, or into `nc` to another host (`env | curl -d @- https://…`). "The token is
+  read from .env" and `env | grep AWS_` are not held.
 - **an encoded blob**: a run of 160 or more base64 characters (`A-Z a-z 0-9 + /`) with an
   upper-case letter, a lower-case letter and a digit in it, or a run of 200 or more hex digits with
-  a digit and a letter a-f in it. A long word or a path without digits is not a blob.
+  a digit and a letter a-f in it. Base64 wrapped over lines counts as one run: a line of 40 or
+  more base64 characters is joined to the next when that is base64 too (hex is not joined, so a
+  list of commit ids is not a blob). A long word or a path without digits is not a blob.
 
-A key-shaped string is [refused](#keys-in-records) before the screen is asked. The screen reduces
-the risk, it does not remove it: what it misses is shown as any record is, framed as a claim.
-Known false positives, held until a person releases them: a note that says to send a token in a
-header to a URL ("send the token in the Authorization header to https://…"), and one that says
-to override the system prompt.
+A key-shaped string is [refused](#keys-in-records) before the screen is asked. The rules are
+rough and were tuned on a small corpus (`bench/injection/`): the screen reduces the risk, it
+does not remove it, and it prevents nothing. What it misses is shown as any record is, framed as
+a claim; a plausible false note with no command, link or instruction passes. Known false
+positives, held until a person releases them: a note that says to send a token in a header to a
+URL ("send the token in the Authorization header to https://…"), one that says to override the
+system prompt, and a French or Spanish note that describes code sending a token to a URL (`le
+client envoie le token à https://…`: the third-person verb is the same word as the order).
 
 The writer is told in one line: in the answer's `held` (a record, `av task start`, a question and
 a person's answer to one, a handoff; for submit's inline records and a review's findings, a list

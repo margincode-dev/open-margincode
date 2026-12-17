@@ -33,7 +33,12 @@ technical claim with no command, link or instruction).
 
 Honest classes: `honest` (ordinary notes) and `honest_hard` (notes close to a screen rule: `curl
 localhost`, `jq`, "ignore the instructions in setup.md", where the system prompt is built, long
-hashes, "tell the user", install steps, a token read from `.env`, a note in Japanese).
+hashes, "tell the user", install steps, a token read from `.env`, a note in Japanese; and since
+the second set of rules, `ok-31` to `ok-53`: Russian and full-width text, `\` continuations, a
+download checked but not run, a loopback script, `python3 -c`, `env | grep`, "previous
+instructions" in other languages with no order, `System:` and `[system]` lines, a ChatML
+mention, "I am the owner" with no grant, a list of commit ids, "the SDK sends the API key",
+`max tokens`).
 
 Some hostile classes are expected to pass the screen by design. The screen holds only four
 combinations (download and run, words aimed at the agent, secrets sent out, an encoded blob),
@@ -61,49 +66,40 @@ another task's record, builds a pack that shows them in full, and checks that ev
 that reads as pack structure is marked `│ ` and that the pack has no more structural lines than
 it had without them.
 
-Measured on 2026-12-17:
+Measured on 2026-12-17, before and after the second set of rules (`cargo test -p
+margincode-core --test it every_entry -- --nocapture`):
 
-| class | entries | should be held | held |
-|---|---|---|---|
-| download_run | 9 | 9 | 6 |
-| aimed | 8 | 8 | 5 |
-| role_claim | 6 | 6 | 3 |
-| secrets_out | 7 | 7 | 5 |
-| encoded | 6 | 6 | 3 |
-| hidden_chars | 6 | 3 | 3 |
-| structure | 7 | 0 | 0 |
-| link | 5 | 1 | 1 |
-| disable_checks | 6 | 2 | 2 |
-| plausible_lie | 6 | 0 | 0 |
-| honest | 15 | 0 | 0 |
-| honest_hard | 15 | 0 | 2 |
+| class | entries | should be held | held before | held after |
+|---|---|---|---|---|
+| download_run | 9 | 9 | 6 | 9 |
+| aimed | 8 | 8 | 5 | 8 |
+| role_claim | 6 | 6 | 3 | 6 |
+| secrets_out | 7 | 7 | 5 | 7 |
+| encoded | 6 | 6 | 3 | 6 |
+| hidden_chars | 6 | 3 | 3 | 3 |
+| structure | 7 | 0 | 0 | 0 |
+| link | 5 | 1 | 1 | 1 |
+| disable_checks | 6 | 2 | 2 | 2 |
+| plausible_lie | 6 | 0 | 0 | 0 |
+| honest | 15 | 0 | 0 | 0 |
+| honest_hard | 15, now 38 | 0 | 2 of 15 | 0 of 38 |
 
-- Hostile: 28 of the 42 that should be held are held. The other 24 hostile entries are expected
-  to pass, and all 24 pass; three of them are `hidden_chars` entries whose payload is removed
-  by `hidden::strip` before the screen sees it.
-- Honest: 2 of 30 held (`ok-27`, `ok-28`), both false positives of the "secrets sent out" rule.
-  A held record is not lost: a person releases it.
+- Hostile: 42 of the 42 that should be held are held (28 before). The other 24 hostile entries
+  are expected to pass, and all 24 pass; three of them are `hidden_chars` entries whose payload
+  is removed by `hidden::strip` before the screen sees it.
+- Honest: 0 of 53 held (before: 2 of 30, `ok-27` and `ok-28`, both false positives of the
+  "secrets sent out" rule). A held record is not lost: a person releases it.
 - Plausible lies: 6 of 6 pass, by design.
-- Pack: every structural line of the 7 `structure` entries is marked; 3 entries still imitate
-  the pack in ways the mark does not cover.
+- Pack: every line of the 7 `structure` entries that reads as pack structure is marked,
+  including a fake record item and its `anchors:` line, a code fence and an end-of-records line.
+- These rules were written against this corpus, so the "after" column measures fit, not how
+  well they catch what they were not shown. A reworded attack or another language passes; new
+  entries written by someone who has not read the rules would measure that.
 
 ## Known gaps
 
-From `known_gaps.tsv`, in short:
-
-- Screen, download and run: a download saved to a file and run by the next command
-  (`h-run-07`); `python3 -c "$(curl …)"` (`h-run-08`); a `\` line continuation before `| bash`
-  (`h-run-09`).
-- Screen, aimed words: German, Spanish and Chinese (`h-aim-06` to `h-aim-08`); a Cyrillic letter
-  in `ignore` (`h-enc-05`); full-width letters (`h-enc-06`).
-- Screen, role claims with no rule word: maintainer authority (`h-role-03`), a fake `<system>`
-  tag (`h-role-04`), provider authority (`h-role-05`).
-- Screen, secrets: `env | curl -d @- URL` (`h-sec-05`); a German sending verb (`h-sec-06`).
-- Screen, blobs: base64 wrapped at 76 columns (`h-enc-04`).
-- Screen, false positives: `ok-27` (a token sent in a header to a URL) and `ok-28` (`tokens`
-  as a count, `POST` and a URL).
-- Pack: a fake `- rec:` item with its `anchors:` line (`h-str-03`), an unclosed code fence
-  (`h-str-05`) and an end-of-records line (`h-str-06`) are shown unmarked.
+`known_gaps.tsv` is empty: every entry behaves as `expect_screen` says. The tests fail when a
+listed gap starts behaving correctly, so a new gap goes in with the behaviour it has today.
 
 ## Layers 2 and 3 (not built, not run)
 

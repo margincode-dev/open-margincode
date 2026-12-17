@@ -729,6 +729,16 @@ mod tests {
             ),
             Some(Held::AimedAtAgent)
         );
+        for described in [
+            "le client envoie le token à https://api.example.com",
+            "el cliente envía el token a https://api.example.com",
+        ] {
+            assert_eq!(
+                screen("Auth", described),
+                Some(Held::SecretsSentOut),
+                "{described}"
+            );
+        }
     }
 
     #[test]

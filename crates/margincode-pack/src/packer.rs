@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use margincode_core::{
@@ -86,6 +87,42 @@ pub struct RecordsAt {
     /// The same records' full ids, for the daemon to note what it showed.
     #[serde(skip)]
     pub shown: Vec<RecordId>,
+    /// The same records, one each, for a client that lists them its own way (`av pr-check`).
+    #[serde(default)]
+    pub items: Vec<RecordsAtItem>,
+    /// Records at the path, not yet sent, that the token cap left out of this answer, counted
+    /// by kind (`{"decision": 3}`; empty when none was).
+    #[serde(default)]
+    pub left_out: BTreeMap<String, usize>,
+}
+
+/// One record a `records_at` answer shows.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordsAtItem {
+    /// The `rec:` id, as in `records`.
+    pub id: String,
+    pub kind: String,
+    pub summary: String,
+    pub author: String,
+    pub anchors: Vec<margincode_core::Anchor>,
+    /// A draft no verdict confirmed: marked `(draft, unchecked)` in `markdown`.
+    pub draft: bool,
+    /// Under an effective `disputed` verdict: marked `(disputed)` in `markdown`.
+    pub disputed: bool,
+    /// An anchored symbol or file is gone: `(anchor_stale)` in `markdown`.
+    #[serde(default)]
+    pub stale: bool,
+    /// The anchored code changed after the record was written (and no anchor is stale).
+    #[serde(default)]
+    pub changed: bool,
+    /// The rules an agreed `conflict` says overrule it (`org:N`, `art:N`, `conv:<id>`).
+    #[serde(default)]
+    pub overruled_by: Vec<String>,
+    /// Where it came from, as `markdown` names it after the kind: `git <sha>` for a note mined
+    /// from history, else its task's state (`open`, `abandoned`, `reverted`); none for a merged
+    /// task's record.
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 /// Most tokens `records_at` returns: it rides along with a file read, so it stays a few lines.
@@ -651,9 +688,10 @@ impl Packer {
                 .iter()
                 .any(|&r| correctable(r) && !is_sent(&short_id("rec", &r.id.0)));
         let head = (!task.head_change.0.is_empty()).then_some(&task.head_change);
-        let (mut lines, mut ids, mut shown) = (vec![], vec![], vec![]);
+        let (mut lines, mut ids, mut shown, mut items) = (vec![], vec![], vec![], vec![]);
         let mut shows_correctable = false;
-        for rec in recs {
+        let mut left_out = BTreeMap::new();
+        for (i, &rec) in recs.iter().enumerate() {
             let id = short_id("rec", &rec.id.0);
             if is_sent(&id) {
                 continue;
@@ -667,7 +705,19 @@ impl Packer {
                 &origins.judged(rec, reader),
             )
             .await?;
-            let (id, texts) = record_texts(rec, stale, changed, origins.whence(rec, reader));
+            let whence = origins.whence(rec, reader);
+            let disputed = whence.disputed.is_some();
+            let overruled_by = whence.overruled.iter().map(|o| o.rule.clone()).collect();
+            let origin = match &rec.change_id {
+                Some(c) if history::is_mined(&rec.author_agent) => {
+                    Some(format!("git {}", c.0.chars().take(7).collect::<String>()))
+                }
+                _ => whence
+                    .origin
+                    .and_then(margincode_core::standing::Origin::label)
+                    .map(str::to_owned),
+            };
+            let (id, texts) = record_texts(rec, stale, changed, whence);
             // The answer is measured whole: rows joined cost more than the sum of each alone
             // (their line breaks), which over twenty short rows is more than a row.
             lines.push(texts[Tier::Summary as usize].clone());
@@ -675,14 +725,36 @@ impl Packer {
                 > RECORDS_AT_TOKENS
             {
                 lines.pop();
+                for r in recs[i..]
+                    .iter()
+                    .filter(|r| !is_sent(&short_id("rec", &r.id.0)))
+                {
+                    *left_out.entry(r.kind.as_str().to_owned()).or_default() += 1;
+                }
                 break;
             }
+            items.push(RecordsAtItem {
+                id: id.clone(),
+                kind: rec.kind.as_str().to_owned(),
+                summary: crate::assemble::one_line(&rec.summary),
+                author: rec.author_agent.clone(),
+                anchors: rec.anchors.clone(),
+                draft: origins.unchecked_draft(rec, reader),
+                disputed,
+                stale,
+                changed: changed && !stale,
+                overruled_by,
+                origin,
+            });
             ids.push(id);
             shown.push(rec.id);
             shows_correctable |= correctable(rec);
         }
         if ids.is_empty() {
-            return Ok(RecordsAt::default());
+            return Ok(RecordsAt {
+                left_out,
+                ..Default::default()
+            });
         }
         let hint = hint_due && shows_correctable;
         if let Some(s) = session {
@@ -697,6 +769,8 @@ impl Packer {
             markdown: answer(&lines, hint),
             records: ids,
             shown,
+            items,
+            left_out,
         })
     }
 

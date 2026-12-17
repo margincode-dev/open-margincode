@@ -44,22 +44,81 @@ impl FileNotes {
     }
 }
 
-/// Makes record text safe inside the block: it cannot close the block's comment markers, and a
-/// `@name` in it does not notify anyone on GitHub.
+/// Makes record text inert inside the block. Records are written by agents that read untrusted
+/// content, so the text may try to break out: hidden characters are dropped
+/// (`margincode_core::hidden::strip`), no HTML, entity, image, link or code span can form (`&`,
+/// `<` and `>` as entities, each character escaped once; `\\`, `[`, `]`, backticks and `|`
+/// escaped), it cannot close the block's comment markers, and GitHub links nothing in it: a word
+/// joiner (U+2060, added after the strip) breaks `@name`, `#123` (so `owner/repo#123`), `GH-123`,
+/// `www.` and `://`. GitHub matches those in the rendered text, where an HTML entity or a
+/// backslash escape is already undone: so `&commat;name` or `&#x23;123` keeps its `&` escaped and
+/// renders as typed. Line breaks are kept.
 pub fn sanitize(text: &str) -> String {
-    let text = text.replace("<!--", "&lt;!--").replace("-->", "--&gt;");
+    let text = margincode_core::hidden::strip(text);
     let mut out = String::with_capacity(text.len());
     let mut prev: Option<char> = None;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        out.push(c);
+        let digit_next = chars.peek().is_some_and(char::is_ascii_digit);
+        if c == '.' && ends_with_any_case(&out, "www") {
+            out.push(WORD_JOINER);
+        }
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\\' | '[' | ']' | '`' | '|' => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
         let after_word = prev.is_some_and(|p| p.is_alphanumeric() || p == '.' || p == '_');
-        if c == '@' && !after_word && chars.peek().is_some_and(|n| n.is_ascii_alphanumeric()) {
-            out.push('\u{2060}'); // word joiner: reads the same, links no one
+        let mention =
+            c == '@' && !after_word && chars.peek().is_some_and(|n| n.is_ascii_alphanumeric());
+        let issue = (c == '#' || (c == '-' && ends_with_any_case(&out, "gh-"))) && digit_next;
+        if mention || issue || (c == ':' && chars.clone().take(2).eq(['/', '/'])) {
+            out.push(WORD_JOINER);
         }
         prev = Some(c);
     }
     out
+}
+
+fn ends_with_any_case(text: &str, tail: &str) -> bool {
+    text.len()
+        .checked_sub(tail.len())
+        .and_then(|at| text.get(at..))
+        .is_some_and(|t| t.eq_ignore_ascii_case(tail))
+}
+
+/// Reads the same and keeps GitHub from linking what it splits.
+const WORD_JOINER: char = '\u{2060}';
+
+/// `text` cut to `max` characters, with `…` when it was longer.
+pub(crate) fn clip(text: &str, max: usize) -> String {
+    let mut out: String = text.chars().take(max).collect();
+    if text.chars().nth(max).is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// Most characters of a path, symbol or id shown in a code span.
+const MAX_CODE_CHARS: usize = 200;
+
+/// `text` for inside a code span: hidden characters, control characters (line breaks too) and
+/// backticks, which would end the span or the line, are dropped, `<` and `>` are entities so no
+/// comment marker forms, and it is cut to `MAX_CODE_CHARS`. `&` needs no escape: GitHub decodes no
+/// entity in a code span and links nothing there.
+pub fn code(text: &str) -> String {
+    let kept: String = margincode_core::hidden::strip(text)
+        .chars()
+        .filter(|c| !c.is_control() && *c != '`')
+        .collect();
+    clip(&kept, MAX_CODE_CHARS)
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// The root of a home directory, up to its user name. Windows forms (`C:\Users` and
@@ -103,7 +162,7 @@ fn home_name(rest: &str, windows: bool) -> usize {
 
 /// Every home directory in `text` as `~`. By pattern rather than this machine's home, because the
 /// block may hold paths from whichever machine validated.
-fn hide_homes(text: &str) -> String {
+pub(crate) fn hide_homes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     for c in HOME.captures_iter(text) {
@@ -158,7 +217,7 @@ pub fn shown<'a>(task: &Value, records: &'a [Value]) -> Vec<&'a Value> {
         .collect()
 }
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     sanitize(&text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
@@ -179,8 +238,8 @@ fn anchors(rec: &Value) -> String {
         .into_iter()
         .flatten()
         .map(|a| match a["symbol"].as_str().filter(|x| !x.is_empty()) {
-            Some(sym) => format!("`{}:{sym}`", s(&a["path"])),
-            None => format!("`{}`", s(&a["path"])),
+            Some(sym) => format!("`{}:{}`", code(s(&a["path"])), code(sym)),
+            None => format!("`{}`", code(s(&a["path"]))),
         })
         .collect();
     if list.is_empty() {
@@ -262,8 +321,8 @@ pub fn render(task: &Value, records: &[Value], files: &[FileNotes]) -> String {
     out.push(format!(
         "**{}** (`{}/{}`, {status}, owner {})",
         one_line(title),
-        s(&t["repo"]),
-        s(&t["slug"]),
+        code(s(&t["repo"])),
+        code(s(&t["slug"])),
         one_line(s(&t["owner_agent"]))
     ));
     let goal = stated_intent(t, records, held);
@@ -287,7 +346,7 @@ pub fn render(task: &Value, records: &[Value], files: &[FileNotes]) -> String {
             // a draft is av's copy of the agent's closing words: nobody recorded it
             let draft = r["draft"].as_bool().unwrap_or(false);
             any |= kind != "validation" && !draft;
-            let rid = short_id(s(&r["id"]));
+            let rid = code(&short_id(s(&r["id"])));
             let text = if kind == "handoff" {
                 let state = handoff_line(s(&r["body"]));
                 if state.is_empty() {
@@ -295,6 +354,8 @@ pub fn render(task: &Value, records: &[Value], files: &[FileNotes]) -> String {
                 } else {
                     state
                 }
+            } else if let Some((cmd, exit)) = check_run(r).filter(|(cmd, _)| !cmd.is_empty()) {
+                format!("`{}` exit {exit}", code(&cmd))
             } else {
                 one_line(s(&r["summary"]))
             };
@@ -332,7 +393,7 @@ pub fn render(task: &Value, records: &[Value], files: &[FileNotes]) -> String {
         ));
         for f in files {
             out.push(String::new());
-            out.push(format!("`{}`", f.path));
+            out.push(format!("`{}`", code(&f.path)));
             out.extend(f.lines.iter().map(|l| sanitize(l)));
         }
         out.push(String::new());
@@ -375,15 +436,16 @@ fn stated_intent(task: &Value, records: &[Value], held: bool) -> String {
     }
 }
 
-pub fn find_block(text: &str, task_id: &str) -> Option<std::ops::Range<usize>> {
-    let start = text.find(&start_marker(task_id))?;
-    let end = text[start..].find(END)? + start + END.len();
-    Some(start..end)
+/// Where a block that starts with `start` and ends with `end` sits in `text`.
+pub fn find_block(text: &str, start: &str, end: &str) -> Option<std::ops::Range<usize>> {
+    let from = text.find(start)?;
+    let to = text[from..].find(end)? + from + end.len();
+    Some(from..to)
 }
 
-pub fn replace_block(text: &str, task_id: &str, block: &str) -> String {
+pub fn replace_block(text: &str, start: &str, end: &str, block: &str) -> String {
     let block = block.trim_end_matches('\n');
-    match find_block(text, task_id) {
+    match find_block(text, start, end) {
         Some(r) => format!("{}{block}{}", &text[..r.start], &text[r.end..]),
         None if text.trim().is_empty() => format!("{block}\n"),
         None => format!("{}\n\n{block}\n", text.trim_end()),
@@ -395,6 +457,8 @@ pub enum Posted {
     Created,
     Updated(u64),
     Unchanged(u64),
+    /// No comment held the block and none was to be made.
+    Skipped,
 }
 
 /// The `gh` program (`AV_GH` overrides it, e.g. in tests).
@@ -469,7 +533,47 @@ pub fn current_pr(gh_repo: Option<&str>) -> Result<u64> {
     })
 }
 
-pub fn post(pr: u64, gh_repo: Option<&str>, task_id: &str, block: &str) -> Result<Posted> {
+/// Where a tool's block sits in a pull request's comments.
+#[derive(Clone, Copy)]
+pub struct Marks<'a> {
+    pub start: &'a str,
+    pub end: &'a str,
+    /// Only a comment that begins with `start` holds the block: one that quotes it further down
+    /// is a person's, and is left alone.
+    pub leading: bool,
+    /// Only a comment by this GitHub login holds the block (`None`: anyone's; an empty login
+    /// matches no comment, so a new one is made).
+    pub poster: Option<&'a str>,
+}
+
+impl Marks<'_> {
+    fn held_by(&self, comment: &Value) -> bool {
+        let body = s(&comment["body"]);
+        self.poster
+            .is_none_or(|p| !p.is_empty() && s(&comment["user"]["login"]) == p)
+            && (!self.leading || body.trim_start().starts_with(self.start))
+            && find_block(body, self.start, self.end).is_some()
+    }
+}
+
+/// The login `gh` posts as (`gh api user`), or `None` when it cannot tell: a workflow's
+/// `GITHUB_TOKEN` may not read `/user`.
+pub fn gh_login(gh_repo: Option<&str>) -> Option<String> {
+    let login = gh(&["api", "user", "--jq", ".login"], gh_repo, None).ok()?;
+    let login = login.trim();
+    (!login.is_empty()).then(|| login.to_owned())
+}
+
+/// Puts `block` (between the marks) on pull request `pr`: in the comment that already holds
+/// one, else in a new comment unless `create` is false.
+pub fn post(
+    pr: u64,
+    gh_repo: Option<&str>,
+    marks: Marks,
+    block: &str,
+    create: bool,
+) -> Result<Posted> {
+    let Marks { start, end, .. } = marks;
     let listed = gh(
         &[
             "api",
@@ -479,19 +583,14 @@ pub fn post(pr: u64, gh_repo: Option<&str>, task_id: &str, block: &str) -> Resul
         gh_repo,
         None,
     )?;
-    let marker = start_marker(task_id);
-    let existing = comments_of(&listed).into_iter().find(|c| {
-        c["body"]
-            .as_str()
-            .is_some_and(|b| b.contains(&marker) && b.contains(END))
-    });
+    let existing = comments_of(&listed).into_iter().find(|c| marks.held_by(c));
     match existing {
         Some(c) => {
             let id = c["id"].as_u64().ok_or_else(|| {
                 CliError::Local("gh api: a comment without a numeric id".to_owned())
             })?;
             let body = s(&c["body"]).replace("\r\n", "\n");
-            let new = replace_block(&body, task_id, block);
+            let new = replace_block(&body, start, end, block);
             if new == body {
                 return Ok(Posted::Unchanged(id));
             }
@@ -509,6 +608,7 @@ pub fn post(pr: u64, gh_repo: Option<&str>, task_id: &str, block: &str) -> Resul
             )?;
             Ok(Posted::Updated(id))
         }
+        None if !create => Ok(Posted::Skipped),
         None => {
             gh(
                 &[
@@ -751,7 +851,7 @@ mod tests {
         );
         let got = render(&task, &records, &files);
         assert!(
-            !got.contains("zoltan") && got.contains("`cd ~/src && cargo test` exit 0"),
+            !got.contains("zoltan") && got.contains("\\`cd ~/src &amp;&amp; cargo test\\` exit 0"),
             "{got}"
         );
     }
@@ -823,6 +923,36 @@ mod tests {
     }
 
     #[test]
+    fn hostile_record_text_stays_text() {
+        let (task, mut records, mut files) = fixture();
+        records.push(
+            json!({"id": "b9000000-0000-4000-8000-000000000000", "kind": "note",
+            "summary": "![x](https://e.vil/p.png) <img src=x> [a](b) `c`",
+            "body": "<details>\n[y](z)", "author_agent": "<b>eve</b>",
+            "anchors": [{"path": "a`b\n<!-- /margincode:notes -->", "symbol": "s`<i>"}],
+            "superseded_by": null}),
+        );
+        files[0].path = "p`\n-->".into();
+        files[0]
+            .lines
+            .push("- rec:1 note: ![i](http://x) <script>".into());
+        let got = render(&task, &records, &files);
+        assert_eq!(got.matches(END).count(), 1, "{got}");
+        assert!(got.trim_end().ends_with(END), "{got}");
+        let inner = got.trim_end().trim_end_matches(END);
+        let inner = inner
+            .replace("<details><summary>", "")
+            .replace("</summary>", "")
+            .replace("</details>", "")
+            .replace("<sub>", "")
+            .replace("</sub>", "")
+            .replace("`av expand <id>`", "");
+        let inner = &inner[inner.find('\n').unwrap()..];
+        assert!(!inner.contains('<'), "{got}");
+        assert!(!inner.replace("\\]", "").contains("]("), "{got}");
+    }
+
+    #[test]
     fn sanitize_keeps_markers_closed_and_mentions_quiet() {
         let s = sanitize("a --> b <!-- c @bob mail me@x.org @");
         assert!(!s.contains("-->") && !s.contains("<!--"), "{s}");
@@ -832,23 +962,62 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_breaks_references_and_drops_hidden_characters() {
+        let wj = '\u{2060}';
+        let s = sanitize("see #123, GH-45, gh-6, o/r#7, www.e.com, WWW.x.org; C# #x a-1");
+        for want in [
+            format!("#{wj}123"),
+            format!("GH-{wj}45"),
+            format!("gh-{wj}6"),
+            format!("o/r#{wj}7"),
+            format!("www{wj}.e.com"),
+            format!("WWW{wj}.x.org"),
+        ] {
+            assert!(s.contains(&want), "{want:?} in {s:?}");
+        }
+        assert!(s.contains("C# #x a-1"), "{s:?}");
+        assert_eq!(
+            sanitize("a\u{202E}b\u{200B}c\u{2066}d\u{E0041}e"),
+            "abcde",
+            "hidden characters go before the escaping adds its joiners"
+        );
+        assert_eq!(code("p\u{202E}a\u{200B}th"), "path");
+        let long = "x".repeat(300);
+        assert_eq!(clip(&long, 64), format!("{}…", "x".repeat(64)));
+        assert_eq!(clip("short", 64), "short");
+    }
+
+    #[test]
+    fn sanitize_escapes_ampersands_so_no_entity_forms_a_reference() {
+        let wj = '\u{2060}';
+        assert_eq!(sanitize("&commat;name"), "&amp;commat;name");
+        assert_eq!(sanitize("&#x23;123"), "&amp;#x23;123");
+        assert_eq!(sanitize("&#35;123"), format!("&amp;#{wj}35;123"));
+        assert_eq!(sanitize("&#64;name"), format!("&amp;#{wj}64;name"));
+        assert_eq!(sanitize("a & b"), "a &amp; b");
+        assert_eq!(
+            sanitize("<&>"),
+            "&lt;&amp;&gt;",
+            "each character escaped once"
+        );
+    }
+
+    #[test]
     fn replacing_a_block_is_idempotent_and_leaves_the_rest() {
         let (task, records, files) = fixture();
         let block = render(&task, &records, &files);
         let other = "<!-- margincode:notes v1 task=other -->\nold\n<!-- /margincode:notes -->";
         let text = format!("Intro by a human.\n\n{other}\n");
-        let once = replace_block(&text, TASK, &block);
+        let marks = (start_marker(TASK), END);
+        let replace = |text: &str, block: &str| replace_block(text, &marks.0, marks.1, block);
+        let once = replace(&text, &block);
         assert!(once.starts_with("Intro by a human.") && once.contains(other));
-        assert_eq!(
-            replace_block(&once, TASK, &block),
-            once,
-            "same block, same text"
-        );
+        assert_eq!(replace(&once, &block), once, "same block, same text");
         let newer = block.replace("Atomic save**", "Atomic save v2**");
-        let twice = replace_block(&once, TASK, &newer);
+        let twice = replace(&once, &newer);
         assert_eq!(twice.matches(&start_marker(TASK)).count(), 1, "{twice}");
         assert!(twice.contains("Atomic save v2") && twice.contains(other));
-        assert_eq!(replace_block("", TASK, &block), block);
+        assert_eq!(replace("", &block), block);
     }
 
     #[test]

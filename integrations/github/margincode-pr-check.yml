@@ -1,0 +1,83 @@
+# Sample workflow: on every pull request, one comment with what the repository's memory says
+# about the files it touches (dead ends first, then decisions and notes). No task needed.
+# Needs av 0.0.10 or later (`av pr-check` is not in 0.0.9).
+#
+# WARNING: the comment publishes the team's memory to everyone who can read the pull request:
+# dead ends, decisions, unchecked drafts, records of tasks still open, and agent names. On a
+# public repository that is the world. So the job skips a public repository unless the
+# repository variable MARGINCODE_PR_CHECK_PUBLIC is set to `true`; set it only if every record
+# on the daemon may be read by anyone.
+#
+# Copy it to .github/workflows/margincode-pr-check.yml. The job reads a Margincode daemon over
+# HTTP, so the runner must reach one: Margincode Cloud, or a self-hosted daemon on an address
+# the runner can reach. A daemon on a laptop (`av up`, 127.0.0.1:7420) is out of a
+# GitHub-hosted runner's reach; use a self-hosted runner there, or run `av pr-check --pr` by hand.
+#
+# Repository secrets: AV_URL (the daemon's address) and AV_TOKEN (when it needs one). Set the
+# repository variable AV_REPO when the daemon's name for the repository is not the name of
+# this checkout's directory (the GitHub repository's name). The av release is
+# MARGINCODE_PACKAGE_VERSION below, never `@latest`: this job holds AV_TOKEN. Bump that line
+# to upgrade.
+#
+# Pull requests from forks get no secrets, so the job skips them; a run without AV_URL
+# (Dependabot's, for one) skips the check with a notice. --soft keeps an unreachable daemon or a
+# gh failure from failing the pull request: it warns (a `::warning::` annotation on the run) and
+# exits 0. Each request to the daemon waits at most AV_TIMEOUT_SECS (60 s); the first failure
+# ends the check, so a daemon that does not answer costs a minute. The check makes at most 40
+# requests (20 files, a renamed one at both paths); timeout-minutes bounds a slow daemon.
+name: margincode-pr-check
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+concurrency:
+  group: margincode-pr-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+env:
+  MARGINCODE_PACKAGE_VERSION: "0.0.10"
+
+jobs:
+  memory:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.repository.private || vars.MARGINCODE_PR_CHECK_PUBLIC == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HAS_AV_URL: ${{ secrets.AV_URL != '' }}
+    steps:
+      - name: No daemon address
+        if: env.HAS_AV_URL != 'true'
+        run: echo "::notice::AV_URL is not set for this run; the memory check is skipped."
+      - uses: actions/checkout@v4
+        if: env.HAS_AV_URL == 'true'
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        if: env.HAS_AV_URL == 'true'
+        with:
+          node-version: 20
+      - name: Install av
+        if: env.HAS_AV_URL == 'true'
+        run: |
+          npx --yes "margincode@${MARGINCODE_PACKAGE_VERSION}" install --no-init
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Post or update the memory comment
+        if: env.HAS_AV_URL == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AV_URL: ${{ secrets.AV_URL }}
+          AV_TOKEN: ${{ secrets.AV_TOKEN }}
+          AV_TIMEOUT_SECS: "60"
+          AV_REPO: ${{ vars.AV_REPO || github.event.repository.name }}
+          BASE: origin/${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: av pr-check --base "$BASE" --repo "$AV_REPO" --pr "$PR_NUMBER" --gh-repo "$REPO" --soft

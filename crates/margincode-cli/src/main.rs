@@ -13,6 +13,7 @@ mod local;
 mod login;
 mod notes;
 mod outcomes;
+mod pr_check;
 mod remote;
 mod rule_check;
 mod runner;
@@ -540,6 +541,41 @@ enum Cmd {
         /// OWNER/NAME of the GitHub repository (default: the one gh finds from this directory).
         #[arg(long, requires = "pr")]
         gh_repo: Option<String>,
+    },
+    /// What the repository's memory holds about the files a change touches (`git diff
+    /// BASE...HEAD` in this checkout): dead ends, decisions and notes from every task and
+    /// session, as a Markdown block for a pull request. No task needed; only reads the daemon.
+    /// With --pr, posts the block through `gh` (or updates the comment it posted before).
+    PrCheck {
+        /// The branch the change goes into, e.g. origin/main.
+        #[arg(long, value_parser = pr_check::git_ref)]
+        base: String,
+        #[arg(long, default_value = "HEAD", value_parser = pr_check::git_ref)]
+        head: String,
+        /// The daemon's repo (default: the one this checkout is).
+        #[arg(long)]
+        repo: Option<String>,
+        /// Post the block as a comment on pull request N (or the current branch's, without N);
+        /// a comment that already holds the block is updated in place, and none is made when
+        /// memory has nothing to say.
+        #[arg(long, value_name = "N", num_args = 0..=1)]
+        pr: Option<Option<u64>>,
+        /// OWNER/NAME of the GitHub repository (default: the one gh finds from this directory).
+        #[arg(long, requires = "pr")]
+        gh_repo: Option<String>,
+        /// The GitHub login that posts the comment: only a comment of its is updated (default:
+        /// github-actions[bot] in GitHub Actions, else `gh api user`; when neither says, a new
+        /// comment is made rather than someone else's edited).
+        #[arg(long, value_name = "LOGIN", requires = "pr")]
+        comment_author: Option<String>,
+        /// Print the records found, the files and the block as JSON.
+        #[arg(long, conflicts_with = "pr")]
+        json: bool,
+        /// When the daemon or `gh` cannot be reached or fails, warn on stderr (and as a
+        /// `::warning::` line in GitHub Actions) and exit 0, so a CI job does not fail because
+        /// memory is out of reach (git and usage errors still fail).
+        #[arg(long)]
+        soft: bool,
     },
     /// Print a file at a commit, read from the daemon (no workspace needed).
     Show {
@@ -3807,7 +3843,14 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                         Some(n) => *n,
                         None => notes::current_pr(gh_repo.as_deref())?,
                     };
-                    match notes::post(n, gh_repo.as_deref(), &id, &block)? {
+                    let start = notes::start_marker(&id);
+                    let marks = notes::Marks {
+                        start: &start,
+                        end: notes::END,
+                        leading: false,
+                        poster: None,
+                    };
+                    match notes::post(n, gh_repo.as_deref(), marks, &block, true)? {
                         notes::Posted::Created => println!("notes posted on pull request #{n}"),
                         notes::Posted::Updated(c) => {
                             println!("notes updated on pull request #{n} (comment {c})")
@@ -3815,6 +3858,147 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                         notes::Posted::Unchanged(c) => {
                             println!("notes on pull request #{n} are up to date (comment {c})")
                         }
+                        notes::Posted::Skipped => {}
+                    }
+                }
+            }
+        }
+        Cmd::PrCheck {
+            base,
+            head,
+            repo,
+            pr,
+            gh_repo,
+            comment_author,
+            json,
+            soft,
+        } => {
+            let in_actions = std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true");
+            let out_of_reach = |e: CliError| -> Result<()> {
+                if *soft {
+                    let message = format!("memory check skipped: {e}");
+                    eprintln!("av: warning: {message}");
+                    if in_actions {
+                        println!("{}", pr_check::workflow_warning(&message));
+                    }
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            };
+            let dir = cwd()?;
+            let repo = match repo {
+                Some(r) => r.clone(),
+                None => match local::known_repo(&client, &dir) {
+                    Err(e) => return out_of_reach(e),
+                    Ok(known) => known.map(|(_, r)| r).ok_or_else(|| {
+                        CliError::Local(
+                            "this directory is not a checkout of a repository the daemon has; \
+                             pass --repo NAME"
+                                .to_owned(),
+                        )
+                    })?,
+                },
+            };
+            let (changed, unreadable) = pr_check::changed_files(&dir, base, head)?;
+            let looked_up = &changed[..changed.len().min(notes::MAX_FILES)];
+            let lookup = || -> Result<Vec<pr_check::Found>> {
+                let mut found = vec![];
+                for file in looked_up {
+                    let (mut items, mut left_out) = (vec![], 0);
+                    for path in std::iter::once(&file.path).chain(&file.old) {
+                        // no session: a read that leaves the ledger alone
+                        let at = client.get(
+                            &format!("/v1/repos/{}/records/at", urlencode(&repo)),
+                            &[("path", path)],
+                        )?;
+                        items.extend(at["items"].as_array().cloned().unwrap_or_default());
+                        left_out += pr_check::listed_left_out(&at);
+                    }
+                    found.push(pr_check::Found {
+                        file,
+                        items,
+                        left_out,
+                    });
+                }
+                Ok(found)
+            };
+            let found = match lookup() {
+                Ok(found) => found,
+                Err(e) => return out_of_reach(e),
+            };
+            let shown = pr_check::collect(&found);
+            let scope = pr_check::Scope {
+                files: changed.len() + unreadable,
+                looked_up: looked_up.len(),
+                unreadable,
+            };
+            let block = pr_check::render(&shown, &found, &scope);
+            match pr {
+                None if *json => {
+                    let paths: Vec<&str> = looked_up.iter().map(|f| f.path.as_str()).collect();
+                    let cut: serde_json::Map<String, Value> = found
+                        .iter()
+                        .filter(|f| f.left_out > 0)
+                        .map(|f| (f.file.path.clone(), json!(f.left_out)))
+                        .collect();
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "repo": repo, "base": base, "head": head,
+                            "files": scope.files, "looked_up": paths,
+                            "left_out": scope.files - looked_up.len(),
+                            "unreadable": unreadable,
+                            "records_left_out": cut,
+                            "records": shown, "markdown": block,
+                        }))
+                        .unwrap_or_default()
+                    );
+                }
+                None => print!("{block}"),
+                Some(n) => {
+                    let login = match comment_author {
+                        Some(login) => Some(login.clone()),
+                        None if in_actions => Some("github-actions[bot]".to_owned()),
+                        None => notes::gh_login(gh_repo.as_deref()),
+                    };
+                    if login.is_none() {
+                        eprintln!(
+                            "av: warning: cannot tell which GitHub login posts (gh api user \
+                             failed), so a new comment is made; pass --comment-author LOGIN"
+                        );
+                    }
+                    let marks = notes::Marks {
+                        start: pr_check::START,
+                        end: pr_check::END,
+                        leading: true,
+                        poster: Some(login.as_deref().unwrap_or_default()),
+                    };
+                    let create = !shown.is_empty() || found.iter().any(|f| f.left_out > 0);
+                    let posted = match n {
+                        Some(n) => Ok(*n),
+                        None => notes::current_pr(gh_repo.as_deref()),
+                    }
+                    .and_then(|n| {
+                        notes::post(n, gh_repo.as_deref(), marks, &block, create).map(|p| (n, p))
+                    });
+                    let (n, posted) = match posted {
+                        Ok(done) => done,
+                        Err(e) => return out_of_reach(e),
+                    };
+                    match posted {
+                        notes::Posted::Created => {
+                            println!("memory check posted on pull request #{n}")
+                        }
+                        notes::Posted::Updated(c) => {
+                            println!("memory check updated on pull request #{n} (comment {c})")
+                        }
+                        notes::Posted::Unchanged(c) => println!(
+                            "memory check on pull request #{n} is up to date (comment {c})"
+                        ),
+                        notes::Posted::Skipped => println!(
+                            "memory has nothing about these files; nothing posted on pull request #{n}"
+                        ),
                     }
                 }
             }

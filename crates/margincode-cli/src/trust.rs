@@ -29,6 +29,8 @@ const MAX_BYTES: usize = 2000;
 const MAX_NAME: usize = 80;
 /// How many characters of a hash a person types to approve a command not shown in full.
 const CODE: usize = 8;
+/// The most commands one answer approves, so a person reads each one they say yes to.
+const GROUP: usize = 5;
 
 /// A command the daemon gave `av` to run.
 pub struct Check {
@@ -175,16 +177,28 @@ fn gate_in(
              machine, and a person must approve it once: `av repo trust {shown}` in a terminal"
         )));
     };
-    if !confirm(repo, &new, input, output).unwrap_or(false) {
-        return Err(CliError::Local(format!(
-            "not run: the check command of repo {shown} ({names}) was not approved"
-        )));
+    let groups = new.len().div_ceil(GROUP);
+    for (i, group) in new.chunks(GROUP).enumerate() {
+        let part = (groups > 1).then_some((i + 1, groups));
+        if !confirm(repo, group, part, input, output).unwrap_or(false) {
+            let left: Vec<String> = new[i * GROUP..].iter().map(|c| line(&c.name)).collect();
+            let kept = if i == 0 {
+                String::new()
+            } else {
+                format!("; the {} approved before stay approved", i * GROUP)
+            };
+            return Err(CliError::Local(format!(
+                "not run: the check command of repo {shown} ({}) was not approved{kept}",
+                left.join(", ")
+            )));
+        }
+        let lines: String = group
+            .iter()
+            .map(|c| key(url, repo, &c.command) + "\n")
+            .collect();
+        append(file, &lines).map_err(|e| CliError::Local(format!("{}: {e}", file.display())))?;
     }
-    let lines: String = new
-        .iter()
-        .map(|c| key(url, repo, &c.command) + "\n")
-        .collect();
-    append(file, &lines).map_err(|e| CliError::Local(format!("{}: {e}", file.display())))
+    Ok(())
 }
 
 fn unapproved<'a>(file: &Path, url: &str, repo: &str, checks: &'a [Check]) -> Vec<&'a Check> {
@@ -291,11 +305,19 @@ fn describe(c: &Check, whole: bool) -> (String, bool) {
 
 /// The question about `new`, and the words that approve it: none (then `y`) when every command
 /// is shown in full, else the first `CODE` characters of the hash of each one that is not.
-fn prompt(repo: &str, new: &[&Check]) -> (String, Vec<String>) {
+/// `part` is this group's number and how many there are, when there is more than one.
+fn prompt(repo: &str, new: &[&Check], part: Option<(usize, usize)>) -> (String, Vec<String>) {
     let mut out = format!(
-        "av: new or changed check commands of repo {} on this machine:\n",
+        "av: new or changed check commands of repo {} on this machine",
         line(repo)
     );
+    match part {
+        Some((n, of)) => out.push_str(&format!(
+            " (group {n} of {of}, at most {GROUP} each; a no stops there, and the groups \
+             approved before stay approved):\n"
+        )),
+        None => out.push_str(":\n"),
+    }
     let mut codes = vec![];
     for c in new {
         let (text, all) = describe(c, false);
@@ -327,10 +349,11 @@ fn prompt(repo: &str, new: &[&Check]) -> (String, Vec<String>) {
 fn confirm(
     repo: &str,
     new: &[&Check],
+    part: Option<(usize, usize)>,
     input: &mut dyn BufRead,
     output: &mut dyn Write,
 ) -> std::io::Result<bool> {
-    let (question, codes) = prompt(repo, new);
+    let (question, codes) = prompt(repo, new, part);
     output.write_all(question.as_bytes())?;
     output.flush()?;
     let mut answer = String::new();
@@ -656,6 +679,51 @@ mod tests {
                 "written out: {claimed}"
             );
         }
+    }
+
+    fn twelve() -> Vec<Check> {
+        (0..12)
+            .map(|i| check(&format!("conv:{i}"), &format!("make check-{i}")))
+            .collect()
+    }
+
+    #[test]
+    fn twelve_new_commands_are_asked_in_groups_of_five_five_and_two() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let (r, asked) = run_in(&file, "demo", &twelve(), false, true, "y\ny\ny\n");
+        r.unwrap();
+        assert_eq!(questions(&asked), 3, "{asked}");
+        assert!(asked.contains("group 1 of 3"), "{asked}");
+        assert!(asked.contains("group 3 of 3"), "{asked}");
+        assert!(asked.contains("stay approved"), "{asked}");
+        let groups: Vec<&str> = asked.split("Run these").collect();
+        assert!(groups[0].contains("make check-4") && !groups[0].contains("make check-5"));
+        assert!(groups[2].contains("make check-11") && !groups[2].contains("make check-4"));
+        let kept = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(kept.lines().count(), 12);
+    }
+
+    #[test]
+    fn a_no_on_the_second_group_keeps_the_first_five_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let checks = twelve();
+        let (r, asked) = run_in(&file, "demo", &checks, false, true, "y\nn\ny\n");
+        let msg = r.unwrap_err().to_string();
+        assert_eq!(questions(&asked), 2, "asked no more after the no: {asked}");
+        assert!(msg.contains("5 approved before stay approved"), "{msg}");
+        assert!(msg.contains("conv:5") && !msg.contains("conv:4,"), "{msg}");
+        let kept = std::fs::read_to_string(&file).unwrap();
+        let want: String = checks[..5]
+            .iter()
+            .map(|c| key(URL, "demo", &c.command) + "\n")
+            .collect();
+        assert_eq!(kept, want);
+        let (r, asked) = run_in(&file, "demo", &checks, false, true, "y\ny\n");
+        r.unwrap();
+        assert!(!asked.contains("make check-4"), "approved before: {asked}");
+        assert!(asked.contains("group 1 of 2"), "{asked}");
     }
 
     #[test]

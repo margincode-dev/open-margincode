@@ -2962,7 +2962,10 @@ machine:
 - Approved before: it runs.
 - New or changed, and `av` runs in a terminal: it shows the repository, each command with its
   SHA-256, and who the daemon says changed it and when, then asks
-  `Run this command on this machine? [y/N]`. A yes is kept.
+  `Run this command on this machine? [y/N]`. A yes is kept. One answer approves at most 5
+  commands: with more, it asks again for the next group of 5 (the prompt says `group 2 of 3`),
+  each yes is kept as it is given, and a no stops there, with the groups approved before still
+  approved and nothing after asked.
 - New or changed, and no terminal (an agent, a hook, CI): nothing runs. `av validate` runs neither
   its own command nor the checks and records no validation (the checkpoint it makes first, so the
   checks that apply follow your files, is kept); it exits non-zero and says a person must approve

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `av check-rules [PATH]` checks a checkout's agent rule files (`CLAUDE.md`, `AGENTS.md`,
+  Cursor's rules, ...) against its code and prints, with file and line, each path, package
+  script, make target, cargo package or just recipe they name that the checkout no longer has.
+  It needs no daemon, account or network; `--json` prints one object, and it exits 1 when it
+  found something (`--exit-zero` for 0). It leaves out anything it cannot be sure of: templates,
+  examples, gitignored and generated paths, paths of another repository or of a user's project,
+  makefiles that include others. It treats the checkout as hostile input: its work is bounded
+  (`truncated`, `walk_complete` and `ignores_complete` in the JSON say when a limit stopped it,
+  and the report then says the check is incomplete), rule files it
+  cannot read are listed as skipped, and names are printed with control characters escaped.
+  The rule for which
+  files are rule files moved to `margincode_core::rulefile`, shared with the seed.
+  `bench/rule-study/run.sh` runs it over a list of public repositories.
 - **The daemon notes which agent tool and model each session ran, and which records the
   pre-read hook showed it.** The context and `records/at` routes take optional `tool` and `model`
   parameters; with a `session` the daemon keeps them per task and session (`agent_sessions`) and

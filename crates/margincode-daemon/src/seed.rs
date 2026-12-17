@@ -16,7 +16,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use margincode_core::{
     Anchor, AvError, NewRecord, RecordKind, Result, fit_summary, history::clip_chars, private,
-    secretscan::secret_like,
+    rulefile::is_rule_file, secretscan::secret_like,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -33,14 +33,6 @@ pub const SLUG: &str = "rule-files";
 pub const MAX_FILES: usize = 50;
 pub const MAX_FILE_BYTES: usize = 256 << 10;
 const LINE: &str = "rule file ";
-const ROOT_FILES: [&str; 6] = [
-    "CLAUDE.md",
-    "AGENTS.md",
-    "GEMINI.md",
-    ".cursorrules",
-    ".windsurfrules",
-    ".github/copilot-instructions.md",
-];
 
 /// One seed at a time in this daemon: two would both see a section as new.
 static SEEDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -81,16 +73,6 @@ struct Refused {
 struct Skipped {
     path: String,
     reason: String,
-}
-
-fn is_rule_file(path: &str) -> bool {
-    if ROOT_FILES.contains(&path) {
-        return true;
-    }
-    if let Some(rest) = path.strip_prefix(".cursor/rules/") {
-        return rest.ends_with(".mdc") || rest.ends_with(".md");
-    }
-    matches!(path.rsplit('/').next(), Some("CLAUDE.md" | "AGENTS.md"))
 }
 
 struct Section {
@@ -508,26 +490,5 @@ mod tests {
         );
         let got: Vec<&str> = s.iter().map(|s| s.slug.as_str()).collect();
         assert_eq!(got, vec!["a", "b", "c", "d"]);
-    }
-
-    #[test]
-    fn rule_files_are_known_names_only() {
-        for p in [
-            "CLAUDE.md",
-            ".cursorrules",
-            ".github/copilot-instructions.md",
-            ".cursor/rules/a/b.mdc",
-            "crates/x/AGENTS.md",
-        ] {
-            assert!(is_rule_file(p), "{p}");
-        }
-        for p in [
-            "README.md",
-            "docs/GEMINI.md",
-            ".cursor/rules/x.txt",
-            "MYCLAUDE.md",
-        ] {
-            assert!(!is_rule_file(p), "{p}");
-        }
     }
 }

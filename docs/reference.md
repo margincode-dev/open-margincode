@@ -1813,6 +1813,98 @@ mines) and answers `{files, notes, already, refused: [{section, reason}], skippe
 reason}], task, mined}`; `mined` is `POST /v1/repos/{name}/history`'s answer, or `null` without
 `mine`. An unknown repo is 404.
 
+### Checking rule files (`av check-rules`)
+
+`av check-rules [PATH]` (default: this directory) reads a checkout's agent rule files and prints,
+with file and line, each reference the checkout no longer supports. It is local and
+deterministic: no daemon, no account, no network, no model; any directory works, av-initialised
+or not. A finding is meant to be one a maintainer would agree is wrong, so anything uncertain is
+left out: a count is a floor.
+
+- **Rule files.** The ones the seed reads (above): `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
+  `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`, `.cursor/rules/**/*.md`
+  and `*.mdc`, and `CLAUDE.md` or `AGENTS.md` in any subdirectory (one rule,
+  `margincode_core::rulefile::is_rule_file`). At most 200, the shallowest first (more set
+  `truncated`); one over 256 KiB or not valid UTF-8 is not read and is listed as skipped, with
+  why; symlinks are neither read nor followed, and `.git`, `node_modules`, `target`, `vendor`,
+  `dist`, `build`, `.venv` and `venv` are not walked.
+- **`missing_path`.** From inline code spans and relative markdown link targets, outside code
+  fences and front matter. A trailing `:LINE`, `:LINE:COL`, `#anchor` or punctuation is dropped.
+  Left out: anything without a `/`; URLs; paths starting `/`, `~`, `@`, `$`, `-`, `..` or `.`
+  (a dot directory such as `.claude/`, often a user's project); two names without an extension
+  (a final `.` and 1 to 5 letters or digits), such as `json/jsonc` or a `module.function`,
+  unless written as a directory (`src/shell/`); templates (`<`, `{`, `*`, `[`, `$`, a space,
+  `...`); placeholders (`path/to`, `foo`, `your`, `my`, `example`, `NNNN`, `COMPONENT_NAME`,
+  ...); build output and dependency directories as the first segment; per-machine files
+  (`.env*`, `*.local.*`); gitignored paths (every `.gitignore`) and submodule paths
+  (`.gitmodules`; `.gitignore` patterns are read byte by byte as git reads them: `*`, `?`,
+  `**`, `[...]` classes with `!` or `^`, ranges and `\]`, `\x` for a literal `x`, a leading or
+  inner `/` and a trailing `/`, matched in linear time; `!` lines are not read, so a re-included
+  path stays unchecked; a symlinked `.gitignore` is not read, as git does not); a span right after a possessive (Prettier's `src/main/core.js`); and any
+  path on a line whose prose (code spans aside) speaks of history, plans, examples or another
+  repository (`removed`, `was `, `create`, `new `, `e.g.`, `if `, `never`, `output`, `repo`,
+  `repository`, `upstream`, `installed`, `inside that`, ...). The rest are counted as checked.
+  One is flagged only when its first directory exists (at the root, or beside the rule file),
+  its parent directory exists (from the root, from the rule file's directory, or as the end of
+  a directory anywhere in the tree), the path exists neither from
+  the root nor from the rule file's directory, and no path in the tree ends with it (a
+  monorepo's `src/x.ts` for `apps/web/src/x.ts`); without an extension, `x.rs` or `x.ts` for
+  `x` counts too. A path whose parent is missing (`packages/web/...` with no `packages/web`)
+  is likely another repository's and is not flagged, and so is one that passes through a
+  symlink (it could lead out of the checkout; no symlink is followed to decide).
+- **`missing_script`, `missing_make_target`, `missing_cargo_package`, `missing_just_recipe`.**
+  Commands in code spans and in code blocks of shell, `text` or no language, at the start of a
+  command (after `$ `, `VAR=value`, `&&`, `;` or `|`; nothing after a `cd`). In a code span or
+  a block of `text` or no language, which is as often prose (`make sure the build passes`),
+  `make` and `just` are checked only with at most 3 words after them, each made of letters,
+  digits and `_.:=/-`, none of them a common word (`sure`, `it`, `the`, `use`, `this`, ...;
+  `all` is a target), and then only the first target. `npm|pnpm|yarn|bun run X`
+  against every `package.json`'s scripts (not at all when one does not parse or a
+  `package.yaml` exists; for `yarn` and `bun`, not when X is a dependency, which they also
+  run). `make X` (no flags; not an assignment) against the targets of every makefile, only with
+  one at the root and none with an `include`, a pattern or computed target, `define`, `eval` or
+  `.DEFAULT`, and never when a root file is named X. `cargo … -p X` / `--package X` (before
+  `--`, without `@version`; never for `update`, `tree`, `add`, `remove`, `install`, `uninstall`,
+  `search`, `info`, `pkgid` or `vendor`, whose `-p` names a dependency) against every name and
+  key in the tree's `Cargo.toml` and `Cargo.lock` files, only with a root `Cargo.toml`, and when a manifest points outside the walk
+  (`../`, `vendor/`) only with a root `Cargo.lock`. `just X` against the root justfile's
+  recipes and aliases, not when it imports, has modules or falls back. Templates and
+  placeholders are left out as for paths, and so is a line with `removed`, `no longer`,
+  `deprecated`, `formerly`, `e.g.` or `for example`. Each command checked counts once.
+- **Limits.** Every file in the checkout is treated as hostile input, so the work is bounded:
+  500,000 walked entries (past that, or with a directory that cannot be read, nothing of any
+  kind is flagged, since a script, target or path might be in the part not seen:
+  `walk_complete: false`); 2,000 references checked per rule file and 20,000 in all; 5,000,000
+  index entries and ignore patterns compared in all (paths are looked up by name in an index of
+  the tree, and each path is looked up once per directory); a code span or link target over
+  1,024 bytes is not a path (not counted); 5,000 `.gitignore` lines and 256 KiB of patterns in
+  all, each line at most 1,024 bytes and its compiled regex at most 64 KiB (about 800 `?`).
+  A `.gitignore` that cannot be read (over 4 MiB, not UTF-8, an IO error) or a line that is
+  skipped (too long, past a cap, over the regex cap, or not understood: an unclosed `[`, a
+  backward range, a non-ASCII byte or a `[:name:]` in a class, a trailing `\`) sets
+  `ignores_complete: false` and `truncated`, and then no path is flagged. A limit that is hit
+  sets `truncated`, and the count is a floor. Measured on a release build with a hostile
+  `.gitignore`: 500 lines of 1,023 `?` took 519 MiB and 2.7 s before these caps, 13 MiB and
+  under 0.1 s after; the worst case under them (lines of 813 `?` up to 256 KiB) 42 MiB and
+  0.2 s, and 5,000 one-word lines 71 MiB.
+- **Output.** A line per finding, e.g. ``AGENTS.md:42  missing path  `src/old/mod.rs`  no such
+  file or directory in this checkout``, then `N rule files, M references checked, K not
+  supported by the code`, a line when a limit stopped the checks or a `.gitignore` was not read
+  in full, and one per skipped rule file (`skipped PATH: not UTF-8`). With nothing found, the
+  last line is `nothing wrong found` only when the check was complete; otherwise `nothing found,
+  but the check is incomplete (above)`. File names and claims are printed with control and bidi
+  characters escaped as `\u{..}`, so a file name cannot carry terminal escapes. The same claim
+  of the same kind is reported once per file, at its first line. `--json` prints one object,
+  `{root, rule_files, checked, findings, truncated, walk_complete, ignores_complete,
+  skipped: [{path, reason}],
+  files: [{path, lines, checked, truncated, findings: [{line, kind, claim, reason}]}]}`, every
+  rule file read listed, findings in line order; its strings are JSON-escaped, not altered.
+- **Exit status.** 0: nothing found (also with no rule file); 1: something found, or an error
+  (then `av: ...` on stderr and nothing on stdout); 2: a usage error. `--exit-zero` exits 0
+  whatever was found, so a CI step or a study can read the output instead.
+
+`bench/rule-study/` runs it over a list of public repositories (`run.sh`, `run.sh summarize`).
+
 ### Cold start from git history
 
 A newly added repo has no records, so its first agents learn nothing from its past. `av init`

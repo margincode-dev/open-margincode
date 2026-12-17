@@ -4,3 +4,6 @@ target/
 # personal agent notes
 CLAUDE.local.md
 __pycache__/
+
+# rule-study output: other projects' file names, not for this repository
+bench/rule-study/results/

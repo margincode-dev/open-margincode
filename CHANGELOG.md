@@ -7,7 +7,8 @@
   script, make target, cargo package or just recipe they name that the checkout no longer has.
   It needs no daemon, account or network; `--json` prints one object, and it exits 1 when it
   found something (`--exit-zero` for 0). It leaves out anything it cannot be sure of: templates,
-  examples, gitignored and generated paths, makefiles that include others. The rule for which
+  examples, gitignored and generated paths, paths of another repository or of a user's project,
+  makefiles that include others. The rule for which
   files are rule files moved to `margincode_core::rulefile`, shared with the seed.
   `bench/rule-study/run.sh` runs it over a list of public repositories.
 - `av context backfill` leaves out holding tasks (the repository's memory, its rule files, its

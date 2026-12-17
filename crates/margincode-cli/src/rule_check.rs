@@ -46,8 +46,9 @@ const OUTPUT_DIRS: [&str; 14] = [
     "tmp",
     ".git",
 ];
-/// A path on a line with one of these is history, a plan or an example, not a claim.
-const PATH_LINE_SKIPS: [&str; 33] = [
+/// A path on a line with one of these is history, a plan, an example or another repository's,
+/// not a claim.
+const PATH_LINE_SKIPS: [&str; 36] = [
     "removed",
     "deleted",
     "no longer",
@@ -81,6 +82,9 @@ const PATH_LINE_SKIPS: [&str; 33] = [
     "rename",
     "move",
     "mv ",
+    "upstream",
+    "installed",
+    "inside that",
 ];
 const COMMAND_LINE_SKIPS: [&str; 6] = [
     "removed",
@@ -403,15 +407,27 @@ impl Checkout {
             return false;
         }
         let first = cand.split('/').next().unwrap_or(cand);
+        let parent = cand.rsplit_once('/').map_or("", |(p, _)| p);
         let bases = [Path::new(""), Path::new(dir)];
         if !bases.iter().any(|b| self.root.join(b).join(first).is_dir()) {
+            return false;
+        }
+        let parent_tail = format!("/{parent}");
+        let parent_exists = bases
+            .iter()
+            .any(|b| self.root.join(b).join(parent).is_dir())
+            || self
+                .paths
+                .iter()
+                .any(|p| p.ends_with(&parent_tail) && self.root.join(p).is_dir());
+        if !parent_exists {
             return false;
         }
         if bases.iter().any(|b| self.exists(&b.join(cand))) {
             return false;
         }
         let tail = format!("/{cand}");
-        let extensionless = !cand.rsplit('/').next().unwrap_or(cand).contains('.');
+        let extensionless = !EXTENSION.is_match(cand.rsplit('/').next().unwrap_or(cand));
         let stem = format!("{cand}.");
         let stem_tail = format!("/{cand}.");
         !self.paths.iter().any(|p| {
@@ -517,6 +533,9 @@ static SCRIPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9:_.-]+
 static MAKE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_.-]+$").unwrap());
 static CRATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]+$").unwrap());
 static PATH_CHARS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._@+/-]+$").unwrap());
+static REPO_WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\brepo(s|sitory|sitories)?\b").unwrap());
+static EXTENSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.[A-Za-z0-9]{1,5}$").unwrap());
 static LINE_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(:\d+(-\d+)?)+$").unwrap());
 static SCHEME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]*:").unwrap());
@@ -614,12 +633,20 @@ fn check_file(co: &Checkout, rel: &str, text: &str) -> FileReport {
                 }
             }
             (None, None) => {
-                let path_ok = !PATH_LINE_SKIPS.iter().any(|w| prose.contains(w));
-                let raws = spans.iter().copied().chain(
-                    LINK.captures_iter(&blanked)
-                        .filter_map(|c| c.get(1))
-                        .map(|m| m.as_str()),
-                );
+                let path_ok = !PATH_LINE_SKIPS.iter().any(|w| prose.contains(w))
+                    && !REPO_WORD.is_match(&prose);
+                // Prettier's `src/main/core.js` is another project's file.
+                let raws = spans
+                    .iter()
+                    .filter(|(at, _)| {
+                        !line[..*at].ends_with("'s ") && !line[..*at].ends_with("’s ")
+                    })
+                    .map(|(_, s)| *s)
+                    .chain(
+                        LINK.captures_iter(&blanked)
+                            .filter_map(|c| c.get(1))
+                            .map(|m| m.as_str()),
+                    );
                 let mut on_line = HashSet::new();
                 for raw in raws {
                     let Some(cand) = normalize_path(raw) else {
@@ -631,7 +658,7 @@ fn check_file(co: &Checkout, rel: &str, text: &str) -> FileReport {
                     }
                 }
                 if command_ok {
-                    for span in &spans {
+                    for (_, span) in &spans {
                         for toks in commands(span) {
                             co.command_claims(&toks, &mut claims);
                         }
@@ -690,9 +717,9 @@ fn fence_of(line: &str) -> Option<(char, usize, &str)> {
     (n >= 3 && !(c == '`' && info.contains('`'))).then_some((c, n, info))
 }
 
-/// The inline code spans of one line (a run of N backticks closes on the next run of exactly
-/// N), and the line with them blanked out.
-fn code_spans(line: &str) -> (Vec<&str>, String) {
+/// The inline code spans of one line with the byte index of each opening backtick (a run of N
+/// backticks closes on the next run of exactly N), and the line with them blanked out.
+fn code_spans(line: &str) -> (Vec<(usize, &str)>, String) {
     let b = line.as_bytes();
     let run = |i: usize| b[i..].iter().take_while(|&&c| c == b'`').count();
     let (mut spans, mut rest) = (Vec::new(), String::new());
@@ -726,7 +753,7 @@ fn code_spans(line: &str) -> (Vec<&str>, String) {
             Some(s) if !s.trim().is_empty() => s,
             _ => inner,
         };
-        spans.push(inner);
+        spans.push((i, inner));
         rest.push_str(&line[last..i]);
         rest.push(' ');
         i = j + n;
@@ -737,7 +764,9 @@ fn code_spans(line: &str) -> (Vec<&str>, String) {
 }
 
 /// A code span or link target as a repository path to check, or `None` when it is not one for
-/// sure: a URL, an absolute or home path, a template, a placeholder, build output.
+/// sure: a URL, an absolute or home path, a template, a placeholder, build output, a dot
+/// directory (a user's `.claude/`), or two names without an extension (`json/jsonc`, a
+/// `module.function`) unless written as a directory (`src/shell/`).
 fn normalize_path(raw: &str) -> Option<String> {
     let mut s = raw.trim();
     while let Some(r) = s.strip_prefix("./") {
@@ -753,14 +782,15 @@ fn normalize_path(raw: &str) -> Option<String> {
     }
     let s = s.split('#').next().unwrap_or(s);
     let s = LINE_SUFFIX.replace(s, "");
-    let s = s
-        .trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '"', ')'])
-        .trim_end_matches('/');
-    if !s.contains('/') || !PATH_CHARS.is_match(s) {
+    let s = s.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '"', ')']);
+    let as_dir = s.ends_with('/');
+    let s = s.trim_end_matches('/');
+    if !s.contains('/') || !PATH_CHARS.is_match(s) || s.starts_with('.') {
         return None;
     }
     let segs: Vec<&str> = s.split('/').collect();
-    if segs.iter().any(|g| g.is_empty() || *g == "." || *g == "..")
+    if (segs.len() == 2 && !as_dir && !EXTENSION.is_match(segs[1]))
+        || segs.iter().any(|g| g.is_empty() || *g == "." || *g == "..")
         || OUTPUT_DIRS.contains(&segs[0])
         || segs.iter().any(|g| placeholder_segment(g))
         || per_machine(segs[segs.len() - 1])
@@ -980,6 +1010,7 @@ mod tests {
     fn a_missing_path_under_an_existing_directory_is_found_with_its_line() {
         let got = found(&[
             ("src/lib.rs", ""),
+            ("src/parser/lexer.rs", ""),
             (
                 "AGENTS.md",
                 "# Layout\n\nThe parser is `src/parser/mod.rs`.\nThe lib is `src/lib.rs`.\n",
@@ -1142,7 +1173,7 @@ mod tests {
     #[test]
     fn code_spans_close_on_a_run_of_the_same_length() {
         let (spans, rest) = code_spans("a `x/y` b ``c ` d`` e `open");
-        assert_eq!(spans, vec!["x/y", "c ` d"]);
+        assert_eq!(spans, vec![(2, "x/y"), (10, "c ` d")]);
         assert!(!rest.contains("x/y") && rest.contains("open"));
     }
 
@@ -1392,6 +1423,124 @@ mod tests {
         assert_eq!(
             normalize_path("scripts/ci-local.sh").as_deref(),
             Some("scripts/ci-local.sh")
+        );
+    }
+
+    #[test]
+    fn a_path_whose_parent_directory_is_absent_is_checked_but_not_flagged() {
+        let dir = tree(&[
+            ("packages/api/index.ts", ""),
+            ("src/lib.rs", ""),
+            (
+                "CLAUDE.md",
+                "`packages/web/src/components/docs/platform-api.ts`\nThe core is `src/main/core.js`.\n",
+            ),
+        ]);
+        let r = check(dir.path()).unwrap();
+        assert_eq!((r.checked, r.findings), (2, 0));
+    }
+
+    #[test]
+    fn a_parent_found_only_deeper_in_the_tree_needs_its_first_directory_too() {
+        let got = claims(&[
+            ("ee/daemon/tests/api.rs", ""),
+            ("vendor/x/tests/cli.rs", ""),
+            ("CLAUDE.md", "Fails under load (`tests/cli.rs`).\n"),
+        ]);
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn a_two_segment_name_without_an_extension_is_not_a_path() {
+        let dir = tree(&[
+            ("tools/a.py", ""),
+            ("json/a.json", ""),
+            ("markdown/a.md", ""),
+            ("supabase/a.sql", ""),
+            (
+                "CLAUDE.md",
+                "`tools/scratchpad.count_live_entries_created_by`, `json/jsonc`, `markdown/gfm`, `supabase/troubleshooting`\n",
+            ),
+        ]);
+        let r = check(dir.path()).unwrap();
+        assert_eq!((r.checked, r.findings), (0, 0));
+    }
+
+    #[test]
+    fn a_path_under_a_dot_directory_is_not_checked() {
+        let dir = tree(&[
+            (".claude/commands/a.md", ""),
+            (".continue/a.json", ""),
+            (
+                "CLAUDE.md",
+                "- `.claude/settings.json`, `.continue/settings.json` (project)\n",
+            ),
+        ]);
+        let r = check(dir.path()).unwrap();
+        assert_eq!((r.checked, r.findings), (0, 0));
+    }
+
+    #[test]
+    fn a_path_in_another_repository_or_package_is_not_checked() {
+        let dir = tree(&[
+            ("docs/grafana-router/specs/a.md", ""),
+            ("skills/.pilot/a.md", ""),
+            ("docs/a.md", ""),
+            ("src/main/a.js", ""),
+            (
+                "CLAUDE.md",
+                "Specs, which live in the deployment_tools repository under `docs/grafana-router/specs/x.md`.\n\
+                 Skills live in prisma/ignite (`skills/pilot.md`); This repo keeps only the index.\n\
+                 Read `docs/README.md` inside that package first.\n\
+                 See `docs/guide.md` upstream.\n\
+                 Once installed, `docs/setup.md` explains it.\n\
+                 Formatting follows Prettier's `src/main/core.js`.\n",
+            ),
+        ]);
+        let r = check(dir.path()).unwrap();
+        assert_eq!((r.checked, r.findings), (0, 0));
+    }
+
+    #[test]
+    fn a_report_word_is_not_a_repository_word() {
+        let got = claims(&[
+            ("src/lib.rs", ""),
+            ("CLAUDE.md", "The report is built by `src/report.rs`.\n"),
+        ]);
+        assert_eq!(got, vec!["src/report.rs".to_string()]);
+    }
+
+    #[test]
+    fn stale_paths_under_existing_parents_are_still_flagged() {
+        let got = claims(&[
+            ("a/b/utils/other.ts", ""),
+            ("c/reportMembership.ts", ""),
+            (
+                "a/b/AGENTS.md",
+                "Tab membership and counts live in `utils/reportMembership.ts`. Keep that file as the canonical place.\n",
+            ),
+            ("p/scenes/TaskTracker/components/TaskRunChat.tsx", ""),
+            ("p/tests/pax/menu_script.py", ""),
+            ("p/src/index.ts", ""),
+            ("p/features/updater/src/lib.rs", ""),
+            ("crates/x/src/engine.rs", ""),
+            (
+                "p/CLAUDE.md",
+                "`scenes/TaskTracker/TaskRunChat`\n`tests/menu_script.py`\n`src/mcp.ts`\n\
+                 - `src/shell/` - Cross-platform shell implementation\n\
+                 `features/updater/src/engine.rs`\n",
+            ),
+        ]);
+        assert_eq!(
+            got,
+            vec![
+                "scenes/TaskTracker/TaskRunChat",
+                "tests/menu_script.py",
+                "src/mcp.ts",
+                "src/shell",
+                "features/updater/src/engine.rs",
+                "utils/reportMembership.ts",
+            ]
         );
     }
 

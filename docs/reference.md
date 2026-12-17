@@ -1755,17 +1755,24 @@ left out: a count is a floor.
   `vendor`, `dist`, `build`, `.venv` and `venv` are not walked.
 - **`missing_path`.** From inline code spans and relative markdown link targets, outside code
   fences and front matter. A trailing `:LINE`, `:LINE:COL`, `#anchor` or punctuation is dropped.
-  Left out: anything without a `/`; URLs; paths starting `/`, `~`, `@`, `$`, `-` or `..`; templates
-  (`<`, `{`, `*`, `[`, `$`, a space, `...`); placeholders (`path/to`, `foo`, `your`, `my`,
-  `example`, `NNNN`, `COMPONENT_NAME`, ...); build output and dependency directories as the
-  first segment; per-machine files (`.env*`, `*.local.*`); gitignored paths (every
-  `.gitignore`) and submodule paths (`.gitmodules`); and any path on a line whose prose (code
-  spans aside) speaks of history, plans or examples (`removed`, `was `, `create`, `new `,
-  `e.g.`, `if `, `never`, `output`, ...). The rest are counted as checked. One is flagged only
-  when its first directory exists (at the root, or beside the rule file), the path exists neither
-  from the root nor from the rule file's directory, and no path in the tree ends with it (a
+  Left out: anything without a `/`; URLs; paths starting `/`, `~`, `@`, `$`, `-`, `..` or `.`
+  (a dot directory such as `.claude/`, often a user's project); two names without an extension
+  (a final `.` and 1 to 5 letters or digits), such as `json/jsonc` or a `module.function`,
+  unless written as a directory (`src/shell/`); templates (`<`, `{`, `*`, `[`, `$`, a space,
+  `...`); placeholders (`path/to`, `foo`, `your`, `my`, `example`, `NNNN`, `COMPONENT_NAME`,
+  ...); build output and dependency directories as the first segment; per-machine files
+  (`.env*`, `*.local.*`); gitignored paths (every `.gitignore`) and submodule paths
+  (`.gitmodules`); a span right after a possessive (Prettier's `src/main/core.js`); and any
+  path on a line whose prose (code spans aside) speaks of history, plans, examples or another
+  repository (`removed`, `was `, `create`, `new `, `e.g.`, `if `, `never`, `output`, `repo`,
+  `repository`, `upstream`, `installed`, `inside that`, ...). The rest are counted as checked.
+  One is flagged only when its first directory exists (at the root, or beside the rule file),
+  its parent directory exists (from the root, from the rule file's directory, or as the end of
+  a directory anywhere in the tree), the path exists neither from
+  the root nor from the rule file's directory, and no path in the tree ends with it (a
   monorepo's `src/x.ts` for `apps/web/src/x.ts`); without an extension, `x.rs` or `x.ts` for
-  `x` counts too.
+  `x` counts too. A path whose parent is missing (`packages/web/...` with no `packages/web`)
+  is likely another repository's and is not flagged.
 - **`missing_script`, `missing_make_target`, `missing_cargo_package`, `missing_just_recipe`.**
   Commands in code spans and in code blocks of shell or no language, at the start of a command
   (after `$ `, `VAR=value`, `&&`, `;` or `|`; nothing after a `cd`). `npm|pnpm|yarn|bun run X`

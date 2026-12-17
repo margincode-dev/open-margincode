@@ -15,7 +15,7 @@ separate registration.
 
 ## Question
 
-**Q. On small real changes from six public repositories, how often does each model's change pass
+**Q. On small real changes from five public repositories, how often does each model's change pass
 the repository's own tests, and at what cost?**
 
 ## Tasks
@@ -185,6 +185,9 @@ These guard against mistakes this project made before.
   claimed. (`../2026-12-stale-notes/` reached 30 of 30 in every arm and had no such rule.)
 - **(b) Too few sessions.** A model with fewer than 20 valid sessions is **"not shown"**: its
   counts are printed, its share is not, and it is in no comparison.
+  **Sonnet is not paid for when it could not be shown** (added 2026-12-17, before the parent gate
+  and before any session): Sonnet runs only file A. If the parent gate leaves fewer than 20
+  tasks in file A, Sonnet is not run and is reported as "not run: too few tasks after the gate".
 - **(c) Paired only.** Two models are compared only on the tasks both ran as valid sessions,
   in results directories with the same task file and the same check command. A is ranked above B
   only if they share at least 10 such tasks, rule (a) did not fire, and on those tasks A passed

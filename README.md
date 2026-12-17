@@ -214,7 +214,7 @@ Bugs and ideas are welcome in [issues](https://github.com/margincode-dev/open-ma
 outside content (web, MCP, downloads), and packs, `av pr-check` and `av search` mark one that came
 after outside content. Dreams treat what they read as data and can hold a record that tries to
 steer its readers (`suspect`), and a Claude Code dream gets fewer tools. Held words stay held on
-the task and verdict routes. **In 0.0.10:** `av export` writes every record in an open format (`docs/record-format.md`),
+the task and verdict routes, and the write screen holds more kinds of steering text. **In 0.0.10:** `av export` writes every record in an open format (`docs/record-format.md`),
 `av pr-check` puts the repository's memory on any pull request (with a GitHub workflow), the
 daemon notes which agent tool and model each session ran, and `margincode-bench replay` tries an
 agent and model on your repository's own past changes. A record that reads as an attack on

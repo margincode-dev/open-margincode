@@ -9,9 +9,21 @@
   (agents, hooks, CI) nothing runs and `av` says to run `av repo trust NAME` in a terminal.
   `AV_TRUST_CHECKS=1` runs whatever the daemon says, for a machine set up for that. This reduces
   the risk of an agent changing a command other machines run; an agent with a real terminal, or
-  one that edits the file or the environment, gets past it. A change to a check is a
-  `check:changed` event (not its text), and the settings and a task's checks say who changed it
-  and when (`check_changed_by`, `check_changed_at`).
+  one that edits the file or the environment, gets past it. The prompt writes out control
+  characters (`\x1b`) in everything the daemon sent, marks each line of the command with `|`,
+  and shows at most 20 lines or 2000 bytes of one: a longer command is read in full with `av repo
+  trust NAME --show` and approved by typing the first 8 characters of its SHA-256, not `y`. A
+  following `av runner` whose command changed to one not approved here says so once, runs and
+  attests nothing, and checks main again once it is approved. A change to a check is a
+  `check:changed` event (its SHA-256, not its text), and the settings and a task's checks carry
+  `check_changed_by`, `check_changed_at` and `check_changed_sha256`; `av` shows the name as
+  "claimed by" (nobody checks it), and only for the command it is asking about. Migration 0041
+  adds an index on `events (repo, kind, id)`.
+
+  **Upgrade note:** after upgrading `av`, a machine that runs check commands without a person at
+  a terminal (an unattended `av runner`, `av bisect` or `av validate` in CI, a hook) runs none of
+  them until either `AV_TRUST_CHECKS=1` is set for it or a person approves each command once on
+  that machine with `av repo trust NAME`. Every later change to a command needs a new approval.
 - `av check-rules [PATH]` checks a checkout's agent rule files (`CLAUDE.md`, `AGENTS.md`,
   Cursor's rules, ...) against its code and prints, with file and line, each path, package
   script, make target, cargo package or just recipe they name that the checkout no longer has.

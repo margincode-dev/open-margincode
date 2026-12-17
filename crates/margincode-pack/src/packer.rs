@@ -7,11 +7,11 @@ use margincode_core::{
 use margincode_index::{CodeIndex, ScopeView};
 use serde::{Deserialize, Serialize};
 
-use crate::assemble::{Deps, code_block, excerpt, gather, record_texts, short_id};
+use crate::assemble::{Deps, code_block, excerpt, gather, one_line, record_texts, short_id};
 use crate::budget::{Section, allocate};
 use crate::bundle::{Bundle, BundleInputs, BundleRequest, ReviewInputs};
 use crate::ledger::{collapse_sent, delivered};
-use crate::render::{claim_shown, fit, render, skeleton_text};
+use crate::render::{CORRECT_HINT, claim_shown, fit, render, skeleton_text};
 use crate::tokens::estimate_tokens;
 
 const MAX_EXPAND_LINES: usize = 400;
@@ -226,7 +226,7 @@ impl Packer {
             foreign.clear();
         }
         // Room for the correction line is kept only when `render` may print it (another task's record shown as more than a
-        // back-reference). Tiers are not chosen yet, so a record later left out still keeps ~25 tokens: accepted, the cost must be known first.
+        // back-reference). Tiers are not chosen yet, so a record later left out still keeps ~40 tokens: accepted, the cost must be known first.
         let claims = gathered
             .items
             .iter()
@@ -753,8 +753,17 @@ impl Packer {
                 crate::assemble::Origins::load(&*self.store, [&rec], self.plain_records).await?;
             let whence = origins.whence(&rec, reader);
             let full = record_texts(&rec, false, false, whence).1[Tier::Full as usize].clone();
+            let claim = rec.task_id != reader
+                && !self.plain_records
+                && margincode_core::supersede_refusal(
+                    rec.kind,
+                    margincode_core::RecordKind::Note,
+                    false,
+                )
+                .is_none();
             return Ok(match self.superseded_line(&rec).await {
                 Some(line) => format!("{line}\n{full}"),
+                None if claim => format!("{CORRECT_HINT}\n{full}"),
                 None => full,
             });
         }
@@ -879,7 +888,11 @@ impl Packer {
     /// (only the id when it could not be read), or `None` when nothing supersedes `rec`.
     async fn superseded_line(&self, rec: &margincode_core::Record) -> Option<String> {
         Some(match newest_superseder(&*self.store, rec).await? {
-            (id, Some(summary)) => format!("superseded by {}: {summary}", short_id("rec", &id.0)),
+            (id, Some(summary)) => format!(
+                "superseded by {}: {}",
+                short_id("rec", &id.0),
+                one_line(&summary)
+            ),
             (id, None) => format!("superseded by {}", short_id("rec", &id.0)),
         })
     }

@@ -414,7 +414,7 @@ async fn seed_rules(st: &AppState, repo: &str, out: &mut Seeded) -> Result<()> {
             }
             let checked = note(&s, path, had_private, &globs, &on_main, task.id).and_then(|n| {
                 // a key-shaped string: refused here, never copied into a record
-                st.pg.check_record(&n.clone().without_private()?)?;
+                st.pg.check_record(&n.clone().as_stored()?)?;
                 Ok(n)
             });
             match checked {

@@ -6,8 +6,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use margincode_core::private;
 use margincode_core::*;
+use margincode_core::{hidden, private};
 use margincode_pack::{CodeDetail, Pack, PackRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -896,13 +896,14 @@ pub(crate) async fn check_record(
 ) -> Result<Option<RecordId>> {
     refuse_question(b.kind)?;
     margincode_core::check_draft(b.draft, b.kind, b.supersedes.is_some())?;
-    // as the store will see it: `<private>` spans gone (`NewRecord::without_private`)
-    let summary = private::required("this record's summary", &b.summary)?;
-    let body = b.body.as_deref().unwrap_or_default();
+    // as the store will see it: hidden characters and `<private>` spans gone (`NewRecord::as_stored`)
+    let summary = hidden::strip(&b.summary);
+    let summary = private::required("this record's summary", &summary)?;
+    let body = hidden::strip(b.body.as_deref().unwrap_or_default());
     let body = if b.kind == RecordKind::Validation {
-        private::strip_validation_body(body)
+        private::strip_validation_body(&body)
     } else {
-        private::strip_body(body)
+        private::strip_body(&body)
     };
     let n = summary.chars().count();
     if n > MAX_SUMMARY_CHARS {

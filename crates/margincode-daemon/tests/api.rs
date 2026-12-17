@@ -168,6 +168,35 @@ async fn record_with_201_char_summary_is_400() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_record_is_stored_without_hidden_characters() {
+    let e = env().await;
+    let t = start_task(&e, "Improve greeting").await;
+    // 200 visible characters: the limit counts what is stored
+    let summary = format!(
+        "{}\u{200B}\u{202E}{}\u{2066}",
+        "x".repeat(100),
+        "y".repeat(100)
+    );
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{}/records", id(&t)),
+        Some(
+            json!({"kind": "note", "summary": summary, "agent": "claude",
+                    "body": "run\u{200D} \u{FEFF}tests\u{E0041}\n\tfirst\u{7}"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stored = record_by_id(&e, &t, &body).await;
+    assert_eq!(
+        stored["summary"],
+        format!("{}{}", "x".repeat(100), "y".repeat(100))
+    );
+    assert_eq!(stored["body"], "run tests\n\tfirst");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn two_tasks_same_title_get_distinct_workspaces() {
     let e = env().await;
     let a = start_task(&e, "Same title").await;

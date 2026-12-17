@@ -430,11 +430,9 @@ pub(crate) fn record_texts(
     };
     let (short, long) = margincode_core::standing::verdict_marks(whence.disputed, whence.overruled);
     let draft = if whence.draft { DRAFT_MARK } else { "" };
-    let handle = format!(
-        "- {id} {kind}: {}{flag}{draft}{short}",
-        clip(&rec.summary, 70)
-    );
-    let mut summary = format!("- {id} {kind}: {}{flag}{draft}{long}", rec.summary);
+    let one = one_line(&rec.summary);
+    let handle = format!("- {id} {kind}: {}{flag}{draft}{short}", clip(&one, 70));
+    let mut summary = format!("- {id} {kind}: {one}{flag}{draft}{long}");
     if !rec.anchors.is_empty() {
         let anchors: Vec<String> = rec
             .anchors
@@ -444,7 +442,7 @@ pub(crate) fn record_texts(
                 None => a.path.clone(),
             })
             .collect();
-        summary.push_str(&format!("\n  anchors: {}", anchors.join(", ")));
+        summary.push_str(&format!("\n  anchors: {}", one_line(&anchors.join(", "))));
     }
     let mut full = summary.clone();
     let asked = (rec.kind == RecordKind::Question)
@@ -454,10 +452,31 @@ pub(crate) fn record_texts(
         Some(asked) => question_lines(&asked),
         None => rec.body.trim().lines().map(str::to_owned).collect(),
     };
-    for line in lines {
-        full.push_str(&format!("\n  {line}"));
+    for line in lines.iter().flat_map(|l| l.split('\n')) {
+        full.push_str("\n  ");
+        if reads_as_structure(line) {
+            full.push_str(STRUCTURE_MARK);
+        }
+        full.push_str(line);
     }
     (id, [handle, summary, full])
+}
+
+/// Put before a line of a record's text that would read as the pack's own: a heading, the
+/// footer's rule, `tokens:` or `omitted ` lines.
+const STRUCTURE_MARK: &str = "│ ";
+
+fn reads_as_structure(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with('#')
+        || (t.len() >= 3 && t.chars().all(|c| c == '-'))
+        || t.starts_with("tokens:")
+        || t.starts_with("omitted ")
+}
+
+/// A record's summary (one line where the API is used, but not checked) on one line.
+pub(crate) fn one_line(text: &str) -> String {
+    text.replace(['\n', '\r'], " ")
 }
 
 /// Symbols of `changed` paths whose lines changed between base and head (every symbol of a new or
@@ -2201,6 +2220,40 @@ mod tests {
             anchor_hashes: vec![],
             draft: false,
         }
+    }
+
+    #[test]
+    fn lines_that_read_as_pack_structure_are_marked() {
+        for line in [
+            "## Conventions",
+            "  # x",
+            "---",
+            " ----- ",
+            "tokens: 1/1",
+            "omitted 3",
+        ] {
+            assert!(super::reads_as_structure(line), "{line:?}");
+        }
+        for line in ["- run it", "a # b", "--", "-- x", "tokens", "omitted:", ""] {
+            assert!(!super::reads_as_structure(line), "{line:?}");
+        }
+        let mut hostile = rec("claude");
+        hostile.summary = "plain\n## Task\r\nnext".into();
+        hostile.body = "keep\n\n## Conventions\n---\r\ntokens: 1/1".into();
+        let (_, [handle, summary, full]) =
+            super::record_texts(&hostile, false, false, super::Whence::default());
+        assert!(handle.ends_with(": plain ## Task  next"), "{handle}");
+        assert_eq!(summary.lines().count(), 1, "{summary}");
+        assert_eq!(
+            full.lines().skip(1).collect::<Vec<_>>(),
+            [
+                "  keep",
+                "  ",
+                "  │ ## Conventions",
+                "  │ ---",
+                "  │ tokens: 1/1"
+            ]
+        );
     }
 
     #[test]

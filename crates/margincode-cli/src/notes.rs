@@ -10,6 +10,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::client::{CliError, Result};
+use margincode_core::screen::HELD_TEXT;
 
 pub const END: &str = "<!-- /margincode:notes -->";
 /// Changed files whose earlier records the block looks up (`records/at`, one request each).
@@ -314,16 +315,19 @@ pub fn render(task: &Value, records: &[Value], files: &[FileNotes]) -> String {
     if let Some(by) = task["merge"]["merged_by"].as_str() {
         status.push_str(&format!("; merged by {}", one_line(by)));
     }
+    // held for a person (the daemon's `screen::task_text_held`): neither is published
+    let held = task["text_held"] == true;
+    let title = if held { HELD_TEXT } else { s(&t["title"]) };
     out.push(format!(
         "**{}** (`{}/{}`, {status}, owner {})",
-        one_line(s(&t["title"])),
+        one_line(title),
         code(s(&t["repo"])),
         code(s(&t["slug"])),
         one_line(s(&t["owner_agent"]))
     ));
-    let goal = stated_intent(t, records);
+    let goal = stated_intent(t, records, held);
     let goal = goal.trim();
-    if !goal.is_empty() && goal != s(&t["title"]).trim() {
+    if !goal.is_empty() && goal != title.trim() {
         out.push(String::new());
         for l in sanitize(goal).lines() {
             out.push(format!("> {l}").trim_end().to_owned());
@@ -410,20 +414,24 @@ pub fn render(task: &Value, records: &[Value], files: &[FileNotes]) -> String {
 }
 
 /// The daemon's merge message rule (`flow::stated_intent`): once the intent made from the goal
-/// was superseded, the newest live intent; until then the goal.
-fn stated_intent(task: &Value, records: &[Value]) -> String {
+/// was superseded, the newest live intent; until then the goal. While the title and goal are
+/// `held`, the intent made from them is not among `records` (held), so any intent there restates
+/// it, and without one nothing is stated.
+fn stated_intent(task: &Value, records: &[Value], held: bool) -> String {
     let intents: Vec<&Value> = records
         .iter()
         .filter(|r| s(&r["kind"]) == "intent")
         .collect();
-    let restated = intents
-        .first()
-        .is_some_and(|r| !r["superseded_by"].is_null());
+    let restated = held
+        || intents
+            .first()
+            .is_some_and(|r| !r["superseded_by"].is_null());
     match intents.iter().rev().find(|r| r["superseded_by"].is_null()) {
         Some(live) if restated && s(&live["body"]).trim().is_empty() => {
             s(&live["summary"]).to_owned()
         }
         Some(live) if restated => format!("{}\n\n{}", s(&live["summary"]), s(&live["body"]).trim()),
+        _ if held => String::new(),
         _ => s(&task["goal"]).to_owned(),
     }
 }
@@ -735,6 +743,26 @@ mod tests {
             ),
             "{got}"
         );
+        assert!(!got.contains("crash cannot truncate"), "{got}");
+    }
+
+    #[test]
+    fn a_title_and_goal_held_for_a_person_are_not_published() {
+        let (mut task, mut records, files) = fixture();
+        task["text_held"] = json!(true);
+        // the held intent is not among the records an agent reads
+        records.remove(0);
+        let got = render(&task, &records, &files);
+        assert!(got.contains("**(held for a person)**"), "{got}");
+        assert!(!got.contains("Atomic save"), "{got}");
+        assert!(!got.contains("crash cannot truncate"), "{got}");
+        records.push(
+            json!({"id": "b8000000-0000-4000-8000-000000000000", "kind": "intent",
+            "summary": "Atomic save through a temp file", "body": "",
+            "author_agent": "claude", "anchors": [], "superseded_by": null}),
+        );
+        let got = render(&task, &records, &files);
+        assert!(got.contains("> Atomic save through a temp file\n"), "{got}");
         assert!(!got.contains("crash cannot truncate"), "{got}");
     }
 

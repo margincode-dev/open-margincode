@@ -74,6 +74,7 @@ impl MergeGuard for Seen {
                 "settings of {repo}: check {:?} to {:?}",
                 current.check_command, proposed.check_command
             ),
+            Guarded::ReleaseHeld { by, .. } => format!("release by {by}"),
         };
         self.0
             .lock()

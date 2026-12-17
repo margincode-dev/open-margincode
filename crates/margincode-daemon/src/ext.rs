@@ -117,6 +117,10 @@ pub enum Guarded<'a> {
         current: &'a RepoSettings,
         proposed: &'a RepoSettings,
     },
+    /// `by` (as the request names them) would release `record`, which the write screen held
+    /// (`POST /v1/records/{id}/release`): other agents would then be shown it. Asked once the
+    /// record is known to be held and before anything is written, so a refusal leaves it held.
+    ReleaseHeld { record: &'a Record, by: &'a str },
 }
 
 /// What `Guarded::ProfileWrite` would do.
@@ -253,8 +257,9 @@ pub enum RuleChange<'a> {
 /// backlog item, a write to shared memory (a supersede, a verdict's review or retraction, the
 /// end of a dream, a change to an article or a required convention), a caller's change to the
 /// backup or advance of trunk (`Guarded::Backup`), an agent name a caller takes
-/// (`Guarded::ActAs`), a write to an agent's profile (`Guarded::ProfileWrite`) and a change to a
-/// repository's settings (`Guarded::SettingsWrite`). The daemon asks
+/// (`Guarded::ActAs`), a write to an agent's profile (`Guarded::ProfileWrite`), a change to a
+/// repository's settings (`Guarded::SettingsWrite`) and the release of a held record
+/// (`Guarded::ReleaseHeld`). The daemon asks
 /// `check_as`, which is told the request's caller and by default asks `check`. `Err(reason)`
 /// refuses the request with HTTP 422 and the reason; the task (or item, record or verdict) stays
 /// as it was. A review verdict asks `Review` first and, for an approval, `Approve`

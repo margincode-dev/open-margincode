@@ -76,6 +76,7 @@ const ROUTE_FAMILIES: &[&str] = &[
     "tasks",
     "receipts",
     "events",
+    "records",
     "maintenance",
     "agents",
     "backlog",
@@ -211,6 +212,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(crate::constitution::routes())
         .merge(crate::outcomes::routes())
         .merge(crate::questions::routes())
+        .merge(crate::held::routes())
 }
 
 const PRUNE_IDLE: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
@@ -471,6 +473,10 @@ struct StartTask {
 struct Started {
     task: Task,
     pack: Pack,
+    /// The title and goal are held for a person (`screen::task_text_held`): this answer is the
+    /// only one that shows them to an agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held: Option<String>,
 }
 
 /// Test seam (`AppState::with_extension`): when `armed`, after workspace init start notifies
@@ -530,7 +536,9 @@ async fn start_task(
     pause_before_pack(&st).await;
     let pack_req = first_pack_request(task.id, req.budget, req.session, req.remote_checkout);
     let (task, pack) = pack_for_task(&st, task.id, pack_req).await?;
-    Ok(Json(Started { task, pack }))
+    let held = margincode_core::screen::screen(&task.title, &task.goal)
+        .map(|h| margincode_core::screen::told(h.as_str()));
+    Ok(Json(Started { task, pack, held }))
 }
 
 pub(crate) fn first_pack_request(
@@ -617,11 +625,21 @@ pub(crate) async fn create_started(
     let first = goal.lines().find(|l| !private::only_private(l));
     let summary = clip_chars(first.unwrap_or("").trim(), 200);
     // the body only carries what the summary does not
-    let body = if goal.trim() == summary {
+    let mut body = if goal.trim() == summary {
         String::new()
     } else {
         goal
     };
+    // title and goal that trip the screen, alone or only joined, are held text exactly while
+    // this intent is held (`screen::task_text_held`): when the intent would not trip it, it
+    // carries the title and the goal as joined, so it is held and a person judges both
+    if screen::screen(&task.title, &task.goal).is_some()
+        && screen::screen(&summary, &body).is_none()
+    {
+        body = format!("Title: {}\n{}", task.title, task.goal)
+            .trim_end()
+            .to_owned();
+    }
     st.store
         .add_record(NewRecord {
             task_id: task.id,
@@ -682,7 +700,8 @@ async fn changed_for(st: &AppState, task: &Task) -> Result<Vec<String>> {
 
 async fn get_task(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<Value> {
     let task = st.store.get_task(task_id(id)).await?;
-    let record_count = st.store.task_records(task.id).await?.len();
+    let records = st.store.task_records(task.id).await?;
+    let record_count = records.len();
     let changed = changed_for(&st, &task).await?;
     let merge = st.store.merge_state(task.id).await?;
     let verdict = st.store.latest_verdict(task.id, &task.head_change).await?;
@@ -700,6 +719,10 @@ async fn get_task(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult
     });
     if let Some(next) = next {
         answer["next"] = json!(next);
+    }
+    // `av notes` publishes neither (`screen::task_text_held`)
+    if screen::task_text_held(&records) {
+        answer["text_held"] = json!(true);
     }
     Ok(Json(answer))
 }
@@ -738,10 +761,12 @@ async fn list_tasks(
     Ok(Json(json!({ "tasks": tasks })))
 }
 
-/// Every record of a task, oldest first, superseded ones included (`superseded_by` says so).
+/// Every record of a task, oldest first, superseded ones included (`superseded_by` says so);
+/// held ones are left out (`GET /v1/repos/{name}/held` lists them for a person).
 async fn list_records(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<Value> {
     let task = st.store.get_task(task_id(id)).await?;
-    let records = st.store.task_records(task.id).await?;
+    let mut records = st.store.task_records(task.id).await?;
+    records.retain(|r| !r.held());
     Ok(Json(
         json!({ "records": with_standing(&st, records).await? }),
     ))
@@ -1102,7 +1127,8 @@ pub(crate) async fn write_record(
             b.receipt.as_deref(),
         )
         .await?;
-    if let Some(old) = old {
+    // a held record supersedes once released (`PgStore::release_record` adds the event then)
+    if let Some(old) = old.filter(|_| !record.held()) {
         // The feed says who corrected what. The record is written: a failure here is logged.
         let payload = json!({"old": old.id, "new": record.id, "by": record.author_agent});
         if let Err(e) = st
@@ -1190,7 +1216,15 @@ async fn add_record(
     let mut out = serde_json::to_value(&record).map_err(|e| AvError::Store(e.to_string()))?;
     out["receipt"] = receipt;
     out["warnings"] = json!(warnings);
+    tell_held(&mut out, &record);
     Ok(Json(out))
+}
+
+/// A held record's answer says so in one line (`held`), for the agent that wrote it.
+pub(crate) fn tell_held(out: &mut Value, record: &Record) {
+    if let Some(reason) = record.held_reason.as_deref().filter(|_| record.held()) {
+        out["held"] = json!(margincode_core::screen::told(reason));
+    }
 }
 
 #[derive(Deserialize)]

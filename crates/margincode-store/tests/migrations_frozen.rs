@@ -161,6 +161,10 @@ const FROZEN: &[(&str, &str)] = &[
         "0039_agent_sessions.sql",
         "c44560e0bd339e877674a4759d70c4bdafcfd5488cbf4fa17f927e3a8155fedc",
     ),
+    (
+        "0040_held.sql",
+        "ae2cd35b8e8fc21b9708f1d9f21f040de8f6a95a418686872ec73314993a7c1a",
+    ),
 ];
 
 #[test]

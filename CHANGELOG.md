@@ -55,6 +55,16 @@
   `replace_assets`; a draft or empty release is still filled in, so a failed upload can be re-run.
   A new input `npm_only` publishes only the npm package for an existing release (no build, no
   upload): `gh workflow run release.yml -f tag=release/X.Y.Z -f npm_only=true`.
+- **`av export`: every record in an open format.** `av export [--repo NAME] [-o FILE]` writes
+  every record of a repository, of every task and every state (holding tasks, drafts,
+  superseded, disputed and hidden records), each with its task and its verdicts and their
+  reviews, as newline-delimited JSON between a header line `{"format":"margincode-records",
+  "version":1, ...}` and an end line `{"end":true,"records":N}`; `av export` fails on an export
+  without a whole end line. The format, and what is not in it (conventions and required checks,
+  constitution amendments, the backlog, dream runs), is documented in `docs/record-format.md`;
+  new fields do not change the version. No account needed. `-o FILE` is written privately
+  (`0600` on Unix) and replaces FILE only once complete. New route `GET /v1/repos/{name}/export`
+  (read-only, paged inside the daemon). No migration. Importing it back is not there yet.
 
 ## 0.0.9 (2026-12-15)
 

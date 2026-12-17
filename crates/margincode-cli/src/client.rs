@@ -283,6 +283,26 @@ impl Client {
                     .timeout(left)
             }
         };
+        self.authed(req)
+    }
+
+    /// A `GET` with no overall limit: each read waits at most `AV_TIMEOUT_SECS` (default
+    /// `OVERALL`), so a long answer that keeps arriving is never cut off. A hook's budget still
+    /// bounds the whole request.
+    fn idle_request(&self, path: &str) -> Result<ureq::Request> {
+        if self.budget.is_some() {
+            return self.request("GET", path, None);
+        }
+        let idle = ureq::AgentBuilder::new()
+            .timeout_connect(CONNECT.min(self.overall))
+            .timeout_read(self.overall)
+            .timeout_write(self.overall)
+            .build();
+        self.authed(idle.get(&format!("{}{path}", self.base)))
+    }
+
+    /// `req` with the token and the caller credential.
+    fn authed(&self, req: ureq::Request) -> Result<ureq::Request> {
         let req = match &self.token {
             Some(t) => {
                 if !is_valid_header_value(t) {
@@ -445,6 +465,32 @@ impl Client {
                     .read_body(resp)
                     .map_err(|e| CliError::Local(format!("reading {path}: {e}"))),
                 other => self.finish(path, other).map(|_| Vec::new()),
+            }
+        })
+    }
+
+    /// `get` whose body is copied to `out` as it arrives; it fails only when the daemon falls
+    /// silent for `AV_TIMEOUT_SECS`, however long the whole answer takes.
+    pub fn get_to(&self, path: &str, out: &mut dyn std::io::Write) -> Result<()> {
+        self.timed(|| {
+            let req = self.idle_request(path)?;
+            match req.call() {
+                Ok(resp) => {
+                    self.check_version(&resp);
+                    std::io::copy(&mut resp.into_reader(), out)
+                        .map(|_| ())
+                        .map_err(|e| {
+                            CliError::Local(if is_timeout(&e) {
+                                format!(
+                                    "copying {path}: the daemon sent nothing for {} s; set AV_TIMEOUT_SECS to wait longer",
+                                    self.overall.as_secs()
+                                )
+                            } else {
+                                format!("copying {path}: {e}")
+                            })
+                        })
+                }
+                other => self.finish(path, other).map(|_| ()),
             }
         })
     }

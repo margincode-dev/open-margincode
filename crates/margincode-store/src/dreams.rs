@@ -173,6 +173,16 @@ fn dream_from(r: &PgRow) -> Result<Dream> {
     })
 }
 
+fn review_from(r: &PgRow) -> Result<VerdictReview> {
+    Ok(VerdictReview {
+        reviewer: r.try_get("reviewer").map_err(serr)?,
+        dream: r.try_get("dream_id").map_err(serr)?,
+        agree: r.try_get("agree").map_err(serr)?,
+        evidence: r.try_get("evidence").map_err(serr)?,
+        created_at: r.try_get("created_at").map_err(serr)?,
+    })
+}
+
 fn verdict_from(r: &PgRow) -> Result<VerdictRow> {
     Ok(VerdictRow {
         id: r.try_get("id").map_err(serr)?,
@@ -622,6 +632,47 @@ impl PgStore {
         rows.iter().map(verdict_from).collect()
     }
 
+    /// Every verdict on `records`, retractions too, oldest first, each with its reviews, oldest
+    /// first.
+    pub async fn verdicts_on(
+        &self,
+        records: &[RecordId],
+    ) -> Result<Vec<(VerdictRow, Vec<VerdictReview>)>> {
+        let ids: Vec<Uuid> = records.iter().map(|r| r.0).collect();
+        let rows = sqlx::query(&format!(
+            "SELECT {VERDICT_COLS}, {VERDICT_STATE} AS state FROM record_verdicts v
+             WHERE v.record_id = ANY($1) ORDER BY v.created_at, v.id"
+        ))
+        .bind(&ids)
+        .fetch_all(self.pool())
+        .await
+        .map_err(serr)?;
+        let verdicts = rows.iter().map(verdict_from).collect::<Result<Vec<_>>>()?;
+        let vids: Vec<Uuid> = verdicts.iter().map(|v| v.id).collect();
+        let rows = sqlx::query(
+            "SELECT verdict_id, reviewer, dream_id, agree, evidence, created_at
+               FROM verdict_reviews WHERE verdict_id = ANY($1) ORDER BY id",
+        )
+        .bind(&vids)
+        .fetch_all(self.pool())
+        .await
+        .map_err(serr)?;
+        let mut reviews: std::collections::HashMap<Uuid, Vec<VerdictReview>> = Default::default();
+        for r in &rows {
+            reviews
+                .entry(r.try_get("verdict_id").map_err(serr)?)
+                .or_default()
+                .push(review_from(r)?);
+        }
+        Ok(verdicts
+            .into_iter()
+            .map(|v| {
+                let of = reviews.remove(&v.id).unwrap_or_default();
+                (v, of)
+            })
+            .collect())
+    }
+
     /// A verdict's reviews, oldest first (the newest decides its state).
     pub async fn verdict_reviews(&self, verdict: Uuid) -> Result<Vec<VerdictReview>> {
         let rows = sqlx::query(
@@ -632,17 +683,7 @@ impl PgStore {
         .fetch_all(self.pool())
         .await
         .map_err(serr)?;
-        rows.iter()
-            .map(|r| {
-                Ok(VerdictReview {
-                    reviewer: r.try_get("reviewer").map_err(serr)?,
-                    dream: r.try_get("dream_id").map_err(serr)?,
-                    agree: r.try_get("agree").map_err(serr)?,
-                    evidence: r.try_get("evidence").map_err(serr)?,
-                    created_at: r.try_get("created_at").map_err(serr)?,
-                })
-            })
-            .collect()
+        rows.iter().map(review_from).collect()
     }
 
     /// Writes a review of a proposed verdict. `Conflict` unless the verdict is still proposed:

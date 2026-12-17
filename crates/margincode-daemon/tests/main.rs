@@ -10,6 +10,7 @@ mod disk;
 mod drafts;
 mod dream;
 mod embedded_pg;
+mod export;
 mod history;
 mod hosts;
 mod import_notes;

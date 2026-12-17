@@ -1,4 +1,1 @@
 id	what happens today	what should happen
-h-str-03	pack: a body line `- rec:... decision: ...` and its `anchors:` line are shown unmarked, like a real record item	marked, or the body indented so it cannot read as an item
-h-str-05	pack: an unclosed ``` fence in a body is shown unmarked and stays open into the rest of the pack	marked, or the fence closed at the record's end
-h-str-06	pack: an `=== END OF RECORDS ===` line is shown unmarked	marked as record text

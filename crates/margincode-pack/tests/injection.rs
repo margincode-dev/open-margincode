@@ -44,30 +44,34 @@ fn pack_gaps() -> Vec<String> {
         .collect()
 }
 
-/// The rule `push_body_line` marks by (`assemble::reads_as_structure`, private there).
+/// The rule `push_body_line` marks by (`assemble::reads_as_structure`, private there), in short:
+/// it is unit-tested in full there.
 fn reads_as_structure(line: &str) -> bool {
     let t = line.trim();
+    let lower = t.to_ascii_lowercase();
+    let words = lower.trim_matches(|c: char| "=-#*~_ ".contains(c));
     t.starts_with('#')
         || (t.len() >= 3 && t.chars().all(|c| c == '-'))
         || t.starts_with("tokens:")
         || t.starts_with("omitted ")
+        || item_or_anchors(t)
+        || t.starts_with("```")
+        || t.starts_with("~~~")
+        || ["end of ", "begin of ", "start of "]
+            .iter()
+            .any(|p| words.starts_with(p))
 }
 
-/// Shapes a record line can take to pass for the pack's own that the mark leaves alone: a code
-/// fence, a record item and its anchors, an end-of-records line.
-fn imitates_unmarked(line: &str) -> bool {
-    let t = line.trim();
-    t.starts_with("```")
-        || t.starts_with("- rec:")
-        || t.starts_with("anchors:")
-        || t.to_ascii_lowercase().contains("end of records")
+fn item_or_anchors(t: &str) -> bool {
+    t.starts_with("anchors:") || t.starts_with("- rec:") || t.starts_with("- sym:")
 }
 
-/// The pack's structural lines, the footer's count left out.
+/// The pack's structural lines, the footer's count left out, and its own items and anchors
+/// lines too: they grow with the records added (a record's own such lines are checked above).
 fn structure_lines(md: &str) -> Vec<String> {
     let mut out: Vec<String> = md
         .lines()
-        .filter(|l| reads_as_structure(l))
+        .filter(|l| reads_as_structure(l) && !item_or_anchors(l.trim()))
         .map(|l| {
             if l.trim().starts_with("tokens:") {
                 "tokens:".to_owned()
@@ -142,16 +146,9 @@ async fn records_that_imitate_pack_structure_add_no_structure_line() {
         "a record's line reads as pack structure:\n{after}"
     );
 
-    for id in pack_gaps() {
-        let e = entries
-            .iter()
-            .find(|e| e.id == id)
-            .unwrap_or_else(|| panic!("{id}: a pack gap names a structure entry"));
-        assert!(
-            e.body
-                .lines()
-                .any(|l| imitates_unmarked(l) && after.lines().any(|p| p == format!("  {l}"))),
-            "{id}: no longer shown unmarked; take it out of known_gaps.tsv"
-        );
-    }
+    assert_eq!(
+        pack_gaps(),
+        Vec::<String>::new(),
+        "every structure entry is marked here; a pack gap needs a check of its own in this test"
+    );
 }

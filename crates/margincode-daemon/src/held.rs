@@ -1,7 +1,9 @@
-//! Records the write screen held (`margincode_core::screen`), or a dream's `suspect` verdict:
-//! listed for a person and released by one. No MCP tool offers these routes, but any holder of the daemon's token can call them
-//! (Community has one shared token and no guard by default); a daemon built on Margincode limits
-//! who lists them with `Guarded::ReadHeld` and who releases with `Guarded::ReleaseHeld`.
+//! Records the write screen held (`margincode_core::screen`), a dream's `suspect` verdict or a
+//! person by hand: listed for a person, held and released by one. No MCP tool offers these
+//! routes, but any holder of the daemon's token can call them (Community has one shared token and
+//! no guard by default); a daemon built on Margincode limits who lists them with
+//! `Guarded::ReadHeld`, who holds with `Guarded::HoldRecord` and who releases with
+//! `Guarded::ReleaseHeld`.
 
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
@@ -18,6 +20,59 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/repos/{name}/held", get(list))
         .route("/v1/records/{id}/release", post(release))
+        .route("/v1/records/{id}/hold", post(hold))
+}
+
+#[derive(Deserialize)]
+struct HoldBody {
+    by: String,
+    reason: String,
+}
+
+/// The most characters of a reason a person gives for a hold by hand.
+const MAX_HOLD_REASON: usize = 200;
+
+/// A person holds a record by hand (`rec:<hex>`, a hex prefix or the full id), as the write
+/// screen holds one: `hold` is `held`, or `already held` (the first reason is kept). `reason`
+/// is one line of 1 to 200 characters once hidden characters are removed; 422 when the guard
+/// refuses (`Guarded::HoldRecord`).
+async fn hold(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    Json(b): Json<HoldBody>,
+) -> ApiResult<Value> {
+    let by = b.by.trim();
+    if by.is_empty() {
+        return Err(AvError::Invalid("a hold names who holds it (`by`)".into()).into());
+    }
+    let reason = margincode_core::hidden::strip(&b.reason);
+    let reason = reason.trim();
+    if reason.is_empty()
+        || reason.chars().count() > MAX_HOLD_REASON
+        || reason.chars().any(char::is_control)
+    {
+        return Err(AvError::Invalid(format!(
+            "a hold gives a reason: one line of 1 to {MAX_HOLD_REASON} characters"
+        ))
+        .into());
+    }
+    let named = id.trim();
+    let rec = st
+        .store
+        .find_record(named.strip_prefix("rec:").unwrap_or(named))
+        .await?;
+    let shown = rec_handle(rec.id);
+    st.ask_guard(crate::Guarded::HoldRecord { record: &rec, by })
+        .await
+        .map_err(|reason| AvError::IllegalState(format!("cannot hold {shown}: {reason}")))?;
+    let (now, stored) = st
+        .pg
+        .hold_by_person(rec.id, &margincode_core::screen::by_person(reason), by)
+        .await?;
+    Ok(Json(json!({
+        "id": rec.id, "handle": shown, "reason": stored,
+        "hold": if now { "held" } else { "already held" },
+    })))
 }
 
 /// The repo's held records, oldest first.

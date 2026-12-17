@@ -3185,12 +3185,23 @@ too) can call them: by default nothing tells a person from an agent here.
 ```bash
 av held [--repo R]                 # GET /v1/repos/{name}/held (with each one's source and outside)
 av release rec:9f8e7d6c --by ana   # POST /v1/records/{id}/release {"by": "ana"}
+av hold rec:9f8e7d6c --reason "asks agents to send keys" --by ana
+                                   # POST /v1/records/{id}/hold {"by": "ana", "reason": "…"}
 ```
 
-Releasing a record that is not held, or one released already, is `422`. A daemon built on
-Margincode can restrict who releases (`Guarded::ReleaseHeld`) and who reads held and suspected
-records through the list (`held` and `suspected`) and the export (`Guarded::ReadHeld`), `422`
-when it refuses. The event
+Releasing a record that is not held, or one released already, is `422`. A person can also hold
+any record by hand, one the screen let through: `av hold` stores the reason as `held by a
+person: <reason>` (one line of 1 to 200 characters, hidden characters removed; anything else is
+`400`) and adds `record:held`; from then on the record is held as any other (left out of every
+agent's reads, listed by `av held`, released with `av release`, exported held), and the record
+it superseded is live again. Holding one that is held already answers `"hold": "already held"`
+and keeps its first reason; one released before is held again, with the new reason, and its
+release is cleared. A `suspect` verdict no longer holds a record a person held, so retracting
+it takes nothing back. No MCP tool holds a record. What to do when a note tries to steer
+agents, step by step: [A note in memory tries to steer agents](poisoned-note.md). A daemon built on
+Margincode can restrict who holds (`Guarded::HoldRecord`), who releases (`Guarded::ReleaseHeld`)
+and who reads held and suspected records through the list (`held` and `suspected`) and the
+export (`Guarded::ReadHeld`), `422` when it refuses. The event
 feed carries `record:held` (`record`, `reason`, `by`, and `verdict` when a dream's `suspect`
 held it), `record:released` (`record`, `by`, and `superseded_since` when it superseded nothing,
 below) and `record:unheld` (`record`, `by`, `verdict`: that `suspect` was retracted), without

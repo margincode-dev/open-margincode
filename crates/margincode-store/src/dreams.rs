@@ -271,6 +271,46 @@ async fn superseded_by_only(
     .map_err(serr)
 }
 
+/// The record `held` superseded, when `held` was its only live successor, embedded as live again.
+async fn show_superseded_again(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &str,
+    held: Uuid,
+) -> Result<()> {
+    let Some((old, _)) = superseded_by_only(tx, held).await? else {
+        return Ok(());
+    };
+    let (task_id, kind, summary, body, change_id, author_agent): (
+        Uuid,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+    ) = sqlx::query_as(
+        "SELECT task_id, kind, summary, body, change_id, author_agent
+           FROM records WHERE id = $1",
+    )
+    .bind(old)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(serr)?;
+    let shown = NewRecord {
+        task_id: TaskId(task_id),
+        kind: kind.parse()?,
+        summary,
+        body,
+        change_id: None,
+        supersedes: None,
+        author_agent,
+        anchors: vec![],
+        draft: false,
+        source: None,
+        outside: None,
+    };
+    enqueue_record_upsert(tx, repo, RecordId(old), &shown, change_id.map(ChangeId)).await
+}
+
 /// Takes back the hold of the `suspect` verdict `verdict`, when it held its record and nobody
 /// released it since. When another `suspect` of the record stands (proposed or accepted), the
 /// hold passes to the oldest of them and the record stays held; else the record is shown again
@@ -751,44 +791,7 @@ impl PgStore {
             .execute(&mut *tx)
             .await
             .map_err(serr)?;
-        if let Some((old, _)) = superseded_by_only(&mut tx, record).await? {
-            let (task_id, kind, summary, body, change_id, author_agent): (
-                Uuid,
-                String,
-                String,
-                String,
-                Option<String>,
-                String,
-            ) = sqlx::query_as(
-                "SELECT task_id, kind, summary, body, change_id, author_agent
-                   FROM records WHERE id = $1",
-            )
-            .bind(old)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(serr)?;
-            let shown = NewRecord {
-                task_id: TaskId(task_id),
-                kind: kind.parse()?,
-                summary,
-                body,
-                change_id: None,
-                supersedes: None,
-                author_agent,
-                anchors: vec![],
-                draft: false,
-                source: None,
-                outside: None,
-            };
-            enqueue_record_upsert(
-                &mut tx,
-                &repo,
-                RecordId(old),
-                &shown,
-                change_id.map(ChangeId),
-            )
-            .await?;
-        }
+        show_superseded_again(&mut tx, &repo, record).await?;
         let payload = serde_json::json!({"record": RecordId(record), "reason":
                                          margincode_core::screen::SUSPECT, "by": by,
                                          "verdict": verdict});
@@ -803,6 +806,61 @@ impl PgStore {
         .await?;
         tx.commit().await.map_err(serr)?;
         Ok(SuspectHold::Held)
+    }
+
+    /// A person holds `record` by hand, with `reason` as stored (`screen::by_person`): `false`
+    /// and the reason it has when it is held already, which is kept. A record released before is
+    /// held again with this reason and its release cleared. Either way no `suspect` verdict holds
+    /// it from then on, so a retraction does not take back what a person decided. As
+    /// `hold_suspect` does, the record it superseded is shown again; `record:held` names `by`.
+    pub async fn hold_by_person(
+        &self,
+        record: RecordId,
+        reason: &str,
+        by: &str,
+    ) -> Result<(bool, String)> {
+        let mut tx = self.pool().begin().await.map_err(serr)?;
+        let (held, released, repo, task): (Option<String>, bool, String, Uuid) = sqlx::query_as(
+            "SELECT r.held_reason, r.released_at IS NOT NULL, t.repo, r.task_id
+               FROM records r JOIN tasks t ON t.id = r.task_id WHERE r.id = $1
+                FOR UPDATE OF r",
+        )
+        .bind(record.0)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(serr)?
+        .ok_or_else(|| AvError::NotFound(format!("record {record}")))?;
+        sqlx::query("UPDATE record_verdicts SET holds = false WHERE record_id = $1 AND holds")
+            .bind(record.0)
+            .execute(&mut *tx)
+            .await
+            .map_err(serr)?;
+        if let (Some(first), false) = (&held, released) {
+            tx.commit().await.map_err(serr)?;
+            return Ok((false, first.clone()));
+        }
+        sqlx::query(
+            "UPDATE records SET held_reason = $2, released_at = NULL, released_by = NULL
+              WHERE id = $1",
+        )
+        .bind(record.0)
+        .bind(reason)
+        .execute(&mut *tx)
+        .await
+        .map_err(serr)?;
+        show_superseded_again(&mut tx, &repo, record.0).await?;
+        let payload = serde_json::json!({"record": record, "reason": reason, "by": by});
+        insert_event(
+            &mut tx,
+            &repo,
+            "record:held",
+            Some(TaskId(task)),
+            None,
+            payload,
+        )
+        .await?;
+        tx.commit().await.map_err(serr)?;
+        Ok((true, reason.to_owned()))
     }
 
     pub async fn get_verdict(&self, id: Uuid) -> Result<VerdictRow> {

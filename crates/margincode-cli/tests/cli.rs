@@ -14343,6 +14343,53 @@ fn a_held_record_is_told_listed_and_released_by_a_person() {
     assert!(err(&again).contains("is not held"), "{}", err(&again));
 }
 
+#[test]
+fn a_person_holds_a_record_by_hand_and_releases_it() {
+    let (d, ws, scratch) = started();
+    let written = ok(av(
+        &d,
+        &ws,
+        &[
+            "record",
+            "--kind",
+            "note",
+            "--summary",
+            "greeter reads the locale",
+        ],
+    ));
+    let id = written.split_whitespace().nth(1).unwrap().to_owned();
+    let held = ok(av(
+        &d,
+        scratch.path(),
+        &["hold", &id, "--reason", "steers agents", "--by", "ana"],
+    ));
+    assert_eq!(
+        held,
+        format!(
+            "held {id} (held by a person: steers agents): no agent is shown it until \
+             `av release {id}`\n"
+        )
+    );
+    let again = ok(av(
+        &d,
+        scratch.path(),
+        &["hold", &id, "--reason", "other", "--by", "ana"],
+    ));
+    assert!(
+        again.contains("was already held (held by a person: steers agents)"),
+        "{again}"
+    );
+    let listed = ok(av(&d, &ws, &["held"]));
+    assert!(
+        listed.contains("held (held by a person: steers agents)"),
+        "{listed}"
+    );
+    ok(av(&d, scratch.path(), &["release", &id, "--by", "ana"]));
+    let bad = av(&d, scratch.path(), &["hold", &id, "--reason", "two\nlines"]);
+    assert!(!bad.status.success());
+    assert!(err(&bad).contains("one line"), "{}", err(&bad));
+}
+
 /// The reads DREAM.md names, as a dream's agent runs them: no `--repo`, no variable; the repo
 /// comes from the run's environment (`AV_REPO`).
 #[test]

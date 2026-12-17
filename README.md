@@ -166,6 +166,7 @@ Used claude-mem? `av import claude-mem` brings its notes into the repo as unchec
 ([how](docs/reference.md#import-from-claude-mem)).
 `av export -o memory.ndjson` writes every record, with its task and verdicts, in an open,
 [documented format](docs/record-format.md), with no account.
+`av check-rules` lists what your `CLAUDE.md` or `AGENTS.md` names that the repo no longer has (paths, scripts, make targets), with no daemon ([how](docs/reference.md#checking-rule-files-av-check-rules)).
 
 To see it work first, with no model and no API key: [`examples/relay`](examples/relay) hands a task
 from one agent to another, and [`examples/wrong-note`](examples/wrong-note) corrects a wrong record.

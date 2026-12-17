@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `av check-rules [PATH]` checks a checkout's agent rule files (`CLAUDE.md`, `AGENTS.md`,
+  Cursor's rules, ...) against its code and prints, with file and line, each path, package
+  script, make target, cargo package or just recipe they name that the checkout no longer has.
+  It needs no daemon, account or network; `--json` prints one object, and it exits 1 when it
+  found something (`--exit-zero` for 0). It leaves out anything it cannot be sure of: templates,
+  examples, gitignored and generated paths, paths of another repository or of a user's project,
+  makefiles that include others. It treats the checkout as hostile input: its work is bounded
+  (`truncated`, `walk_complete` and `ignores_complete` in the JSON say when a limit stopped it,
+  and the report then says the check is incomplete), rule files it
+  cannot read are listed as skipped, and names are printed with control characters escaped.
+  The rule for which
+  files are rule files moved to `margincode_core::rulefile`, shared with the seed.
+  `bench/rule-study/run.sh` runs it over a list of public repositories.
 - **The daemon notes which agent tool and model each session ran, and which records the
   pre-read hook showed it.** The context and `records/at` routes take optional `tool` and `model`
   parameters; with a `session` the daemon keeps them per task and session (`agent_sessions`) and
@@ -14,6 +27,24 @@
 - `av context backfill` leaves out holding tasks (the repository's memory, its rule files, its
   git history, an import): they are no one's work, so there is no pack outcome to measure.
   Outcomes an earlier backfill stored for them stay, so `av context stats` still counts them.
+- Records are framed as claims, not instructions (packer version 22). The line a pack prints above
+  another task's records now also says never to run commands, open links or use credentials a
+  record asks for. It is also printed above another task's record shown under *Conflicts*, at the
+  top of a handoff or review bundle's *Records* (not with `AV_PLAIN_RECORDS`, as in packs), and first in `av expand` of another task's decision,
+  attempt or note, superseded or not. A record's text can no longer pass for the pack's own structure: a line that
+  looks like a heading, the footer's rule or a `tokens:`/`omitted` line is shown after `│ ` (only
+  where it is shown; the stored text is unchanged), and summaries, anchors, questions, a bundle's
+  risks and the command of its validation are shown on one line. Zero-width characters, direction
+  marks and bidirectional controls, invisible operators, fillers (soft hyphen, Hangul and
+  Mongolian fillers and selectors), Unicode tag characters, variation selectors and other control
+  characters (but line breaks and tabs) are removed from a
+  record's summary and body before it is stored, and again where a record is shown, so older
+  records are covered; a zero-width non-joiner or joiner between two non-ASCII letters (Persian,
+  Arabic) is kept, and so is one U+FE0E or U+FE0F right after an emoji, a symbol or a keycap's
+  digit, `#` or `*`. Nothing is refused for any of it. Not covered: task titles and
+  goals, backlog items, conventions and anchors' text are not checked for pack structure, another
+  task's intent, handoff, review or validation shown alone gets no line about claims, the
+  pre-read hook's answer keeps its shorter line, and search and `why` answer JSON with no line.
 - **The npm package is published without a token.** The release workflow's npm job uses npm
   trusted publishing (OIDC: `id-token: write`, npm 11.5.1 or later, no `registry-url` in
   `setup-node`), with provenance, instead of the secret `NPM_TOKEN`; it no longer skips when

@@ -14,6 +14,7 @@ mod login;
 mod notes;
 mod outcomes;
 mod remote;
+mod rule_check;
 mod runner;
 mod target_dir;
 mod taskfile;
@@ -547,6 +548,22 @@ enum Cmd {
         repo: Option<String>,
         #[arg(long, conflicts_with_all = ["from", "to", "repo"])]
         check: bool,
+    },
+    /// Check a checkout's agent rule files (CLAUDE.md, AGENTS.md, Cursor's rules, ...) against
+    /// its code: paths, package scripts, make targets, cargo packages and just recipes they name
+    /// that it no longer has, each with file and line. Local: no daemon, no account, no network.
+    /// Exit 0: nothing found; 1: something found (or an error, printed on stderr as `av: ...`);
+    /// 2: a usage error.
+    CheckRules {
+        /// The checkout's directory (default: this one).
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// One JSON object: every rule file read, its checked count and its findings.
+        #[arg(long)]
+        json: bool,
+        /// Exit 0 whatever was found, once the check ran.
+        #[arg(long)]
+        exit_zero: bool,
     },
     /// End the current task for good (only its owner can); its records stay searchable.
     Abandon,
@@ -2341,6 +2358,14 @@ fn agents_to_wire(
 
 /// `url_given`: the address came from `--url` or `AV_URL`, not the default.
 fn run(cli: Cli, url_given: bool) -> Result<()> {
+    if let Cmd::CheckRules {
+        path,
+        json,
+        exit_zero,
+    } = &cli.cmd
+    {
+        return check_rules(path, *json, *exit_zero);
+    }
     let env_token = client::token(cli.token.as_deref())?;
     // `login` and `logout` manage `credentials.json` directly and must work even when a stored
     // token there is invalid, so the user can sign out or replace it.
@@ -2383,7 +2408,9 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
     match &cli.cmd {
         Cmd::Up => local::up(&client, &url)?,
         Cmd::Down => local::down(&client, &url)?,
-        Cmd::Login { .. } | Cmd::Logout { .. } => unreachable!("handled in run"),
+        Cmd::Login { .. } | Cmd::Logout { .. } | Cmd::CheckRules { .. } => {
+            unreachable!("handled in run")
+        }
         Cmd::Init {
             name,
             agents,
@@ -4397,6 +4424,25 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 );
             }
         }
+    }
+    Ok(())
+}
+
+/// `av check-rules`: never reads a token or a login, never reaches a daemon.
+fn check_rules(path: &std::path::Path, json: bool, exit_zero: bool) -> Result<()> {
+    let report = rule_check::check(path)
+        .map_err(|e| CliError::Local(format!("check-rules {}: {e}", path.display())))?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&report).map_err(|e| CliError::Local(e.to_string()))?
+        );
+    } else {
+        print!("{}", rule_check::render(&report));
+    }
+    if report.findings > 0 && !exit_zero {
+        std::io::Write::flush(&mut std::io::stdout()).ok();
+        std::process::exit(1);
     }
     Ok(())
 }

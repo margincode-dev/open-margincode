@@ -1209,7 +1209,7 @@ impl IntentStore for PgStore {
         event: margincode_core::lifecycle::Event,
         r: NewRecord,
     ) -> Result<(TaskStatus, Record)> {
-        let r = r.without_private()?;
+        let r = r.as_stored()?;
         r.validate()?;
         self.check_record(&r)?;
         let from = self.get_task(id).await?.status;
@@ -2028,7 +2028,7 @@ impl IntentStore for PgStore {
         anchor_hashes: &[Option<String>],
         receipt: Option<&str>,
     ) -> Result<Record> {
-        let r = r.without_private()?;
+        let r = r.as_stored()?;
         r.validate()?;
         self.check_record(&r)?;
         if !anchor_hashes.is_empty() && anchor_hashes.len() != r.anchors.len() {

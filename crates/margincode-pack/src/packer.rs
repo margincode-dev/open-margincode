@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use margincode_core::{
@@ -89,9 +90,10 @@ pub struct RecordsAt {
     /// The same records, one each, for a client that lists them its own way (`av pr-check`).
     #[serde(default)]
     pub items: Vec<RecordsAtItem>,
-    /// Records at the path, not yet sent, that the token cap left out of this answer.
+    /// Records at the path, not yet sent, that the token cap left out of this answer, counted
+    /// by kind (`{"decision": 3}`; empty when none was).
     #[serde(default)]
-    pub left_out: usize,
+    pub left_out: BTreeMap<String, usize>,
 }
 
 /// One record a `records_at` answer shows.
@@ -685,7 +687,7 @@ impl Packer {
         let head = (!task.head_change.0.is_empty()).then_some(&task.head_change);
         let (mut lines, mut ids, mut shown, mut items) = (vec![], vec![], vec![], vec![]);
         let mut shows_correctable = false;
-        let mut left_out = 0;
+        let mut left_out = BTreeMap::new();
         for (i, &rec) in recs.iter().enumerate() {
             let id = short_id("rec", &rec.id.0);
             if is_sent(&id) {
@@ -720,10 +722,12 @@ impl Packer {
                 > RECORDS_AT_TOKENS
             {
                 lines.pop();
-                left_out = recs[i..]
+                for r in recs[i..]
                     .iter()
                     .filter(|r| !is_sent(&short_id("rec", &r.id.0)))
-                    .count();
+                {
+                    *left_out.entry(r.kind.as_str().to_owned()).or_default() += 1;
+                }
                 break;
             }
             items.push(RecordsAtItem {

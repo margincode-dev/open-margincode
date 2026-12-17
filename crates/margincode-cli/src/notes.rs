@@ -44,15 +44,23 @@ impl FileNotes {
 }
 
 /// Makes record text inert inside the block. Records are written by agents that read untrusted
-/// content, so the text may try to break out: no HTML, image, link or code span can form (`<`
-/// and `>` as entities; `\\`, `[`, `]`, backticks and `|` escaped; `://` broken so GitHub does
-/// not link a bare URL), it cannot close the block's comment markers, and a `@name` in it does
-/// not notify anyone on GitHub. Line breaks are kept.
+/// content, so the text may try to break out: hidden characters are dropped
+/// (`margincode_core::hidden::strip`), no HTML, image, link or code span can form (`<` and `>`
+/// as entities; `\\`, `[`, `]`, backticks and `|` escaped), it cannot close the block's comment
+/// markers, and GitHub links nothing in it: a word joiner (U+2060, added after the strip) breaks
+/// `@name`, `#123` (so `owner/repo#123`), `GH-123`, `www.` and `://`. GitHub matches those in the
+/// rendered text, where an HTML entity or a backslash escape is already undone. Line breaks are
+/// kept.
 pub fn sanitize(text: &str) -> String {
+    let text = margincode_core::hidden::strip(text);
     let mut out = String::with_capacity(text.len());
     let mut prev: Option<char> = None;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
+        let digit_next = chars.peek().is_some_and(char::is_ascii_digit);
+        if c == '.' && ends_with_any_case(&out, "www") {
+            out.push(WORD_JOINER);
+        }
         match c {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
@@ -63,13 +71,32 @@ pub fn sanitize(text: &str) -> String {
             _ => out.push(c),
         }
         let after_word = prev.is_some_and(|p| p.is_alphanumeric() || p == '.' || p == '_');
-        if c == '@' && !after_word && chars.peek().is_some_and(|n| n.is_ascii_alphanumeric()) {
-            out.push('\u{2060}'); // word joiner: reads the same, links no one
-        }
-        if c == ':' && chars.clone().take(2).eq(['/', '/']) {
-            out.push('\u{2060}');
+        let mention =
+            c == '@' && !after_word && chars.peek().is_some_and(|n| n.is_ascii_alphanumeric());
+        let issue = (c == '#' || (c == '-' && ends_with_any_case(&out, "gh-"))) && digit_next;
+        if mention || issue || (c == ':' && chars.clone().take(2).eq(['/', '/'])) {
+            out.push(WORD_JOINER);
         }
         prev = Some(c);
+    }
+    out
+}
+
+fn ends_with_any_case(text: &str, tail: &str) -> bool {
+    text.len()
+        .checked_sub(tail.len())
+        .and_then(|at| text.get(at..))
+        .is_some_and(|t| t.eq_ignore_ascii_case(tail))
+}
+
+/// Reads the same and keeps GitHub from linking what it splits.
+const WORD_JOINER: char = '\u{2060}';
+
+/// `text` cut to `max` characters, with `…` when it was longer.
+pub(crate) fn clip(text: &str, max: usize) -> String {
+    let mut out: String = text.chars().take(max).collect();
+    if text.chars().nth(max).is_some() {
+        out.push('…');
     }
     out
 }
@@ -77,19 +104,17 @@ pub fn sanitize(text: &str) -> String {
 /// Most characters of a path, symbol or id shown in a code span.
 const MAX_CODE_CHARS: usize = 200;
 
-/// `text` for inside a code span: control characters (line breaks too) and backticks, which
-/// would end the span or the line, are dropped, `<` and `>` are entities so no comment marker
-/// forms, and it is cut to `MAX_CODE_CHARS`.
+/// `text` for inside a code span: hidden characters, control characters (line breaks too) and
+/// backticks, which would end the span or the line, are dropped, `<` and `>` are entities so no
+/// comment marker forms, and it is cut to `MAX_CODE_CHARS`.
 pub fn code(text: &str) -> String {
-    let kept: Vec<char> = text
+    let kept: String = margincode_core::hidden::strip(text)
         .chars()
         .filter(|c| !c.is_control() && *c != '`')
         .collect();
-    let mut out: String = kept.iter().take(MAX_CODE_CHARS).collect();
-    if kept.len() > MAX_CODE_CHARS {
-        out.push('…');
-    }
-    out.replace('<', "&lt;").replace('>', "&gt;")
+    clip(&kept, MAX_CODE_CHARS)
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// The root of a home directory, up to its user name. Windows forms (`C:\Users` and
@@ -505,13 +530,27 @@ pub struct Marks<'a> {
     /// Only a comment that begins with `start` holds the block: one that quotes it further down
     /// is a person's, and is left alone.
     pub leading: bool,
+    /// Only a comment by this GitHub login holds the block (`None`: anyone's; an empty login
+    /// matches no comment, so a new one is made).
+    pub poster: Option<&'a str>,
 }
 
 impl Marks<'_> {
-    fn held_by(&self, body: &str) -> bool {
-        (!self.leading || body.trim_start().starts_with(self.start))
+    fn held_by(&self, comment: &Value) -> bool {
+        let body = s(&comment["body"]);
+        self.poster
+            .is_none_or(|p| !p.is_empty() && s(&comment["user"]["login"]) == p)
+            && (!self.leading || body.trim_start().starts_with(self.start))
             && find_block(body, self.start, self.end).is_some()
     }
+}
+
+/// The login `gh` posts as (`gh api user`), or `None` when it cannot tell: a workflow's
+/// `GITHUB_TOKEN` may not read `/user`.
+pub fn gh_login(gh_repo: Option<&str>) -> Option<String> {
+    let login = gh(&["api", "user", "--jq", ".login"], gh_repo, None).ok()?;
+    let login = login.trim();
+    (!login.is_empty()).then(|| login.to_owned())
 }
 
 /// Puts `block` (between the marks) on pull request `pr`: in the comment that already holds
@@ -533,9 +572,7 @@ pub fn post(
         gh_repo,
         None,
     )?;
-    let existing = comments_of(&listed)
-        .into_iter()
-        .find(|c| c["body"].as_str().is_some_and(|b| marks.held_by(b)));
+    let existing = comments_of(&listed).into_iter().find(|c| marks.held_by(c));
     match existing {
         Some(c) => {
             let id = c["id"].as_u64().ok_or_else(|| {
@@ -891,6 +928,32 @@ mod tests {
         assert!(s.contains("@\u{2060}bob"), "{s}");
         assert!(s.contains("me@x.org"), "an address is not a mention: {s}");
         assert!(s.ends_with('@'), "{s}");
+    }
+
+    #[test]
+    fn sanitize_breaks_references_and_drops_hidden_characters() {
+        let wj = '\u{2060}';
+        let s = sanitize("see #123, GH-45, gh-6, o/r#7, www.e.com, WWW.x.org; C# #x a-1");
+        for want in [
+            format!("#{wj}123"),
+            format!("GH-{wj}45"),
+            format!("gh-{wj}6"),
+            format!("o/r#{wj}7"),
+            format!("www{wj}.e.com"),
+            format!("WWW{wj}.x.org"),
+        ] {
+            assert!(s.contains(&want), "{want:?} in {s:?}");
+        }
+        assert!(s.contains("C# #x a-1"), "{s:?}");
+        assert_eq!(
+            sanitize("a\u{202E}b\u{200B}c\u{2066}d\u{E0041}e"),
+            "abcde",
+            "hidden characters go before the escaping adds its joiners"
+        );
+        assert_eq!(code("p\u{202E}a\u{200B}th"), "path");
+        let long = "x".repeat(300);
+        assert_eq!(clip(&long, 64), format!("{}…", "x".repeat(64)));
+        assert_eq!(clip("short", 64), "short");
     }
 
     #[test]

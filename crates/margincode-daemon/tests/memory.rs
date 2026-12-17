@@ -351,7 +351,7 @@ async fn records_at_items_carry_the_lines_marks() {
         item("util was split out of greeter")["origin"],
         "git abcdef1"
     );
-    assert_eq!(r["left_out"], 0, "{r}");
+    assert_eq!(r["left_out"], json!({}), "{r}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -376,9 +376,16 @@ async fn records_at_counts_the_records_its_cap_left_out() {
     .await;
     assert_eq!(status, StatusCode::OK, "{r}");
     let shown = r["items"].as_array().unwrap().len();
-    let left_out = r["left_out"].as_u64().unwrap_or_else(|| panic!("{r}")) as usize;
+    let left_out = r["left_out"]["decision"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{r}")) as usize;
     assert!(shown > 0 && left_out > 0, "{r}");
     assert_eq!(shown + left_out, 15, "{r}");
+    assert_eq!(
+        r["left_out"].as_object().unwrap().len(),
+        1,
+        "counted by kind: {r}"
+    );
 }
 
 const PARSE: &str = "def parse_name(n):\n    return n.strip()\n\n\ndef format_name(n):\n    return parse_name(n).upper()\n";

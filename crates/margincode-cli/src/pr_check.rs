@@ -9,10 +9,15 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::client::{CliError, Result};
-use crate::notes::{code, hide_homes, one_line};
+use crate::notes::{clip, code, hide_homes, one_line};
 
 pub const START: &str = "<!-- margincode:check v1 -->";
 pub const END: &str = "<!-- /margincode:check -->";
+/// Most characters of a record's author (an agent's name) in a line.
+const MAX_AUTHOR_CHARS: usize = 64;
+/// Most bytes of the block. GitHub refuses a comment over 65,536 characters; a UTF-8 byte count
+/// is never below the character count (nor the UTF-16 one), and the rest is margin.
+const MAX_COMMENT_BYTES: usize = 60_000;
 
 /// A changed file: its path at the head (its old path when deleted), the path it was renamed
 /// from, and whether the change deletes it.
@@ -121,6 +126,24 @@ const KINDS: [(&str, &str); 3] = [
     ("note", "Notes"),
 ];
 
+/// How many records of the kinds the block lists a `records/at` answer's cap left out (its
+/// `left_out` counts every kind).
+pub fn listed_left_out(at: &Value) -> usize {
+    KINDS
+        .iter()
+        .map(|(k, _)| at["left_out"][k].as_u64().unwrap_or(0) as usize)
+        .sum()
+}
+
+/// `message` as a GitHub Actions `::warning::` line (`%`, CR and LF escaped as the runner wants).
+pub fn workflow_warning(message: &str) -> String {
+    let escaped = message
+        .replace('%', "%25")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A");
+    format!("::warning::{escaped}")
+}
+
 /// The records to show, dead ends first, then decisions, then notes, each kind in the diff's file
 /// order. A record anchored to several changed files is shown once, under the first.
 pub fn collect(found: &[Found]) -> Vec<Shown> {
@@ -211,8 +234,48 @@ pub struct Scope {
     pub unreadable: usize,
 }
 
-/// The block for `shown`, from what was `found`. Ends with a newline.
+/// The block for `shown`, from what was `found`, at most `MAX_COMMENT_BYTES`: records are
+/// dropped from the end (notes first, dead ends last) until it fits, and it says how many.
+/// Ends with a newline.
 pub fn render(shown: &[Shown], found: &[Found], scope: &Scope) -> String {
+    let mut n = shown.len();
+    loop {
+        let block = render_first(shown, n, found, scope);
+        if block.len() <= MAX_COMMENT_BYTES || n == 0 {
+            return block;
+        }
+        let over = block.len() - MAX_COMMENT_BYTES;
+        let mut freed = 0;
+        while n > 0 && freed < over {
+            n -= 1;
+            freed += record_line(&shown[n]).len() + 1;
+        }
+    }
+}
+
+fn record_line(r: &Shown) -> String {
+    let symbols = if r.symbols.is_empty() {
+        String::new()
+    } else {
+        let list: Vec<String> = r.symbols.iter().map(|x| format!("`{}`", code(x))).collect();
+        format!(" · {}", list.join(", "))
+    };
+    format!(
+        "- {}{} (`{}`, {}){symbols}",
+        one_line(&r.summary),
+        caveats(r),
+        code(&r.id),
+        one_line(&clip(
+            &margincode_core::hidden::strip(&r.author),
+            MAX_AUTHOR_CHARS
+        ))
+    )
+}
+
+/// The block with the first `n` of `shown`.
+fn render_first(all: &[Shown], n: usize, found: &[Found], scope: &Scope) -> String {
+    let shown = &all[..n];
+    let too_big = all.len() - n;
     let total = scope.files;
     let left_out = total.saturating_sub(scope.looked_up);
     let files = if left_out > 0 {
@@ -224,7 +287,7 @@ pub fn render(shown: &[Shown], found: &[Found], scope: &Scope) -> String {
     };
     let mut out = vec![START.to_owned()];
     let cut: Vec<&Found> = found.iter().filter(|f| f.left_out > 0).collect();
-    if total == 0 || (shown.is_empty() && cut.is_empty()) {
+    if total == 0 || (all.is_empty() && cut.is_empty()) {
         out.push(if total == 0 {
             "Margincode: this change touches no files.".to_owned()
         } else {
@@ -250,17 +313,19 @@ pub fn render(shown: &[Shown], found: &[Found], scope: &Scope) -> String {
     .map(|(k, one, many)| count(of_kind(k), one, many))
     .collect();
     out.push("### Margincode: what memory says about these files".to_owned());
-    out.push(String::new());
-    let about = if total == 1 {
-        "the file this change touches".to_owned()
-    } else {
-        format!("{} of {files} this change touches", with.len())
-    };
-    out.push(format!(
-        "Memory has {} about {about}: {}.",
-        count(shown.len(), "record", "records"),
-        kinds.join(", ")
-    ));
+    if !shown.is_empty() {
+        out.push(String::new());
+        let about = if total == 1 {
+            "the file this change touches".to_owned()
+        } else {
+            format!("{} of {files} this change touches", with.len())
+        };
+        out.push(format!(
+            "Memory has {} about {about}: {}.",
+            count(shown.len(), "record", "records"),
+            kinds.join(", ")
+        ));
+    }
     let deleted = |path: &str| found.iter().any(|f| f.file.deleted && f.file.path == path);
     for (kind, heading) in KINDS {
         if of_kind(kind) == 0 {
@@ -279,24 +344,19 @@ pub fn render(shown: &[Shown], found: &[Found], scope: &Scope) -> String {
                     out.push(format!("`{}`", code(file)));
                 }
             }
-            let symbols = if r.symbols.is_empty() {
-                String::new()
-            } else {
-                let list: Vec<String> =
-                    r.symbols.iter().map(|x| format!("`{}`", code(x))).collect();
-                format!(" · {}", list.join(", "))
-            };
-            out.push(format!(
-                "- {}{} (`{}`, {}){symbols}",
-                one_line(&r.summary),
-                caveats(r),
-                code(&r.id),
-                one_line(&r.author)
-            ));
+            out.push(record_line(r));
         }
     }
-    if !cut.is_empty() {
+    if !cut.is_empty() || too_big > 0 {
         out.push(String::new());
+    }
+    if too_big > 0 {
+        out.push(format!(
+            "_{} not shown: the comment would be over GitHub's size limit._",
+            count(too_big, "more record", "more records")
+        ));
+    }
+    if !cut.is_empty() {
         for f in cut {
             out.push(format!(
                 "_{} on `{}` not shown: each file's answer is capped._",
@@ -636,6 +696,103 @@ mod tests {
             inner.lines().filter(|l| l.starts_with('`')).count(),
             1,
             "the path stays one line: {got}"
+        );
+    }
+
+    #[test]
+    fn a_long_or_hidden_author_path_or_symbol_is_cut_and_cleaned() {
+        let path = "app/a\u{202E}b\u{200B}.py";
+        let file = changed(path);
+        let mut rec = item(
+            "rec:1",
+            "note",
+            "x",
+            json!([{"path": path, "symbol": "lo\u{2066}ad"}]),
+            false,
+        );
+        rec["author"] = json!(format!("ev\u{202E}e{}", "n".repeat(500)));
+        let found = vec![found(&file, vec![rec])];
+        let got = render(&collect(&found), &found, &scope(1, 1));
+        let line = got.lines().find(|l| l.starts_with("- ")).unwrap();
+        assert!(
+            line.ends_with(&format!(
+                "(`rec:1`, eve{}…) · `load`",
+                "n".repeat(MAX_AUTHOR_CHARS - 3)
+            )),
+            "{line}"
+        );
+        assert!(got.contains("`app/ab.py`"), "{got}");
+    }
+
+    #[test]
+    fn a_block_over_the_size_limit_drops_records_from_the_end_and_says_so() {
+        let file = changed("a.py");
+        let long = format!("{} [x]", "<b>".repeat(60));
+        let items: Vec<Value> = (0..400)
+            .map(|i| {
+                let kind = if i < 10 { "attempt" } else { "note" };
+                let mut x = item(
+                    &format!("rec:{i:08}"),
+                    kind,
+                    &long,
+                    json!([{"path": "a.py"}]),
+                    false,
+                );
+                x["author"] = json!("a".repeat(500));
+                x
+            })
+            .collect();
+        let found = vec![found(&file, items)];
+        let shown = collect(&found);
+        let got = render(&shown, &found, &scope(1, 1));
+        assert!(got.len() <= MAX_COMMENT_BYTES, "{}", got.len());
+        assert!(got.len() > MAX_COMMENT_BYTES - 2_000, "{}", got.len());
+        let listed = got.lines().filter(|l| l.starts_with("- ")).count();
+        assert!(listed > 10 && listed < 400, "{listed}");
+        assert!(
+            got.contains(&format!(
+                "_{} not shown: the comment would be over GitHub's size limit._",
+                count(400 - listed, "more record", "more records")
+            )),
+            "{got}"
+        );
+        assert_eq!(
+            got.lines().filter(|l| l.contains("rec:0000000")).count(),
+            10,
+            "dead ends stay"
+        );
+        assert!(got.ends_with(&format!("\n{END}\n")));
+    }
+
+    #[test]
+    fn a_file_whose_records_were_all_cut_still_says_so() {
+        let file = changed("a.py");
+        let found = vec![Found {
+            file: &file,
+            items: vec![],
+            left_out: 3,
+        }];
+        let got = render(&collect(&found), &found, &scope(2, 2));
+        assert!(
+            got.contains("_3 more records on `a.py` not shown: each file's answer is capped._"),
+            "{got}"
+        );
+        assert!(!got.contains("Memory has 0"), "{got}");
+        assert!(!got.contains("nothing recorded"), "{got}");
+    }
+
+    #[test]
+    fn only_the_kinds_the_block_lists_count_as_left_out() {
+        let at = json!({"left_out": {"decision": 2, "note": 1, "review": 4, "handoff": 1}});
+        assert_eq!(listed_left_out(&at), 3);
+        assert_eq!(listed_left_out(&json!({})), 0);
+    }
+
+    #[test]
+    fn a_warning_for_a_workflow_is_escaped() {
+        assert_eq!(
+            workflow_warning("100% down\r\nnext"),
+            "::warning::100%25 down%0D%0Anext"
         );
     }
 

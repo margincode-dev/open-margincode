@@ -548,11 +548,17 @@ enum Cmd {
         /// OWNER/NAME of the GitHub repository (default: the one gh finds from this directory).
         #[arg(long, requires = "pr")]
         gh_repo: Option<String>,
+        /// The GitHub login that posts the comment: only a comment of its is updated (default:
+        /// github-actions[bot] in GitHub Actions, else `gh api user`; when neither says, a new
+        /// comment is made rather than someone else's edited).
+        #[arg(long, value_name = "LOGIN", requires = "pr")]
+        comment_author: Option<String>,
         /// Print the records found, the files and the block as JSON.
         #[arg(long, conflicts_with = "pr")]
         json: bool,
-        /// When the daemon or `gh` cannot be reached or fails, warn on stderr and exit 0, so a
-        /// CI job does not fail because memory is out of reach (git and usage errors still fail).
+        /// When the daemon or `gh` cannot be reached or fails, warn on stderr (and as a
+        /// `::warning::` line in GitHub Actions) and exit 0, so a CI job does not fail because
+        /// memory is out of reach (git and usage errors still fail).
         #[arg(long)]
         soft: bool,
     },
@@ -3703,6 +3709,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                         start: &start,
                         end: notes::END,
                         leading: false,
+                        poster: None,
                     };
                     match notes::post(n, gh_repo.as_deref(), marks, &block, true)? {
                         notes::Posted::Created => println!("notes posted on pull request #{n}"),
@@ -3723,12 +3730,18 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             repo,
             pr,
             gh_repo,
+            comment_author,
             json,
             soft,
         } => {
+            let in_actions = std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true");
             let out_of_reach = |e: CliError| -> Result<()> {
                 if *soft {
-                    eprintln!("av: warning: memory check skipped: {e}");
+                    let message = format!("memory check skipped: {e}");
+                    eprintln!("av: warning: {message}");
+                    if in_actions {
+                        println!("{}", pr_check::workflow_warning(&message));
+                    }
                     Ok(())
                 } else {
                     Err(e)
@@ -3761,7 +3774,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                             &[("path", path)],
                         )?;
                         items.extend(at["items"].as_array().cloned().unwrap_or_default());
-                        left_out += at["left_out"].as_u64().unwrap_or(0) as usize;
+                        left_out += pr_check::listed_left_out(&at);
                     }
                     found.push(pr_check::Found {
                         file,
@@ -3805,12 +3818,24 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 }
                 None => print!("{block}"),
                 Some(n) => {
+                    let login = match comment_author {
+                        Some(login) => Some(login.clone()),
+                        None if in_actions => Some("github-actions[bot]".to_owned()),
+                        None => notes::gh_login(gh_repo.as_deref()),
+                    };
+                    if login.is_none() {
+                        eprintln!(
+                            "av: warning: cannot tell which GitHub login posts (gh api user \
+                             failed), so a new comment is made; pass --comment-author LOGIN"
+                        );
+                    }
                     let marks = notes::Marks {
                         start: pr_check::START,
                         end: pr_check::END,
                         leading: true,
+                        poster: Some(login.as_deref().unwrap_or_default()),
                     };
-                    let create = !shown.is_empty();
+                    let create = !shown.is_empty() || found.iter().any(|f| f.left_out > 0);
                     let posted = match n {
                         Some(n) => Ok(*n),
                         None => notes::current_pr(gh_repo.as_deref()),

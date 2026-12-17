@@ -8629,6 +8629,7 @@ fn fake_gh(dir: &Path) -> PathBuf {
             "if [ -e \"$d/fail\" ]; then echo 'HTTP 401: Bad credentials' >&2; exit 1; fi\n",
             "case \"$*\" in\n",
             "  'pr view'*) echo 42 ;;\n",
+            "  'api user'*) if [ -e \"$d/no-user\" ]; then exit 1; else echo av-bot; fi ;;\n",
             "  *--paginate*) if [ -e \"$d/comments\" ]; then cat \"$d/comments\"; else echo '[]'; fi ;;\n",
             "  *) cat > \"$d/stdin-$n\"; echo '{}' ;;\n",
             "esac\n",
@@ -8651,6 +8652,7 @@ fn av_gh(d: &Daemon, cwd: &Path, gh: &Path, args: &[&str]) -> Output {
         .env_remove("AV_SESSION")
         .env_remove("AV_AGENT")
         .env_remove("AV_TOKEN")
+        .env_remove("GITHUB_ACTIONS")
         .env("AV_GH", gh)
         .args(args)
         .output()
@@ -8945,23 +8947,31 @@ fn pr_check_posts_once_replaces_in_place_and_clears_a_stale_block() {
         "{}",
         calls()
     );
-    let body = stdin_of(1);
+    let body = stdin_of(2);
     assert!(body.contains("tried caching greetings"), "{body}");
 
-    // a person's comment that quotes the block is not the check's: a new comment is made
+    // a person's comment that quotes the block is not the check's, nor is one another login
+    // wrote that begins with it: a new comment is made
+    let by = |login: &str| serde_json::json!({ "login": login });
     let quoted = serde_json::json!([
-        {"id": 11, "body": "LGTM"},
-        {"id": 33, "body": format!("Reviewer's intro\n\n{body}")},
+        {"id": 11, "body": "LGTM", "user": by("alice")},
+        {"id": 33, "body": format!("Reviewer's intro\n\n{body}"), "user": by("alice")},
+        {"id": 44, "body": body, "user": by("mallory")},
     ]);
     std::fs::write(ghd.path().join("comments"), quoted.to_string()).unwrap();
     let o = check(&["--base", "main", "--pr", "7"]);
     assert!(o.contains("memory check posted on pull request #7"), "{o}");
-    assert!(!calls().contains("comments/33"), "{}", calls());
+    assert!(
+        !calls().contains("comments/33") && !calls().contains("comments/44"),
+        "{}",
+        calls()
+    );
 
     let comments = serde_json::json!([
-        {"id": 11, "body": "LGTM"},
-        {"id": 33, "body": format!("Reviewer's intro\n\n{body}")},
-        {"id": 55, "body": format!("\r\n{}", body.replace('\n', "\r\n"))},
+        {"id": 11, "body": "LGTM", "user": by("alice")},
+        {"id": 33, "body": format!("Reviewer's intro\n\n{body}"), "user": by("alice")},
+        {"id": 44, "body": body, "user": by("mallory")},
+        {"id": 55, "body": format!("\r\n{}", body.replace('\n', "\r\n")), "user": by("av-bot")},
     ]);
     std::fs::write(ghd.path().join("comments"), comments.to_string()).unwrap();
     let before = calls().lines().count();
@@ -8969,8 +8979,8 @@ fn pr_check_posts_once_replaces_in_place_and_clears_a_stale_block() {
     assert!(o.contains("up to date (comment 55)"), "{o}");
     assert_eq!(
         calls().lines().count(),
-        before + 1,
-        "only the listing: {}",
+        before + 2,
+        "only the login and the listing: {}",
         calls()
     );
 
@@ -8999,7 +9009,71 @@ fn pr_check_posts_once_replaces_in_place_and_clears_a_stale_block() {
     let before = calls().lines().count();
     let o = check(&["--base", "HEAD", "--pr", "8"]);
     assert!(o.contains("nothing posted on pull request #8"), "{o}");
-    assert_eq!(calls().lines().count(), before + 1, "{}", calls());
+    assert_eq!(calls().lines().count(), before + 2, "{}", calls());
+}
+
+#[test]
+fn pr_check_edits_only_its_own_login_s_comment() {
+    let (d, _ws, _scratch) = pr_check_fixture();
+    let ghd = TempDir::new().unwrap();
+    let gh = fake_gh(ghd.path());
+    let calls = || std::fs::read_to_string(ghd.path().join("calls")).unwrap_or_default();
+    let old = "<!-- margincode:check v1 -->\nold\n<!-- /margincode:check -->\n";
+    let by =
+        |id: u64, login: &str| serde_json::json!({"id": id, "body": old, "user": {"login": login}});
+    let comments = serde_json::json!([
+        by(21, "av-bot"),
+        by(22, "github-actions[bot]"),
+        by(23, "ci-app[bot]")
+    ]);
+    std::fs::write(ghd.path().join("comments"), comments.to_string()).unwrap();
+    let args = ["pr-check", "--base", "main", "--pr", "7"];
+
+    let mut actions = Command::new(env!("CARGO_BIN_EXE_av"));
+    actions
+        .current_dir(&d.src)
+        .env("AV_URL", &d.url)
+        .env_remove("AV_TASK")
+        .env_remove("AV_SESSION")
+        .env_remove("AV_AGENT")
+        .env_remove("AV_TOKEN")
+        .env("GITHUB_ACTIONS", "true")
+        .env("AV_GH", &gh);
+    let o = ok(actions.args(args).output().unwrap());
+    assert!(o.contains("(comment 22)"), "{o}");
+    assert!(!calls().contains("api user"), "{}", calls());
+
+    let mut flagged = args.to_vec();
+    flagged.extend(["--comment-author", "ci-app[bot]"]);
+    let o = ok(av_gh(&d, &d.src, &gh, &flagged));
+    assert!(o.contains("(comment 23)"), "{o}");
+
+    let o = ok(av_gh(&d, &d.src, &gh, &args));
+    assert!(o.contains("(comment 21)"), "gh api user names av-bot: {o}");
+
+    std::fs::write(ghd.path().join("no-user"), "").unwrap();
+    let o = av_gh(&d, &d.src, &gh, &args);
+    assert!(
+        out(&o).contains("memory check posted on pull request #7"),
+        "no login, no edit: {}",
+        out(&o)
+    );
+    assert!(err(&o).contains("--comment-author"), "{}", err(&o));
+
+    // a soft failure is a workflow warning too
+    std::fs::write(ghd.path().join("fail"), "").unwrap();
+    let mut soft = args.to_vec();
+    soft.push("--soft");
+    let o = actions.args(["--soft"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let warning = out(&o);
+    assert!(
+        warning.starts_with("::warning::memory check skipped: ")
+            && warning.contains("Bad credentials"),
+        "{warning}"
+    );
+    let o = av_gh(&d, &d.src, &gh, &soft);
+    assert!(!out(&o).contains("::warning::"), "{}", out(&o));
 }
 
 #[test]

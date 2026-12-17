@@ -641,23 +641,30 @@ fn claude_hook(sub: &str) -> Value {
     h
 }
 
+/// The tools after which `av hook outside` reports outside content: web fetch and search, the
+/// shells (it reports only a command that downloads) and every MCP tool (it skips av's own).
+pub const OUTSIDE_MATCHER: &str = "^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$";
+
 /// Replaces earlier Margincode hooks; the previous file is kept as `settings.json.bak`.
 pub fn install_claude_hooks(path: &Path) -> Result<()> {
     let mut settings = agents::read_json_object(path)?;
     let add = [
         (
             "SessionStart",
-            json!({ "hooks": [claude_hook("session-start")] }),
+            vec![json!({ "hooks": [claude_hook("session-start")] })],
         ),
         (
             "PostToolUse",
-            json!({ "matcher": "Edit|Write|MultiEdit", "hooks": [claude_hook("post-edit")] }),
+            vec![
+                json!({ "matcher": "Edit|Write|MultiEdit", "hooks": [claude_hook("post-edit")] }),
+                json!({ "matcher": OUTSIDE_MATCHER, "hooks": [claude_hook("outside")] }),
+            ],
         ),
         (
             "PreToolUse",
-            json!({ "matcher": "Read|Edit|MultiEdit", "hooks": [claude_hook("pre-read")] }),
+            vec![json!({ "matcher": "Read|Edit|MultiEdit", "hooks": [claude_hook("pre-read")] })],
         ),
-        ("Stop", json!({ "hooks": [claude_hook("stop")] })),
+        ("Stop", vec![json!({ "hooks": [claude_hook("stop")] })]),
     ];
     let hooks = settings
         .as_object_mut()
@@ -667,7 +674,7 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
     if !hooks.is_object() {
         *hooks = json!({});
     }
-    for (event, entry) in add {
+    for (event, entries) in add {
         let list = hooks
             .as_object_mut()
             .expect("an object")
@@ -677,7 +684,7 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
             .as_array()
             .map(|a| a.iter().filter(|e| !ours(e)).cloned().collect())
             .unwrap_or_default();
-        kept.push(entry);
+        kept.extend(entries);
         *list = Value::Array(kept);
     }
     let text = serde_json::to_string_pretty(&settings).expect("serializable") + "\n";
@@ -1679,6 +1686,64 @@ mod tests {
         assert!(!path.with_extension("json.bak").exists());
     }
 
+    /// An install from before the outside hook gets it on `av init` again, beside the user's own
+    /// PostToolUse hooks, and a third run changes nothing.
+    #[test]
+    fn reinstalling_adds_the_outside_hook_once_to_an_older_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"hooks":{"PostToolUse":[
+                {"matcher":"Bash","hooks":[{"type":"command","command":"echo mine"}]},
+                {"matcher":"Edit|Write|MultiEdit","hooks":[{"type":"command",
+                  "command":"command -v av >/dev/null 2>&1 && av hook post-edit; exit 0"}]}
+            ]}}"#,
+        )
+        .unwrap();
+        install_claude_hooks(&path).unwrap();
+        let once = std::fs::read_to_string(&path).unwrap();
+        install_claude_hooks(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), once);
+        let v: Value = serde_json::from_str(&once).unwrap();
+        let post = v["hooks"]["PostToolUse"].as_array().unwrap();
+        let shape: Vec<(&str, &str)> = post
+            .iter()
+            .map(|e| {
+                (
+                    e["matcher"].as_str().unwrap(),
+                    e["hooks"][0]["command"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(shape.len(), 3, "{shape:?}");
+        assert_eq!(shape[0], ("Bash", "echo mine"));
+        assert_eq!(shape[1].0, "Edit|Write|MultiEdit");
+        assert!(shape[1].1.contains("av hook post-edit"), "{shape:?}");
+        assert_eq!(shape[2].0, OUTSIDE_MATCHER);
+        assert!(shape[2].1.contains("av hook outside"), "{shape:?}");
+    }
+
+    /// Claude Code reads a matcher with other characters than letters, digits, `_`, `-`, `,`,
+    /// spaces and `|` as a regular expression (code.claude.com/docs/en/hooks, "Matcher patterns").
+    #[test]
+    fn the_outside_matcher_takes_web_shell_and_mcp_tools_and_nothing_else() {
+        let re = regex::Regex::new(OUTSIDE_MATCHER).unwrap();
+        for yes in [
+            "WebFetch",
+            "WebSearch",
+            "Bash",
+            "PowerShell",
+            "mcp__github__search",
+            "mcp__av__record",
+        ] {
+            assert!(re.is_match(yes), "{yes}");
+        }
+        for no in ["Edit", "Read", "Write", "BashOutput", "Grep", "Task"] {
+            assert!(!re.is_match(no), "{no}");
+        }
+    }
+
     /// Each hook as (event, matcher, `av hook` subcommand, timeout, shell), sorted.
     fn hook_shape(hooks: &Value) -> Vec<(String, String, String, Value, Value)> {
         let mut shape = Vec::new();
@@ -1725,6 +1790,7 @@ mod tests {
                 "session-start" => json!(45),
                 "pre-read" => json!(10),
                 "post-edit" => json!(30),
+                "outside" => json!(10),
                 _ => json!(default_wait),
             };
             assert_eq!(hook.4, "bash", "{hook:?}");

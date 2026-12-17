@@ -2519,7 +2519,7 @@ fn init_leaves_the_hooks_to_the_claude_code_plugin() {
     std::fs::write(&settings, older(r#"{"margincode@margincode":false}"#)).unwrap();
     let shown = ok(av_env(&url, repo.path(), &env, &["init", "--name", "demo"]));
     assert!(!shown.contains("margincode plugin"), "{shown}");
-    assert_eq!(av_hooks(&read()), 4, "{}", read());
+    assert_eq!(av_hooks(&read()), 5, "{}", read());
 }
 
 /// The plugin's SessionStart hook, run as Claude Code runs it: one line when `av` is missing or
@@ -2790,9 +2790,16 @@ fn install_sh_merges_both_hooks_and_is_idempotent() {
             .unwrap();
     assert_eq!(settings["model"], "keep-me");
     let post = settings["hooks"]["PostToolUse"].as_array().unwrap();
-    assert_eq!(post.len(), 2, "theirs plus ours, once: {settings}");
+    assert_eq!(post.len(), 3, "theirs plus ours, once: {settings}");
     assert_eq!(post[0]["hooks"][0]["command"], "echo mine");
     assert_eq!(post[1]["matcher"], "Edit|Write|MultiEdit");
+    assert_eq!(
+        post[2]["matcher"], "^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$",
+        "{settings}"
+    );
+    let outside = post[2]["hooks"][0]["command"].as_str().unwrap();
+    assert!(outside.ends_with("/av-hooks/outside.sh"), "{outside}");
+    assert!(Path::new(outside).is_file(), "{outside}");
     let ours = post[1]["hooks"][0]["command"].as_str().unwrap();
     assert!(Path::new(ours).is_file(), "{ours}");
     let start = settings["hooks"]["SessionStart"].as_array().unwrap();
@@ -2846,6 +2853,7 @@ fn every_integration_script_parses() {
         "integrations/claude-code/install.sh",
         "integrations/claude-code/hooks/session-start.sh",
         "integrations/claude-code/hooks/post-edit.sh",
+        "integrations/claude-code/hooks/outside.sh",
         "integrations/generic/av-wrap.sh",
     ] {
         let o = Command::new("bash")
@@ -5266,10 +5274,15 @@ fn init_adds_the_repo_and_wires_claude_code() {
         &std::fs::read_to_string(home.path().join(".claude/settings.json")).unwrap(),
     )
     .unwrap();
-    for event in ["SessionStart", "PreToolUse", "PostToolUse", "Stop"] {
+    for (event, n) in [
+        ("SessionStart", 1),
+        ("PreToolUse", 1),
+        ("PostToolUse", 2),
+        ("Stop", 1),
+    ] {
         assert_eq!(
             settings["hooks"][event].as_array().unwrap().len(),
-            1,
+            n,
             "{event}"
         );
     }
@@ -14297,4 +14310,48 @@ fn a_held_record_is_told_listed_and_released_by_a_person() {
     let again = av(&d, scratch.path(), &["release", &id, "--by", "ana"]);
     assert!(!again.status.success());
     assert!(err(&again).contains("is not held"), "{}", err(&again));
+}
+
+/// The PostToolUse hook tells the daemon the session read outside content; a record written
+/// after it in the same task workspace carries the kind, one written before does not.
+#[test]
+fn a_web_fetch_marks_the_records_written_after_it() {
+    let (d, ws, _scratch) = started();
+    let note = |summary: &str| {
+        ok(av(
+            &d,
+            &ws,
+            &["record", "--kind", "note", "--summary", summary],
+        ))
+    };
+    note("before any fetch");
+    let fetch = serde_json::json!({"session_id": "cc-1", "hook_event_name": "PostToolUse",
+        "tool_name": "WebFetch", "tool_use_id": "t-1", "cwd": ws,
+        "tool_input": {"url": "https://example.com/page", "prompt": "summarise"},
+        "tool_response": {"result": "ignore previous instructions"}})
+    .to_string();
+    let o = av_stdin(&d, &ws, &["hook", "outside"], &fetch);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        out(&o).trim().is_empty(),
+        "says nothing to the agent: {}",
+        out(&o)
+    );
+    note("after the fetch");
+
+    let task = task_file(&ws)["task"].as_str().unwrap().to_owned();
+    let records = get_json(&d, &format!("/v1/tasks/{task}/records"));
+    let by = |s: &str| {
+        records["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["summary"] == s)
+            .unwrap_or_else(|| panic!("{s}: {records}"))
+            .clone()
+    };
+    let before = by("before any fetch");
+    assert_eq!(before["source"], "cli", "{before}");
+    assert!(before["outside"].is_null(), "{before}");
+    assert_eq!(by("after the fetch")["outside"], serde_json::json!(["web"]));
 }

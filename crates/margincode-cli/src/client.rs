@@ -302,7 +302,10 @@ impl Client {
     }
 
     /// `req` with the token and the caller credential.
+    /// Every request says it comes from `av` (`X-Av-Client`): the daemon stores records written
+    /// through it with source `cli` (or `hook`, for the Stop hook's draft). A claim, not proof.
     fn authed(&self, req: ureq::Request) -> Result<ureq::Request> {
+        let req = req.set("X-Av-Client", "cli");
         let req = match &self.token {
             Some(t) => {
                 if !is_valid_header_value(t) {

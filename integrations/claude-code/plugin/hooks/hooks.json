@@ -1,5 +1,5 @@
 {
-  "description": "Margincode: av's pack at session start, other tasks' records when a file is opened, checkpoints after edits, the record check at stop",
+  "description": "Margincode: av's pack at session start, other tasks' records when a file is opened, checkpoints after edits, a note when outside content was read, the record check at stop",
   "hooks": {
     "SessionStart": [
       {
@@ -34,6 +34,17 @@
             "type": "command",
             "command": "command -v av >/dev/null 2>&1 && av hook post-edit; exit 0",
             "timeout": 30,
+            "shell": "bash"
+          }
+        ]
+      },
+      {
+        "matcher": "^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v av >/dev/null 2>&1 && av hook outside; exit 0",
+            "timeout": 10,
             "shell": "bash"
           }
         ]

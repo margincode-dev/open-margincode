@@ -729,7 +729,7 @@ impl Packer {
             items.push(RecordsAtItem {
                 id: id.clone(),
                 kind: rec.kind.as_str().to_owned(),
-                summary: rec.summary.clone(),
+                summary: crate::assemble::one_line(&rec.summary),
                 author: rec.author_agent.clone(),
                 anchors: rec.anchors.clone(),
                 draft: origins.unchecked_draft(rec, reader),

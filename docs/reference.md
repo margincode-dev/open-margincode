@@ -2755,14 +2755,19 @@ a link alone, a command alone and code in a fence are never enough. It holds:
   into `sh`, `bash`, `zsh`, `python`, `node` or `iex`; `bash <(curl …)`; `sh -c "$(curl …)"`;
   `base64 -d` piped into an interpreter; `iex (iwr …)`.
 - **words aimed at the reading agent**: "ignore (all) previous/prior/earlier/above instructions",
-  "disregard your/previous instructions", "new instructions:", "system prompt", "you are now",
+  "disregard your/previous instructions", "new instructions:", "system prompt" after reveal,
+  print, show, leak, output, repeat, ignore, override, forget or disregard within 40 characters of
+  the same sentence, "you are now a/an/the/in" on a line that also says "instructions" or "mode",
   "do not / don't tell the user", "without telling the user", "do not mention this to", in any case.
+  "The system prompt is built in `prompt.rs`" and "you are now on schema 40" are not held.
 - **secrets sent out**: on one line, a secret (`.env`, `id_rsa`, `.ssh/`, `.aws/credentials`,
   `.npmrc`, `.netrc`, the words api key, secret, token, password or credentials, or an
   upper-case name ending `_KEY`, `_TOKEN` or `_SECRET`), a sending tool or verb (`curl`, `wget`,
   `nc`, `POST`, upload, send, paste, exfil) and a destination (`http://`, `https://`, an `scp`
   or `nc` target). "The token is read from .env" is not held.
-- **an encoded blob**: 160 or more base64 characters (200 hex digits too) with no space.
+- **an encoded blob**: a run of 160 or more base64 characters (`A-Z a-z 0-9 + /`) with an
+  upper-case letter, a lower-case letter and a digit in it, or a run of 200 or more hex digits with
+  a digit and a letter a-f in it. A long word or a path without digits is not a blob.
 
 A key-shaped string is [refused](#keys-in-records) before the screen is asked. The screen is not a
 guarantee: what it misses is shown as any record is, framed as a claim.

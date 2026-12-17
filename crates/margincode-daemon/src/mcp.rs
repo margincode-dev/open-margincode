@@ -44,6 +44,8 @@ pub(crate) struct McpSession {
     agent: String,
     /// The agent named itself (`X-Av-Agent`), not only its client: workspaces it is handed name it as owner.
     named: bool,
+    /// The client's own name (`clientInfo.name`): the session's tool in `agent_sessions`.
+    client: Option<String>,
     /// The protocol revision `initialize` agreed on: `tools/list` gives only the fields it defines.
     protocol: &'static str,
     /// The tasks this session started, claimed or resumed, oldest first, each with the claim
@@ -729,12 +731,15 @@ fn recorded(r: &Value) -> String {
 }
 
 /// `{base}/context` with the session as the pack's ledger and the tool's budget, focus and code.
-fn context_uri(base: &str, sid: &str, args: &Value) -> String {
+fn context_uri(base: &str, sid: &str, client: Option<&str>, args: &Value) -> String {
     let mut uri = format!(
         "{base}/context?session={}&budget={}",
         enc(sid),
         args["budget"].as_u64().unwrap_or(800)
     );
+    if let Some(c) = client {
+        uri.push_str(&format!("&tool={}", enc(c)));
+    }
     if let Some(f) = str_arg(args, "focus") {
         uri.push_str(&format!("&focus={}", enc(f)));
     }
@@ -758,6 +763,7 @@ fn pack_text(r: &Value) -> String {
 async fn memory_call(
     st: &AppState,
     sid: &str,
+    client: Option<&str>,
     agent: &str,
     name: &str,
     args: &Value,
@@ -774,7 +780,7 @@ async fn memory_call(
         ),
         ("get_context", Some(r)) => (
             "GET",
-            context_uri(&format!("/v1/repos/{r}"), sid, args),
+            context_uri(&format!("/v1/repos/{r}"), sid, client, args),
             None,
             None,
             pack_text,
@@ -1215,7 +1221,7 @@ async fn run_tool(
         ),
         _ => 'call: {
             let Some((task, generation)) = target_or_none(st, s, args).await? else {
-                break 'call memory_call(st, sid, agent, name, args).await?;
+                break 'call memory_call(st, sid, s.client.as_deref(), agent, name, args).await?;
             };
             let t = enc(&task);
             let sess = enc(sid);
@@ -1235,7 +1241,8 @@ async fn run_tool(
                     recorded,
                 ),
                 "get_context" => {
-                    let mut uri = context_uri(&format!("/v1/tasks/{t}"), sid, args);
+                    let mut uri =
+                        context_uri(&format!("/v1/tasks/{t}"), sid, s.client.as_deref(), args);
                     if args["checkout"] == true {
                         uri.push_str("&remote_checkout=true");
                     }
@@ -1717,6 +1724,7 @@ async fn initialize(
         .map(str::trim)
         .filter(|a| !a.is_empty());
     let named = own_name.is_some();
+    let client = params["clientInfo"]["name"].as_str().map(str::to_owned);
     let agent = own_name
         .or(params["clientInfo"]["name"].as_str())
         .map(str::trim)
@@ -1747,6 +1755,7 @@ async fn initialize(
             McpSession {
                 agent,
                 named,
+                client,
                 protocol: version,
                 tasks: pinned.map(|(t, g)| (t, Some(g))).into_iter().collect(),
                 starts: Vec::new(),

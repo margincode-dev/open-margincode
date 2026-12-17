@@ -127,6 +127,91 @@ fn host_of(input: &Value) -> Host {
     }
 }
 
+/// The agent tool and model a hook's session runs, sent with its context and records requests
+/// so the daemon can note them (`agent_sessions`).
+struct Who {
+    tool: Option<String>,
+    model: Option<String>,
+}
+
+impl Who {
+    fn of(input: &Value) -> Who {
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        Who {
+            tool: tool_of(
+                input,
+                env("AV_HOOK_TOOL"),
+                grok_hook(),
+                env("CLAUDE_PROJECT_DIR").is_some(),
+            ),
+            model: model_of(input),
+        }
+    }
+
+    fn add_to<'a>(&'a self, query: &mut Vec<(&'static str, &'a str)>) {
+        if let Some(t) = &self.tool {
+            query.push(("tool", t));
+        }
+        if let Some(m) = &self.model {
+            query.push(("model", m));
+        }
+    }
+}
+
+/// Which agent tool runs the hook: `AV_HOOK_TOOL` when an integration names itself (OpenCode's
+/// plugin), else Antigravity's or Cursor's payload, Grok's environment, Codex's `turn_id`
+/// (developers.openai.com/codex/hooks: a Codex-specific field on tool events), Claude Code's
+/// `CLAUDE_PROJECT_DIR` (code.claude.com/docs/en/hooks: set for every command hook) when the
+/// payload has no other host's fields, and last a `model` outside session start, which Codex
+/// sends on every event and Claude Code only there. `None` when nothing tells. A guess: a Codex
+/// session started from a shell that inherited `CLAUDE_PROJECT_DIR` reads as Claude Code until
+/// its first tool event (`turn_id`) corrects it.
+fn tool_of(input: &Value, named: Option<String>, grok: bool, claude: bool) -> Option<String> {
+    if named.is_some() {
+        return named;
+    }
+    let tool = if is_antigravity(input) {
+        "antigravity"
+    } else if is_cursor(input) {
+        "cursor"
+    } else if grok {
+        "grok"
+    } else if input.get("turn_id").is_some() {
+        "codex"
+    } else if claude && !foreign(input) {
+        "claude-code"
+    } else if input["model"].is_string() && input["hook_event_name"] != "SessionStart" {
+        "codex"
+    } else {
+        return None;
+    };
+    Some(tool.to_owned())
+}
+
+/// Fields of Cursor's common schema besides `cursor_version`: `CLAUDE_PROJECT_DIR`, which a
+/// shell can pass on, does not make such a payload Claude Code's.
+fn foreign(input: &Value) -> bool {
+    ["conversation_id", "generation_id", "workspace_roots"]
+        .iter()
+        .any(|k| input.get(k).is_some())
+}
+
+/// The model the host names in its payload: Claude Code's `model` on SessionStart, Codex's on
+/// every event, Cursor's `model_id` (else its older `model`) on every event. Hosts that send
+/// none get none, and Cursor's `default` or `auto` is a choice, not a model.
+fn model_of(input: &Value) -> Option<String> {
+    let named = |k: &str| {
+        input[k]
+            .as_str()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .filter(|m| !m.eq_ignore_ascii_case("default") && !m.eq_ignore_ascii_case("auto"))
+    };
+    named("model_id")
+        .or_else(|| named("model"))
+        .map(str::to_owned)
+}
+
 fn session_id_of(input: &Value) -> Option<String> {
     input["session_id"]
         .as_str()
@@ -370,11 +455,13 @@ fn session_start_in(
         let ledger = session
             .as_deref()
             .map(|s| memory_ledger(s, input["source"].as_str()));
+        let who = Who::of(&input);
         let pack = PackArgs {
             budget,
             code,
             map,
             max_code,
+            who: &who,
         };
         collect_memory_pack(client, &repo, ledger.as_deref(), pack, &mut lines);
         if let Some(session) = &session {
@@ -468,6 +555,8 @@ fn collect_pack(
     if tf.remote.is_some() {
         query.push(("remote_checkout", "true"));
     }
+    let who = Who::of(input);
+    who.add_to(&mut query);
     match client.get(&format!("/v1/tasks/{}/context", tf.task), &query) {
         Ok(pack) => {
             lines.push(pack["markdown"].as_str().unwrap_or_default().to_owned());
@@ -483,6 +572,7 @@ struct PackArgs<'a> {
     code: &'a str,
     map: bool,
     max_code: Option<usize>,
+    who: &'a Who,
 }
 
 /// Outside a task: the memory pack of the repo `repo` and what to record.
@@ -503,6 +593,7 @@ fn collect_memory_pack(
     if let Some(ledger) = ledger {
         query.push(("session", ledger));
     }
+    pack.who.add_to(&mut query);
     let max_code = pack.max_code.map(|n| n.to_string());
     if let Some(n) = &max_code {
         query.push(("max_code", n.as_str()));
@@ -1171,6 +1262,7 @@ fn pre_read_in(client: &Client) {
         Some(file) => vec![PathBuf::from(file)],
         None => patch_paths(&input),
     };
+    let who = Who::of(&input);
     let mut found = Vec::new();
     for file in files {
         let Some(path) = file
@@ -1181,7 +1273,8 @@ fn pre_read_in(client: &Client) {
         else {
             continue;
         };
-        let query = [("path", path.as_str()), ("session", session.as_str())];
+        let mut query = vec![("path", path.as_str()), ("session", session.as_str())];
+        who.add_to(&mut query);
         match client.get(&route, &query) {
             Ok(r) => {
                 let md = r["markdown"].as_str().unwrap_or_default();
@@ -1839,6 +1932,82 @@ mod tests {
             Some("2026 was the year")
         );
         assert_eq!(plain_first_line("#\n``\n"), None);
+    }
+
+    #[test]
+    fn the_tool_comes_from_the_payload_and_the_environment() {
+        let tool = |input: Value, named: Option<&str>, grok: bool, claude: bool| {
+            tool_of(&input, named.map(str::to_owned), grok, claude)
+        };
+        let start = json!({"session_id": "s", "hook_event_name": "SessionStart",
+                           "source": "startup", "model": "claude-opus-5"});
+        assert_eq!(
+            tool(start.clone(), None, false, true).as_deref(),
+            Some("claude-code")
+        );
+        assert_eq!(
+            tool(start.clone(), None, false, false),
+            None,
+            "nothing tells"
+        );
+        assert_eq!(
+            tool(start.clone(), None, true, true).as_deref(),
+            Some("grok")
+        );
+        assert_eq!(
+            tool(start, Some("opencode"), false, true).as_deref(),
+            Some("opencode")
+        );
+        let codex_edit = json!({"hook_event_name": "PreToolUse", "turn_id": "t-1",
+                                "model": "gpt-5.2-codex", "tool_name": "apply_patch"});
+        assert_eq!(
+            tool(codex_edit, None, false, true).as_deref(),
+            Some("codex")
+        );
+        let codex_stop = json!({"hook_event_name": "Stop", "model": "gpt-5.2-codex"});
+        assert_eq!(
+            tool(codex_stop, None, false, false).as_deref(),
+            Some("codex")
+        );
+        let claude_read = json!({"hook_event_name": "PreToolUse", "tool_name": "Read"});
+        assert_eq!(tool(claude_read, None, false, false), None);
+        let cursor = json!({"cursor_version": "1.7", "conversation_id": "c"});
+        assert_eq!(tool(cursor, None, false, true).as_deref(), Some("cursor"));
+        let cursor_like = json!({"conversation_id": "c", "generation_id": "g",
+                                 "hook_event_name": "beforeReadFile"});
+        assert_eq!(
+            tool(cursor_like, None, false, true),
+            None,
+            "another host's payload is not labelled claude-code from the environment"
+        );
+        let agy = json!({"conversationId": "c"});
+        assert_eq!(
+            tool(agy, None, false, false).as_deref(),
+            Some("antigravity")
+        );
+    }
+
+    #[test]
+    fn the_model_is_the_hosts_own_field_or_none() {
+        assert_eq!(
+            model_of(&json!({"model": "claude-opus-5"})).as_deref(),
+            Some("claude-opus-5")
+        );
+        assert_eq!(
+            model_of(&json!({"model": "default", "model_id": "gpt-5"})).as_deref(),
+            Some("gpt-5"),
+            "Cursor's structured id first"
+        );
+        assert_eq!(model_of(&json!({"model": " "})), None);
+        assert_eq!(model_of(&json!({"model_id": {"id": 1}})), None);
+        assert_eq!(model_of(&json!({"session_id": "s"})), None);
+        assert_eq!(model_of(&json!({"model": "default"})), None);
+        assert_eq!(model_of(&json!({"model_id": "Auto"})), None);
+        assert_eq!(
+            model_of(&json!({"model_id": "auto", "model": "gpt-5"})).as_deref(),
+            Some("gpt-5"),
+            "a placeholder is no model"
+        );
     }
 
     #[test]

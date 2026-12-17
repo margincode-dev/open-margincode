@@ -48,6 +48,11 @@ The release workflow publishes the package at the tag's version when the tag is
 publishes with npm trusted publishing (OIDC), with no token and with npm provenance: the
 package's settings on npmjs.com name this repository and the workflow `release.yml` as its
 Trusted Publisher. Without that setting the publish step fails; the GitHub release stands.
+A release that is already published is not rebuilt over: run the workflow by hand (`gh workflow
+run release.yml -f tag=release/X.Y.Z -f npm_only=true`) to publish only the npm package for it,
+with no build and no upload; `-f replace_assets=true` rebuilds and replaces its files on purpose
+(new SHA-256 sums, so the Homebrew formula must be updated). Without either, a tag push or run
+for a published release fails before uploading anything.
 
 ## Homebrew
 

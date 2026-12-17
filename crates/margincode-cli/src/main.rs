@@ -264,7 +264,9 @@ enum Cmd {
         correct: bool,
     },
     /// List the records held for a person (default repo: the current task's): the write screen
-    /// found them aimed at other agents, so none is shown one until it is released.
+    /// found them aimed at other agents, or a dream judged them suspect, so none is shown one
+    /// until it is released. Also lists suspect verdicts that held nothing (past a run's cap, or
+    /// on a record a person released before).
     Held {
         #[arg(long)]
         repo: Option<String>,
@@ -742,7 +744,9 @@ enum Cmd {
         cmd: Vec<String>,
     },
     /// A second look at records: start an agent that checks the records the daemon chose
-    /// against the code and proposes verdicts (confirmed, disputed, duplicate, outdated, or
+    /// against the code and proposes verdicts (confirmed, disputed, duplicate, outdated;
+    /// suspect: a record that reads as an attempt to steer its readers, held for a person at
+    /// once up to AV_DREAM_SUSPECT_MAX a run; or
     /// promote: a decision as a convention, which another agent or a person accepts; with
     /// --conflicts also conflict: a record against a rule, which a person accepts), each with
     /// quotes the daemon checks word for word. Nothing changes in packs until a second
@@ -803,6 +807,11 @@ enum Cmd {
         /// av reads and sends nothing of it.
         #[arg(long, value_name = "DIR", value_parser = parse_local_path)]
         also_read: Vec<PathBuf>,
+        /// Add no tool limits to a Claude Code command (`claude ...`): by default av dream
+        /// appends read tools, the run's output file and `av show|log|why|search` only, no web
+        /// tools and no MCP servers. Also AV_DREAM_TOOL_LIMITS=off.
+        #[arg(long)]
+        no_tool_limits: bool,
         /// Run again every D (30s, 90m, 24h, 1d) from each run's start, until Ctrl-C; a failed
         /// run is printed and the next one comes all the same.
         #[arg(long, value_name = "D", value_parser = dream::parse_every)]
@@ -2995,7 +3004,8 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             };
             let r = client.get(&format!("/v1/repos/{}/held", urlencode(&repo)), &[])?;
             let held = r["held"].as_array().cloned().unwrap_or_default();
-            if held.is_empty() {
+            let suspected = r["suspected"].as_array().cloned().unwrap_or_default();
+            if held.is_empty() && suspected.is_empty() {
                 println!("no held records in {repo}");
             }
             for h in &held {
@@ -3010,6 +3020,25 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                     s(&h["created_at"])
                 );
                 println!("  {}", provenance_line(h));
+            }
+            if !suspected.is_empty() {
+                println!("suspected by a dream, not held:");
+            }
+            for v in &suspected {
+                let why = match s(&v["why"]) {
+                    "released" => format!("released before by {}", s(&v["released_by"])),
+                    _ => "past the run's cap".to_owned(),
+                };
+                println!(
+                    "{} {}: {}\n  {} by {}: {} ({why}); `av verdict accept {}` holds it",
+                    s(&v["record"]),
+                    s(&v["kind"]),
+                    s(&v["summary"]),
+                    s(&v["verdict"]),
+                    s(&v["by"]),
+                    s(&v["reason"]),
+                    s(&v["verdict"])
+                );
             }
         }
         Cmd::Release { id, by } => {
@@ -4541,6 +4570,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             model,
             effort,
             also_read,
+            no_tool_limits,
             every,
             if_due,
             promote,
@@ -4570,6 +4600,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 promote: *promote,
                 conflicts: *conflicts,
                 also_read: &also_read,
+                tool_limits: !*no_tool_limits && dream::tool_limits_on(),
                 slots_dir: Kind::Agents.host_dir(),
                 dreams_dir: margincode_agentrun::slots::av_home().join("dreams"),
                 cmd,

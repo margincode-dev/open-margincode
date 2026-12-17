@@ -1274,6 +1274,10 @@ async fn add_convention(
             check: check.clone(),
         })
         .await?;
+    if let Some(command) = &check {
+        let handle = format!("conv:{}", id.0);
+        crate::checks::note_change(&st, &repo, &handle, b.by.trim(), Some(command)).await;
+    }
     Ok(Json(
         json!({ "id": id.0, "repo": repo, "required": b.required, "check": check }),
     ))
@@ -1312,15 +1316,20 @@ async fn remove_convention(
 async fn task_checks(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<Value> {
     let task = st.store.get_task(task_id(id)).await?;
     let (changed, wanted) = crate::flow::changed_and_checks(&st, &task).await?;
+    let changes = crate::checks::last_changes(&st, &task.repo).await?;
     let checks: Vec<Value> = wanted
         .into_iter()
         .map(|c| {
-            json!({"convention_id": c.id.0, "article": c.article, "handle": c.handle(),
-                   "command": c.check_command, "scope_glob": c.scope_glob, "text": c.text})
+            let handle = c.handle();
+            let check = json!({"convention_id": c.id.0, "article": c.article, "handle": handle,
+                   "command": c.check_command, "scope_glob": c.scope_glob, "text": c.text});
+            crate::checks::with_change(check, &changes, &handle)
         })
         .collect();
     // `av validate` expands a check's `{crates}` from these
-    Ok(Json(json!({"checks": checks, "changed": changed})))
+    Ok(Json(
+        json!({"checks": checks, "changed": changed, "repo": task.repo}),
+    ))
 }
 
 async fn get_receipt(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
@@ -1525,11 +1534,16 @@ async fn events(State(st): State<AppState>, Query(q): Query<EventsQuery>) -> Api
     }
 }
 
-async fn get_settings(
-    State(st): State<AppState>,
-    Path(repo): Path<String>,
-) -> ApiResult<RepoSettings> {
-    Ok(Json(st.store.repo_settings(&repo).await?))
+async fn get_settings(State(st): State<AppState>, Path(repo): Path<String>) -> ApiResult<Value> {
+    let s = st.store.repo_settings(&repo).await?;
+    settings_answer(&st, &repo, &s).await
+}
+
+/// The settings with when and by whom the check command last changed.
+async fn settings_answer(st: &AppState, repo: &str, s: &RepoSettings) -> ApiResult<Value> {
+    let value = serde_json::to_value(s).map_err(|e| AvError::Store(e.to_string()))?;
+    let changes = crate::checks::last_changes(st, repo).await?;
+    Ok(Json(crate::checks::with_change(value, &changes, "repo")))
 }
 
 #[derive(Deserialize)]
@@ -1538,6 +1552,9 @@ struct SettingsBody {
     check_command: Option<String>,
     /// `queue` or `propose`: what becomes of a backlog item an agent posts.
     agent_posts: Option<String>,
+    /// Who changes them, as the caller says: the check change's event carries it.
+    #[serde(default)]
+    by: String,
 }
 
 /// Updates the given settings; fields left out keep their value. An empty `check_command`
@@ -1546,7 +1563,7 @@ async fn put_settings(
     State(st): State<AppState>,
     Path(repo): Path<String>,
     Json(b): Json<SettingsBody>,
-) -> ApiResult<RepoSettings> {
+) -> ApiResult<Value> {
     let current = st.store.repo_settings(&repo).await?;
     let mut s = current.clone();
     if let Some(globs) = b.carry_globs {
@@ -1567,7 +1584,11 @@ async fn put_settings(
         AvError::IllegalState(format!("cannot change the settings of {repo}: {reason}"))
     })?;
     st.store.set_repo_settings(&repo, &s).await?;
-    Ok(Json(s))
+    if s.check_command != current.check_command {
+        let command = s.check_command.as_deref();
+        crate::checks::note_change(&st, &repo, "repo", b.by.trim(), command).await;
+    }
+    settings_answer(&st, &repo, &s).await
 }
 
 #[derive(Deserialize)]

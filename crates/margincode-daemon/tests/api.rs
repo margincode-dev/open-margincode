@@ -3400,7 +3400,9 @@ async fn repo_settings_default_then_update_and_reject_bad_globs() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body,
-        json!({"carry_globs": ["**/*.md"], "check_command": null, "agent_posts": "queue"})
+        json!({"carry_globs": ["**/*.md"], "check_command": null, "agent_posts": "queue",
+               "check_changed_at": null, "check_changed_by": null,
+               "check_changed_sha256": null})
     );
     let (status, body) = call(
         &e.app,
@@ -3421,6 +3423,136 @@ async fn repo_settings_default_then_update_and_reject_bad_globs() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+fn sha256_hex(text: &str) -> String {
+    use sha2::Digest as _;
+    format!("{:x}", sha2::Sha256::digest(text.as_bytes()))
+}
+
+async fn check_events(e: &Env) -> Vec<Value> {
+    let (_, events) = call(&e.app, "GET", "/v1/events?repo=demo&since=0", None).await;
+    events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|ev| ev["kind"] == "check:changed")
+        .cloned()
+        .collect()
+}
+
+/// Members' machines run the check command (`av runner`, `av bisect`), so a change to it is an
+/// event, with who the request says it is and the command's hash (so `av` shows the name only for
+/// the command it is asking about); the command itself is not in the feed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_repo_check_is_an_event_without_its_text() {
+    let e = env().await;
+    let put = |body: Value| call(&e.app, "PUT", "/v1/repos/demo/settings", Some(body));
+    let (status, body) = put(json!({"check_command": "pytest -q", "by": "ana"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["check_changed_by"], "ana", "{body}");
+    let events = check_events(&e).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(
+        events[0]["payload"],
+        json!({"check": "repo", "by": "ana", "cleared": false,
+               "sha256": sha256_hex("pytest -q")})
+    );
+    assert!(!events[0].to_string().contains("pytest"), "{events:?}");
+    let (_, got) = call(&e.app, "GET", "/v1/repos/demo/settings", None).await;
+    assert_eq!(got["check_changed_by"], "ana");
+    assert_eq!(got["check_changed_sha256"], sha256_hex("pytest -q"));
+    assert!(got["check_changed_at"].is_string(), "{got}");
+
+    put(json!({"check_command": "pytest -q", "by": "bo"})).await;
+    put(json!({"carry_globs": ["*.md"]})).await;
+    assert_eq!(
+        check_events(&e).await.len(),
+        1,
+        "the same command is no change"
+    );
+
+    put(json!({"check_command": "", "by": "bo"})).await;
+    let events = check_events(&e).await;
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events[1]["payload"],
+        json!({"check": "repo", "by": "bo", "cleared": true, "sha256": null})
+    );
+}
+
+/// A required convention's and an article's check are run by `av validate`: adding one, or
+/// amending an article's check, is an event too, and the task's checks say who changed each.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_convention_or_article_check_is_an_event() {
+    let e = env().await;
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        "/v1/repos/demo/conventions",
+        Some(
+            json!({"scope_glob": "app/**", "text": "lint", "required": true,
+                    "check": "python lint.py", "by": "ana"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let conv = body["id"].as_i64().unwrap();
+    add_conv(&e, "app/**", "no check", None).await;
+    let events = check_events(&e).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(
+        events[0]["payload"],
+        json!({"check": format!("conv:{conv}"), "by": "ana", "cleared": false,
+               "sha256": sha256_hex("python lint.py")})
+    );
+
+    let article = |method: &'static str, uri: &'static str, text: &'static str, check| {
+        call(
+            &e.app,
+            method,
+            uri,
+            Some(json!({"title": "Tests", "text": text, "check": check,
+                        "by": "bo", "reason": "agreed"})),
+        )
+    };
+    let add = "/v1/repos/demo/constitution/articles";
+    let (status, body) = article("POST", add, "tests pass", "true").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let amend = "/v1/repos/demo/constitution/articles/1";
+    let (status, body) = article("PUT", amend, "all tests pass", "true").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        check_events(&e).await.len(),
+        2,
+        "the same check is no change"
+    );
+    let (status, body) = article("PUT", amend, "all tests pass", "make test").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let events = check_events(&e).await;
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(events[2]["payload"]["check"], "art:1");
+    assert_eq!(events[2]["payload"]["sha256"], sha256_hex("make test"));
+    assert!(!events[2].to_string().contains("make test"));
+
+    let t = start_task(&e, "Upper names").await;
+    write_file(&e, &t, "app/util.py", UPPER);
+    validate(&e, &t, 0).await;
+    let (_, body) = call(&e.app, "GET", &format!("/v1/tasks/{}/checks", id(&t)), None).await;
+    let checks = body["checks"].as_array().unwrap();
+    let of = |handle: String| {
+        checks
+            .iter()
+            .find(|c| c["handle"] == handle.as_str())
+            .unwrap_or_else(|| panic!("{handle}: {body}"))
+    };
+    assert_eq!(of(format!("conv:{conv}"))["check_changed_by"], "ana");
+    assert!(of(format!("conv:{conv}"))["check_changed_at"].is_string());
+    assert_eq!(of("art:1".into())["check_changed_by"], "bo");
+    assert_eq!(
+        of("art:1".into())["check_changed_sha256"],
+        sha256_hex("make test")
+    );
 }
 
 async fn add_conv(e: &Env, glob: &str, text: &str, check: Option<&str>) -> i64 {

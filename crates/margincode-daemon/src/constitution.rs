@@ -235,14 +235,47 @@ async fn write(
         };
         return Err(AvError::IllegalState(format!("cannot {what}: {reason}")).into());
     }
-    let amendment = st
-        .store
-        .amend_constitution(level, &change, by, &b.reason)
-        .await?;
+    let amendment = amend(st, level, &change, by, &b.reason).await?;
     Ok(Json(json!({
         "amendment": amendment,
         "constitution": st.store.constitution(level).await?,
     })))
+}
+
+/// The store's amendment, and the feed event when it sets, changes or clears an article's check.
+pub(crate) async fn amend(
+    st: &AppState,
+    level: ConstitutionLevel<'_>,
+    change: &ArticleChange,
+    by: &str,
+    reason: &str,
+) -> Result<Amendment> {
+    let checks = async |st: &AppState| -> Result<Vec<(String, Option<String>)>> {
+        let c = st.store.constitution(level).await?;
+        Ok(c.articles
+            .into_iter()
+            .map(|a| (a.handle, a.check))
+            .collect())
+    };
+    let before = checks(st).await?;
+    let amendment = st
+        .store
+        .amend_constitution(level, change, by, reason)
+        .await?;
+    let of = |list: &[(String, Option<String>)]| {
+        list.iter()
+            .find(|(h, _)| *h == amendment.handle)
+            .and_then(|(_, c)| c.clone())
+    };
+    let new = of(&checks(st).await?);
+    if of(&before) != new {
+        let repo = match level {
+            ConstitutionLevel::Repo(r) => r,
+            ConstitutionLevel::Shared => "",
+        };
+        crate::checks::note_change(st, repo, &amendment.handle, by, new.as_deref()).await;
+    }
+    Ok(amendment)
 }
 
 /// Asks the guard about a required convention's add or removal; ordinary ones are not asked.

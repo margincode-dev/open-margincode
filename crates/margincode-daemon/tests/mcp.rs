@@ -155,6 +155,38 @@ async fn tools_list_contains_every_tool_name() {
     assert_eq!(record["inputSchema"]["type"], "object");
 }
 
+/// A check command runs on members' machines (`av validate`, `av runner`, `av bisect`), so no MCP
+/// tool may set one: no tool takes a check command, and none writes settings, conventions or
+/// the constitution. A new tool that does fails here.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_mcp_tool_sets_a_check_command() {
+    let e = env().await;
+    let s = connect(&e, "claude-code").await;
+    let r = send(
+        &e,
+        Some(&s),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+    )
+    .await;
+    for tool in r.body["result"]["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let props = tool["inputSchema"]["properties"].as_object();
+        for key in props.into_iter().flat_map(|p| p.keys()) {
+            assert!(
+                !matches!(key.as_str(), "check" | "check_command" | "required"),
+                "{name} takes `{key}`"
+            );
+        }
+        for word in ["setting", "constitution", "article"] {
+            assert!(!name.contains(word), "{name}");
+        }
+        assert!(
+            !name.contains("convention") || name == "list_conventions",
+            "{name}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_mcp_only_agent_can_validate_sync_abandon_and_list_conventions() {
     let e = env().await;

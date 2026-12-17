@@ -2710,6 +2710,69 @@ when it refuses; `av` sends `AV_CALLER` as `X-Av-Caller` for such a resolver); t
 `margincode repo add` only accepts an existing local directory. A backup remote (set with `av repo backup` or named to `av repo advance`) is a path, a `file://`, `http(s)://`, `ssh://` or `git://` URL, or `[user@]host:path`; one that looks like a git option, or that runs a program (`ext::`, any other `helper::address`, any other scheme), is refused with `400`. The git the daemon runs for a clone, a backup push or an advance fetch gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_SSH_VARIANT`, `SSH_AUTH_SOCK`, the CA variables (`GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`, `SSL_CERT_FILE`, `SSL_CERT_DIR`) and the proxy variables of the daemon's environment, and runs no hooks: neither the store's nor, for a remote that is a path on the daemon's machine, the remote repository's (its `core.alternateRefsCommand` and a checked-out branch's `updateInstead` are off too). A git setting given only through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n` in the daemon's environment no longer reaches it; put it in the global config instead.
 Postgres credentials in the compose file are development-only.
 
+### Check commands run only once approved on each machine
+
+A repository's post-merge check (`av repo settings NAME --check`) and the checks of its required
+conventions and articles are stored in the daemon, and `av` runs them with `sh -c` on the machine
+it runs on: `av validate`, `av runner`, `av bisect`. With one shared `AV_TOKEN`, anyone who holds
+it can change them, an agent that read hostile text too, and every other machine would then run
+the new command. So `av` runs such a command only once a person approved that exact text on this
+machine:
+
+- Approved before: it runs.
+- New or changed, and `av` runs in a terminal: it shows the repository, each command with its
+  SHA-256, and who the daemon says changed it and when, then asks
+  `Run this command on this machine? [y/N]`. A yes is kept.
+- New or changed, and no terminal (an agent, a hook, CI): nothing runs. `av validate` runs neither
+  its own command nor the checks and records no validation (the checkpoint it makes first, so the
+  checks that apply follow your files, is kept); it exits non-zero and says a person must approve
+  it once with `av repo trust NAME` in a terminal.
+
+What the prompt shows comes from the daemon, so it is cleaned first: control characters (an
+escape code, a carriage return, a tab, a line break inside a name) are written out as `\x1b`,
+`\x0d` and so on instead of acting on your terminal, hidden characters are removed (the prompt
+says so), a name or handle is cut to one line of 80 characters, and every line of a command is
+printed after `    | `, so no line of it can pass for `av`'s own question. The name is shown as
+"claimed by NAME": it is whatever the writer's request said, and nobody checks it. It is shown only
+when the daemon recorded that change for this exact command (its SHA-256), since the record is
+written after the change and can be missing or older.
+
+A command longer than 20 lines or 2000 bytes is shown cut, with how much is hidden, and a plain
+`y` does not approve it: read it all first, then type the first 8 characters of its SHA-256.
+
+```bash
+av repo trust myrepo          # asks about each of the repo's check commands not approved here yet
+av repo trust myrepo --show   # prints every check command in full with its SHA-256; approves nothing
+```
+
+A following `av runner` whose command changes to one not approved here does not stop: it says so
+once for that command, runs and attests nothing, keeps following the feed and checks main again
+as soon as the command is approved (for example with `av repo trust` in another terminal).
+
+Approvals live in `$AV_HOME/trusted-checks` (readable by its owner only on Unix, where `av`
+creates it with mode 0600; on other systems it has the default permissions), one line each: the
+daemon's URL, the repository and the SHA-256 of the command's text. One changed character is a
+new command and is asked about again; older lines stay and do no harm. `av` never keeps or reads
+an approval without a repository: when an older daemon's answer does not name it, `av validate`
+takes it from the task, and refuses if it still cannot tell.
+
+`AV_TRUST_CHECKS=1` means "this machine runs whatever the daemon's check command is", without
+asking and without keeping anything. Set it only on a machine set up for that on purpose, such as
+a CI runner or a runner in a hosted cell where something else decides who may set the commands.
+`av runner --trust` and `av bisect --trust` still need `--trust` as well.
+
+This reduces the risk; it does not remove it. An agent that has a real terminal can answer the
+prompt, and one that can write `$AV_HOME/trusted-checks` or set `AV_TRUST_CHECKS` in the
+environment `av` runs in gets past the gate. Community cannot tell a person from an agent on the
+server, so it cannot refuse an agent's change to a check: it records one. Every change is a
+`check:changed` event in `GET /v1/events` (which check, `by` as the request named the writer,
+whether it was cleared, and `sha256`, the new command's SHA-256; not the command), and the
+settings and a task's checks (`GET /v1/tasks/{id}/checks`) carry `check_changed_at`,
+`check_changed_by` and `check_changed_sha256`. No MCP tool can set
+a check command. The Commercial edition decides who may change them through its guard
+(`Guarded::SettingsWrite`, and `MemoryAction::Rule` for required conventions and articles), and
+its runner sets `AV_TRUST_CHECKS=1` inside the cell.
+
 ### Keys in records
 
 A record cannot be edited or deleted, and every agent on the daemon reads it (packs, search,
@@ -2929,6 +2992,10 @@ margincode bisect --repo myrepo --trust        # which merge broke main, and its
 margincode revert <task> --reason "..."        # take one merge out of main, even an older one
 margincode why app/util.py:42 --repo myrepo    # the task, goal and decisions behind a line
 ```
+
+`runner` and `bisect` run the command from the daemon, so they also need it approved on the
+machine once (`margincode repo trust myrepo`, in a terminal; see
+[Check commands run only once approved on each machine](#check-commands-run-only-once-approved-on-each-machine)).
 
 For a line of imported history, `margincode why` prints the record mined from the commit it blames,
 if the repo's history was mined (see [Cold start from git history](#cold-start-from-git-history)).

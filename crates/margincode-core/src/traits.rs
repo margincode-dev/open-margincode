@@ -543,6 +543,11 @@ pub trait IntentStore: Send + Sync {
         since: i64,
         limit: usize,
     ) -> Result<Vec<AvEvent>>;
+    /// The newest event of `kind` of `repo` and of the shared level (repo `""`) for each value of
+    /// its payload's `check`; none unless the store keeps events.
+    async fn newest_per_check(&self, _repo: &str, _kind: &str) -> Result<Vec<AvEvent>> {
+        Ok(vec![])
+    }
     /// The newest event id (of one repo, or all); 0 when there is none.
     async fn last_event_id(&self, repo: Option<&str>) -> Result<i64>;
     /// Sets (or with `None` clears) a convention's check command.

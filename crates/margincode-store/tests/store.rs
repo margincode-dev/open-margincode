@@ -1494,3 +1494,46 @@ async fn a_release_sets_only_who_released_it_and_when() {
     assert_eq!(again.released_by.as_deref(), Some("ana"));
     assert_eq!(again.released_at, after.released_at);
 }
+
+/// The newest `check:changed` event of each check, of the repo and of the shared level only.
+#[tokio::test]
+async fn newest_per_check_reads_one_event_per_check() {
+    let (_db, s) = store().await;
+    let add = |repo: &'static str, kind: &'static str, check: &'static str, by: &'static str| {
+        let s = s.clone();
+        async move {
+            s.add_event(
+                repo,
+                kind,
+                None,
+                serde_json::json!({"check": check, "by": by}),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    add("demo", "check:changed", "repo", "ana").await;
+    add("demo", "check:changed", "conv:1", "ana").await;
+    add("demo", "check:changed", "repo", "bo").await;
+    add("", "check:changed", "org:1", "cy").await;
+    add("other", "check:changed", "repo", "dee").await;
+    add("demo", "merged", "repo", "eve").await;
+    let mut got: Vec<(String, String)> = s
+        .newest_per_check("demo", "check:changed")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| {
+            (
+                e.payload["check"].as_str().unwrap().to_owned(),
+                e.payload["by"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [("conv:1", "ana"), ("org:1", "cy"), ("repo", "bo")]
+            .map(|(c, b)| (c.to_owned(), b.to_owned()))
+    );
+}

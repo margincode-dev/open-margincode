@@ -158,8 +158,17 @@ fn start_daemon_on(host: &'static str, token: Option<&str>) -> Daemon {
 }
 
 fn av_with(url: &str, cwd: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_av"))
-        .current_dir(cwd)
+    av_command(url, cwd).args(args).output().unwrap()
+}
+
+/// The suite's daemons are the tests' own: their check commands run without asking (the gate
+/// itself is tested with `av_untrusted`).
+const TRUST_CHECKS: (&str, &str) = ("AV_TRUST_CHECKS", "1");
+
+/// `av` as `av_with` runs it, before its arguments.
+fn av_command(url: &str, cwd: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_av"));
+    cmd.current_dir(cwd)
         .env("AV_URL", url)
         .env_remove("AV_TASK")
         .env_remove("AV_SESSION")
@@ -177,9 +186,8 @@ fn av_with(url: &str, cwd: &Path, args: &[&str]) -> Output {
         // This process may be a Grok session. Those variables would make `av hook` act as grok.
         .env_remove("GROK_HOOK_EVENT")
         .env_remove("GROK_SESSION_ID")
-        .args(args)
-        .output()
-        .unwrap()
+        .env(TRUST_CHECKS.0, TRUST_CHECKS.1);
+    cmd
 }
 
 fn av(d: &Daemon, cwd: &Path, args: &[&str]) -> Output {
@@ -1227,6 +1235,297 @@ fn runner_checks_main_and_log_shows_the_result() {
     assert!(log.starts_with("✗ "), "{log}");
     let health = ok(av(&d, scratch.path(), &["health", "--repo", "demo"]));
     assert!(health.contains("red"), "{health}");
+}
+
+/// `av` with no terminal (stdin is null, stderr a pipe), as an agent or a hook runs it, with an
+/// av home of its own and no `AV_TRUST_CHECKS`.
+fn av_untrusted(d: &Daemon, cwd: &Path, home: &Path, args: &[&str]) -> Output {
+    av_command(&d.url, cwd)
+        .env_remove("AV_TRUST_CHECKS")
+        .env("AV_HOME", home)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn sha256_hex(text: &str) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A required convention's check is a command from the daemon: without a terminal and without
+/// an approval on this machine `av validate` runs nothing (neither its own command nor the
+/// check), records nothing and says how a person approves it. An approval line, or
+/// `AV_TRUST_CHECKS=1`, lets it run.
+#[test]
+fn validate_runs_a_check_from_the_daemon_only_once_approved_on_this_machine() {
+    let (d, ws, scratch) = started();
+    let ran = scratch.path().join("check-ran");
+    let own = scratch.path().join("own-ran");
+    let check = format!("touch {}", ran.display());
+    ok(av(
+        &d,
+        scratch.path(),
+        &[
+            "convention",
+            "add",
+            "--repo",
+            "demo",
+            "--scope",
+            "app/**",
+            "--required",
+            "--check",
+            &check,
+            "tests pass",
+        ],
+    ));
+    std::fs::write(
+        ws.join("app/greeter.py"),
+        "def hello():\n    return 'louder'\n",
+    )
+    .unwrap();
+    let home = scratch.path().join("av-home");
+    let own_cmd = ["validate", "--", "touch", own.to_str().unwrap()];
+    let refused = av_untrusted(&d, &ws, &home, &own_cmd);
+    assert!(!refused.status.success(), "{}", out(&refused));
+    let msg = err(&refused);
+    assert!(
+        msg.contains("conv:1") && msg.contains("new or changed on this machine"),
+        "{msg}"
+    );
+    assert!(msg.contains("`av repo trust demo` in a terminal"), "{msg}");
+    assert!(!ran.exists() && !own.exists(), "nothing ran");
+    let task = ok(av(&d, &ws, &["status"]));
+    assert!(!task.contains("validation passed"), "{task}");
+
+    let trusted = av_command(&d.url, &ws)
+        .env("AV_TRUST_CHECKS", "1")
+        .env("AV_HOME", &home)
+        .args(own_cmd)
+        .output()
+        .unwrap();
+    assert!(trusted.status.success(), "{}", err(&trusted));
+    assert!(ran.exists() && own.exists());
+    assert!(
+        !home.join("trusted-checks").exists(),
+        "AV_TRUST_CHECKS keeps no approval"
+    );
+
+    std::fs::remove_file(&ran).unwrap();
+    let url = d.url.trim_end_matches('/');
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("trusted-checks"),
+        format!("{url}\tdemo\t{}\n", sha256_hex(&check)),
+    )
+    .unwrap();
+    ok(av_untrusted(&d, &ws, &home, &own_cmd));
+    assert!(
+        ran.exists(),
+        "approved on this machine: it runs without a terminal"
+    );
+}
+
+/// `av runner` and `av bisect` run the repository's check command through the same gate, even
+/// with `--trust`; a changed command is asked about again. `av repo trust` itself needs a
+/// terminal.
+#[test]
+fn runner_and_bisect_run_the_repo_check_only_once_approved_on_this_machine() {
+    let (d, _ws, scratch) = started();
+    let s = scratch.path();
+    let ran = s.join("check-ran");
+    let check = format!("touch {}", ran.display());
+    ok(av(&d, s, &["repo", "settings", "demo", "--check", &check]));
+    let home = s.join("av-home");
+    let work = s.join("work");
+    let work = work.to_str().unwrap();
+    for args in [
+        &[
+            "runner",
+            "--repo",
+            "demo",
+            "--trust",
+            "--once",
+            "--work-dir",
+            work,
+        ][..],
+        &["bisect", "--repo", "demo", "--trust", "--work-dir", work][..],
+    ] {
+        let refused = av_untrusted(&d, s, &home, args);
+        assert!(!refused.status.success(), "{args:?}: {}", out(&refused));
+        let msg = err(&refused);
+        assert!(
+            msg.contains("repo check") && msg.contains("av repo trust demo"),
+            "{msg}"
+        );
+        assert!(!ran.exists(), "{args:?} ran the check");
+    }
+    let trust = av_untrusted(&d, s, &home, &["repo", "trust", "demo"]);
+    assert!(!trust.status.success());
+    assert!(err(&trust).contains("terminal"), "{}", err(&trust));
+    let shown = ok(av_untrusted(
+        &d,
+        s,
+        &home,
+        &["repo", "trust", "demo", "--show"],
+    ));
+    assert!(
+        shown.contains(&format!("    | {check}")) && shown.contains(&sha256_hex(&check)),
+        "--show prints it all, without a terminal: {shown}"
+    );
+    assert!(
+        !home.join("trusted-checks").exists(),
+        "--show approves nothing"
+    );
+
+    let url = d.url.trim_end_matches('/');
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("trusted-checks"),
+        format!("{url}\tdemo\t{}\n", sha256_hex(&check)),
+    )
+    .unwrap();
+    ok(av_untrusted(
+        &d,
+        s,
+        &home,
+        &[
+            "runner",
+            "--repo",
+            "demo",
+            "--trust",
+            "--once",
+            "--work-dir",
+            work,
+        ],
+    ));
+    assert!(ran.exists());
+
+    ok(av(
+        &d,
+        s,
+        &[
+            "repo",
+            "settings",
+            "demo",
+            "--check",
+            &format!("{check} again"),
+        ],
+    ));
+    let changed = av_untrusted(
+        &d,
+        s,
+        &home,
+        &[
+            "runner",
+            "--repo",
+            "demo",
+            "--trust",
+            "--once",
+            "--work-dir",
+            work,
+        ],
+    );
+    assert!(
+        !changed.status.success(),
+        "a changed command is new: {}",
+        out(&changed)
+    );
+}
+
+/// Waits up to a minute for `path` to exist.
+fn appears(path: &Path) -> bool {
+    for _ in 0..600 {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
+}
+
+/// A following `av runner` whose check command changes to one not approved here runs nothing,
+/// says so once, attests nothing and keeps following the feed; once a person approves the new
+/// command (here: the line `av repo trust` would write), the next new main is checked with it.
+#[test]
+fn a_following_runner_skips_an_unapproved_command_and_picks_up_once_it_is_approved() {
+    struct Kill(std::process::Child);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let d = start_daemon();
+    let scratch = TempDir::new().unwrap();
+    let s = scratch.path();
+    ok(av(&d, s, &["repo", "add", "demo", d.src.to_str().unwrap()]));
+    let first = format!("touch {}", s.join("first-ran").display());
+    ok(av(&d, s, &["repo", "settings", "demo", "--check", &first]));
+    let home = s.join("av-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let url = d.url.trim_end_matches('/');
+    let approve = |command: &str| {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(home.join("trusted-checks"))
+            .unwrap();
+        writeln!(f, "{url}\tdemo\t{}", sha256_hex(command)).unwrap();
+    };
+    approve(&first);
+    let log = s.join("runner.err");
+    let work = s.join("work");
+    let _runner = Kill(
+        av_command(&d.url, s)
+            .env_remove("AV_TRUST_CHECKS")
+            .env("AV_HOME", &home)
+            .args(["runner", "--repo", "demo", "--trust", "--work-dir"])
+            .arg(&work)
+            .stdout(std::fs::File::create(s.join("runner.out")).unwrap())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    assert!(appears(&s.join("first-ran")), "the approved command ran");
+
+    let second_ran = s.join("second-ran");
+    let second = format!("touch {}", second_ran.display());
+    ok(av(&d, s, &["repo", "settings", "demo", "--check", &second]));
+    merge_change(&d, s, "One", "app/one.py", "ONE = 1\n");
+    merge_change(&d, s, "Two", "app/two.py", "TWO = 2\n");
+    let said = || std::fs::read_to_string(&log).unwrap();
+    for _ in 0..600 {
+        if said().contains("av repo trust demo") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(!second_ran.exists(), "not approved: not run");
+    assert_eq!(
+        said().matches("av repo trust demo").count(),
+        1,
+        "said once for one command: {}",
+        said()
+    );
+    let health = get_json(&d, "/v1/repos/demo/health");
+    assert_ne!(
+        health["checked"], health["main"],
+        "nothing attested: {health}"
+    );
+
+    approve(&second);
+    merge_change(&d, s, "Three", "app/three.py", "THREE = 3\n");
+    assert!(
+        appears(&second_ran),
+        "approved: the runner picked up again: {}",
+        said()
+    );
 }
 
 fn merge_change(d: &Daemon, scratch: &Path, title: &str, path: &str, text: &str) -> String {
@@ -4900,7 +5199,8 @@ fn av_env(url: &str, cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Output 
         .env_remove("AV_WS_ROOT")
         .env_remove("GROK_HOOK_EVENT")
         .env_remove("GROK_SESSION_ID")
-        .env("AV_NO_BROWSER", "1");
+        .env("AV_NO_BROWSER", "1")
+        .env(TRUST_CHECKS.0, TRUST_CHECKS.1);
     for (k, v) in env {
         cmd.env(k, v);
     }

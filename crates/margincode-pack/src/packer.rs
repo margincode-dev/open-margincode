@@ -347,7 +347,9 @@ impl Packer {
 
     async fn bundle(&self, req: BundleRequest, review: bool) -> Result<Bundle> {
         let task = self.store.get_task(req.task_id).await?;
-        let records = self.store.task_records(task.id).await?;
+        let mut records = self.store.task_records(task.id).await?;
+        // a bundle is read by the next agent or a reviewer
+        records.retain(|r| !r.held());
         let changed = if task.base_change.0.is_empty() || task.head_change.0.is_empty() {
             vec![]
         } else {
@@ -368,10 +370,11 @@ impl Packer {
         } else {
             None
         };
+        let shown = margincode_core::screen::shown_task(&*self.store, task.clone()).await?;
         crate::bundle::build(
             self.vcs.as_ref(),
             BundleInputs {
-                task: &task,
+                task: &shown,
                 records: &records,
                 changed: &changed,
                 symbols: &symbols,
@@ -752,7 +755,7 @@ impl Packer {
         let elsewhere = || AvError::NotFound(format!("{item_id} is not in repo {}", task.repo));
         if let Some(prefix) = item_id.strip_prefix("rec:") {
             let rec = self.store.find_record(prefix).await?;
-            if self.store.get_task(rec.task_id).await?.repo != task.repo {
+            if rec.held() || self.store.get_task(rec.task_id).await?.repo != task.repo {
                 return Err(elsewhere());
             }
             let origins =
@@ -853,6 +856,7 @@ impl Packer {
         }
         if let Some(slug) = item_id.strip_prefix("task:") {
             let t = self.store.task_by_slug(&task.repo, slug).await?;
+            let t = margincode_core::screen::shown_task(&*self.store, t).await?;
             let mut out = format!(
                 "# {} · {} · {}\nOwner: {}\nGoal: {}",
                 t.title,
@@ -866,7 +870,7 @@ impl Packer {
                 .task_records(t.id)
                 .await?
                 .into_iter()
-                .filter(|r| r.kind != margincode_core::RecordKind::Intent)
+                .filter(|r| r.kind != margincode_core::RecordKind::Intent && !r.held())
                 .collect();
             let origins =
                 crate::assemble::Origins::load(&*self.store, &recs, self.plain_records).await?;
@@ -905,8 +909,8 @@ impl Packer {
     }
 }
 
-/// The newest record of `rec`'s supersede chain, with its summary when it could be read, or
-/// `None` when nothing supersedes `rec`. A repeated or unreadable id ends the walk, so the answer
+/// The newest record of `rec`'s supersede chain, with its summary when it could be read and is
+/// not held for a person, or `None` when nothing supersedes `rec`. A repeated or unreadable id ends the walk, so the answer
 /// is the last record read (only the first successor's id when not even that one could be).
 pub async fn newest_superseder(
     store: &dyn IntentStore,
@@ -923,6 +927,7 @@ pub async fn newest_superseder(
         live = Some(r);
     }
     Some(match live {
+        Some(l) if l.held() => (l.id, None),
         Some(l) => (l.id, Some(l.summary)),
         None => (first, None),
     })

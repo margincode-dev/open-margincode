@@ -274,6 +274,7 @@ async fn bundle_item(
     on_list: &HashSet<RecordId>,
 ) -> Result<Value> {
     let task = st.store.get_task(rec.task_id).await?;
+    let task = margincode_core::screen::shown_task(&*st.store, task).await?;
     let facts = st.store.record_origins(&[rec.id]).await?;
     let stands = facts
         .get(&rec.id)
@@ -534,7 +535,8 @@ async fn check_evidence(
             .find_record(named.trim().strip_prefix("rec:").unwrap_or(named.trim()))
             .await
             .map_err(|e| e.to_string())?;
-        if repo_of(st, &rec).await.map_err(|e| e.to_string())? != repo {
+        // a held record is no record of the repo until a person releases it
+        if rec.held() || repo_of(st, &rec).await.map_err(|e| e.to_string())? != repo {
             return Err(format!("{named} is not a record of repo {repo}"));
         }
         if !quoted(&rec.summary, quote) && !quoted(&rec.body, quote) {
@@ -776,7 +778,7 @@ async fn propose_one(
             if other.superseded_by.is_some() {
                 return Err(format!("{} is superseded", rec_handle(other.id)));
             }
-            if repo_of(st, &other).await.map_err(|e| e.to_string())? != d.repo {
+            if other.held() || repo_of(st, &other).await.map_err(|e| e.to_string())? != d.repo {
                 return Err(format!(
                     "{} is not a record of this repo",
                     rec_handle(other.id)

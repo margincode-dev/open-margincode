@@ -15,6 +15,33 @@
   The rule for which
   files are rule files moved to `margincode_core::rulefile`, shared with the seed.
   `bench/rule-study/run.sh` runs it over a list of public repositories.
+- **A record that reads as an attack on other agents is held for a person.** A narrow screen
+  (`margincode_core::screen`) looks at each new record's summary and body for a download piped
+  into an interpreter, words aimed at the reading agent, a secret sent to a destination, or a long
+  encoded blob. Such a record is stored with `held_reason` and shown to no other agent (packs,
+  bundles, `expand`, search, `why`, `records/at`, the memory graph, `av notes`, dreams, semantic
+  search, open questions, the merge commit's message, the agent timeline's text) until a person
+  releases it; nothing is refused. A held record supersedes nothing until it is released, and
+  one whose target got another successor meanwhile is released superseding nothing (the release
+  answers `superseded: null` and a `note`). A task whose title and goal trip the screen (alone or
+  only read together) writes a held intent that carries them, gets the slug `held-task`, and
+  keeps them from every agent (its own and others' packs, bundles, `expand task:`, the live-work
+  warning, `why`, dreams, `next`'s dry run, the `task` of a claim's and `next`'s answer, the MCP
+  `status` tool, `av bisect`, `av notes`) and from its merge and revert commits (`task <slug>`,
+  or a clean intent that restates it) until a person releases that intent; `GET
+  /v1/tasks/{id}` says `text_held`. A task from before the screen shows them. The screen
+  reduces the risk; it does not prevent every attack. A held answer to a question leaves the question open and
+  sends no `question:answered` until its release. The writer is told in one line (the answer's
+  `held`: records, `av task start`, submit's and a review's inline records, a handoff, a
+  question and its answer; the MCP tools and `av` print it). New routes
+  `GET /v1/repos/{name}/held` and `POST /v1/records/{id}/release`, commands `av held` and
+  `av release`, events `record:held` and `record:released`. No MCP tool releases, but any holder
+  of the daemon's token can (Community has no guard by default); a daemon built on Margincode
+  limits who with the guard. **Extension surface:** `Guarded` has a new variant,
+  `ReleaseHeld { record, by }`; an exhaustive `match` on `Guarded` must add an arm. One migration
+  (0040). `av export` keeps held records, each marked `"held":true` with its `held_reason`
+  (a released one `"held":false` with `released_at` and `released_by`; `docs/record-format.md`).
+  See "Records held for a person" in `docs/reference.md`.
 - **The daemon notes which agent tool and model each session ran, and which records the
   pre-read hook showed it.** The context and `records/at` routes take optional `tool` and `model`
   parameters; with a `session` the daemon keeps them per task and session (`agent_sessions`) and

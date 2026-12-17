@@ -2266,12 +2266,11 @@ fn the_plugin_session_start_hook_says_once_that_setup_is_needed() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(payload.as_bytes())
-            .unwrap();
+        // the hook may exit without reading its input (no av on PATH): a closed pipe is fine
+        match child.stdin.take().unwrap().write_all(payload.as_bytes()) {
+            Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => panic!("{e}"),
+            _ => {}
+        }
         let o = child.wait_with_output().unwrap();
         assert!(o.status.success(), "{}", err(&o));
         o

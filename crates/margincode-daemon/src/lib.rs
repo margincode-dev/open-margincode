@@ -359,9 +359,9 @@ impl AppState {
         convention: &margincode_core::NewConvention,
     ) -> margincode_core::Result<margincode_core::ConventionId> {
         let id = self.store.add_convention_with(convention).await?;
-        if convention.check.is_some() {
+        if let Some(command) = &convention.check {
             let handle = format!("conv:{}", id.0);
-            crate::checks::note_change(self, &convention.repo, &handle, "", false).await;
+            crate::checks::note_change(self, &convention.repo, &handle, "", Some(command)).await;
         }
         Ok(id)
     }

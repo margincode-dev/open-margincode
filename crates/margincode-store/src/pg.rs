@@ -2334,10 +2334,12 @@ impl IntentStore for PgStore {
         rows.iter().map(event_from_row).collect()
     }
 
-    async fn events_of_kind(&self, repo: &str, kind: &str) -> Result<Vec<AvEvent>> {
+    async fn newest_per_check(&self, repo: &str, kind: &str) -> Result<Vec<AvEvent>> {
+        // events_repo_kind_id (0041) finds the rows of the kind without reading the repo's feed
         let rows = sqlx::query(
-            "SELECT id, repo, kind, task_id, change, payload, at FROM events
-             WHERE repo IN ($1, '') AND kind = $2 ORDER BY id",
+            "SELECT DISTINCT ON (payload->>'check') id, repo, kind, task_id, change, payload, at
+             FROM events WHERE repo IN ($1, '') AND kind = $2
+             ORDER BY payload->>'check', id DESC",
         )
         .bind(repo)
         .bind(kind)

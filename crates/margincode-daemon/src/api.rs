@@ -1274,9 +1274,9 @@ async fn add_convention(
             check: check.clone(),
         })
         .await?;
-    if check.is_some() {
+    if let Some(command) = &check {
         let handle = format!("conv:{}", id.0);
-        crate::checks::note_change(&st, &repo, &handle, b.by.trim(), false).await;
+        crate::checks::note_change(&st, &repo, &handle, b.by.trim(), Some(command)).await;
     }
     Ok(Json(
         json!({ "id": id.0, "repo": repo, "required": b.required, "check": check }),
@@ -1585,8 +1585,8 @@ async fn put_settings(
     })?;
     st.store.set_repo_settings(&repo, &s).await?;
     if s.check_command != current.check_command {
-        let cleared = s.check_command.is_none();
-        crate::checks::note_change(&st, &repo, "repo", b.by.trim(), cleared).await;
+        let command = s.check_command.as_deref();
+        crate::checks::note_change(&st, &repo, "repo", b.by.trim(), command).await;
     }
     settings_answer(&st, &repo, &s).await
 }

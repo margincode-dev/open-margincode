@@ -273,7 +273,7 @@ pub(crate) async fn amend(
             ConstitutionLevel::Repo(r) => r,
             ConstitutionLevel::Shared => "",
         };
-        crate::checks::note_change(st, repo, &amendment.handle, by, new.is_none()).await;
+        crate::checks::note_change(st, repo, &amendment.handle, by, new.as_deref()).await;
     }
     Ok(amendment)
 }

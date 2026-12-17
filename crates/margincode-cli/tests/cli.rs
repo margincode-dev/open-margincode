@@ -1366,6 +1366,20 @@ fn runner_and_bisect_run_the_repo_check_only_once_approved_on_this_machine() {
     let trust = av_untrusted(&d, s, &home, &["repo", "trust", "demo"]);
     assert!(!trust.status.success());
     assert!(err(&trust).contains("terminal"), "{}", err(&trust));
+    let shown = ok(av_untrusted(
+        &d,
+        s,
+        &home,
+        &["repo", "trust", "demo", "--show"],
+    ));
+    assert!(
+        shown.contains(&format!("    | {check}")) && shown.contains(&sha256_hex(&check)),
+        "--show prints it all, without a terminal: {shown}"
+    );
+    assert!(
+        !home.join("trusted-checks").exists(),
+        "--show approves nothing"
+    );
 
     let url = d.url.trim_end_matches('/');
     std::fs::create_dir_all(&home).unwrap();
@@ -1419,6 +1433,98 @@ fn runner_and_bisect_run_the_repo_check_only_once_approved_on_this_machine() {
         !changed.status.success(),
         "a changed command is new: {}",
         out(&changed)
+    );
+}
+
+/// Waits up to a minute for `path` to exist.
+fn appears(path: &Path) -> bool {
+    for _ in 0..600 {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
+}
+
+/// A following `av runner` whose check command changes to one not approved here runs nothing,
+/// says so once, attests nothing and keeps following the feed; once a person approves the new
+/// command (here: the line `av repo trust` would write), the next new main is checked with it.
+#[test]
+fn a_following_runner_skips_an_unapproved_command_and_picks_up_once_it_is_approved() {
+    struct Kill(std::process::Child);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let d = start_daemon();
+    let scratch = TempDir::new().unwrap();
+    let s = scratch.path();
+    ok(av(&d, s, &["repo", "add", "demo", d.src.to_str().unwrap()]));
+    let first = format!("touch {}", s.join("first-ran").display());
+    ok(av(&d, s, &["repo", "settings", "demo", "--check", &first]));
+    let home = s.join("av-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let url = d.url.trim_end_matches('/');
+    let approve = |command: &str| {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(home.join("trusted-checks"))
+            .unwrap();
+        writeln!(f, "{url}\tdemo\t{}", sha256_hex(command)).unwrap();
+    };
+    approve(&first);
+    let log = s.join("runner.err");
+    let work = s.join("work");
+    let _runner = Kill(
+        av_command(&d.url, s)
+            .env_remove("AV_TRUST_CHECKS")
+            .env("AV_HOME", &home)
+            .args(["runner", "--repo", "demo", "--trust", "--work-dir"])
+            .arg(&work)
+            .stdout(std::fs::File::create(s.join("runner.out")).unwrap())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    assert!(appears(&s.join("first-ran")), "the approved command ran");
+
+    let second_ran = s.join("second-ran");
+    let second = format!("touch {}", second_ran.display());
+    ok(av(&d, s, &["repo", "settings", "demo", "--check", &second]));
+    merge_change(&d, s, "One", "app/one.py", "ONE = 1\n");
+    merge_change(&d, s, "Two", "app/two.py", "TWO = 2\n");
+    let said = || std::fs::read_to_string(&log).unwrap();
+    for _ in 0..600 {
+        if said().contains("av repo trust demo") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(!second_ran.exists(), "not approved: not run");
+    assert_eq!(
+        said().matches("av repo trust demo").count(),
+        1,
+        "said once for one command: {}",
+        said()
+    );
+    let health = get_json(&d, "/v1/repos/demo/health");
+    assert_ne!(
+        health["checked"], health["main"],
+        "nothing attested: {health}"
+    );
+
+    approve(&second);
+    merge_change(&d, s, "Three", "app/three.py", "THREE = 3\n");
+    assert!(
+        appears(&second_ran),
+        "approved: the runner picked up again: {}",
+        said()
     );
 }
 

@@ -1151,8 +1151,14 @@ enum RepoCmd {
     /// Approve, on this machine, the repo's check commands that are new or changed here (the
     /// post-merge check, and every required convention's and article's check): `av validate`,
     /// `av runner` and `av bisect` run a command from the daemon only once a person approved it.
-    /// Asks at the terminal; refused without one.
-    Trust { name: String },
+    /// Asks at the terminal; refused without one. A command too long for the prompt is approved
+    /// by the start of its sha256, after reading it with --show.
+    Trust {
+        name: String,
+        /// Print every check command of the repo in full with its sha256; approves nothing.
+        #[arg(long)]
+        show: bool,
+    },
     /// Show the repo's policy, or change it: which files may differ after a conflict
     /// resolution without a new review (--carry-glob, repeatable), and the post-merge check.
     Settings {
@@ -2592,7 +2598,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             println!("{}", advance_line(&r));
         }
         Cmd::Repo {
-            cmd: RepoCmd::Trust { name },
+            cmd: RepoCmd::Trust { name, show },
         } => {
             let mut checks = vec![];
             let settings = client.get(&format!("/v1/repos/{name}/settings"), &[])?;
@@ -2613,6 +2619,10 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 if let Some(cmd) = a["check"].as_str() {
                     checks.push(trust::Check::new(s(&a["handle"]), cmd, &Value::Null));
                 }
+            }
+            if *show {
+                print!("{}", trust::show(name, &checks));
+                return Ok(());
             }
             match trust::approve(client.base(), name, &checks)? {
                 0 => println!("every check command of {name} is approved on this machine"),
@@ -3398,7 +3408,9 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 .flatten()
                 .map(|c| trust::Check::new(check_handle(c), s(&c["command"]), c))
                 .collect();
-            trust::gate(client.base(), s(&wanted["repo"]), &from_daemon)?;
+            // an older daemon's answer has no `repo`
+            let repo = trust::repo_of(&wanted, || client.get(&format!("/v1/tasks/{task}"), &[]))?;
+            trust::gate(client.base(), &repo, &from_daemon)?;
             // the command and the checks are the build: they run while a host build slot is held
             let slot = max_builds
                 .map(|n| {

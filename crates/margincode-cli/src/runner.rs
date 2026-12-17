@@ -2,7 +2,9 @@
 //! materializes every new main through the read API (no jj, no checkout), runs the repo's check
 //! command there and posts the result; `av log` and `av health` show it. The command comes from
 //! the daemon's database, so it only runs with `--trust` and once approved on this machine
-//! (`trust::gate`).
+//! (`trust::gate`). A command changed while it follows the feed and not approved here is not
+//! run: the runner says so once per command, attests nothing and keeps following, and checks
+//! again once a person approves it (`av repo trust`, in another terminal).
 
 use std::path::PathBuf;
 
@@ -70,6 +72,11 @@ impl Runner<'_> {
     pub fn check(&self, change: &str, command: &str) -> Result<i32> {
         let check = trust::Check::new(REPO_CHECK, command, &Value::Null);
         trust::gate(self.client.base(), &self.repo, &[check])?;
+        self.run_check(change, command)
+    }
+
+    /// Runs `command` on `change` and posts the result; the caller passed the gate.
+    fn run_check(&self, change: &str, command: &str) -> Result<i32> {
         let dir = self.materialize(change)?;
         let out = std::process::Command::new("sh")
             .args(["-c", command])
@@ -110,6 +117,10 @@ impl Runner<'_> {
             return Ok(());
         }
         let mut since: Option<i64> = None;
+        // a new main not checked because its command is not approved here, and the commands
+        // already reported as such
+        let mut waiting = false;
+        let mut refused = std::collections::HashSet::new();
         loop {
             let since_s = since.map(|n| n.to_string());
             let mut q = vec![("repo", self.repo.as_str()), ("wait", "25")];
@@ -117,11 +128,30 @@ impl Runner<'_> {
                 q.push(("since", n));
             }
             let feed = self.client.get("/v1/events", &q)?;
-            for e in feed["events"].as_array().into_iter().flatten() {
-                if matches!(e["kind"].as_str(), Some("merged" | "undo")) {
-                    let main = self.main()?;
-                    let now = self.settings().map(|(c, _)| c);
-                    self.check(&main, &now.unwrap_or_else(|_| command.clone()))?;
+            let moved = feed["events"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|e| matches!(e["kind"].as_str(), Some("merged" | "undo")));
+            if moved || waiting {
+                let main = self.main()?;
+                let (now, settings) = self
+                    .settings()
+                    .unwrap_or_else(|_| (command.clone(), Value::Null));
+                let check = trust::Check::new(REPO_CHECK, &now, &settings);
+                match trust::gate_without_asking(self.client.base(), &self.repo, &[check]) {
+                    Ok(()) => {
+                        waiting = false;
+                        self.run_check(&main, &now)?;
+                    }
+                    Err(e) => {
+                        waiting = true;
+                        if refused.insert(now) {
+                            eprintln!(
+                                "av: {e}. The runner keeps following and checks main once it is approved."
+                            );
+                        }
+                    }
                 }
             }
             since = feed["next"].as_i64();

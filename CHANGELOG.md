@@ -11,12 +11,16 @@
   `get_context` tool sends the client's name. Only names, model ids, record ids and paths are
   stored, never text; an MCP session is stored as a short digest of its id, not the id. New
   route `GET /v1/repos/{name}/sessions?days=N&limit=N`. One migration (0039).
+- `av context backfill` leaves out holding tasks (the repository's memory, its rule files, its
+  git history, an import): they are no one's work, so there is no pack outcome to measure.
+  Outcomes an earlier backfill stored for them stay, so `av context stats` still counts them.
 
 ## 0.0.9 (2026-12-15)
 
 Memory works without tasks. In your own checkout of a repository the daemon has, `av record`,
-`av context`, `av search` and every agent's session-start hook read and write the repository's
-memory, with no task and no workspace. `av init` fills it on day one: each section of
+`av context`, `av search` and the session-start hooks of Claude Code, Codex, Grok Build, Cursor and Antigravity read and
+write the repository's memory (OpenCode's plugin still loads a pack only inside a task), with
+no task and no workspace. `av init` fills it on day one: each section of
 `CLAUDE.md`, `AGENTS.md`, Cursor's rules and the other rule files becomes a draft note that a
 dream checks against the code, and up to 200 commits that explain themselves become notes from
 their messages. `av import claude-mem` brings claude-mem's notes in as unchecked drafts, and

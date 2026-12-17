@@ -7,19 +7,6 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
-## 2026-12-16: `the_plugin_session_start_hook_says_once_that_setup_is_needed` failed once on a broken pipe
-
-- **Where.** `cargo test -p margincode-store -p margincode-daemon -p margincode-cli` on the
-  `notes-export` branch (`crates/margincode-cli/tests/cli.rs`, the `write_all(payload)` to the
-  hook's stdin, line 2272 then).
-- **Seen.** `called Result::unwrap() on an Err value: Os { code: 32, kind: BrokenPipe }`, one
-  failure among 273 tests while other builds shared the 4 CPUs and the disk was nearly full.
-  Rerun alone three times: three passes, about 0.05 s each.
-- **Ruled out.** The branch does not change the hook. Not reproduced alone.
-- **Guess.** The hook exited before the test wrote its payload, so the write found the pipe
-  closed; the test could ignore a broken pipe on that write and judge the hook by its output.
-- **Status.** Open.
-
 ## 2026-12-16: every page of `av export` sorts all of a repository's records again
 
 - **Where.** `GET /v1/repos/{name}/export` (`crates/margincode-daemon/src/export.rs`,

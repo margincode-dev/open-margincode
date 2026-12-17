@@ -1876,7 +1876,9 @@ task}`.
 `av export` writes every record of a repository (every task, the holding tasks without a
 workspace, drafts, superseded and judged records, each with its task and verdicts) as
 newline-delimited JSON; the format, every field and its version rule are in
-[docs/record-format.md](record-format.md). It is free and complete, with no account.
+[docs/record-format.md](record-format.md). No account is needed. It holds the records only: not
+the repository's conventions (rules, required checks), constitution amendments, backlog or dream
+runs; the full list is in that page.
 
 ```bash
 av export                       # standard output
@@ -1886,14 +1888,18 @@ av export --repo myrepo         # outside a task or checkout of the repo
 
 The route is `GET /v1/repos/{name}/export` (behind the token like every route; `404` for an
 unknown repository), answering `application/x-ndjson`: a header line `{format, version, repo,
-exported_at, records}`, then one line per record, oldest first. The daemon reads the records 500
-at a time while it writes the answer (`?page=N`, 50 to 500, reads fewer per query), and leaves out
-records written after the export began; a record being written as it began may be left out or
-added, so `av export` warns when the header's count and the lines differ (trust the lines). With
-`-o FILE` the export goes to a new file beside FILE, renamed over it only once complete: a failed
-export leaves the previous file as it was. An export cut short (before its header or inside a
-line) exits non-zero. A long export may need `AV_TIMEOUT_SECS` above the CLI's
-300 s. Reading the format back in is not there yet.
+exported_at, records}`, then one line per record, oldest first, then an end line `{"end":true,
+"records":N}` counting the record lines. The daemon reads the records 500 at a time while it
+writes the answer (`?page=N`, 50 to 500, reads fewer per query), and leaves out records written
+after the export began; a record being written as it began may be left out or added, so `av
+export` warns when the header's count and the lines differ (trust the end line). `av export`
+fails (non-zero) on a header that is not `margincode-records` version 1 and on an export cut
+short: no end line, a line cut in two, or an end line whose count is not the record lines
+received. With `-o FILE` the export goes to a new file beside FILE, readable and writable by its
+owner only (`0600` on Unix), renamed over it only once complete and checked: a failed export
+leaves the previous file as it was. When FILE is a symbolic link, the link's target is replaced
+and the link kept. The export has no overall time limit: it fails only when the daemon sends
+nothing for `AV_TIMEOUT_SECS` (300 s by default). Reading the format back in is not there yet.
 
 ### Many agents at once
 

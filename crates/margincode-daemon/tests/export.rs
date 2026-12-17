@@ -56,14 +56,25 @@ async fn export_of(e: &Env, repo: &str, query: &str) -> (StatusCode, String, Str
     (status, kind, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
+/// The header and the record lines, once the last line is checked to be the end line counting
+/// the record lines.
 fn lines(body: &str) -> Vec<Value> {
     assert!(
         body.ends_with('\n'),
         "every line ends with a newline: {body:?}"
     );
-    body.lines()
+    let mut all: Vec<Value> = body
+        .lines()
         .map(|l| serde_json::from_str(l).unwrap_or_else(|err| panic!("{err}: {l}")))
-        .collect()
+        .collect();
+    let end = all.pop().expect("an end line");
+    assert!(!all.is_empty(), "a header before the end line: {body}");
+    assert_eq!(
+        end,
+        json!({"end": true, "records": all.len() - 1}),
+        "the last line ends the export and counts its records"
+    );
+    all
 }
 
 fn by_summary<'a>(recs: &'a [Value], summary: &str) -> &'a Value {
@@ -389,6 +400,13 @@ async fn the_documented_header_has_the_shape_the_daemon_writes() {
         shape(shown["exported_at"].as_str().unwrap()),
         shape(real["exported_at"].as_str().unwrap())
     );
+    let end = doc
+        .lines()
+        .find(|l| l.starts_with("{\"end\""))
+        .expect("the doc shows the end line");
+    let shown: Value = serde_json::from_str(end).unwrap();
+    let real: Value = serde_json::from_str(body.lines().last().unwrap()).unwrap();
+    assert_eq!(keys(&shown), keys(&real), "{end} vs {real}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

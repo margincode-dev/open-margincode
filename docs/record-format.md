@@ -1,8 +1,8 @@
 # The record format (`margincode-records`, version 1)
 
-Your memory is yours. `av export` writes every record a repository has, of every task and in
-every state, in the open format this page describes. Export is free and complete in Margincode:
-it needs no account and no plan, and it leaves nothing out on purpose.
+`av export` writes every record a repository has, of every task and in every state, each with
+its task and its verdicts, in the open format this page describes. It needs no account and no
+plan. It is the records only: what else the daemon keeps about a repository is listed below.
 
 ```bash
 av export                       # this repository's records to standard output
@@ -21,11 +21,28 @@ Every row of the store's `records` table whose task belongs to the repository: i
 decisions, attempts (dead ends), notes, handoffs, reviews and questions; records of open,
 merged and abandoned tasks; records of the holding tasks that have no workspace (`memory`,
 `git-history`, `rule-files`, `claude-mem-import`); drafted notes; and superseded, disputed or
-hidden records. A record's state is data in the export, never a reason to leave it out.
+hidden records. A record's state is data in the export, never a reason to leave it out. Each
+record carries its task (a few fields, see below) and every verdict on it with that verdict's
+reviews.
+
+Not in the file:
+
+- the repository's conventions: its rules, required checks and constitution articles (`av
+  convention`, `av constitution`), and a promoted decision's convention once accepted (the
+  `promote` verdict that proposed it is in the file);
+- constitution amendments (who changed an article, when and why);
+- the backlog (`av backlog`) and targets;
+- dream runs: their worklists, areas and outcomes (a verdict names its run in `dream_id`);
+- the task's other history: its events (claims, submits, merges, reverts), its review verdicts
+  (`approve`, `request_changes`), validation checks and the files it touched or read;
+- agent sessions and which records were shown to which session (`record_shows`), context
+  receipts and pack outcomes;
+- agent profiles and the repository's settings;
+- the code, the workspaces and the search index.
 
 Records are exported as stored: `<private>` text was already replaced by `[private]` before it
 was stored, and a record that looked like it held a key was refused then (unless the daemon runs
-with `AV_RECORD_SECRET_CHECK` off).
+with `AV_RECORD_SECRET_CHECK` off). A verdict's `reason` is exported as stored too.
 
 The export reads no code and no workspace files, but a verdict's `evidence` (and a review's)
 can quote some: a dream cites what it judged by, and a `{code, quote}` entry is a short quote of
@@ -33,8 +50,9 @@ a file of the repository, word for word as it was at the dream's commit (`commit
 one when given); `{record, quote}` quotes a record of the same repository and `{rule, quote}` a
 rule's title or text. Evidence is stored as cited, without the checks a record's text has, so the
 export applies them to each `quote`: `<private>` spans become `[private]` and key-shaped strings
-are replaced by `[removed: looks like ...]` (not when the secret check is off). Nothing else is
-read: no context receipts or packs, no sessions, no tokens.
+are replaced by `[removed: looks like ...]` (not when the secret check is off). Only `quote` is
+cleaned: an evidence entry's other keys (`code`, `commit`, `record`, `rule`, `event`) are
+exported as stored.
 
 ## The file
 
@@ -53,9 +71,18 @@ The first line is the header:
 | `version` | The format's version, `1`. |
 | `repo` | The repository's name in the daemon. |
 | `exported_at` | When the export began (RFC 3339, UTC, microseconds). |
-| `records` | How many records the repository had when the export began. A record being written at that moment may be left out of the lines, or be among them without being counted, so trust the lines: `av export` warns on standard error when the two differ. Records written after the export began are left out. |
+| `records` | How many records the repository had when the export began. A record being written at that moment may be left out of the lines, or be among them without being counted, so trust the end line: `av export` warns on standard error when the two differ. Records written after the export began are left out. |
 
-Each following line is one record, oldest first (by `created_at`, then `id`):
+The last line ends the file and counts the record lines the daemon wrote:
+
+```json
+{"end":true,"records":7}
+```
+
+A file without it, or whose count is not the number of record lines, was cut short: `av export`
+fails (with `-o` the previous file is kept) and so should any reader.
+
+Each line between the header and the end line is one record, oldest first (by `created_at`, then `id`):
 
 ```json
 {"id":"207fd738-cd8b-4d72-8673-02c210908d01","kind":"note","summary":"hello is old","body":"",
@@ -89,7 +116,7 @@ Each following line is one record, oldest first (by `created_at`, then `id`):
 | `draft` | `true` for a note av drafted from an agent's closing words or imported from another tool: unchecked until a verdict confirms it. |
 | `change_id` | The change the record names when it has one (for a note mined from git, the commit); else `null`. |
 | `supersedes` | The id of the record this one corrects, else `null`. Records are never edited: a correction is a newer record. |
-| `superseded_by` | The id of the first record that corrects this one, else `null`. |
+| `superseded_by` | The id of the first record that corrects this one, else `null`. It can name a record that is not in the file: a correction written after the export began (so after the header's newest record) but before the export read this record's page. (A record only supersedes one of its own repository: the daemon refuses another's.) |
 | `task_id` | The id of the task it belongs to. |
 | `task` | That task: `id`, `slug`, `title`, `goal`, `status` (`open`, `handed_off`, `in_review`, `conflicted`, `merged` or `abandoned`) and `owner_agent`. Nothing of its workspace. |
 | `verdicts` | Every verdict on the record, oldest first; `[]` when none. |
@@ -104,7 +131,7 @@ a person makes it take effect.
 | `id` | The verdict's id. |
 | `record_id` | The record it judges. |
 | `verdict` | `confirmed`, `disputed`, `duplicate`, `outdated`, `promote`, `conflict` or `retracted` (a row that takes back the verdict named in `retracts`). |
-| `reason` | Why, at most 200 characters; may be empty. |
+| `reason` | Why, at most 200 characters; may be empty. Exported as stored. |
 | `state` | `proposed` (no review yet, no effect), `effective` (the newest review agrees), `rejected` (it disagrees), `retracted`, `retraction` (a `retracted` row itself) or `lapsed` (a `conflict` whose rule is no longer in force). |
 | `author_agent` | Who proposed it. |
 | `created_at` | When. |
@@ -121,7 +148,7 @@ marked while it is `disputed`; a reader of the export can work that out from `ve
 
 ## Versions
 
-- A new field, on the header, a record or a verdict, does not change the version. Readers
+- A new field, on the header, the end line, a record or a verdict, does not change the version. Readers
   ignore fields they do not know.
 - A change that would make a version 1 reader read something wrongly (a field removed, renamed
   or given another meaning) is a new version, and the header says so.
@@ -129,4 +156,4 @@ marked while it is `disputed`; a reader of the export can work that out from `ve
 ## Not yet
 
 - Importing this format back into a daemon. Today the export is for keeping, reading and moving
-  your memory to any tool; `av import claude-mem` is the only import.
+  your records to any tool; `av import claude-mem` is the only import.

@@ -164,8 +164,8 @@ av init --for codex --for gemini --for cursor # the same for other agents (also 
 
 Used claude-mem? `av import claude-mem` brings its notes into the repo as unchecked drafts
 ([how](docs/reference.md#import-from-claude-mem)).
-Your memory is yours: `av export -o memory.ndjson` writes every record in an open,
-[documented format](docs/record-format.md), free, with no account.
+`av export -o memory.ndjson` writes every record, with its task and verdicts, in an open,
+[documented format](docs/record-format.md), with no account.
 
 To see it work first, with no model and no API key: [`examples/relay`](examples/relay) hands a task
 from one agent to another, and [`examples/wrong-note`](examples/wrong-note) corrects a wrong record.

@@ -1,9 +1,11 @@
 //! `GET /v1/repos/{name}/export`: every record of a repository, of every task and every state,
 //! as newline-delimited JSON (`docs/record-format.md`). Read-only. A header line, then one line
-//! per record, oldest first, each with its task and its verdicts. The records are read a page at
-//! a time while the answer is written, up to the newest when the export began; the header's count
-//! is taken then too. A record whose transaction was still open at that moment (`created_at` is
-//! the transaction's start) can be added or left out, so the count may differ from the lines.
+//! per record, oldest first, each with its task and its verdicts, then an end line counting the
+//! record lines written, so a reader can tell a whole answer from one cut short. The records are
+//! read a page at a time while the answer is written, up to the newest when the export began;
+//! the header's count is taken then too. A record whose transaction was still open at that moment
+//! (`created_at` is the transaction's start) can be added or left out, so the header's count may
+//! differ from the lines; the end line's never does.
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -51,14 +53,22 @@ pub(crate) async fn export(
     });
     let first = stream::once(async move { Ok::<_, AvError>(format!("{head}\n")) });
     let rest = stream::try_unfold(
-        (st, repo, last, None::<ExportKey>),
-        move |(st, repo, last, after)| async move {
-            let Some(last) = last else { return Ok(None) };
-            if after == Some(last) {
+        Some((st, repo, last, None::<ExportKey>, 0usize)),
+        move |state| async move {
+            let Some((st, repo, last, after, written)) = state else {
                 return Ok(None);
-            }
-            let text = lines(&st, &repo, after, last, page).await?;
-            Ok(text.map(|(text, key)| (text, (st, repo, Some(last), Some(key)))))
+            };
+            let page = match last {
+                Some(last) if after != Some(last) => lines(&st, &repo, after, last, page).await?,
+                _ => None,
+            };
+            Ok(Some(match page {
+                Some((text, key, n)) => (text, Some((st, repo, last, Some(key), written + n))),
+                None => (
+                    format!("{}\n", json!({"end": true, "records": written})),
+                    None,
+                ),
+            }))
         },
     );
     Ok((
@@ -80,14 +90,15 @@ fn clean_quotes(st: &AppState, evidence: &mut Value) {
     }
 }
 
-/// One page as lines, and the key of its last record; `None` when nothing is left.
+/// One page as lines, the key of its last record and how many records it holds; `None` when
+/// nothing is left.
 async fn lines(
     st: &AppState,
     repo: &str,
     after: Option<ExportKey>,
     last: ExportKey,
     page: i64,
-) -> Result<Option<(String, ExportKey)>> {
+) -> Result<Option<(String, ExportKey, usize)>> {
     let recs = st.pg.export_records(repo, after, last, page).await?;
     let Some((newest, _)) = recs.last() else {
         return Ok(None);
@@ -106,6 +117,7 @@ async fn lines(
         on.push(v);
     }
     let mut text = String::new();
+    let n = recs.len();
     for (rec, task) in recs {
         let on = verdicts.remove(&rec.id).unwrap_or_default();
         let mut line = json!(rec);
@@ -114,5 +126,5 @@ async fn lines(
         text.push_str(&line.to_string());
         text.push('\n');
     }
-    Ok(Some((text, key)))
+    Ok(Some((text, key, n)))
 }

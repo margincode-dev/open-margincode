@@ -487,8 +487,9 @@ enum Cmd {
         #[arg(long)]
         repo: Option<String>,
     },
-    /// Every record of a repository, of every task and state, as newline-delimited JSON
-    /// (docs/record-format.md). Free and complete; nothing else is read.
+    /// Every record of a repository, of every task and state, with its task and verdicts, as
+    /// newline-delimited JSON (docs/record-format.md). Not the repository's rules, required
+    /// checks, constitution amendments, backlog or dream runs. No account needed.
     Export {
         /// Default: the task's repo, else the repository of this directory.
         #[arg(long)]
@@ -1535,8 +1536,9 @@ fn memory_context(
 }
 
 /// Writes `GET /v1/repos/{repo}/export` to `output` (else stdout) as it arrives. A regular file
-/// is written beside itself and renamed over only once the export is complete, so a failed
-/// export leaves the previous one as it was.
+/// is written beside itself, readable by its owner only, and renamed over only once the export is
+/// complete and checked, so a failed export leaves the previous one as it was. A symbolic link is
+/// written through: the new file goes beside its target and replaces that.
 fn export(client: &Client, repo: &str, output: Option<&Path>) -> Result<()> {
     let path = format!("/v1/repos/{}/export", urlencode(repo));
     let Some(file) = output else {
@@ -1546,19 +1548,24 @@ fn export(client: &Client, repo: &str, output: Option<&Path>) -> Result<()> {
         return Ok(());
     };
     let local = |e: std::io::Error| CliError::Local(format!("{}: {e}", file.display()));
-    let existing = std::fs::metadata(file).ok();
-    if existing.is_some_and(|m| !m.is_file()) {
+    let link = std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink());
+    let target = if link {
+        std::fs::canonicalize(file).map_err(local)?
+    } else {
+        file.to_path_buf()
+    };
+    if std::fs::metadata(&target).is_ok_and(|m| !m.is_file()) {
         let mut out = Tally::new(
             std::fs::OpenOptions::new()
                 .write(true)
-                .open(file)
+                .open(&target)
                 .map_err(local)?,
         );
         client.get_to(&path, &mut out)?;
         out.records(repo)?;
         return Ok(());
     }
-    let (tmp, created) = export_temp(file).map_err(local)?;
+    let (tmp, created) = export_temp(&target).map_err(local)?;
     let mut out = Tally::new(std::io::BufWriter::new(created));
     let done = client
         .get_to(&path, &mut out)
@@ -1566,7 +1573,7 @@ fn export(client: &Client, repo: &str, output: Option<&Path>) -> Result<()> {
         .and_then(|n| {
             let f = out.inner.into_inner().map_err(|e| local(e.into_error()))?;
             f.sync_all().map_err(local)?;
-            std::fs::rename(&tmp, file).map_err(local)?;
+            std::fs::rename(&tmp, &target).map_err(local)?;
             Ok(n)
         });
     match done {
@@ -1581,17 +1588,17 @@ fn export(client: &Client, repo: &str, output: Option<&Path>) -> Result<()> {
     }
 }
 
-/// A new file beside `file` for an export to be written to, named so that two runs never share
-/// one.
+/// A new file beside `file` for an export to be written to, readable and writable by its owner
+/// only, named so that two runs never share one.
 fn export_temp(file: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     for n in 0.. {
         let tmp = file.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-        {
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        match open.open(&tmp) {
             Ok(f) => return Ok((tmp, f)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -1600,12 +1607,14 @@ fn export_temp(file: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
     unreachable!()
 }
 
-/// A writer that keeps an export's first line, the lines it saw and whether the last one ended.
+/// A writer that keeps an export's first line, its last complete one and how many lines it saw.
 struct Tally<W> {
     inner: W,
     head: Vec<u8>,
+    last: Vec<u8>,
+    /// The line being written, empty once the last one ended.
+    line: Vec<u8>,
     lines: u64,
-    ended: bool,
 }
 
 impl<W: std::io::Write> Tally<W> {
@@ -1613,13 +1622,15 @@ impl<W: std::io::Write> Tally<W> {
         Tally {
             inner,
             head: Vec::new(),
+            last: Vec::new(),
+            line: Vec::new(),
             lines: 0,
-            ended: true,
         }
     }
 
-    /// The number of record lines, once the stream is checked: an error when it ended before
-    /// its header or in the middle of a line; a warning when the header counted otherwise.
+    /// The number of record lines, once the stream is checked: an error when its header is not
+    /// `margincode-records` version 1, or when it ended before its end line, inside a line or
+    /// with an end line that counts otherwise; a warning when the header counted otherwise.
     fn records(&mut self, repo: &str) -> Result<u64> {
         self.inner
             .flush()
@@ -1629,14 +1640,31 @@ impl<W: std::io::Write> Tally<W> {
                 "the export of {repo} ended {what}: the daemon stopped answering; run it again"
             ))
         };
-        if !self.ended {
+        if !self.line.is_empty() {
             return Err(broken("in the middle of a line"));
         }
         let head: serde_json::Value = serde_json::from_slice(&self.head)
             .ok()
             .filter(|_| self.lines > 0)
             .ok_or_else(|| broken("before its header"))?;
-        let records = self.lines - 1;
+        if head["format"] != "margincode-records" || head["version"] != 1 {
+            return Err(CliError::Local(format!(
+                "the daemon's export of {repo} is not margincode-records version 1: its header \
+                 says format {}, version {}; update av",
+                head["format"], head["version"]
+            )));
+        }
+        let end: serde_json::Value = serde_json::from_slice(&self.last)
+            .ok()
+            .filter(|end: &serde_json::Value| self.lines > 1 && end["end"] == true)
+            .ok_or_else(|| broken("before its end line"))?;
+        let records = self.lines - 2;
+        if end["records"].as_u64() != Some(records) {
+            return Err(broken(&format!(
+                "badly: its end line counts {} records, {records} arrived",
+                end["records"]
+            )));
+        }
         if let Some(said) = head["records"].as_u64()
             && said != records
         {
@@ -1652,14 +1680,17 @@ impl<W: std::io::Write> Tally<W> {
 impl<W: std::io::Write> std::io::Write for Tally<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let n = self.inner.write(buf)?;
-        let buf = &buf[..n];
-        if self.lines == 0 {
-            let end = buf.iter().position(|&b| b == b'\n').unwrap_or(buf.len());
-            self.head.extend_from_slice(&buf[..end]);
-        }
-        self.lines += buf.iter().filter(|&&b| b == b'\n').count() as u64;
-        if let Some(&last) = buf.last() {
-            self.ended = last == b'\n';
+        for piece in buf[..n].split_inclusive(|&b| b == b'\n') {
+            self.line.extend_from_slice(piece);
+            if piece.ends_with(b"\n") {
+                self.lines += 1;
+                let line = std::mem::take(&mut self.line);
+                if self.lines == 1 {
+                    self.head = line;
+                } else {
+                    self.last = line;
+                }
+            }
         }
         Ok(n)
     }

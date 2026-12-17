@@ -3333,6 +3333,32 @@ async fn records_at_says_once_per_session_that_a_wrong_record_can_be_corrected()
     );
 }
 
+/// A record stored before hidden characters were removed at write: its item's summary is the
+/// one line `markdown` shows, so a client that lists `items` (`av pr-check`) gets no hidden text.
+#[tokio::test]
+async fn records_at_items_strip_hidden_characters_as_the_markdown_does() {
+    let fx = fixture().await;
+    let rec = earlier_record(&fx, RecordKind::Note, "placeholder", "app/greeter.py").await;
+    sqlx::query("UPDATE records SET summary = $1 WHERE id = $2")
+        .bind("hello\u{200B} never\u{202E} shouts\nat all")
+        .bind(rec.id.0)
+        .execute(fx.store.pool())
+        .await
+        .unwrap();
+    let at = fx
+        .packer
+        .records_at(fx.task.id, "app/greeter.py", None)
+        .await
+        .unwrap();
+    assert_eq!(at.items.len(), 1, "{}", at.markdown);
+    assert_eq!(at.items[0].summary, "hello never shouts at all");
+    assert!(
+        at.markdown.contains("hello never shouts at all"),
+        "{}",
+        at.markdown
+    );
+}
+
 fn above_footer(md: &str) -> &str {
     md.rsplit_once("\ntokens: ").map_or(md, |(body, _)| body)
 }

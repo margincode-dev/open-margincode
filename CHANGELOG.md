@@ -92,6 +92,38 @@
   new fields do not change the version. No account needed. `-o FILE` is written privately
   (`0600` on Unix) and replaces FILE only once complete. New route `GET /v1/repos/{name}/export`
   (read-only, paged inside the daemon). No migration. Importing it back is not there yet.
+- **`av pr-check`: the repository's memory on any pull request.** No task needed: it reads the
+  branch's changed files with `git diff BASE...HEAD`, asks the daemon what memory holds at each
+  (`records/at`, no session, nothing marked as sent) and prints one Markdown block, dead ends
+  first, then decisions and notes, grouped by file. `--pr` posts it through `gh` and replaces it
+  in place like `av notes --pr`; with nothing found it makes no new comment but clears an old
+  block. `--json` prints the records. No model call.
+  `integrations/github/margincode-pr-check.yml` runs it on every pull request (the runner must
+  reach the daemon: Margincode Cloud or a self-hosted one), with a GitLab CI snippet beside it.
+  The `records/at` answer gains an `items` field (each record's id, kind, summary, author,
+  anchors and the marks its line carries: `draft`, `disputed`, `stale`, `changed`,
+  `overruled_by`, `origin`) and `left_out` (records the token cap left out, by kind), so the block
+  carries the same caveats and says when a file's records were cut. `--soft` turns a daemon,
+  network or `gh` failure into a warning and exit 0 (the sample workflow uses it). Deleted
+  files are looked up too. Record text, paths and symbols are escaped so no HTML, image or link
+  can form; `av notes` escapes the same way now, so a check without a command body shows its
+  summary as text rather than code. Only a comment that begins with the check's block is
+  replaced; a person's comment quoting it is left alone.
+  **The comment publishes the team's memory** (dead ends, decisions, unchecked drafts, records
+  of open tasks, agent names) to everyone who can read the pull request, so the sample workflow
+  skips a public repository unless the repository variable `MARGINCODE_PR_CHECK_PUBLIC` is
+  `true`. It installs a set release (`margincode@0.0.10`, one line to bump, never `@latest`) and
+  sets `AV_TIMEOUT_SECS` to 60. Only a comment written by the posting login is edited
+  (`--comment-author LOGIN`, else `github-actions[bot]` in GitHub Actions, else `gh api user`;
+  unknown: a new comment). The block stays under 60,000 bytes (GitHub refuses a comment over
+  65,536 characters), dropping records from the end and saying how many; an author name is cut
+  at 64 characters; hidden characters are removed from text, names, paths and symbols; `#123`,
+  `GH-123`, `owner/repo#123` and `www.` no longer link (a word joiner, as for `@name`), and `&`
+  is escaped so a reference written as an HTML entity (`&commat;name`, `&#x23;123`) links nothing
+  either (`av notes` too); a record line names its first three anchor symbols, then `+N more`; the "more
+  records" lines count only dead ends, decisions and notes (`records/at`'s `left_out` is now
+  counted by kind), and a file whose every record was cut still gets its line and a comment. In
+  GitHub Actions a `--soft` failure is also a `::warning::` annotation.
 
 ## 0.0.9 (2026-12-15)
 

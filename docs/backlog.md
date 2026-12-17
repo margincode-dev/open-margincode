@@ -22,6 +22,19 @@ the suspected cause, marked as a guess; the status.
   with the next migration rather than one of its own.
 - **Status.** Open.
 
+## 2026-12-16: two `margincode-bench` isolation tests failed once under load
+
+- **Where.** `cargo test --workspace --no-fail-fast -j 2` on the `av pr-check` branch at 33bb20c
+  (`crates/margincode-bench/tests/isolation.rs`, assertions at lines 580 and 1328).
+- **Seen.** `a_session_cannot_read_the_grading_files_or_an_earlier_session`: "every route was
+  tried", left 32, right 51. `the_preflight_names_an_open_earlier_run_directory_and_the_fix`:
+  "the probe as user nobody failed (signal: 9 (SIGKILL))". Another agent's build shared the 4
+  CPUs. The rest of the run was green.
+- **Ruled out.** Rerun alone (`cargo test -p margincode-bench --test it isolation::`): 16 of 16
+  passed. The branch does not touch `margincode-bench`.
+- **Guess.** The probes run under a time limit and were killed on a loaded machine.
+- **Status.** Open.
+
 ## 2026-12-15: `swarm::a_slow_checkpoint_never_overwrites_a_newer_head` failed once under load
 
 - **Where.** `cargo test --workspace --no-fail-fast` on PR 202's branch at d61fb8d

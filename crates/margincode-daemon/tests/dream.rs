@@ -3399,6 +3399,14 @@ async fn an_agreed_conflict_ranks_its_record_low_and_names_the_rule_until_the_ru
         None,
     )
     .await;
+    let item = at["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == json!(r))
+        .unwrap_or_else(|| panic!("{at}"));
+    assert_eq!(item["overruled_by"], json!(["art:1"]), "{at}");
+    assert_eq!(item["disputed"], true, "{at}");
     let at = at["markdown"].as_str().unwrap();
     assert!(
         line_of(at, &r).contains(&format!(

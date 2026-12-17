@@ -170,6 +170,11 @@ pub struct RunOutcome {
     /// cl100k tokens of `NOTES.md` (`notes`) or of the pack the av task starts with (`pack.md`), measured before the session; `None` in the other arms.
     #[serde(default)]
     pub memory_tokens: Option<u64>,
+    /// The git arms: every file whose content differs from `base_rev`'s tree after the session
+    /// ([`changed_files`]; `NOTES.md` included in `notes`). `None` in the av arms, and when it
+    /// could not be listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_files: Option<Vec<String>>,
 }
 
 impl RunOutcome {
@@ -251,6 +256,13 @@ pub fn scrubbed_copy(repo: &Path, rev: &str, dest: &Path) -> Result<()> {
     }
     git_ok(dest, &["remote", "remove", "origin"])?;
     git_ok(dest, &["reflog", "expire", "--expire=now", "--all"])?;
+    // a source cloned with `--shared` or `--reference` keeps its objects elsewhere, and so would
+    // the copy, later commits included: what `base` needs is copied in, and the link goes
+    let alternates = dest.join(".git/objects/info/alternates");
+    if alternates.exists() {
+        git_ok(dest, &["repack", "-a", "-d", "-q"])?;
+        std::fs::remove_file(&alternates).map_err(|e| format!("{}: {e}", alternates.display()))?;
+    }
     git_ok(dest, &["gc", "-q", "--prune=now"])?;
     Ok(())
 }
@@ -588,6 +600,82 @@ pub fn tree_matches(repo: &Path, rev: &str, dir: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The files of `dir` that differ from the tree of `rev` in `repo`: changed, removed, or new and
+/// not ignored by the `.gitignore` files in `dir`. Read through a scratch git directory
+/// (`scratch`, removed after) that borrows `repo`'s objects, never through the git directory in
+/// `dir`: the agent may have committed, rewritten or removed that one.
+pub fn changed_files(repo: &Path, rev: &str, dir: &Path, scratch: &Path) -> Result<Vec<String>> {
+    let listed = list_changes(repo, rev, dir, scratch);
+    if scratch.exists() {
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+    listed
+}
+
+fn list_changes(repo: &Path, rev: &str, dir: &Path, scratch: &Path) -> Result<Vec<String>> {
+    let common = git_in(
+        repo,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let objects = PathBuf::from(String::from_utf8_lossy(&common).trim()).join("objects");
+    let out = Command::new("git")
+        .args(["init", "-q", "--bare", "--template="])
+        .arg(scratch)
+        .output()
+        .map_err(|e| format!("git init: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git init: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let info = scratch.join("objects").join("info");
+    std::fs::create_dir_all(&info).map_err(|e| format!("{}: {e}", info.display()))?;
+    std::fs::write(info.join("alternates"), format!("{}\n", objects.display()))
+        .map_err(|e| format!("{}: {e}", info.display()))?;
+    let git = |args: &[&str]| -> Result<Vec<u8>> {
+        let out = Command::new("git")
+            .arg("--git-dir")
+            .arg(scratch)
+            .arg("--work-tree")
+            .arg(dir)
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.untrackedCache=false",
+                // the host's global ignore file must not hide what the agent added
+                "-c",
+                "core.excludesFile=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(out.stdout)
+    };
+    git(&["read-tree", "--end-of-options", rev])?;
+    let mut files = BTreeSet::new();
+    for listing in [
+        git(&["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z"])?,
+        git(&["ls-files", "--others", "--exclude-standard", "-z"])?,
+    ] {
+        files.extend(
+            listing
+                .split(|b| *b == 0)
+                .filter(|p| !p.is_empty())
+                .map(|p| String::from_utf8_lossy(p).into_owned()),
+        );
+    }
+    Ok(files.into_iter().collect())
 }
 
 pub struct Daemon {
@@ -933,6 +1021,7 @@ pub fn run_session(
         claude_killed: false,
         claude_exit: None,
         memory_tokens: None,
+        changed_files: None,
     };
 
     let (workspace, av_task, daemon) = if arm.uses_av() {
@@ -1106,6 +1195,17 @@ pub fn run_session(
         }
     }
 
+    if !arm.uses_av() {
+        // a failure here only loses the list: the session ran and its cost is recorded
+        let listed = resolve_rev(&spec.repo_path, &spec.base_rev).and_then(|base| {
+            changed_files(&spec.repo_path, &base, &workspace, &dir.join("changes.git"))
+        });
+        match listed {
+            Ok(files) => outcome.changed_files = Some(files),
+            Err(e) => eprintln!("warning: {}: changed files not listed: {e}", spec.name),
+        }
+    }
+
     // after the last checkpoint, so the hidden tests never enter av's history
     if !spec.hidden_tests.is_empty() {
         let fix = spec
@@ -1132,12 +1232,47 @@ pub fn run_session(
         }
         std::fs::copy(&src, &dest).map_err(|e| format!("{}: {e}", src.display()))?;
     }
-    let v = run_with_timeout(
-        shell(&spec.verify_cmd, &workspace, &dir.join("verify.log"))?,
-        Duration::from_secs(spec.verify_timeout_secs),
-    )?;
-    outcome.verify_exit = v.exit;
-    outcome.verify_timed_out = v.killed;
+    // replay's check: the parent's tests, as the agent cannot have changed them; a test it
+    // could not put back fails the check (an agent must not make its session not count)
+    let restored = match (spec.verify_untrusted, &outcome.changed_files) {
+        (false, _) => Ok(()),
+        (true, Some(files)) => resolve_rev(&spec.repo_path, &spec.base_rev).and_then(|base| {
+            crate::replay::restore_tests(
+                &spec.repo_path,
+                &base,
+                &workspace,
+                files,
+                &dir.join("restore.git"),
+            )
+        }),
+        (true, None) => Err("the changed files were not listed".into()),
+    };
+    if let Err(e) = restored {
+        eprintln!(
+            "warning: {}: the check fails: tests not put back: {e}",
+            spec.name
+        );
+        write_check_log(
+            &dir.join("verify.log"),
+            &format!("tests not put back: {e}\n"),
+        )?;
+    } else if spec.verify_untrusted {
+        match untrusted_verify(spec, &workspace, &dir, user) {
+            Ok(v) => {
+                outcome.verify_exit = v.exit;
+                outcome.verify_timed_out = v.killed;
+            }
+            Err(e) if e.starts_with(TAKE_BACK_FAILED) => return Err(e),
+            Err(e) => outcome = invalid(outcome, format!("the check could not run: {e}")),
+        }
+    } else {
+        let v = run_with_timeout(
+            shell(&spec.verify_cmd, &workspace, &dir.join("verify.log"))?,
+            Duration::from_secs(spec.verify_timeout_secs),
+        )?;
+        outcome.verify_exit = v.exit;
+        outcome.verify_timed_out = v.killed;
+    }
     write_json(
         &dir.join("outcome.json"),
         &serde_json::to_value(&outcome).expect("json"),
@@ -1146,6 +1281,110 @@ pub fn run_session(
         remove_work(&workspace, av_task.as_ref(), daemon.as_ref());
     }
     Ok(outcome)
+}
+
+/// The most of a check's output kept in `verify.log`; the rest is read and dropped.
+pub const CHECK_LOG_MAX: u64 = 1 << 20;
+
+const TAKE_BACK_FAILED: &str = "after the check, taking the working copy back failed";
+
+/// The variables the check keeps (and `LC_*`): it runs code the agent wrote, so nothing else of
+/// the harness's environment (a database URL, an SSH agent, a key) reaches it.
+pub const CHECK_ENV: [&str; 10] = [
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "TERM",
+    "TMPDIR",
+    "TZ",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+];
+
+fn check_keeps(name: &str) -> bool {
+    CHECK_ENV.contains(&name) || name.starts_with("LC_")
+}
+
+fn write_check_log(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write as _;
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).write(true).truncate(true);
+    isolate::open_private(o, path)?
+        .write_all(text.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `verify_cmd` when it runs what the agent wrote: only [`CHECK_ENV`] kept, the log
+/// capped at [`CHECK_LOG_MAX`], and with an agent user, as that user in the session's home, the
+/// working copy lent again and taken back after.
+fn untrusted_verify(
+    spec: &TaskSpec,
+    workspace: &Path,
+    dir: &Path,
+    user: Option<&AgentUser>,
+) -> Result<margincode_agentrun::process::Waited> {
+    use std::io::Read as _;
+    use std::os::unix::process::CommandExt;
+    let log = isolate::open_private(
+        {
+            let mut o = std::fs::OpenOptions::new();
+            o.create(true).write(true).truncate(true);
+            o
+        },
+        &dir.join("verify.log"),
+    )?;
+    let (reader, writer) = std::io::pipe().map_err(|e| format!("pipe: {e}"))?;
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c")
+        .arg(&spec.verify_cmd)
+        .current_dir(workspace)
+        .stdin(std::process::Stdio::null())
+        .stdout(writer.try_clone().map_err(|e| e.to_string())?)
+        .stderr(writer);
+    cmd.env_clear();
+    for (name, value) in std::env::vars_os() {
+        if check_keeps(&name.to_string_lossy()) {
+            cmd.env(name, value);
+        }
+    }
+    let mut lent = user.map(Lent::new);
+    if let (Some(user), Some(lent)) = (user, &mut lent) {
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join("tmp"))
+            .map_err(|e| format!("{}: {e}", home.display()))?;
+        lent.close.push(dir.to_path_buf());
+        lent.trees.extend([workspace.to_path_buf(), home.clone()]);
+        isolate::set_mode(dir, 0o711)?;
+        for tree in &lent.trees {
+            user.give(tree)?;
+        }
+        cmd.uid(user.uid)
+            .gid(user.gid)
+            .env("HOME", &home)
+            .env("TMPDIR", home.join("tmp"))
+            .env("USER", &user.name)
+            .env("LOGNAME", &user.name);
+        for var in HOME_ENV {
+            cmd.env_remove(var);
+        }
+    }
+    let (done, copied) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut log, mut reader) = (log, reader);
+        let _ = std::io::copy(&mut (&mut reader).take(CHECK_LOG_MAX), &mut log);
+        let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        let _ = done.send(());
+    });
+    let waited = run_with_timeout(cmd, Duration::from_secs(spec.verify_timeout_secs));
+    if let Some(lent) = &mut lent {
+        lent.take_back()
+            .map_err(|e| format!("{TAKE_BACK_FAILED}: {e}"))?;
+    }
+    // a process the check left in the background may hold the pipe open; the log stops here
+    let _ = copied.recv_timeout(Duration::from_secs(5));
+    waited
 }
 
 /// After the take-back: what the hooks wrote in the agent user's home is kept in the session

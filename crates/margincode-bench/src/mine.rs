@@ -44,7 +44,32 @@ pub fn goal_from_message(subject: &str, body: &str) -> String {
 
 pub use margincode_core::history::housekeeping;
 
+/// A commit `mine` keeps: its id, the goal from its message, every path it changed with its
+/// `git diff --name-status` letter, and the lines it added and removed in non-test source files.
+pub struct MinedCommit {
+    pub sha: String,
+    pub goal: String,
+    pub changed: Vec<(String, String)>,
+    pub lines: usize,
+}
+
 pub fn mine(repo: &Path, args: &MineArgs) -> Result<Vec<RetrievalTask>> {
+    Ok(mined_commits(repo, args, false)?
+        .into_iter()
+        .map(|c| RetrievalTask {
+            name: format!("{}-{}", args.prefix, &c.sha[..7.min(c.sha.len())]),
+            repo_path: args.repo_path.clone().into(),
+            base_rev: format!("{}^", c.sha),
+            fix_rev: c.sha,
+            goal: c.goal,
+        })
+        .collect())
+}
+
+/// Newest first (`git log` order), at most `args.limit`. With `nul`, paths are read from
+/// `git diff -z`, as they are; without, as `mine` has always read them (git quotes a path with
+/// special or non-ASCII characters, and such a path is not counted as a source file).
+pub fn mined_commits(repo: &Path, args: &MineArgs, nul: bool) -> Result<Vec<MinedCommit>> {
     let mut log_args = vec!["log", "--no-merges", "--format=%H%x00%P%x00%s%x00%b%x1e"];
     let since;
     if let Some(s) = &args.since {
@@ -67,31 +92,43 @@ pub fn mine(repo: &Path, args: &MineArgs) -> Result<Vec<RetrievalTask>> {
         else {
             continue;
         };
-        let numstat = git(
-            repo,
-            &["diff", "--numstat", "--no-renames", &format!("{sha}^"), sha],
-        )?;
-        let status = git(
-            repo,
-            &[
-                "diff",
-                "--name-status",
-                "--no-renames",
-                &format!("{sha}^"),
-                sha,
-            ],
-        )?;
-        let modified: Vec<&str> = status
-            .lines()
-            .filter_map(|l| l.split_once('\t'))
+        let parent = format!("{sha}^");
+        let diff = |kind: &str| {
+            let mut a = vec!["diff", kind, "--no-renames"];
+            if nul {
+                a.push("-z");
+            }
+            a.extend([parent.as_str(), sha]);
+            git(repo, &a)
+        };
+        let numstat = diff("--numstat")?;
+        let status = diff("--name-status")?;
+        let changed: Vec<(String, String)> = if nul {
+            let fields: Vec<&str> = status.split('\0').collect();
+            fields
+                .chunks_exact(2)
+                .map(|f| (f[0].to_owned(), f[1].to_owned()))
+                .collect()
+        } else {
+            status
+                .lines()
+                .filter_map(|l| l.split_once('\t'))
+                .map(|(st, p)| (st.to_owned(), p.to_owned()))
+                .collect()
+        };
+        let modified = changed
+            .iter()
             .filter(|(st, p)| st.starts_with('M') && indexable(p) && !is_test_path(p))
-            .map(|(_, p)| p)
-            .collect();
-        if modified.is_empty() || modified.len() > args.max_files {
+            .count();
+        if modified == 0 || modified > args.max_files {
             continue;
         }
-        let lines: usize = numstat
-            .lines()
+        let records: Vec<&str> = match nul {
+            true => numstat.split('\0').collect(),
+            false => numstat.lines().collect(),
+        };
+        let lines: usize = records
+            .iter()
             .filter_map(|l| {
                 let mut it = l.split('\t');
                 let (a, d, p) = (it.next()?, it.next()?, it.next()?);
@@ -102,12 +139,11 @@ pub fn mine(repo: &Path, args: &MineArgs) -> Result<Vec<RetrievalTask>> {
         if lines > args.max_lines {
             continue;
         }
-        out.push(RetrievalTask {
-            name: format!("{}-{}", args.prefix, &sha[..7.min(sha.len())]),
-            repo_path: args.repo_path.clone().into(),
-            base_rev: format!("{sha}^"),
-            fix_rev: sha.to_owned(),
+        out.push(MinedCommit {
+            sha: sha.to_owned(),
             goal,
+            changed,
+            lines,
         });
     }
     Ok(out)

@@ -3,6 +3,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::Result;
+use crate::events::ParsedSession;
 use crate::metrics::compute_priced;
 use crate::report::{Meta, Row, Status, read_rows, render_report};
 use crate::runner::{Arm, Daemon, RunConfig, Vendor, parse_session, run_session};
@@ -82,14 +83,26 @@ fn worst_case_usd(r: &Row, session_cap_usd: f64) -> f64 {
     r.cost_usd.max(reported.unwrap_or(session_cap_usd))
 }
 
+fn positive(v: f64) -> bool {
+    v.is_finite() && v > 0.0
+}
+
 /// `--hard-cap-usd` is only a bound if no one session and no budget can go past it, and if the
-/// agent CLI takes Claude Code's per-session limit.
+/// agent CLI takes Claude Code's per-session limit. Every limit is a finite amount above zero.
 fn check_hard_cap(args: &RunArgs, cfg: &RunConfig) -> Result<()> {
+    if !positive(cfg.session_cap_usd) {
+        return Err(format!(
+            "--session-cap-usd must be a finite amount above 0, not {}",
+            cfg.session_cap_usd
+        ));
+    }
     let Some(cap) = cfg.hard_cap_usd else {
         return Ok(());
     };
-    if cap.is_nan() || cap <= 0.0 {
-        return Err("--hard-cap-usd must be positive".into());
+    if !positive(cap) {
+        return Err(format!(
+            "--hard-cap-usd must be a finite amount above 0, not {cap}"
+        ));
     }
     if cfg.vendor != Vendor::Claude {
         return Err(format!(
@@ -252,7 +265,7 @@ fn open_result(path: &Path, append: bool, private: bool) -> Result<std::fs::File
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn write_result(path: &Path, bytes: impl AsRef<[u8]>, private: bool) -> Result<()> {
+pub(crate) fn write_result(path: &Path, bytes: impl AsRef<[u8]>, private: bool) -> Result<()> {
     open_result(path, false, private)?
         .write_all(bytes.as_ref())
         .map_err(|e| format!("{}: {e}", path.display()))
@@ -361,8 +374,11 @@ pub fn run(specs: &[TaskSpec], args: &RunArgs, cfg: &RunConfig) -> Result<RunRep
             hard_cap_stop: None,
         });
     }
-    if args.budget_usd <= 0.0 {
-        return Err("--budget-usd must be positive".into());
+    if !positive(args.budget_usd) {
+        return Err(format!(
+            "--budget-usd must be a finite amount above 0, not {}",
+            args.budget_usd
+        ));
     }
     if !args.meta.rev_known() {
         return Err(format!(
@@ -507,6 +523,8 @@ fn run_sessions(
                 cost_usd: 0.0,
                 memory_tokens: None,
                 claude_cost_usd: None,
+                changed_files: None,
+                failure: None,
             }
         } else {
             let worst_text = cfg.hard_cap_usd.map_or_else(String::new, |cap| {
@@ -540,6 +558,8 @@ fn run_sessions(
                 wall_secs: o.wall_secs,
                 memory_tokens: o.memory_tokens,
                 claude_cost_usd: parsed.result.as_ref().and_then(|r| r.cost_usd),
+                changed_files: o.changed_files.clone(),
+                failure: session_failure(o.claude_killed, &parsed, &events),
             }
         };
         worst += worst_case_usd(&row, cfg.session_cap_usd);
@@ -566,6 +586,32 @@ fn run_sessions(
     })
 }
 
+/// Why a session did not end on its own, or `None`. Running out of turns or of the session's
+/// budget (`error_max_turns`, `error_max_budget_usd`) is the model's own result, not a failure.
+fn session_failure(killed: bool, parsed: &ParsedSession, events: &str) -> Option<String> {
+    if killed {
+        return Some("killed: the session timeout".into());
+    }
+    let result = match &parsed.result {
+        None => return Some("no result event".into()),
+        Some(r) => r,
+    };
+    if !result.is_error {
+        return None;
+    }
+    let subtype = events
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|e| e["type"] == "result")
+        .and_then(|e| e["subtype"].as_str().map(str::to_owned));
+    match subtype.as_deref() {
+        Some("error_max_turns" | "error_max_budget_usd") => None,
+        Some(s) => Some(format!("error result ({s})")),
+        None => Some("error result".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -584,6 +630,8 @@ mod tests {
             cost_usd: 0.01,
             memory_tokens: None,
             claude_cost_usd: reported,
+            changed_files: None,
+            failure: None,
         };
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(worst_case_usd(&row(Some(bad)), 0.11), 0.11, "{bad}");

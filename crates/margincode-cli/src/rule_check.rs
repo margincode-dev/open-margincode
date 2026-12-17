@@ -4,10 +4,11 @@
 //! is wrong, so every doubt (a template, an example, a generated file, a makefile that can make
 //! more than it lists) means no finding.
 
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use margincode_core::rulefile::is_rule_file;
@@ -16,10 +17,33 @@ use serde::Serialize;
 
 pub const MAX_FILES: usize = 200;
 pub const MAX_FILE_BYTES: u64 = 256 << 10;
-/// Past this many entries the tree is not walked further and nothing is flagged: a path that
-/// looks missing might be in the part not seen.
-const MAX_ENTRIES: usize = 500_000;
 const MAX_MANIFEST_BYTES: u64 = 4 << 20;
+/// A longer `.gitignore` line, or more lines than this in all, and no path is flagged: a pattern
+/// not read might have ignored it.
+const MAX_IGNORE_PATTERN: usize = 1024;
+const MAX_IGNORE_LINES: usize = 5_000;
+/// A name with more dots than this is not indexed by its dotted prefixes.
+const MAX_STEM_DOTS: usize = 8;
+
+/// The work one run may do; every file in the checkout is someone else's input.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Past this many entries the tree is not walked further and nothing is flagged: what looks
+    /// missing might be in the part not seen.
+    pub entries: usize,
+    /// References checked in one rule file, and in all of them.
+    pub claims_per_file: usize,
+    pub claims: usize,
+    /// Index entries and ignore patterns compared, in all; past it no path is flagged.
+    pub steps: usize,
+}
+
+pub const LIMITS: Limits = Limits {
+    entries: 500_000,
+    claims_per_file: 2_000,
+    claims: 20_000,
+    steps: 5_000_000,
+};
 const SKIP_DIRS: [&str; 8] = [
     ".git",
     "node_modules",
@@ -128,8 +152,7 @@ const PLACEHOLDER_ARGS: [&str; 13] = [
 /// `yarn run X` and `bun run X` also run a dependency's binary; these are common ones whose
 /// name is not their package's.
 const JS_BINS: [&str; 6] = ["tsc", "tsx", "ts-node", "vue-tsc", "next", "nuxt"];
-const SHELL_FENCES: [&str; 12] = [
-    "",
+const SHELL_FENCES: [&str; 9] = [
     "sh",
     "bash",
     "shell",
@@ -139,8 +162,26 @@ const SHELL_FENCES: [&str; 12] = [
     "shell-session",
     "shellsession",
     "terminal",
-    "text",
-    "txt",
+];
+/// Fences whose lines are as often prose as commands: `make sure the build passes`.
+const PLAIN_FENCES: [&str; 3] = ["", "text", "txt"];
+/// A word after `make` or `just` that says the line is prose (`all` is a real target).
+const STOP_WORDS: [&str; 22] = [
+    "sure", "it", "the", "a", "an", "use", "changes", "your", "this", "that", "any", "to", "of",
+    "and", "or", "in", "on", "with", "for", "is", "be", "you",
+];
+/// Cargo subcommands whose `-p` names a dependency or a crate on crates.io.
+const CARGO_DEP_COMMANDS: [&str; 10] = [
+    "update",
+    "tree",
+    "add",
+    "remove",
+    "install",
+    "uninstall",
+    "search",
+    "info",
+    "pkgid",
+    "vendor",
 ];
 
 #[derive(Debug, Serialize)]
@@ -149,7 +190,18 @@ pub struct Report {
     pub rule_files: usize,
     pub checked: usize,
     pub findings: usize,
+    /// A limit stopped the checks early: findings are a floor.
+    pub truncated: bool,
+    /// False when the walk stopped early or a directory could not be read: nothing is flagged.
+    pub walk_complete: bool,
+    pub skipped: Vec<Skipped>,
     pub files: Vec<FileReport>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Skipped {
+    pub path: String,
+    pub reason: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -157,6 +209,7 @@ pub struct FileReport {
     pub path: String,
     pub lines: usize,
     pub checked: usize,
+    pub truncated: bool,
     pub findings: Vec<Finding>,
 }
 
@@ -170,6 +223,10 @@ pub struct Finding {
 
 /// Checks every rule file under `root` (a directory).
 pub fn check(root: &Path) -> io::Result<Report> {
+    check_with(root, LIMITS)
+}
+
+pub fn check_with(root: &Path, limits: Limits) -> io::Result<Report> {
     if !root.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -177,45 +234,74 @@ pub fn check(root: &Path) -> io::Result<Report> {
         ));
     }
     let root = root.canonicalize()?;
-    let co = Checkout::load(&root);
+    let co = Checkout::load(&root, limits);
     let mut files = Vec::new();
+    let mut skipped = Vec::new();
+    let mut claims_left = limits.claims;
     for rel in &co.rule_files {
-        let Ok(text) = fs::read_to_string(root.join(rel)) else {
-            continue;
+        let reason = match fs::symlink_metadata(root.join(rel)) {
+            Ok(m) if m.len() > MAX_FILE_BYTES => "over 256 KiB",
+            Ok(_) => match fs::read(root.join(rel)).map(String::from_utf8) {
+                Ok(Ok(text)) => {
+                    files.push(check_file(&co, rel, &text, &mut claims_left));
+                    continue;
+                }
+                Ok(Err(_)) => "not UTF-8",
+                Err(_) => "unreadable",
+            },
+            Err(_) => "unreadable",
         };
-        files.push(check_file(&co, rel, &text));
+        skipped.push(Skipped {
+            path: rel.clone(),
+            reason,
+        });
     }
     Ok(Report {
         root: root.display().to_string(),
         rule_files: files.len(),
         checked: files.iter().map(|f| f.checked).sum(),
         findings: files.iter().map(|f| f.findings.len()).sum(),
+        truncated: co.truncated.get() || files.iter().any(|f| f.truncated),
+        walk_complete: co.complete,
+        skipped,
         files,
     })
 }
 
 /// The human report: findings by file, a summary, and one hint.
 pub fn render(r: &Report) -> String {
+    let mut out = String::new();
+    for s in &r.skipped {
+        out += &format!("skipped {}: {}\n", escape(&s.path), s.reason);
+    }
     if r.rule_files == 0 {
-        return format!(
+        out += &format!(
             "no agent rule file (CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules, .windsurfrules, \
              .github/copilot-instructions.md, .cursor/rules/) in {}\n",
-            r.root
+            escape(&r.root)
         );
+        return out;
     }
-    let mut out = String::new();
     for f in r.files.iter().filter(|f| !f.findings.is_empty()) {
         for x in &f.findings {
             out += &format!(
                 "{}:{}  {}  `{}`  {}\n",
-                f.path,
+                escape(&f.path),
                 x.line,
                 x.kind.replace('_', " "),
-                x.claim,
+                escape(&x.claim),
                 x.reason
             );
         }
         out.push('\n');
+    }
+    if !r.walk_complete {
+        out += "the tree was not read in full (over the entry limit, or a directory could not be \
+                read): nothing is flagged\n";
+    }
+    if r.truncated {
+        out += "stopped early at a work limit (references per file, in all, or lookups): \
+                findings are a floor\n";
     }
     out += &format!(
         "{} rule file{}, {} reference{} checked, {} not supported by the code\n",
@@ -236,21 +322,43 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
+/// Text from the checkout, safe to print: control and bidi characters as `\u{..}`.
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            out += &format!("\\u{{{:x}}}", c as u32);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// What the checkout holds, read once.
 struct Checkout {
     root: PathBuf,
     /// Every walked entry, relative and `/`-separated, sorted.
     paths: Vec<String>,
+    /// Whether each of `paths` is a directory (never a symlink).
+    is_dir: Vec<bool>,
+    /// Indices into `paths` by last segment, and by each dotted prefix of it (`x.d.ts`: `x`,
+    /// `x.d`), so a suffix lookup reads one list, not the tree.
+    by_name: HashMap<String, Vec<usize>>,
+    by_stem: HashMap<String, Vec<usize>>,
     /// False when the walk stopped early or a directory could not be read.
     complete: bool,
     rule_files: Vec<String>,
-    /// Each `.gitignore`'s directory and patterns.
-    ignores: Vec<(String, String)>,
+    /// Each `.gitignore` pattern with its directory, as an anchored regex.
+    ignores: Vec<(String, Regex)>,
+    /// False when an ignore line was too long, did not compile or was past the line cap.
+    ignores_complete: bool,
     /// Submodule paths: empty in a clone made without them.
     submodules: Vec<String>,
     /// `None`: no package.json, or one did not parse.
     scripts: Option<HashSet<String>>,
-    js_deps: HashSet<String>,
+    /// Dependencies, and a scoped one's name after its `/`: `yarn run X` may run their binary.
+    js_bins: HashSet<String>,
     /// `None`: no root makefile, or a makefile can make targets it does not list.
     make_targets: Option<HashSet<String>>,
     /// Root entries' names up to their first dot: `make hello` builds `hello.c` by itself.
@@ -259,21 +367,46 @@ struct Checkout {
     cargo_names: Option<HashSet<String>>,
     /// `None`: no root justfile, or it imports, has modules or falls back.
     just_recipes: Option<HashSet<String>>,
+    /// Work left (`Limits::steps`), and answers already worked out, per path and directory.
+    steps: Cell<usize>,
+    step_limit: usize,
+    claims_per_file: usize,
+    memo: RefCell<HashMap<(String, String), bool>>,
+    /// A limit was hit outside one rule file's own count.
+    truncated: Cell<bool>,
+}
+
+/// What is at a path, read without following a symlink at any step.
+#[derive(PartialEq)]
+enum Probe {
+    Missing,
+    File,
+    Dir,
+    /// Through or at a symlink, or unreadable: cannot tell.
+    Unknown,
 }
 
 impl Checkout {
-    fn load(root: &Path) -> Checkout {
-        let (paths, complete) = walk(root);
+    fn load(root: &Path, limits: Limits) -> Checkout {
+        let (walked, complete) = walk(root, limits.entries);
+        let (paths, is_dir): (Vec<String>, Vec<bool>) = walked.into_iter().unzip();
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_stem: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, p) in paths.iter().enumerate() {
+            let name = p.rsplit('/').next().unwrap_or(p);
+            by_name.entry(name.to_owned()).or_default().push(i);
+            for (at, _) in name.match_indices('.').take(MAX_STEM_DOTS) {
+                by_stem.entry(name[..at].to_owned()).or_default().push(i);
+            }
+        }
         let mut rule_files: Vec<String> = paths
             .iter()
             .filter(|p| is_rule_file(p))
-            .filter(|p| {
-                fs::symlink_metadata(root.join(p))
-                    .is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE_BYTES)
-            })
+            .filter(|p| fs::symlink_metadata(root.join(p)).is_ok_and(|m| m.is_file()))
             .cloned()
             .collect();
         rule_files.sort_by_key(|p| (p.matches('/').count(), p.clone()));
+        let too_many_rule_files = rule_files.len() > MAX_FILES;
         rule_files.truncate(MAX_FILES);
         let named = |names: &[&str]| -> Vec<&String> {
             paths
@@ -289,7 +422,7 @@ impl Checkout {
         };
         let at_root = |names: &[&str]| paths.iter().any(|p| names.contains(&p.as_str()));
 
-        let (mut scripts, mut js_deps) = (Some(HashSet::new()), HashSet::new());
+        let (mut scripts, mut js_bins) = (Some(HashSet::new()), HashSet::new());
         let packages = named(&["package.json"]);
         if packages.is_empty() || !named(&["package.yaml", "package.json5"]).is_empty() {
             scripts = None;
@@ -309,8 +442,11 @@ impl Checkout {
                 "peerDependencies",
                 "optionalDependencies",
             ] {
-                if let Some(obj) = v[k].as_object() {
-                    js_deps.extend(obj.keys().cloned());
+                for dep in v[k].as_object().into_iter().flat_map(|o| o.keys()) {
+                    js_bins.insert(dep.clone());
+                    if let Some((_, bin)) = dep.rsplit_once('/') {
+                        js_bins.insert(bin.to_owned());
+                    }
                 }
             }
         }
@@ -361,21 +497,36 @@ impl Checkout {
             all
         };
 
+        let mut ignores = Vec::new();
+        let mut ignores_complete = true;
+        for p in named(&[".gitignore"]) {
+            let dir = p.rsplit_once('/').map_or("", |(d, _)| d);
+            let Some(text) = read(p) else { continue };
+            let lines = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!'));
+            for l in lines {
+                if ignores.len() >= MAX_IGNORE_LINES {
+                    ignores_complete = false;
+                    break;
+                }
+                match ignore_regex(l) {
+                    Some(re) => ignores.push((dir.to_owned(), re)),
+                    None => ignores_complete = false,
+                }
+            }
+            if !ignores_complete {
+                break;
+            }
+        }
+
         Checkout {
             root: root.to_path_buf(),
             complete,
             rule_files,
-            ignores: named(&[".gitignore"])
-                .into_iter()
-                .filter_map(|p| Some((p.rsplit_once('/').map_or("", |(d, _)| d), read(p)?)))
-                .flat_map(|(dir, t)| {
-                    t.lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!'))
-                        .map(|l| (dir.to_owned(), l.to_owned()))
-                        .collect::<Vec<_>>()
-                })
-                .collect(),
+            ignores,
+            ignores_complete,
             submodules: read(".gitmodules").map_or_else(Vec::new, |t| {
                 t.lines()
                     .filter_map(|l| l.trim().strip_prefix("path"))
@@ -384,7 +535,7 @@ impl Checkout {
                     .collect()
             }),
             scripts,
-            js_deps,
+            js_bins,
             make_targets,
             root_stems: paths
                 .iter()
@@ -394,92 +545,181 @@ impl Checkout {
             cargo_names,
             just_recipes,
             paths,
+            is_dir,
+            by_name,
+            by_stem,
+            steps: Cell::new(0),
+            step_limit: limits.steps,
+            claims_per_file: limits.claims_per_file,
+            memo: RefCell::new(HashMap::new()),
+            truncated: Cell::new(too_many_rule_files || !ignores_complete),
         }
     }
 
-    fn exists(&self, rel: &Path) -> bool {
-        fs::symlink_metadata(self.root.join(rel)).is_ok()
+    /// Spends one step; false once the budget is gone.
+    fn step(&self) -> bool {
+        if self.steps.get() >= self.step_limit {
+            self.truncated.set(true);
+            return false;
+        }
+        self.steps.set(self.steps.get() + 1);
+        true
     }
 
-    /// `cand` passed every skip: is it missing for sure?
+    /// Whether a walked path listed under `key` in `index` passes `test`; `None` when the
+    /// budget ran out first.
+    fn any_in(
+        &self,
+        index: &HashMap<String, Vec<usize>>,
+        key: &str,
+        test: impl Fn(usize) -> bool,
+    ) -> Option<bool> {
+        for &i in index.get(key).map_or(&[][..], Vec::as_slice) {
+            if !self.step() {
+                return None;
+            }
+            if test(i) {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    fn probe(&self, base: &str, rel: &str) -> Probe {
+        let rel = Path::new(base).join(rel);
+        let comps: Vec<Component> = rel.components().collect();
+        let mut at = self.root.clone();
+        let mut kind = Probe::Dir;
+        for c in &comps {
+            let Component::Normal(name) = c else {
+                return Probe::Unknown;
+            };
+            if kind == Probe::File {
+                return Probe::Missing;
+            }
+            at.push(name);
+            kind = match fs::symlink_metadata(&at) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Probe::Missing,
+                Err(_) => return Probe::Unknown,
+                Ok(m) if m.file_type().is_symlink() => return Probe::Unknown,
+                Ok(m) if m.is_dir() => Probe::Dir,
+                Ok(_) => Probe::File,
+            };
+        }
+        kind
+    }
+
+    /// `cand` passed every skip: is it missing for sure? The same question is answered once.
     fn path_missing(&self, cand: &str, dir: &str) -> bool {
-        if !self.complete {
+        if !self.complete || !self.ignores_complete {
             return false;
         }
+        let key = (cand.to_owned(), dir.to_owned());
+        if let Some(&missing) = self.memo.borrow().get(&key) {
+            return missing;
+        }
+        let missing = self.missing(cand, dir).unwrap_or(false);
+        self.memo.borrow_mut().insert(key, missing);
+        missing
+    }
+
+    /// `None`: cannot tell within the budget.
+    fn missing(&self, cand: &str, dir: &str) -> Option<bool> {
         let first = cand.split('/').next().unwrap_or(cand);
-        let parent = cand.rsplit_once('/').map_or("", |(p, _)| p);
-        let bases = [Path::new(""), Path::new(dir)];
-        if !bases.iter().any(|b| self.root.join(b).join(first).is_dir()) {
-            return false;
+        let (parent, name) = cand.rsplit_once('/').unwrap_or(("", cand));
+        let bases = ["", dir];
+        if !bases.iter().any(|b| self.probe(b, first) == Probe::Dir) {
+            return Some(false);
         }
         let parent_tail = format!("/{parent}");
-        let parent_exists = bases
-            .iter()
-            .any(|b| self.root.join(b).join(parent).is_dir())
-            || self
-                .paths
-                .iter()
-                .any(|p| p.ends_with(&parent_tail) && self.root.join(p).is_dir());
+        let parent_name = parent.rsplit('/').next().unwrap_or(parent);
+        let parent_exists = bases.iter().any(|b| self.probe(b, parent) == Probe::Dir)
+            || self.any_in(&self.by_name, parent_name, |i| {
+                self.is_dir[i] && self.paths[i].ends_with(&parent_tail)
+            })?;
         if !parent_exists {
-            return false;
+            return Some(false);
         }
-        if bases.iter().any(|b| self.exists(&b.join(cand))) {
-            return false;
+        if bases.iter().any(|b| self.probe(b, cand) != Probe::Missing) {
+            return Some(false);
         }
         let tail = format!("/{cand}");
-        let extensionless = !EXTENSION.is_match(cand.rsplit('/').next().unwrap_or(cand));
-        let stem = format!("{cand}.");
-        let stem_tail = format!("/{cand}.");
-        !self.paths.iter().any(|p| {
-            p.ends_with(&tail)
-                || (extensionless && (p.starts_with(&stem) || p.contains(&stem_tail)))
-        })
+        if self.any_in(&self.by_name, name, |i| self.paths[i].ends_with(&tail))? {
+            return Some(false);
+        }
+        if EXTENSION.is_match(name) {
+            return Some(true);
+        }
+        // `x.rs` or `x.ts` for `x`, in a directory that is or ends with the parent.
+        if name.matches('.').count() >= MAX_STEM_DOTS {
+            return None;
+        }
+        let found = self.any_in(&self.by_stem, name, |i| {
+            let q_dir = self.paths[i].rsplit_once('/').map_or("", |(d, _)| d);
+            q_dir == parent || q_dir.ends_with(&parent_tail)
+        })?;
+        Some(!found)
     }
 
     /// Gitignored, or in a submodule: absent from a fresh clone, so not a claim to check.
+    /// Past the budget, true: not checked.
     fn ignored(&self, cand: &str) -> bool {
-        if self
-            .submodules
-            .iter()
-            .any(|m| cand == m || cand.starts_with(&format!("{m}/")))
-        {
-            return true;
+        for m in &self.submodules {
+            if !self.step() {
+                return true;
+            }
+            if cand == m
+                || cand
+                    .strip_prefix(m.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+            {
+                return true;
+            }
         }
-        self.ignores.iter().any(|(dir, pat)| {
+        for (dir, re) in &self.ignores {
             let rel = if dir.is_empty() {
                 cand
             } else {
-                match cand.strip_prefix(&format!("{dir}/")) {
+                match cand
+                    .strip_prefix(dir.as_str())
+                    .and_then(|r| r.strip_prefix('/'))
+                {
                     Some(r) => r,
-                    None => return false,
+                    None => continue,
                 }
             };
-            let segs: Vec<&str> = rel.split('/').collect();
-            let pat = pat.trim_end_matches('/');
-            let anchored = pat.contains('/');
-            let pat = pat.trim_start_matches('/');
-            (1..=segs.len()).any(|k| {
-                if anchored {
-                    glob(pat.as_bytes(), segs[..k].join("/").as_bytes())
-                } else {
-                    glob(pat.as_bytes(), segs[k - 1].as_bytes())
-                }
-            })
-        })
+            if !self.step() || re.is_match(rel) {
+                return true;
+            }
+        }
+        false
     }
 
-    /// Each claim a command makes that can be checked here, and whether it is missing.
-    fn command_claims(&self, toks: &[&str], out: &mut Vec<(&'static str, String, bool)>) {
+    /// Each claim a command makes that can be checked here, and whether it is missing. `plain`:
+    /// a code span or a fence without a shell language, where a line is as often prose.
+    fn command_claims(
+        &self,
+        toks: &[&str],
+        plain: bool,
+        out: &mut Vec<(&'static str, String, bool)>,
+    ) {
         let arg_ok = |x: &str, class: &Regex| class.is_match(x) && !placeholder_arg(x);
+        // `make sure the build passes`, `just run the tests`.
+        let prose = |args: &[&str]| {
+            plain
+                && (args.len() > 3
+                    || args.iter().any(|a| {
+                        !PLAIN_ARG.is_match(a)
+                            || STOP_WORDS.contains(&a.to_ascii_lowercase().as_str())
+                    }))
+        };
         match toks {
             [tool @ ("npm" | "pnpm" | "yarn" | "bun"), "run", x, ..]
                 if !x.starts_with('-') && arg_ok(x, &SCRIPT) =>
             {
                 let Some(scripts) = &self.scripts else { return };
                 let may_be_bin = matches!(*tool, "yarn" | "bun")
-                    && (self.js_deps.contains(*x)
-                        || JS_BINS.contains(x)
-                        || self.js_deps.iter().any(|d| d.ends_with(&format!("/{x}"))));
+                    && (self.js_bins.contains(*x) || JS_BINS.contains(x));
                 if may_be_bin
                     || (*tool == "npm" && *x == "env")
                     || (*tool == "bun" && x.contains('.'))
@@ -488,11 +728,12 @@ impl Checkout {
                 }
                 out.push(("missing_script", x.to_string(), !scripts.contains(*x)));
             }
-            ["make", args @ ..] if !args.iter().any(|a| a.starts_with('-')) => {
+            ["make", args @ ..] if !args.iter().any(|a| a.starts_with('-')) && !prose(args) => {
                 let Some(targets) = &self.make_targets else {
                     return;
                 };
-                for x in args.iter().filter(|a| !a.contains('=') && arg_ok(a, &MAKE)) {
+                let wanted = args.iter().filter(|a| !a.contains('=') && arg_ok(a, &MAKE));
+                for x in wanted.take(if plain { 1 } else { usize::MAX }) {
                     let missing = !targets.contains(*x) && !self.root_stems.contains(*x);
                     out.push(("missing_make_target", x.to_string(), missing));
                 }
@@ -501,6 +742,10 @@ impl Checkout {
                 let Some(names) = &self.cargo_names else {
                     return;
                 };
+                let sub = args.iter().find(|a| !a.starts_with(['-', '+']));
+                if sub.is_some_and(|s| CARGO_DEP_COMMANDS.contains(s)) {
+                    return;
+                }
                 let mut it = args.iter().take_while(|a| **a != "--");
                 while let Some(a) = it.next() {
                     let spec = match *a {
@@ -518,7 +763,7 @@ impl Checkout {
                     }
                 }
             }
-            ["just", x, ..] if !x.starts_with('-') && arg_ok(x, &CRATE) => {
+            ["just", x, ..] if !x.starts_with('-') && arg_ok(x, &CRATE) && !prose(&toks[1..]) => {
                 let Some(recipes) = &self.just_recipes else {
                     return;
                 };
@@ -530,6 +775,7 @@ impl Checkout {
 }
 
 static SCRIPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9:_.-]+$").unwrap());
+static PLAIN_ARG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_.:=/-]+$").unwrap());
 static MAKE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_.-]+$").unwrap());
 static CRATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]+$").unwrap());
 static PATH_CHARS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._@+/-]+$").unwrap());
@@ -553,9 +799,9 @@ static TOML_NAME: LazyLock<Regex> = LazyLock::new(|| {
 static JUST_RECIPE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^@?([A-Za-z0-9_-]+)\b[^:]*:").unwrap());
 
-/// Every entry under `root` but `SKIP_DIRS`, never through a symlink, and whether the walk saw
-/// everything.
-fn walk(root: &Path) -> (Vec<String>, bool) {
+/// Every entry under `root` but `SKIP_DIRS`, never through a symlink, with whether it is a
+/// directory, and whether the walk saw everything.
+fn walk(root: &Path, max_entries: usize) -> (Vec<(String, bool)>, bool) {
     let mut paths = Vec::new();
     let mut complete = true;
     let mut stack = vec![(root.to_path_buf(), String::new())];
@@ -583,8 +829,8 @@ fn walk(root: &Path) -> (Vec<String>, bool) {
                 }
                 stack.push((e.path(), p.clone()));
             }
-            paths.push(p);
-            if paths.len() > MAX_ENTRIES {
+            paths.push((p, ft.is_dir()));
+            if paths.len() > max_entries {
                 paths.sort();
                 return (paths, false);
             }
@@ -594,15 +840,20 @@ fn walk(root: &Path) -> (Vec<String>, bool) {
     (paths, complete)
 }
 
-fn check_file(co: &Checkout, rel: &str, text: &str) -> FileReport {
+/// `claims_left`: references the run may still check, across rule files.
+fn check_file(co: &Checkout, rel: &str, text: &str, claims_left: &mut usize) -> FileReport {
     let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
     let lines: Vec<&str> = text.lines().collect();
     let body_start = front_matter_end(&lines);
     let mut checked = 0;
+    let mut truncated = false;
     let mut findings: Vec<Finding> = Vec::new();
     let mut seen: HashSet<(&'static str, String)> = HashSet::new();
-    let mut fence: Option<(char, usize, bool)> = None;
+    // An open fence, and whether its lines are commands: `Some(plain)`, or `None` for another
+    // language.
+    let mut fence: Option<(char, usize, Option<bool>)> = None;
     for (i, line) in lines.iter().enumerate().skip(body_start) {
+        let room = (co.claims_per_file - checked).min(*claims_left);
         let mut claims: Vec<(&'static str, String, bool)> = Vec::new();
         let (spans, blanked) = code_spans(line);
         // The words around the claims, not inside them: `src/generated/` says nothing.
@@ -615,8 +866,13 @@ fn check_file(co: &Checkout, rel: &str, text: &str) -> FileReport {
         match (fence, fence_of(line)) {
             (None, Some((c, n, info))) => {
                 let info = info.split_whitespace().next().unwrap_or("");
-                let shell = SHELL_FENCES.contains(&info.to_ascii_lowercase().as_str());
-                fence = Some((c, n, shell));
+                let info = info.to_ascii_lowercase();
+                let commands = if PLAIN_FENCES.contains(&info.as_str()) {
+                    Some(true)
+                } else {
+                    SHELL_FENCES.contains(&info.as_str()).then_some(false)
+                };
+                fence = Some((c, n, commands));
                 continue;
             }
             (Some((open, len, _)), Some((c, n, info)))
@@ -625,13 +881,14 @@ fn check_file(co: &Checkout, rel: &str, text: &str) -> FileReport {
                 fence = None;
                 continue;
             }
-            (Some((_, _, shell)), _) => {
-                if shell && command_ok {
+            (Some((_, _, Some(plain))), _) => {
+                if command_ok {
                     for toks in commands(line) {
-                        co.command_claims(&toks, &mut claims);
+                        co.command_claims(&toks, plain, &mut claims);
                     }
                 }
             }
+            (Some((_, _, None)), _) => {}
             (None, None) => {
                 let path_ok = !PATH_LINE_SKIPS.iter().any(|w| prose.contains(w))
                     && !REPO_WORD.is_match(&prose);
@@ -652,6 +909,10 @@ fn check_file(co: &Checkout, rel: &str, text: &str) -> FileReport {
                     let Some(cand) = normalize_path(raw) else {
                         continue;
                     };
+                    if claims.len() >= room {
+                        truncated = true;
+                        break;
+                    }
                     if path_ok && !co.ignored(&cand) && on_line.insert(cand.clone()) {
                         let missing = co.path_missing(&cand, dir);
                         claims.push(("missing_path", cand, missing));
@@ -660,15 +921,21 @@ fn check_file(co: &Checkout, rel: &str, text: &str) -> FileReport {
                 if command_ok {
                     for (_, span) in &spans {
                         for toks in commands(span) {
-                            co.command_claims(&toks, &mut claims);
+                            co.command_claims(&toks, true, &mut claims);
                         }
                     }
                 }
             }
         }
+        if claims.len() > room {
+            truncated = true;
+            claims.truncate(room);
+        }
+        checked += claims.len();
+        *claims_left -= claims.len();
         for (kind, claim, missing) in claims {
-            checked += 1;
-            if missing && seen.insert((kind, claim.clone())) {
+            // A partial walk: a script, target, package or recipe may be in the part not seen.
+            if missing && co.complete && seen.insert((kind, claim.clone())) {
                 findings.push(Finding {
                     line: i + 1,
                     kind,
@@ -677,11 +944,15 @@ fn check_file(co: &Checkout, rel: &str, text: &str) -> FileReport {
                 });
             }
         }
+        if truncated {
+            break;
+        }
     }
     FileReport {
         path: rel.to_owned(),
         lines: lines.len(),
         checked,
+        truncated: truncated || co.truncated.get(),
         findings,
     }
 }
@@ -959,19 +1230,34 @@ fn just_recipes(text: &str) -> Option<HashSet<String>> {
     Some(recipes)
 }
 
-/// A gitignore-style glob: `*` and `?` within a segment, `**` across segments.
-fn glob(p: &[u8], s: &[u8]) -> bool {
-    match p {
-        [] => s.is_empty(),
-        [b'*', b'*', rest @ ..] => (0..=s.len()).any(|i| {
-            glob(rest, &s[i..]) || (rest.first() == Some(&b'/') && glob(&rest[1..], &s[i..]))
-        }),
-        [b'*', rest @ ..] => (0..=s.len())
-            .take_while(|&i| i == 0 || s[i - 1] != b'/')
-            .any(|i| glob(rest, &s[i..])),
-        [b'?', rest @ ..] => s.first().is_some_and(|&c| c != b'/') && glob(rest, &s[1..]),
-        [c, rest @ ..] => s.first() == Some(c) && glob(rest, &s[1..]),
+/// A `.gitignore` line as a regex over a path relative to its directory: `*` and `?` within a
+/// segment, `**` across segments, a leading or inner `/` anchors it, a trailing `/` is dropped.
+/// The regex crate matches in linear time, so no line can make a check slow. `None`: too long.
+fn ignore_regex(line: &str) -> Option<Regex> {
+    if line.len() > MAX_IGNORE_PATTERN {
+        return None;
     }
+    let pat = line.trim_end_matches('/');
+    let anchored = pat.contains('/');
+    let mut rest = pat.trim_start_matches('/');
+    let mut re = String::from(if anchored { "^" } else { "(?:^|/)" });
+    while let Some(c) = rest.chars().next() {
+        let (piece, len) = if rest.starts_with("**/") {
+            ("(?:.*/)?".to_owned(), 3)
+        } else if rest.starts_with("**") {
+            (if anchored { ".*" } else { "[^/]*" }.to_owned(), 2)
+        } else if c == '*' {
+            ("[^/]*".to_owned(), 1)
+        } else if c == '?' {
+            ("[^/]".to_owned(), 1)
+        } else {
+            (regex::escape(&rest[..c.len_utf8()]), c.len_utf8())
+        };
+        re += &piece;
+        rest = &rest[len..];
+    }
+    re += "(?:/|$)";
+    Regex::new(&re).ok()
 }
 
 #[cfg(test)]
@@ -1226,10 +1512,10 @@ mod tests {
             ("Makefile", mk),
             (
                 "CLAUDE.md",
-                "`make build test lint phony`, `make VAR=2 deploy`, `make -C sub x`, `make sure`\n```sh\nmake gone > log.txt\n# make comment\ncd web && make other\n```\n",
+                "`make build`, `make VAR=2 deploy`, `make -C sub x`, `make sure`\n```sh\nmake build test lint phony gone > log.txt\n# make comment\ncd web && make other\n```\n",
             ),
         ]);
-        assert_eq!(got, vec!["deploy", "sure", "gone"]);
+        assert_eq!(got, vec!["deploy", "gone"]);
     }
 
     #[test]
@@ -1587,5 +1873,223 @@ mod tests {
             ("CLAUDE.md", "`cargo test -p x-core` `cargo test -p gone`\n"),
         ]);
         assert_eq!(got, vec!["gone".to_string()]);
+    }
+
+    #[test]
+    fn a_hostile_gitignore_pattern_does_not_blow_up() {
+        let name = format!("src/{}.rs", "a".repeat(40));
+        let doc = format!("`{name}` and `x/{}/`\n", "a".repeat(40));
+        let started = std::time::Instant::now();
+        let got = claims(&[
+            ("src/lib.rs", ""),
+            ("x/b.rs", ""),
+            (".gitignore", "*a*a*a*a*a*a*a*a*a*a*a*b\n"),
+            ("CLAUDE.md", &doc),
+        ]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(got.len(), 2, "{got:?}");
+        let huge = format!("{}\n", "*a".repeat(50_000));
+        let got = claims(&[
+            ("src/lib.rs", ""),
+            (".gitignore", &huge),
+            ("CLAUDE.md", "`src/gone.rs`\n"),
+        ]);
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn gitignore_patterns_keep_their_meaning() {
+        let got = claims(&[
+            ("src/lib.rs", ""),
+            ("a/b/x.rs", ""),
+            (
+                ".gitignore",
+                "/gen/\n*.tmp\na/**/out.rs\nsrc/?ache/\nlogs/**\n",
+            ),
+            ("gen/x.rs", ""),
+            ("logs/x.rs", ""),
+            (
+                "CLAUDE.md",
+                "`gen/y.rs` `src/x.tmp` `a/out.rs` `a/b/out.rs` `src/cache/x.rs` `logs/y.rs` `a/b/gone.rs` `src/gone.rs`\n",
+            ),
+        ]);
+        assert_eq!(got, vec!["a/b/gone.rs", "src/gone.rs"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn control_and_bidi_characters_are_escaped_in_the_human_report() {
+        let dir = tree(&[("src/lib.rs", "")]);
+        let name = ".cursor/rules/a\u{1b}[31m\nb\u{202e}.mdc";
+        fs::create_dir_all(dir.path().join(".cursor/rules")).unwrap();
+        fs::write(dir.path().join(name), "`src/gone.rs`\n").unwrap();
+        let r = check(dir.path()).unwrap();
+        assert_eq!(r.findings, 1);
+        let out = render(&r);
+        assert!(
+            !out.contains('\u{1b}') && !out.contains('\u{202e}'),
+            "{out}"
+        );
+        assert!(
+            out.contains(".cursor/rules/a\\u{1b}[31m\\u{a}b\\u{202e}.mdc:1  missing path"),
+            "{out}"
+        );
+        assert_eq!(
+            escape("a\u{7f}b\u{2066}c\u{85}"),
+            "a\\u{7f}b\\u{2066}c\\u{85}"
+        );
+    }
+
+    #[test]
+    fn prose_in_a_plain_fence_or_a_code_span_is_not_a_make_or_just_command() {
+        let got = claims(&[
+            ("Makefile", "build:\n\techo\nall: build\n"),
+            ("justfile", "build:\n    echo\n"),
+            (
+                "CLAUDE.md",
+                "```\nmake sure the build passes\nmake sure\n$ make it\nmake gone\nmake all\njust run the tests\njust use it\njust missing\n```\n\
+                 `make the change`, `make sure`, `make build gone2`, `make other`\n\
+                 ```sh\nmake build gone3\n```\n",
+            ),
+        ]);
+        assert_eq!(got, vec!["gone", "missing", "other", "gone3"]);
+    }
+
+    #[test]
+    fn cargo_subcommands_that_name_dependencies_are_not_checked() {
+        let got = claims(&[
+            ("Cargo.toml", "[package]\nname = \"app\"\n"),
+            (
+                "CLAUDE.md",
+                "`cargo update -p rand`, `cargo tree -p rand`, `cargo +nightly update -p rand`, `cargo install --package rg`, `cargo test -p gone`\n",
+            ),
+        ]);
+        assert_eq!(got, vec!["gone"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_through_a_symlinked_directory_is_not_flagged() {
+        let outside = tree(&[("sub/x.rs", "")]);
+        let dir = tree(&[("src/lib.rs", "")]);
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("ext")).unwrap();
+        fs::write(
+            dir.path().join("CLAUDE.md"),
+            "`ext/sub/gone.rs` `src/gone.rs`\n",
+        )
+        .unwrap();
+        let r = check(dir.path()).unwrap();
+        let got: Vec<&str> = r.files[0]
+            .findings
+            .iter()
+            .map(|f| f.claim.as_str())
+            .collect();
+        assert_eq!(got, vec!["src/gone.rs"]);
+    }
+
+    #[test]
+    fn a_rule_file_that_is_not_utf8_or_too_big_is_listed_as_skipped() {
+        let big = "x".repeat(MAX_FILE_BYTES as usize + 1);
+        let dir = tree(&[("src/lib.rs", ""), ("a/CLAUDE.md", &big)]);
+        fs::write(dir.path().join("CLAUDE.md"), [0xff, 0xfe, b'\n']).unwrap();
+        let r = check(dir.path()).unwrap();
+        assert_eq!(r.rule_files, 0);
+        let skipped: Vec<(&str, &str)> = r
+            .skipped
+            .iter()
+            .map(|s| (s.path.as_str(), s.reason))
+            .collect();
+        assert_eq!(
+            skipped,
+            vec![("CLAUDE.md", "not UTF-8"), ("a/CLAUDE.md", "over 256 KiB")]
+        );
+        let out = render(&r);
+        assert!(out.contains("skipped CLAUDE.md: not UTF-8"), "{out}");
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["skipped"][0]["reason"], "not UTF-8");
+    }
+
+    #[test]
+    fn a_partial_walk_flags_nothing_of_any_kind() {
+        let dir = tree(&[
+            ("Makefile", "a:\n"),
+            ("package.json", r#"{"scripts": {}}"#),
+            ("CLAUDE.md", "`make gone` `npm run gone` `src/gone.rs`\n"),
+            ("src/lib.rs", ""),
+            ("src/b.rs", ""),
+        ]);
+        let limits = Limits {
+            entries: 5,
+            ..LIMITS
+        };
+        let r = check_with(dir.path(), limits).unwrap();
+        assert_eq!((r.rule_files, r.findings, r.walk_complete), (1, 0, false));
+        assert!(render(&r).contains("not read in full"));
+        let r = check(dir.path()).unwrap();
+        assert_eq!((r.findings, r.walk_complete), (3, true));
+    }
+
+    #[test]
+    fn claims_past_the_caps_are_not_checked_and_the_report_says_so() {
+        let many: String = (0..30).map(|i| format!("`src/gone{i}.rs`\n")).collect();
+        let dir = tree(&[
+            ("src/lib.rs", ""),
+            ("CLAUDE.md", &many),
+            ("a/CLAUDE.md", &many),
+        ]);
+        let limits = Limits {
+            claims_per_file: 10,
+            claims: 15,
+            ..LIMITS
+        };
+        let r = check_with(dir.path(), limits).unwrap();
+        assert_eq!((r.checked, r.truncated), (15, true));
+        assert_eq!((r.files[0].checked, r.files[0].truncated), (10, true));
+        assert_eq!((r.files[1].checked, r.files[1].truncated), (5, true));
+        assert!(render(&r).contains("stopped early"), "{}", render(&r));
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(
+            (
+                v["truncated"].as_bool(),
+                v["files"][0]["truncated"].as_bool()
+            ),
+            (Some(true), Some(true))
+        );
+        let r = check(dir.path()).unwrap();
+        assert_eq!(
+            (r.checked, r.truncated, r.files[0].truncated),
+            (60, false, false)
+        );
+    }
+
+    #[test]
+    fn the_work_budget_stops_flagging_and_lookups_are_memoized() {
+        let mut files: Vec<(String, String)> = (0..50)
+            .map(|i| (format!("d{i}/x.rs"), String::new()))
+            .collect();
+        files.push(("src/z/a.rs".into(), String::new()));
+        files.push(("CLAUDE.md".into(), "`src/z/x.rs`\n`src/z/x.rs`\n".into()));
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let dir = tree(&refs);
+        let co = Checkout::load(&dir.path().canonicalize().unwrap(), LIMITS);
+        assert!(co.path_missing("src/z/x.rs", ""));
+        let used = co.steps.get();
+        assert!(used >= 50, "{used}");
+        assert!(co.path_missing("src/z/x.rs", ""));
+        assert_eq!(co.steps.get(), used);
+        let r = check_with(
+            dir.path(),
+            Limits {
+                steps: 10,
+                ..LIMITS
+            },
+        )
+        .unwrap();
+        assert_eq!((r.findings, r.truncated), (0, true));
+        let r = check(dir.path()).unwrap();
+        assert_eq!((r.checked, r.findings, r.truncated), (2, 1, false));
     }
 }

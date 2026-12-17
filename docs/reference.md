@@ -1793,9 +1793,10 @@ left out: a count is a floor.
 - **Rule files.** The ones the seed reads (above): `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
   `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`, `.cursor/rules/**/*.md`
   and `*.mdc`, and `CLAUDE.md` or `AGENTS.md` in any subdirectory (one rule,
-  `margincode_core::rulefile::is_rule_file`). At most 200, the shallowest first, each at most
-  256 KiB; symlinks are neither read nor followed, and `.git`, `node_modules`, `target`,
-  `vendor`, `dist`, `build`, `.venv` and `venv` are not walked.
+  `margincode_core::rulefile::is_rule_file`). At most 200, the shallowest first (more set
+  `truncated`); one over 256 KiB or not valid UTF-8 is not read and is listed as skipped, with
+  why; symlinks are neither read nor followed, and `.git`, `node_modules`, `target`, `vendor`,
+  `dist`, `build`, `.venv` and `venv` are not walked.
 - **`missing_path`.** From inline code spans and relative markdown link targets, outside code
   fences and front matter. A trailing `:LINE`, `:LINE:COL`, `#anchor` or punctuation is dropped.
   Left out: anything without a `/`; URLs; paths starting `/`, `~`, `@`, `$`, `-`, `..` or `.`
@@ -1805,7 +1806,8 @@ left out: a count is a floor.
   `...`); placeholders (`path/to`, `foo`, `your`, `my`, `example`, `NNNN`, `COMPONENT_NAME`,
   ...); build output and dependency directories as the first segment; per-machine files
   (`.env*`, `*.local.*`); gitignored paths (every `.gitignore`) and submodule paths
-  (`.gitmodules`); a span right after a possessive (Prettier's `src/main/core.js`); and any
+  (`.gitmodules`; `.gitignore` patterns support `*`, `?`, `**`, a leading or inner `/` and a
+  trailing `/`, matched in linear time); a span right after a possessive (Prettier's `src/main/core.js`); and any
   path on a line whose prose (code spans aside) speaks of history, plans, examples or another
   repository (`removed`, `was `, `create`, `new `, `e.g.`, `if `, `never`, `output`, `repo`,
   `repository`, `upstream`, `installed`, `inside that`, ...). The rest are counted as checked.
@@ -1815,27 +1817,44 @@ left out: a count is a floor.
   the root nor from the rule file's directory, and no path in the tree ends with it (a
   monorepo's `src/x.ts` for `apps/web/src/x.ts`); without an extension, `x.rs` or `x.ts` for
   `x` counts too. A path whose parent is missing (`packages/web/...` with no `packages/web`)
-  is likely another repository's and is not flagged.
+  is likely another repository's and is not flagged, and so is one that passes through a
+  symlink (it could lead out of the checkout; no symlink is followed to decide).
 - **`missing_script`, `missing_make_target`, `missing_cargo_package`, `missing_just_recipe`.**
-  Commands in code spans and in code blocks of shell or no language, at the start of a command
-  (after `$ `, `VAR=value`, `&&`, `;` or `|`; nothing after a `cd`). `npm|pnpm|yarn|bun run X`
+  Commands in code spans and in code blocks of shell, `text` or no language, at the start of a
+  command (after `$ `, `VAR=value`, `&&`, `;` or `|`; nothing after a `cd`). In a code span or
+  a block of `text` or no language, which is as often prose (`make sure the build passes`),
+  `make` and `just` are checked only with at most 3 words after them, each made of letters,
+  digits and `_.:=/-`, none of them a common word (`sure`, `it`, `the`, `use`, `this`, ...;
+  `all` is a target), and then only the first target. `npm|pnpm|yarn|bun run X`
   against every `package.json`'s scripts (not at all when one does not parse or a
   `package.yaml` exists; for `yarn` and `bun`, not when X is a dependency, which they also
   run). `make X` (no flags; not an assignment) against the targets of every makefile, only with
   one at the root and none with an `include`, a pattern or computed target, `define`, `eval` or
   `.DEFAULT`, and never when a root file is named X. `cargo … -p X` / `--package X` (before
-  `--`, without `@version`) against every name and key in the tree's `Cargo.toml` and
-  `Cargo.lock` files, only with a root `Cargo.toml`, and when a manifest points outside the walk
+  `--`, without `@version`; never for `update`, `tree`, `add`, `remove`, `install`, `uninstall`,
+  `search`, `info`, `pkgid` or `vendor`, whose `-p` names a dependency) against every name and
+  key in the tree's `Cargo.toml` and `Cargo.lock` files, only with a root `Cargo.toml`, and when a manifest points outside the walk
   (`../`, `vendor/`) only with a root `Cargo.lock`. `just X` against the root justfile's
   recipes and aliases, not when it imports, has modules or falls back. Templates and
   placeholders are left out as for paths, and so is a line with `removed`, `no longer`,
   `deprecated`, `formerly`, `e.g.` or `for example`. Each command checked counts once.
+- **Limits.** Every file in the checkout is treated as hostile input, so the work is bounded:
+  500,000 walked entries (past that, or with a directory that cannot be read, nothing of any
+  kind is flagged, since a script, target or path might be in the part not seen:
+  `walk_complete: false`); 2,000 references checked per rule file and 20,000 in all; 5,000,000
+  index entries and ignore patterns compared in all (paths are looked up by name in an index of
+  the tree, and each path is looked up once per directory); 5,000 `.gitignore` lines, each at
+  most 1,024 bytes. A limit that is hit sets `truncated` (no path is flagged when an ignore line
+  was skipped), and the count is a floor.
 - **Output.** A line per finding, e.g. ``AGENTS.md:42  missing path  `src/old/mod.rs`  no such
   file or directory in this checkout``, then `N rule files, M references checked, K not
-  supported by the code`. The same claim of the same kind is reported once per file, at its
-  first line. `--json` prints one object, `{root, rule_files, checked, findings, files: [{path,
-  lines, checked, findings: [{line, kind, claim, reason}]}]}`, every rule file listed, findings
-  in line order.
+  supported by the code`, a line when a limit stopped the checks and one per skipped rule file
+  (`skipped PATH: not UTF-8`). File names and claims are printed with control and bidi
+  characters escaped as `\u{..}`, so a file name cannot carry terminal escapes. The same claim
+  of the same kind is reported once per file, at its first line. `--json` prints one object,
+  `{root, rule_files, checked, findings, truncated, walk_complete, skipped: [{path, reason}],
+  files: [{path, lines, checked, truncated, findings: [{line, kind, claim, reason}]}]}`, every
+  rule file read listed, findings in line order; its strings are JSON-escaped, not altered.
 - **Exit status.** 0: nothing found (also with no rule file); 1: something found, or an error
   (then `av: ...` on stderr and nothing on stdout); 2: a usage error. `--exit-zero` exits 0
   whatever was found, so a CI step or a study can read the output instead.

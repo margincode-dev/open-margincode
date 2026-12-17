@@ -4,11 +4,16 @@
 #   run.sh [REPOS_FILE] [OUT_DIR]   clone each owner/name, check it, write OUT_DIR/<owner>__<name>.json
 #   run.sh summarize OUT_DIR        print a markdown table of OUT_DIR's results and the totals
 #
-# Env: AV (default `av`), RULE_STUDY_TMP (default /tmp/rule-study). Nothing from a clone is ever
-# run: no hooks, no submodules, no LFS download; the clone is deleted after its check.
+# Env: AV (default `av`), RULE_STUDY_TMP (default /tmp/rule-study), RULE_STUDY_CHECK_TIMEOUT
+# (seconds per check, default 120). Nothing from a clone is ever run: no hooks, no submodules,
+# no LFS download; the clone is deleted after its check, and on exit or interrupt.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+work=""
+trap 'if [ -n "$work" ]; then rm -rf "$work"; fi' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 summarize() {
   local out="$1"
@@ -69,10 +74,17 @@ run() {
   local out="${2:-$here/results/$(date -u +%Y-%m-%d)}"
   local av="${AV:-av}"
   local tmp_root="${RULE_STUDY_TMP:-/tmp/rule-study}"
+  local limit="${RULE_STUDY_CHECK_TIMEOUT:-120}"
+  local timeout_bin
+  timeout_bin="$(command -v timeout || command -v gtimeout || true)"
+  [ -n "$timeout_bin" ] || {
+    echo "needs timeout (GNU coreutils; on macOS: brew install coreutils, for gtimeout)" >&2
+    exit 2
+  }
   [ -f "$repos" ] || { echo "no such file: $repos" >&2; exit 2; }
   mkdir -p "$out" "$tmp_root"
   : > "$out/failures.txt"
-  local line repo work sha
+  local line repo sha status
   while IFS= read -r line || [ -n "$line" ]; do
     repo="$(printf '%s' "$line" | tr -d '[:space:]')"
     case "$repo" in '' | '#'*) continue ;; esac
@@ -81,21 +93,27 @@ run() {
       continue
     fi
     work="$(mktemp -d "$tmp_root/clone.XXXXXX")"
-    if ! GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 timeout 300 \
+    if ! GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 "$timeout_bin" 300 \
       git -c core.hooksPath=/dev/null clone --depth 1 --quiet --no-recurse-submodules \
       "https://github.com/$repo" "$work/repo" 2>/dev/null; then
       echo "$repo	clone failed or timed out" >> "$out/failures.txt"
       rm -rf "$work"
+      work=""
       continue
     fi
     sha="$(git -C "$work/repo" rev-parse HEAD)"
-    if "$av" check-rules --json --exit-zero "$work/repo" > "$work/report.json" 2> "$work/err.txt" \
-      && with_sha "$work/report.json" "$repo" "$sha" "$out/${repo/\//__}.json"; then
+    status=0
+    "$timeout_bin" "$limit" "$av" check-rules --json --exit-zero "$work/repo" \
+      > "$work/report.json" 2> "$work/err.txt" || status=$?
+    if [ "$status" -eq 124 ]; then
+      echo "$repo	check timed out after ${limit} s" >> "$out/failures.txt"
+    elif [ "$status" -eq 0 ] && with_sha "$work/report.json" "$repo" "$sha" "$out/${repo/\//__}.json"; then
       echo "$repo	$sha"
     else
       echo "$repo	check failed: $(head -c 300 "$work/err.txt" | tr '\n' ' ')" >> "$out/failures.txt"
     fi
     rm -rf "$work"
+    work=""
   done < "$repos"
   echo "results in $out ($(grep -c . "$out/failures.txt" || true) failures)"
 }

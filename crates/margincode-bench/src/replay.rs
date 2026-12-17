@@ -17,8 +17,8 @@ use crate::mine::{MineArgs, mined_commits};
 use crate::orchestrate::{RunArgs, RunReport, write_result};
 use crate::report::{Meta, Row, Status};
 use crate::retrieval::is_test_path;
-use crate::runner::{Arm, RunConfig};
-use crate::spec::{TaskSpec, git_in, resolve_rev};
+use crate::runner::{Arm, RunConfig, changed_files};
+use crate::spec::{TaskSpec, git_in, resolve_rev, safe_name};
 use crate::stats::wilson_interval;
 
 /// The line put before every goal: the goal is a commit message, so it says what was done.
@@ -28,6 +28,11 @@ pub const INSTRUCTION: &str = "Make the change this commit message describes, in
 pub const RUNS_AS_YOU: &str = "agent isolation: none. The agent runs as you and can read the \
      task file and the source repository, the real change included: numbers that matter need \
      --agent-user";
+
+/// In the plan with `--agent-user`: what that user can still reach.
+pub const AGENT_USER_OPEN: &str = "--agent-user leaves open: the network, /tmp, and the \
+     environment the harness passes on; for a public repository the agent could fetch the real \
+     commit";
 
 /// Below this many sessions (or paired tasks) a result is `inconclusive`, as in `routing_profile`.
 const MIN_TASKS: usize = 10;
@@ -42,7 +47,7 @@ pub struct ReplayTask {
     pub goal: String,
     /// Every non-test path the commit changed (added, modified or removed), sorted.
     pub source_files: Vec<String>,
-    /// The test paths it changed (`is_test_path`), sorted.
+    /// The test paths it changed ([`is_test_file`]), sorted.
     pub test_files: Vec<String>,
     /// Lines added and removed in non-test source files (what `mine` limits).
     pub changed_lines: usize,
@@ -95,7 +100,7 @@ pub fn replay_tasks(repo: &Path, args: &ReplayTaskArgs) -> Result<Vec<ReplayTask
                 .changed
                 .into_iter()
                 .map(|(_, p)| p)
-                .partition(|p| is_test_path(p));
+                .partition(|p| is_test_file(p));
             let mut source = source;
             let mut tests = tests;
             source.sort();
@@ -112,6 +117,141 @@ pub fn replay_tasks(repo: &Path, args: &ReplayTaskArgs) -> Result<Vec<ReplayTask
             })
         })
         .collect()
+}
+
+/// Test runner settings: put back as the parent had them before the check, like test files.
+fn is_test_setting(file: &str) -> bool {
+    matches!(
+        file,
+        "pytest.ini"
+            | "tox.ini"
+            | "noxfile.py"
+            | "phpunit.xml"
+            | "phpunit.xml.dist"
+            | ".rspec"
+            | "nextest.toml"
+    ) || [
+        "jest.config.",
+        "vitest.config.",
+        "vitest.workspace.",
+        "karma.conf.",
+        ".mocharc",
+        "playwright.config.",
+        "cypress.config.",
+    ]
+    .iter()
+    .any(|p| file.starts_with(p))
+}
+
+/// A test file or a test runner's settings: `is_test_path` (which counts `conftest.py`), the
+/// JavaScript and Go test suffixes, and [`is_test_setting`].
+pub fn is_test_file(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    is_test_path(path)
+        || [".test.js", ".test.jsx", ".spec.js", ".spec.jsx", "_test.go"]
+            .iter()
+            .any(|s| file.ends_with(s))
+        || is_test_setting(file)
+}
+
+/// Lock files and changelogs (the real change's or the agent's) and what agent tools leave
+/// behind are not scored: they say nothing about where the change belongs.
+fn scored(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let lower = file.to_ascii_lowercase();
+    let lock = matches!(
+        file,
+        "Cargo.lock"
+            | "package-lock.json"
+            | "npm-shrinkwrap.json"
+            | "yarn.lock"
+            | "pnpm-lock.yaml"
+            | "bun.lockb"
+            | "poetry.lock"
+            | "Pipfile.lock"
+            | "uv.lock"
+            | "Gemfile.lock"
+            | "composer.lock"
+            | "go.sum"
+            | "flake.lock"
+    );
+    let changelog =
+        lower.starts_with("changelog") || matches!(lower.as_str(), "changes.md" | "news.md");
+    let leftover = path.starts_with(".claude/")
+        || path
+            .split('/')
+            .any(|d| matches!(d, "__pycache__" | ".pytest_cache"));
+    !(lock || changelog || leftover)
+}
+
+/// Before the check: every test file ([`is_test_file`]) the agent changed, removed or added is
+/// put back as `base` has it, or removed when `base` has none. A `.gitignore` the agent changed
+/// is put back first and the changes listed again, so a new test cannot hide behind a new
+/// ignore rule. `changed` is the list the session was scored on, taken before this. No symlink
+/// the agent left on the way is followed (`isolate::fresh_dest`).
+pub fn restore_tests(
+    repo: &Path,
+    base: &str,
+    workspace: &Path,
+    changed: &[String],
+    scratch: &Path,
+) -> Result<()> {
+    let is_ignore = |p: &String| p.rsplit('/').next() == Some(".gitignore");
+    let mut changed = changed.to_vec();
+    if changed.iter().any(is_ignore) {
+        for p in changed.iter().filter(|p| is_ignore(p)) {
+            restore_path(repo, base, workspace, p)?;
+        }
+        changed = changed_files(repo, base, workspace, scratch)?;
+    }
+    for p in changed.iter().filter(|p| is_test_file(p)) {
+        restore_path(repo, base, workspace, p)?;
+    }
+    Ok(())
+}
+
+fn restore_path(repo: &Path, base: &str, workspace: &Path, rel: &str) -> Result<()> {
+    let dest = crate::isolate::fresh_dest(workspace, rel)?;
+    let listed = git_in(
+        repo,
+        &[
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            "--end-of-options",
+            base,
+            "--",
+            rel,
+        ],
+    )?;
+    let listed = String::from_utf8_lossy(&listed);
+    let Some(mode) = listed
+        .split_once('\t')
+        .and_then(|(info, _)| info.split(' ').next())
+    else {
+        return Ok(());
+    };
+    if mode == "040000" {
+        // a directory at the base: its files are in `changed` too, each put back in turn
+        return Ok(());
+    }
+    let bytes = git_in(
+        repo,
+        &["show", "--end-of-options", &format!("{base}:{rel}")],
+    )?;
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    if mode == "120000" {
+        use std::os::unix::ffi::OsStrExt;
+        return std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(&bytes), &dest)
+            .map_err(|e| format!("{}: {e}", dest.display()));
+    }
+    std::fs::write(&dest, bytes).map_err(|e| format!("{}: {e}", dest.display()))?;
+    if mode == "100755" {
+        crate::isolate::set_mode(&dest, 0o755)?;
+    }
+    Ok(())
 }
 
 /// Writes a task file only the harness's user can read: it names each real change.
@@ -171,6 +311,36 @@ pub fn oldest_first(tasks: Vec<ReplayTask>) -> Result<Vec<ReplayTask>> {
     Ok(timed.into_iter().map(|(_, t)| t).collect())
 }
 
+fn full_commit_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Names a session directory can be made of, each used once, and full commit ids (40 hex
+/// digits, or 64 in a sha256 repository): a task file is read from disk, so it is not trusted.
+pub fn check_tasks(tasks: &[ReplayTask]) -> Result<()> {
+    let mut names = BTreeSet::new();
+    for t in tasks {
+        if !safe_name(&t.name) {
+            return Err(format!(
+                "task name {:?}: lowercase letters, digits and '-', at most 40",
+                t.name
+            ));
+        }
+        if !names.insert(&t.name) {
+            return Err(format!("task name {} is in the task file twice", t.name));
+        }
+        for (what, id) in [("commit", &t.commit), ("parent", &t.parent)] {
+            if !full_commit_id(id) {
+                return Err(format!(
+                    "task {}: {what} {id:?} is not a full commit id (40 or 64 of 0-9a-f)",
+                    t.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A task file's tasks, oldest first, and the sha256 of its bytes (labels are paired on the
 /// same file).
 pub fn load_tasks(path: &Path) -> Result<(Vec<ReplayTask>, String)> {
@@ -180,6 +350,7 @@ pub fn load_tasks(path: &Path) -> Result<(Vec<ReplayTask>, String)> {
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).map_err(|e| format!("{}: {e}", path.display())))
         .collect::<Result<Vec<ReplayTask>>>()?;
+    check_tasks(&tasks).map_err(|e| format!("{}: {e}", path.display()))?;
     let sha: String = Sha256::digest(&bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -225,19 +396,49 @@ pub struct ReplayRow {
     pub cost_usd: f64,
     pub turns: Option<u32>,
     pub wall_secs: f64,
+    /// Only `ok` sessions are the model's results; older rows were all `ok`.
+    #[serde(default)]
+    pub status: SessionStatus,
+    /// Why a session is not `ok`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
-/// The file scores of one session; the rest of the row is left empty.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStatus {
+    #[default]
+    Ok,
+    /// Killed (the session timeout), no result event, or an error result that is not a turn or
+    /// budget limit (an API error): not the model's result, but its cost counts.
+    Failed,
+    /// Ran but does not count (`Status::Invalid`): the check could not run, for example.
+    Invalid,
+    /// Not run: the budget or the hard cap stopped the run first.
+    Skipped,
+}
+
+/// The file scores of one session; the rest of the row is left empty. Paths that are not
+/// [`scored`] are left out on both sides, and the real change's files are split again with
+/// [`is_test_file`], so an older task file is scored the same way.
 pub fn score_row(task: &ReplayTask, changed: Option<&[String]>) -> ReplayRow {
     let (tests, source): (Vec<String>, Vec<String>) = changed
         .unwrap_or_default()
         .iter()
+        .filter(|p| scored(p))
         .cloned()
-        .partition(|p| is_test_path(p));
+        .partition(|p| is_test_file(p));
+    let (real_tests, real_source): (Vec<String>, Vec<String>) = task
+        .source_files
+        .iter()
+        .chain(&task.test_files)
+        .filter(|p| scored(p))
+        .cloned()
+        .partition(|p| is_test_file(p));
     let (source_score, test_score) = match changed {
         Some(_) => (
-            score_files(&task.source_files, &source),
-            score_files(&task.test_files, &tests),
+            score_files(&real_source, &source),
+            score_files(&real_tests, &tests),
         ),
         None => {
             let none = FileScore {
@@ -249,7 +450,7 @@ pub fn score_row(task: &ReplayTask, changed: Option<&[String]>) -> ReplayRow {
     };
     ReplayRow {
         task: task.name.clone(),
-        changed_any: changed.map(|c| !c.is_empty()),
+        changed_any: changed.map(|_| !source.is_empty() || !tests.is_empty()),
         precision: source_score.precision,
         recall: source_score.recall,
         test_recall: test_score.recall,
@@ -259,15 +460,25 @@ pub fn score_row(task: &ReplayTask, changed: Option<&[String]>) -> ReplayRow {
         cost_usd: 0.0,
         turns: None,
         wall_secs: 0.0,
+        status: SessionStatus::Ok,
+        reason: None,
     }
 }
 
 fn row_of(task: &ReplayTask, row: &Row, checked: bool) -> ReplayRow {
+    let status = match (row.status, &row.failure) {
+        (Status::SkippedBudget, _) => SessionStatus::Skipped,
+        (Status::Invalid, _) => SessionStatus::Invalid,
+        (Status::Ok, Some(_)) => SessionStatus::Failed,
+        (Status::Ok, None) => SessionStatus::Ok,
+    };
     ReplayRow {
         check_passed: checked.then_some(row.success),
         cost_usd: row.cost_usd,
         turns: row.metrics.as_ref().map(|m| m.turns),
         wall_secs: row.wall_secs,
+        status,
+        reason: row.failure.clone().or_else(|| row.reason.clone()),
         ..score_row(task, row.changed_files.as_deref())
     }
 }
@@ -372,6 +583,7 @@ pub fn run(tasks: &[ReplayTask], args: &ReplayArgs, cfg: &RunConfig) -> Result<R
     if tasks.is_empty() {
         return Err("no replay tasks".into());
     }
+    check_tasks(tasks)?;
     let tasks = oldest_first(tasks.to_vec())?;
     let meta = ReplayMeta {
         label: args.label.clone(),
@@ -421,7 +633,7 @@ pub fn run(tasks: &[ReplayTask], args: &ReplayArgs, cfg: &RunConfig) -> Result<R
     };
     let mut report = crate::orchestrate::run(&specs, &run_args, cfg)?;
     let isolation = match cfg.agent_user {
-        Some(_) => String::new(),
+        Some(_) => format!("{AGENT_USER_OPEN}\n"),
         None => format!("{RUNS_AS_YOU}\n"),
     };
     report.plan_text = format!(
@@ -439,7 +651,6 @@ pub fn run(tasks: &[ReplayTask], args: &ReplayArgs, cfg: &RunConfig) -> Result<R
     let rows: Vec<ReplayRow> = report
         .rows
         .iter()
-        .filter(|r| r.status == Status::Ok)
         .filter_map(|r| {
             let t = tasks.iter().find(|t| t.name == r.task)?;
             Some(row_of(t, r, args.check.is_some()))
@@ -488,7 +699,13 @@ pub struct LabelSummary {
     pub vendor: String,
     pub model: String,
     pub tasks_sha256: String,
+    /// `ok` sessions: the model's results. Every rate and mean below is over these.
     pub sessions: usize,
+    /// Sessions killed or ended in an error ([`SessionStatus::Failed`]).
+    pub failed: usize,
+    pub invalid: usize,
+    /// Tasks not run: the budget or the hard cap stopped the run.
+    pub skipped: usize,
     pub changed_any_rate: Option<f64>,
     pub mean_recall: Option<f64>,
     pub mean_precision: Option<f64>,
@@ -503,6 +720,7 @@ pub struct LabelSummary {
     /// Sessions that changed nothing.
     pub no_change: usize,
     pub mean_cost_usd: Option<f64>,
+    /// Everything spent: failed and invalid sessions too.
     pub total_cost_usd: f64,
     pub mean_turns: Option<f64>,
     /// Fewer than 10 sessions.
@@ -521,6 +739,8 @@ pub struct Pair {
     pub mean_cost_b: Option<f64>,
     /// Both labels ran the same check command; the counts below are zero when not.
     pub checks_compared: bool,
+    /// Neither label ran a check.
+    pub no_check: bool,
     /// Check outcomes (passed with a change) on the tasks both checked.
     pub both_passed: usize,
     pub only_a: usize,
@@ -541,9 +761,21 @@ fn mean(values: impl IntoIterator<Item = f64>) -> Option<f64> {
     (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
 }
 
+fn ok_rows(run: &ReplayRun) -> Vec<&ReplayRow> {
+    run.rows
+        .iter()
+        .filter(|r| r.status == SessionStatus::Ok)
+        .collect()
+}
+
 fn label_summary(run: &ReplayRun) -> LabelSummary {
-    let rows = &run.rows;
-    let checks: Vec<bool> = rows.iter().filter_map(passed_with_change).collect();
+    let count = |s: SessionStatus| run.rows.iter().filter(|r| r.status == s).count();
+    let rows = ok_rows(run);
+    let checks: Vec<bool> = rows
+        .iter()
+        .copied()
+        .filter_map(passed_with_change)
+        .collect();
     let passed = checks.iter().filter(|c| **c).count();
     LabelSummary {
         label: run.meta.label.clone(),
@@ -551,6 +783,9 @@ fn label_summary(run: &ReplayRun) -> LabelSummary {
         model: run.meta.model.clone(),
         tasks_sha256: run.meta.tasks_sha256.clone(),
         sessions: rows.len(),
+        failed: count(SessionStatus::Failed),
+        invalid: count(SessionStatus::Invalid),
+        skipped: count(SessionStatus::Skipped),
         changed_any_rate: mean(
             rows.iter()
                 .filter_map(|r| r.changed_any)
@@ -564,17 +799,17 @@ fn label_summary(run: &ReplayRun) -> LabelSummary {
         check_inconclusive: checks.len() < MIN_TASKS,
         no_change: rows.iter().filter(|r| r.changed_any == Some(false)).count(),
         mean_cost_usd: mean(rows.iter().map(|r| r.cost_usd)),
-        total_cost_usd: rows.iter().map(|r| r.cost_usd).sum(),
+        total_cost_usd: run.rows.iter().map(|r| r.cost_usd).sum(),
         mean_turns: mean(rows.iter().filter_map(|r| r.turns.map(f64::from))),
         inconclusive: rows.len() < MIN_TASKS,
     }
 }
 
 fn pair(a: &ReplayRun, b: &ReplayRun) -> Pair {
-    let both: Vec<(&ReplayRow, &ReplayRow)> = a
-        .rows
-        .iter()
-        .filter_map(|ra| Some((ra, b.rows.iter().find(|rb| rb.task == ra.task)?)))
+    let b_rows = ok_rows(b);
+    let both: Vec<(&ReplayRow, &ReplayRow)> = ok_rows(a)
+        .into_iter()
+        .filter_map(|ra| Some((ra, *b_rows.iter().find(|rb| rb.task == ra.task)?)))
         .collect();
     let mut p = Pair {
         a: a.meta.label.clone(),
@@ -584,7 +819,8 @@ fn pair(a: &ReplayRun, b: &ReplayRun) -> Pair {
         mean_recall_b: mean(both.iter().filter_map(|(_, y)| y.recall)),
         mean_cost_a: mean(both.iter().map(|(x, _)| x.cost_usd)),
         mean_cost_b: mean(both.iter().map(|(_, y)| y.cost_usd)),
-        checks_compared: a.meta.check == b.meta.check,
+        checks_compared: a.meta.check.is_some() && a.meta.check == b.meta.check,
+        no_check: a.meta.check.is_none() && b.meta.check.is_none(),
         both_passed: 0,
         only_a: 0,
         only_b: 0,
@@ -636,10 +872,10 @@ fn usd(v: Option<f64>) -> String {
 pub fn render(s: &Summary) -> String {
     let mut t = String::from("# Replay\n\n");
     t.push_str(
-        "| label | vendor · model | sessions | changed anything | no change | file recall | \
-         file precision | check passed with a change (95% Wilson) | mean cost | total cost | \
-         mean turns |\n\
-         |---|---|---|---|---|---|---|---|---|---|---|\n",
+        "| label | vendor · model | sessions | failed (error or killed) | invalid | not run | \
+         changed anything | no change | file recall | file precision | check passed with a \
+         change (95% Wilson) | mean cost | total cost (all sessions) | mean turns |\n\
+         |---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for l in &s.labels {
         let check = match (l.check_passed, l.check_interval) {
@@ -658,7 +894,7 @@ pub fn render(s: &Summary) -> String {
         };
         let _ = writeln!(
             t,
-            "| {} | {} · {} | {}{} | {} | {} | {} | {} | {} | {} | ${:.2} | {} |",
+            "| {} | {} · {} | {}{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | ${:.2} | {} |",
             l.label,
             l.vendor,
             l.model,
@@ -668,6 +904,9 @@ pub fn render(s: &Summary) -> String {
             } else {
                 ""
             },
+            l.failed,
+            l.invalid,
+            l.skipped,
             share(l.changed_any_rate),
             l.no_change,
             frac(l.mean_recall),
@@ -676,6 +915,16 @@ pub fn render(s: &Summary) -> String {
             usd(l.mean_cost_usd),
             l.total_cost_usd,
             l.mean_turns.map_or("n/a".into(), |v| format!("{v:.1}")),
+        );
+    }
+    for l in s.labels.iter().filter(|l| l.skipped > 0) {
+        let _ = writeln!(
+            t,
+            "\n{}: {} task{} not run: the budget or the hard cap stopped the run; rerun it with a \
+             higher cap to resume.",
+            l.label,
+            l.skipped,
+            if l.skipped == 1 { "" } else { "s" }
         );
     }
     for p in &s.pairs {
@@ -691,7 +940,9 @@ pub fn render(s: &Summary) -> String {
             usd(p.mean_cost_a),
             usd(p.mean_cost_b),
         );
-        if p.checks_compared {
+        if p.no_check {
+            t.push_str("- check: no check\n");
+        } else if p.checks_compared {
             let _ = writeln!(
                 t,
                 "- check, passed with a change: both {}, only {} {}, only {} {}, neither {}",
@@ -703,7 +954,10 @@ pub fn render(s: &Summary) -> String {
     }
     t.push_str(
         "\nFile overlap with the real change is not correctness: the check command is the only \
-         correctness signal, and a session that changed nothing never counts as a pass. A public repository's history may be in the model's training data.\n",
+         correctness signal, and a session that changed nothing never counts as a pass. Failed, \
+         invalid and not-run sessions are counted apart and left out of every rate and mean; \
+         the total cost holds everything spent. A public repository's history may be in the \
+         model's training data.\n",
     );
     t
 }

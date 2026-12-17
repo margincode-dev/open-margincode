@@ -1232,7 +1232,31 @@ pub fn run_session(
         }
         std::fs::copy(&src, &dest).map_err(|e| format!("{}: {e}", src.display()))?;
     }
-    if spec.verify_untrusted {
+    // replay's check: the parent's tests, as the agent cannot have changed them; a test it
+    // could not put back fails the check (an agent must not make its session not count)
+    let restored = match (spec.verify_untrusted, &outcome.changed_files) {
+        (false, _) => Ok(()),
+        (true, Some(files)) => resolve_rev(&spec.repo_path, &spec.base_rev).and_then(|base| {
+            crate::replay::restore_tests(
+                &spec.repo_path,
+                &base,
+                &workspace,
+                files,
+                &dir.join("restore.git"),
+            )
+        }),
+        (true, None) => Err("the changed files were not listed".into()),
+    };
+    if let Err(e) = restored {
+        eprintln!(
+            "warning: {}: the check fails: tests not put back: {e}",
+            spec.name
+        );
+        write_check_log(
+            &dir.join("verify.log"),
+            &format!("tests not put back: {e}\n"),
+        )?;
+    } else if spec.verify_untrusted {
         match untrusted_verify(spec, &workspace, &dir, user) {
             Ok(v) => {
                 outcome.verify_exit = v.exit;
@@ -1264,18 +1288,35 @@ pub const CHECK_LOG_MAX: u64 = 1 << 20;
 
 const TAKE_BACK_FAILED: &str = "after the check, taking the working copy back failed";
 
-/// A variable the check must not see: it runs code the agent wrote.
-fn credential_like(name: &str) -> bool {
-    let n = name.to_ascii_uppercase();
-    ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"]
-        .iter()
-        .any(|w| n.contains(w))
-        || ["ANTHROPIC_", "OPENAI_", "AWS_", "CLAUDE_"]
-            .iter()
-            .any(|p| n.starts_with(p))
+/// The variables the check keeps (and `LC_*`): it runs code the agent wrote, so nothing else of
+/// the harness's environment (a database URL, an SSH agent, a key) reaches it.
+pub const CHECK_ENV: [&str; 10] = [
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "TERM",
+    "TMPDIR",
+    "TZ",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+];
+
+fn check_keeps(name: &str) -> bool {
+    CHECK_ENV.contains(&name) || name.starts_with("LC_")
 }
 
-/// `verify_cmd` when it runs what the agent wrote: credential-like variables removed, the log
+fn write_check_log(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write as _;
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).write(true).truncate(true);
+    isolate::open_private(o, path)?
+        .write_all(text.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `verify_cmd` when it runs what the agent wrote: only [`CHECK_ENV`] kept, the log
 /// capped at [`CHECK_LOG_MAX`], and with an agent user, as that user in the session's home, the
 /// working copy lent again and taken back after.
 fn untrusted_verify(
@@ -1302,9 +1343,10 @@ fn untrusted_verify(
         .stdin(std::process::Stdio::null())
         .stdout(writer.try_clone().map_err(|e| e.to_string())?)
         .stderr(writer);
-    for (name, _) in std::env::vars_os() {
-        if credential_like(&name.to_string_lossy()) {
-            cmd.env_remove(name);
+    cmd.env_clear();
+    for (name, value) in std::env::vars_os() {
+        if check_keeps(&name.to_string_lossy()) {
+            cmd.env(name, value);
         }
     }
     let mut lent = user.map(Lent::new);

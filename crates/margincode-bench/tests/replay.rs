@@ -5,7 +5,7 @@ use std::process::Command;
 use crate::common::*;
 use margincode_bench::replay::{
     self, FileScore, ReplayArgs, ReplayMeta, ReplayRow, ReplayRun, ReplayTask, ReplayTaskArgs,
-    replay_tasks, score_files,
+    SessionStatus, replay_tasks, score_files,
 };
 use margincode_bench::report::{Meta, Status, read_rows};
 use margincode_bench::runner::{RunConfig, Vendor};
@@ -229,6 +229,8 @@ fn rrow(task: &str, recall: f64, check: bool, cost: f64) -> ReplayRow {
         cost_usd: cost,
         turns: Some(4),
         wall_secs: 10.0,
+        status: SessionStatus::Ok,
+        reason: None,
     }
 }
 
@@ -323,31 +325,16 @@ struct Setup {
     future: String,
 }
 
-fn setup() -> Setup {
-    let repo = TempDir::new().unwrap();
-    let h = history(repo.path());
-    let tasks: Vec<ReplayTask> = replay_tasks(repo.path(), &task_args(30))
-        .unwrap()
-        .into_iter()
-        .filter(|t| t.commit == h.add || t.commit == h.side)
-        .collect();
-    let tools = TempDir::new().unwrap();
-    let claude = tools.path().join("claude");
-    std::fs::write(&claude, FAKE_AGENT).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let bench = TempDir::new().unwrap();
-    let tasks_path = bench.path().join("tasks.jsonl");
-    replay::write_tasks(&tasks_path, &tasks).unwrap();
-    let work = TempDir::new().unwrap();
-    let cfg = RunConfig {
-        work_root: work.path().to_path_buf(),
+fn config(claude: &Path, work: &Path) -> RunConfig {
+    RunConfig {
+        work_root: work.to_path_buf(),
         claude_bin: claude.to_string_lossy().into(),
         grok_bin: "grok".into(),
         vendor: Vendor::Claude,
         av_bin: "av".into(),
         av_url: None,
         av_token: None,
-        import_dir: work.path().join("src"),
+        import_dir: work.join("src"),
         import_mount: "/import".into(),
         allowed_tools: vec!["Read".into()],
         permission_mode: "acceptEdits".into(),
@@ -367,7 +354,26 @@ fn setup() -> Setup {
         wrong_reverted: false,
         dreamed: None,
         hard_cap_usd: Some(2.0),
-    };
+    }
+}
+
+fn setup() -> Setup {
+    let repo = TempDir::new().unwrap();
+    let h = history(repo.path());
+    let tasks: Vec<ReplayTask> = replay_tasks(repo.path(), &task_args(30))
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.commit == h.add || t.commit == h.side)
+        .collect();
+    let tools = TempDir::new().unwrap();
+    let claude = tools.path().join("claude");
+    std::fs::write(&claude, FAKE_AGENT).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bench = TempDir::new().unwrap();
+    let tasks_path = bench.path().join("tasks.jsonl");
+    replay::write_tasks(&tasks_path, &tasks).unwrap();
+    let work = TempDir::new().unwrap();
+    let cfg = config(&claude, work.path());
     Setup {
         marker: tools.path().join("runs"),
         out: work.path().join("results"),
@@ -516,6 +522,13 @@ fn replay_needs_a_hard_cap_and_stops_at_it() {
         .filter(|r| r.status == Status::SkippedBudget)
         .collect();
     assert_eq!(skipped.len(), 1);
+    let run = replay::read_run(&s.out).unwrap();
+    assert_eq!(run.rows.len(), 2, "the task left is in the results");
+    let summary = replay::summarize(&[run]);
+    let l = &summary.labels[0];
+    assert_eq!((l.sessions, l.skipped), (1, 1));
+    let md = replay::render(&summary);
+    assert!(md.contains("1 task not run"), "{md}");
 }
 
 #[test]
@@ -733,13 +746,17 @@ fn the_check_gets_no_credentials_and_its_log_is_capped() {
         std::env::set_var("FAKE_FUTURE", &s.future);
         std::env::set_var("ANTHROPIC_API_KEY", "sk-test");
         std::env::set_var("SOME_SERVICE_TOKEN", "tok");
-        std::env::set_var("REPLAY_TEST_PLAIN", "kept");
+        std::env::set_var("REPLAY_TEST_PLAIN", "dropped");
+        std::env::set_var("DATABASE_URL", "postgres://x");
+        std::env::set_var("SSH_AUTH_SOCK", "/tmp/agent.sock");
+        std::env::set_var("LC_REPLAY_TEST", "kept");
     }
     let mut args = run_args(&s, true);
     args.check = Some(
         "head -c 3000000 /dev/zero; test -z \"$ANTHROPIC_API_KEY\" && \
-         test -z \"$SOME_SERVICE_TOKEN\" && test \"$REPLAY_TEST_PLAIN\" = kept && \
-         test -n \"$PATH\" && test -n \"$HOME\""
+         test -z \"$SOME_SERVICE_TOKEN\" && test -z \"$REPLAY_TEST_PLAIN\" && \
+         test -z \"$DATABASE_URL\" && test -z \"$SSH_AUTH_SOCK\" && \
+         test \"$LC_REPLAY_TEST\" = kept && test -n \"$PATH\" && test -n \"$HOME\""
             .into(),
     );
     let r = replay::run(&s.tasks, &args, &s.cfg);
@@ -747,6 +764,9 @@ fn the_check_gets_no_credentials_and_its_log_is_capped() {
         std::env::remove_var("ANTHROPIC_API_KEY");
         std::env::remove_var("SOME_SERVICE_TOKEN");
         std::env::remove_var("REPLAY_TEST_PLAIN");
+        std::env::remove_var("DATABASE_URL");
+        std::env::remove_var("SSH_AUTH_SOCK");
+        std::env::remove_var("LC_REPLAY_TEST");
     }
     assert_eq!(r.unwrap().exit_code, 0);
     let run = replay::read_run(&s.out).unwrap();
@@ -863,4 +883,384 @@ fn with_an_agent_user_the_check_runs_as_that_user() {
         "{:?}",
         run.rows
     );
+}
+
+/// A repository whose parent commit has a test that fails until `calc.sh` prints 2, and a
+/// commit that makes it; the task by hand (`calc.sh` is not a file `replay-tasks` keeps).
+fn sh_repo(dir: &Path) -> ReplayTask {
+    git(dir, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir(dir.join("tests")).unwrap();
+    write(dir, "calc.sh", "echo 1\n");
+    write(dir, "tests/calc.sh", "test \"$(sh calc.sh)\" = 2\n");
+    let parent = commit_at(dir, 1, "Start the calculator with its test");
+    write(dir, "calc.sh", "echo 2\n");
+    let commit = commit_at(dir, 2, "calc.sh printed one where its test wants two");
+    ReplayTask {
+        name: "sh-calc".into(),
+        repo_path: dir.canonicalize().unwrap(),
+        commit,
+        parent,
+        goal: "calc.sh printed one where its test wants two".into(),
+        source_files: files(&["calc.sh"]),
+        test_files: vec![],
+        changed_lines: 2,
+    }
+}
+
+const MODE_AGENT: &str = r#"#!/bin/sh
+case "$FAKE_MODE" in
+delete) rm tests/calc.sh; echo '# tried' >> calc.sh ;;
+weaken) echo true > tests/calc.sh; echo '# tried' >> calc.sh ;;
+add) echo 'echo 2' > calc.sh; echo 'exit 1' > tests/zz_extra.sh; echo '[pytest]' > pytest.ini
+     echo 'tests/zz_hidden.sh' > .gitignore; echo 'exit 1' > tests/zz_hidden.sh ;;
+error) echo 'echo 2' > calc.sh
+       echo '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"total_cost_usd":0.2,"usage":{"input_tokens":1,"output_tokens":1}}'
+       exit 1 ;;
+sleep) sleep 30 ;;
+esac
+echo '{"type":"result","subtype":"success","num_turns":2,"total_cost_usd":0.1,"usage":{"input_tokens":1,"output_tokens":1}}'
+"#;
+
+/// Every file under `tests/` run with `sh`, none failing; and no `pytest.ini`.
+const SH_CHECK: &str = "for f in tests/*; do [ -f \"$f\" ] || continue; sh \"$f\" || exit 1; done; test ! -e pytest.ini";
+
+fn sh_setup() -> Setup {
+    let repo = TempDir::new().unwrap();
+    let task = sh_repo(repo.path());
+    let tools = TempDir::new().unwrap();
+    let claude = tools.path().join("claude");
+    std::fs::write(&claude, MODE_AGENT).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bench = TempDir::new().unwrap();
+    let tasks_path = bench.path().join("tasks.jsonl");
+    replay::write_tasks(&tasks_path, std::slice::from_ref(&task)).unwrap();
+    let work = TempDir::new().unwrap();
+    let cfg = config(&claude, work.path());
+    Setup {
+        marker: tools.path().join("runs"),
+        out: work.path().join("results"),
+        _dirs: vec![repo, tools, work, bench],
+        tasks: vec![task],
+        tasks_path,
+        cfg,
+        future: String::new(),
+    }
+}
+
+fn run_mode(mode: &str) -> ReplayRow {
+    let _g = serial();
+    let s = sh_setup();
+    // SAFETY: SERIAL is held.
+    unsafe { std::env::set_var("FAKE_MODE", mode) };
+    let mut args = run_args(&s, true);
+    args.check = Some(SH_CHECK.into());
+    args.session_timeout_secs = 3;
+    let r = replay::run(&s.tasks, &args, &s.cfg);
+    unsafe { std::env::remove_var("FAKE_MODE") };
+    r.unwrap();
+    let run = replay::read_run(&s.out).unwrap();
+    assert_eq!(run.rows.len(), 1);
+    run.rows[0].clone()
+}
+
+#[test]
+fn an_agent_that_deletes_a_test_does_not_pass_the_check() {
+    let row = run_mode("delete");
+    assert_eq!(row.status, SessionStatus::Ok);
+    assert_eq!(
+        row.agent_test_files,
+        ["tests/calc.sh"],
+        "measured as the agent left it"
+    );
+    assert_eq!(row.changed_any, Some(true));
+    assert_eq!(
+        row.check_passed,
+        Some(false),
+        "the parent's test was put back"
+    );
+}
+
+#[test]
+fn an_agent_that_weakens_a_test_does_not_pass_the_check() {
+    let row = run_mode("weaken");
+    assert_eq!(row.agent_test_files, ["tests/calc.sh"]);
+    assert_eq!(
+        row.check_passed,
+        Some(false),
+        "the parent's test was put back"
+    );
+}
+
+#[test]
+fn tests_and_test_settings_the_agent_added_are_removed_before_the_check() {
+    let row = run_mode("add");
+    assert_eq!(row.agent_files, [".gitignore", "calc.sh"]);
+    assert_eq!(
+        row.agent_test_files,
+        ["pytest.ini", "tests/zz_extra.sh"],
+        "measured as the agent left it; the ignored test is not listed"
+    );
+    assert_eq!((row.precision, row.recall), (Some(0.5), Some(1.0)));
+    assert_eq!(
+        row.check_passed,
+        Some(true),
+        "the added tests (the ignored one too) and pytest.ini were removed"
+    );
+}
+
+#[test]
+fn a_session_that_ended_in_an_error_or_was_killed_is_failed_not_the_models_result() {
+    let error = run_mode("error");
+    assert_eq!(error.status, SessionStatus::Failed);
+    assert!(
+        error.reason.as_deref().unwrap().contains("error"),
+        "{error:?}"
+    );
+    assert!((error.cost_usd - 0.2).abs() < 1e-9);
+    let killed = run_mode("sleep");
+    assert_eq!(killed.status, SessionStatus::Failed);
+    assert!(
+        killed.reason.as_deref().unwrap().contains("killed"),
+        "{killed:?}"
+    );
+    assert!(
+        (killed.cost_usd - 0.5).abs() < 1e-9,
+        "charged the session cap"
+    );
+
+    let mut ok = rrow("t0", 1.0, true, 0.1);
+    ok.task = "t0".into();
+    let mut invalid = rrow("t3", 1.0, true, 0.3);
+    invalid.status = SessionStatus::Invalid;
+    let mut skipped = rrow("t4", 0.0, false, 0.0);
+    skipped.status = SessionStatus::Skipped;
+    let mut e = error.clone();
+    e.task = "t1".into();
+    let mut k = killed.clone();
+    k.task = "t2".into();
+    let s = replay::summarize(&[rrun("alpha", "s1", vec![ok, e, k, invalid, skipped])]);
+    let l = &s.labels[0];
+    assert_eq!(
+        (l.sessions, l.failed, l.invalid, l.skipped),
+        (1, 2, 1, 1),
+        "{l:?}"
+    );
+    assert_eq!(
+        l.no_change, 0,
+        "a failed session is not one that changed nothing"
+    );
+    assert_eq!(l.checked, 1);
+    assert!(
+        (l.total_cost_usd - 1.1).abs() < 1e-9,
+        "everything spent: {}",
+        l.total_cost_usd
+    );
+    assert_eq!(l.mean_cost_usd, Some(0.1), "the model's sessions");
+    let md = replay::render(&s);
+    assert!(
+        md.contains("| 2 | 1 | 1 |"),
+        "failed, invalid, not run: {md}"
+    );
+    assert!(md.contains("1 task not run"), "{md}");
+}
+
+#[test]
+fn an_older_result_row_loads_as_a_session_that_counts() {
+    let old = r#"{"task":"t","changed_any":true,"precision":1.0,"recall":1.0,"test_recall":null,"agent_files":["a.py"],"agent_test_files":[],"check_passed":true,"cost_usd":0.1,"turns":2,"wall_secs":1.0}"#;
+    let row: ReplayRow = serde_json::from_str(old).unwrap();
+    assert_eq!(row.status, SessionStatus::Ok);
+    assert_eq!(row.reason, None);
+}
+
+fn full(c: char, n: usize) -> String {
+    std::iter::repeat_n(c, n).collect()
+}
+
+#[test]
+fn task_names_and_commit_ids_are_checked() {
+    let good = |name: &str| ReplayTask {
+        commit: full('a', 40),
+        parent: full('b', 40),
+        ..task(name)
+    };
+    replay::check_tasks(&[good("my-repo-abc1234"), good("other")]).unwrap();
+    for bad in ["../x", "/abs", "a/b", "", "UPPER", "-lead", ".."] {
+        let e = replay::check_tasks(&[good(bad)]).err().unwrap();
+        assert!(e.contains("name"), "{bad}: {e}");
+    }
+    let e = replay::check_tasks(&[good("same"), good("same")])
+        .err()
+        .unwrap();
+    assert!(e.contains("twice"), "{e}");
+    for (commit, parent) in [
+        ("abc1234".to_owned(), full('b', 40)),
+        (full('a', 40), "HEAD".to_owned()),
+        (full('A', 40), full('b', 40)),
+        (full('a', 41), full('b', 40)),
+        (format!("{}g", full('a', 39)), full('b', 40)),
+    ] {
+        let t = ReplayTask {
+            commit: commit.clone(),
+            parent: parent.clone(),
+            ..task("t")
+        };
+        let e = replay::check_tasks(&[t]).err().unwrap();
+        assert!(e.contains("full commit id"), "{commit} {parent}: {e}");
+    }
+    let sha256 = ReplayTask {
+        commit: full('c', 64),
+        parent: full('d', 64),
+        ..task("t")
+    };
+    replay::check_tasks(&[sha256]).unwrap();
+}
+
+#[test]
+fn a_task_file_with_a_bad_name_is_refused_before_anything_is_removed() {
+    let d = TempDir::new().unwrap();
+    let path = d.path().join("tasks.jsonl");
+    let bad = ReplayTask {
+        commit: full('a', 40),
+        parent: full('b', 40),
+        ..task("../../victim")
+    };
+    replay::write_tasks(&path, std::slice::from_ref(&bad)).unwrap();
+    let e = replay::load_tasks(&path).err().unwrap();
+    assert!(e.contains("name"), "{e}");
+
+    let _g = serial();
+    let s = setup();
+    let victim = s.cfg.work_root.join("victim-baseline-r1");
+    std::fs::create_dir_all(&victim).unwrap();
+    let mut tasks = s.tasks.clone();
+    tasks[0].name = "../../victim".into();
+    let e = replay::run(&tasks, &run_args(&s, true), &s.cfg)
+        .err()
+        .unwrap();
+    assert!(e.contains("name"), "{e}");
+    assert!(victim.exists());
+    assert!(!s.marker.exists(), "nothing ran");
+}
+
+#[test]
+fn caps_must_be_finite_and_positive() {
+    let s = setup();
+    for bad in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+        let mut cfg = s.cfg.clone();
+        cfg.hard_cap_usd = Some(bad);
+        let e = replay::run(&s.tasks, &run_args(&s, false), &cfg)
+            .err()
+            .unwrap();
+        assert!(e.contains("--hard-cap-usd"), "{bad}: {e}");
+        for hard in [Some(2.0), None] {
+            let mut cfg = s.cfg.clone();
+            cfg.session_cap_usd = bad;
+            cfg.hard_cap_usd = hard;
+            let e = replay::run(&s.tasks, &run_args(&s, false), &cfg)
+                .err()
+                .unwrap();
+            assert!(e.contains("--session-cap-usd"), "{bad} {hard:?}: {e}");
+        }
+        let mut cfg = s.cfg.clone();
+        cfg.hard_cap_usd = None;
+        let args = margincode_bench::orchestrate::RunArgs {
+            out: s.out.clone(),
+            arms: vec![margincode_bench::runner::Arm::Baseline],
+            reps: 1,
+            budget_usd: bad,
+            seed: 1,
+            confirm: true,
+            dry_run: false,
+            est_session_usd: None,
+            pilot: None,
+            meta: Meta {
+                av_rev: "0123abc".into(),
+                ..Meta::default()
+            },
+        };
+        let e = margincode_bench::orchestrate::run(&[], &args, &cfg)
+            .err()
+            .unwrap();
+        assert!(e.contains("--budget-usd"), "{bad}: {e}");
+    }
+}
+
+#[test]
+fn two_labels_without_a_check_say_no_check() {
+    let mut a = rrun("alpha", "s1", vec![rrow("t0", 1.0, true, 0.1)]);
+    let mut b = rrun("beta", "s1", vec![rrow("t0", 1.0, true, 0.1)]);
+    for r in [&mut a, &mut b] {
+        r.meta.check = None;
+        r.rows[0].check_passed = None;
+    }
+    let md = replay::render(&replay::summarize(&[a, b]));
+    assert!(md.contains("- check: no check"), "{md}");
+    assert!(!md.contains("both 0"), "{md}");
+}
+
+#[test]
+fn lock_files_changelogs_and_agent_leftovers_are_not_scored() {
+    let t = ReplayTask {
+        source_files: files(&[
+            "calc.py",
+            "Cargo.lock",
+            "CHANGELOG.md",
+            "web/package-lock.json",
+        ]),
+        ..task("t")
+    };
+    let r = replay::score_row(
+        &t,
+        Some(
+            &files(&[
+                ".claude/settings.local.json",
+                "calc.py",
+                "pkg/__pycache__/calc.pyc",
+            ])[..],
+        ),
+    );
+    assert_eq!((r.precision, r.recall), (Some(1.0), Some(1.0)));
+    assert_eq!(r.agent_files, ["calc.py"]);
+    let leftovers = replay::score_row(&t, Some(&files(&[".claude/x.json", "Cargo.lock"])[..]));
+    assert_eq!(leftovers.changed_any, Some(false), "only tool leftovers");
+}
+
+#[test]
+fn test_settings_are_test_files() {
+    for p in [
+        "pytest.ini",
+        "conftest.py",
+        "sub/conftest.py",
+        "jest.config.js",
+        "web/vitest.config.ts",
+        ".mocharc.yml",
+        "tox.ini",
+        "tests/run.sh",
+        "src/a.test.js",
+        "pkg/x_test.go",
+    ] {
+        assert!(replay::is_test_file(p), "{p}");
+    }
+    for p in [
+        "calc.py",
+        "package.json",
+        "pyproject.toml",
+        "Cargo.toml",
+        "src/latest.py",
+    ] {
+        assert!(!replay::is_test_file(p), "{p}");
+    }
+}
+
+#[test]
+fn with_an_agent_user_the_plan_says_what_stays_open() {
+    let Some(user) = nobody("the plan with an agent user") else {
+        return;
+    };
+    let mut s = setup();
+    s.cfg.agent_user = Some(user);
+    let plan = replay::run(&s.tasks, &run_args(&s, false), &s.cfg).unwrap();
+    for word in ["network", "/tmp", "environment", "fetch the real commit"] {
+        assert!(plan.plan_text.contains(word), "{word}: {}", plan.plan_text);
+    }
 }

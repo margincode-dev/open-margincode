@@ -48,6 +48,11 @@ pub struct Row {
     /// (`RunOutcome::changed_files`). `None` in the av arms and in older rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_files: Option<Vec<String>>,
+    /// Set when the session did not end on its own: killed (the session timeout), no result
+    /// event, or an error result that is not a turn or budget limit (an API error). `None` in
+    /// older rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -71,8 +71,9 @@ pub struct TaskSpec {
     /// the preflight refuses to run while that user can read one.
     #[serde(skip)]
     pub private_files: Vec<PathBuf>,
-    /// `verify_cmd` runs code the agent wrote (replay's `--check`): without credential-like
-    /// variables, with a capped log, and as the agent user when there is one.
+    /// `verify_cmd` runs code the agent wrote (replay's `--check`): the base's tests put back
+    /// first (`replay::restore_tests`), only `runner::CHECK_ENV` passed on, a capped log, and
+    /// as the agent user when there is one.
     #[serde(skip)]
     pub verify_untrusted: bool,
 }
@@ -261,7 +262,7 @@ pub(crate) fn exists_at(repo: &Path, rev: &str, path: &str) -> bool {
     .is_ok()
 }
 
-fn safe_name(name: &str) -> bool {
+pub(crate) fn safe_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 40
         && name

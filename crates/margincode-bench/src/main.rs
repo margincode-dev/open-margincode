@@ -462,7 +462,8 @@ enum Cmd {
         /// Names this agent and model in the report [default: VENDOR-MODEL].
         #[arg(long)]
         label: Option<String>,
-        /// Run with `sh -c` in the working copy after the session; exit 0 = passed.
+        /// Run with `sh -c` in the working copy after the session, with the parent's tests put
+        /// back and only PATH, HOME, LANG, LC_* and a few more variables; exit 0 = passed.
         #[arg(long)]
         check: Option<String>,
         #[arg(long, default_value_t = 600)]

@@ -266,7 +266,7 @@ async fn attention(
         .map(|s| (s.task.id, s.since - secs(st.lease_secs)))
         .collect();
     for f in st.pg.tasks_in_flight(repo).await? {
-        let t = &f.task;
+        let t = &margincode_core::screen::shown_task(&*st.store, f.task.clone()).await?;
         let owner = &t.owner_agent;
         let older = |since: DateTime<Utc>, limit: u64| now - since > secs(limit);
         let it = match t.status {

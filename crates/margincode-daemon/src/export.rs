@@ -6,13 +6,18 @@
 //! the header's count is taken then too. A record whose transaction was still open at that moment
 //! (`created_at` is the transaction's start) can be added or left out, so the header's count may
 //! differ from the lines; the end line's never does.
+//!
+//! Before the first line the guard is asked (`Guarded::ReadHeld`, as held records are in it),
+//! and one export of a repository runs at a time: a second is HTTP 429 until the first ends.
 
+use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::header;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures::{StreamExt, stream};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use margincode_core::{AvError, RecordId, Result, private};
 use margincode_store::ExportKey;
@@ -29,6 +34,34 @@ const PAGE: i64 = 500;
 /// The smallest page a caller may ask for: each page sorts the repository's records again.
 const MIN_PAGE: i64 = 50;
 
+/// The repositories an export is being written for: one at a time each, since every page sorts
+/// the repository's records.
+pub(crate) type Running = Arc<Mutex<HashSet<String>>>;
+
+/// A repository's place in `Running`, given back when the answer's stream is dropped: at its
+/// end, on a store error, or when the client goes away.
+struct Permit {
+    running: Running,
+    repo: String,
+}
+
+impl Permit {
+    fn take(running: &Running, repo: &str) -> Option<Self> {
+        let mut set = running.lock().unwrap_or_else(|e| e.into_inner());
+        set.insert(repo.to_owned()).then(|| Self {
+            running: running.clone(),
+            repo: repo.to_owned(),
+        })
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let mut set = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        set.remove(&self.repo);
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct ExportQuery {
     page: Option<i64>,
@@ -42,6 +75,19 @@ pub(crate) async fn export(
     if !st.store.list_repos().await?.iter().any(|r| r.name == repo) {
         return Err(AvError::NotFound(format!("repo {repo}")).into());
     }
+    let what = crate::HeldRead::Export;
+    st.ask_guard(crate::Guarded::ReadHeld { repo: &repo, what })
+        .await
+        .map_err(|reason| AvError::IllegalState(format!("cannot export {repo}: {reason}")))?;
+    let Some(permit) = Permit::take(&st.exports, &repo) else {
+        let error =
+            format!("an export of {repo} is already running; run `av export` again once it ends");
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": error })),
+        )
+            .into_response());
+    };
     let page = q.page.unwrap_or(PAGE).clamp(MIN_PAGE, PAGE);
     let (count, last) = st.pg.export_bounds(&repo).await?;
     let head = json!({
@@ -53,9 +99,9 @@ pub(crate) async fn export(
     });
     let first = stream::once(async move { Ok::<_, AvError>(format!("{head}\n")) });
     let rest = stream::try_unfold(
-        Some((st, repo, last, None::<ExportKey>, 0usize)),
+        Some((st, repo, last, None::<ExportKey>, 0usize, permit)),
         move |state| async move {
-            let Some((st, repo, last, after, written)) = state else {
+            let Some((st, repo, last, after, written, permit)) = state else {
                 return Ok(None);
             };
             let page = match last {
@@ -63,7 +109,10 @@ pub(crate) async fn export(
                 _ => None,
             };
             Ok(Some(match page {
-                Some((text, key, n)) => (text, Some((st, repo, last, Some(key), written + n))),
+                Some((text, key, n)) => {
+                    let next = (st, repo, last, Some(key), written + n, permit);
+                    (text, Some(next))
+                }
                 None => (
                     format!("{}\n", json!({"end": true, "records": written})),
                     None,

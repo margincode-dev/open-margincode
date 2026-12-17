@@ -106,6 +106,16 @@ fn fake_export(body: &'static str) -> String {
 
 /// A daemon that answers one request with `parts` as an export, waiting `pause` before each.
 fn fake_export_slowly(parts: &[&'static str], pause: std::time::Duration) -> String {
+    fake_answer("200 OK", "application/x-ndjson", parts, pause)
+}
+
+/// A daemon that answers one request with `status` and `parts`, waiting `pause` before each.
+fn fake_answer(
+    status: &'static str,
+    kind: &'static str,
+    parts: &[&'static str],
+    pause: std::time::Duration,
+) -> String {
     use std::io::{Read, Write};
     let parts = parts.to_vec();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -117,7 +127,7 @@ fn fake_export_slowly(parts: &[&'static str], pause: std::time::Duration) -> Str
         let len: usize = parts.iter().map(|p| p.len()).sum();
         let _ = write!(
             s,
-            "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ncontent-length: {len}\r\n\
+            "HTTP/1.1 {status}\r\ncontent-type: {kind}\r\ncontent-length: {len}\r\n\
              connection: close\r\n\r\n"
         );
         for part in parts {
@@ -217,6 +227,39 @@ fn an_export_without_its_end_line_or_counting_otherwise_fails() {
          {\"end\":true,\"records\":2}\n",
         "its end line counts 2 records, 1 arrived",
     );
+}
+
+#[test]
+fn an_export_already_running_fails_with_the_daemon_s_words_and_keeps_the_file() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("memory.ndjson");
+    std::fs::write(&file, "the previous export\n").unwrap();
+    let busy =
+        "{\"error\":\"an export of demo is already running; run `av export` again once it ends\"}";
+    let url = fake_answer(
+        "429 Too Many Requests",
+        "application/json",
+        &[busy],
+        std::time::Duration::ZERO,
+    );
+    let o = av_with(
+        &url,
+        dir.path(),
+        &["export", "--repo", "demo", "-o", file.to_str().unwrap()],
+    );
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(
+        err(&o).contains(
+            "an export of demo is already running; run `av export` again once it ends (HTTP 429)"
+        ),
+        "{}",
+        err(&o)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "the previous export\n"
+    );
+    assert_eq!(names(dir.path()), ["memory.ndjson"]);
 }
 
 #[test]

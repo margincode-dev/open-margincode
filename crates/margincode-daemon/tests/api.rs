@@ -5454,6 +5454,7 @@ impl margincode_daemon::MergeGuard for Refuse {
             | margincode_daemon::Guarded::ProfileWrite { .. }
             | margincode_daemon::Guarded::SettingsWrite { .. }
             | margincode_daemon::Guarded::ReleaseHeld { .. }
+            | margincode_daemon::Guarded::ReadHeld { .. }
             | margincode_daemon::Guarded::ActAs { .. } => {
                 return Ok(());
             }

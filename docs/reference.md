@@ -2235,7 +2235,9 @@ av export --repo myrepo         # outside a task or checkout of the repo
 ```
 
 The route is `GET /v1/repos/{name}/export` (behind the token like every route; `404` for an
-unknown repository), answering `application/x-ndjson`: a header line `{format, version, repo,
+unknown repository; `429` while another export of the same repository is still being written,
+which `av export` prints, keeping the previous file; `422` when a daemon built on Margincode
+refuses the caller, `Guarded::ReadHeld`), answering `application/x-ndjson`: a header line `{format, version, repo,
 exported_at, records}`, then one line per record, oldest first, then an end line `{"end":true,
 "records":N}` counting the record lines. The daemon reads the records 500 at a time while it
 writes the answer (`?page=N`, 50 to 500, reads fewer per query), and leaves out records written
@@ -3119,7 +3121,9 @@ av release rec:9f8e7d6c --by ana   # POST /v1/records/{id}/release {"by": "ana"}
 ```
 
 Releasing a record that is not held, or one released already, is `422`. A daemon built on
-Margincode can restrict who releases (`Guarded::ReleaseHeld`, `422` when it refuses). The event
+Margincode can restrict who releases (`Guarded::ReleaseHeld`) and who reads held and suspected
+records through the list (`held` and `suspected`) and the export (`Guarded::ReadHeld`), `422`
+when it refuses. The event
 feed carries `record:held` (`record`, `reason`, `by`, and `verdict` when a dream's `suspect`
 held it), `record:released` (`record`, `by`, and `superseded_since` when it superseded nothing,
 below) and `record:unheld` (`record`, `by`, `verdict`: that `suspect` was retracted), without
@@ -3162,13 +3166,16 @@ so a person judges both and releasing it releases both. Such a task's slug is `h
 `-3`, … when taken), not one made from its title. Until the release an agent is shown `(held for
 a person)` in their place: the task's own pack (a claimant reads it too), another task's
 live-work warning, `expand task:<slug>`, a review or handoff bundle, `why`, a dream's evidence,
-`next`'s dry run, the `task` of a claim's and of `next`'s answer, the MCP `status` tool and `av
-bisect`; `av notes` publishes neither (`GET /v1/tasks/{id}` says `"text_held": true`). Its merge
-and revert commits are titled `task <slug>`, and the merge's message is a clean intent that
+`next`'s dry run, the `task` of a claim's and of `next`'s answer, the MCP `status` tool, `av
+bisect`, and the task routes: `GET /v1/tasks/{id}` (which also says `"text_held": true`, so `av
+notes` publishes neither), `GET /v1/tasks`, `GET /v1/attention`, `GET /v1/office`, an agent's
+timeline and the context outcomes' rows, so the dashboard (`/ui`) shows the stand-in too. Its
+merge and revert commits are titled `task <slug>`, and the merge's message is a clean intent that
 restates it, or nothing. The answer that created the task shows them, with a `held` line. A task
-from before the screen (its intent neither held nor released) shows them. Not covered: the task
-routes' JSON (`GET /v1/tasks`, `GET /v1/tasks/{id}`), the board, `GET /v1/attention`, the office
-and `av export`, which a person reads; backlog items' titles and goals (not screened); verdict
+from before the screen (its intent neither held nor released) shows them. A person reads them in
+the held list (`av held`, the held intent's text) and in `av export`, which a daemon built on
+Margincode can refuse (`Guarded::ReadHeld`). Not covered: backlog items' titles and goals (not
+screened); verdict
 reasons, the text of a proposed convention and validation summaries (agent-written text the
 screen does not read yet). The screen reduces the risk; it does not prevent every attack.
 

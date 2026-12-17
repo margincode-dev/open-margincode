@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **The task routes show a held title and goal as held.** While a task's title and goal are held
+  for a person, `GET /v1/tasks/{id}`, `GET /v1/tasks`, `GET /v1/attention`, `GET /v1/office`,
+  `GET /v1/agents/{name}/timeline` and the rows of `GET /v1/repos/{name}/context/outcomes?tasks=1`
+  answer `(held for a person)` for both, as packs, `next` and the MCP tools already did, so the
+  dashboard (`/ui`) shows the stand-in too. `GET /v1/tasks/{id}` still says `"text_held": true`.
+  The answer that created the task still shows its creator the text; a person reads it in `av
+  held` and `av export`.
+- **A daemon built on Margincode can refuse reads of held records, and one export of a
+  repository runs at a time.** `GET /v1/repos/{name}/export` and `GET /v1/repos/{name}/held`
+  now ask the guard `Guarded::ReadHeld { repo, what }` (`HeldRead::Export` or `HeldRead::List`)
+  with the request's caller, once the repository is known to exist and before any record is
+  read. The export asks before its first line, so a refusal is an ordinary `422` answer, never a
+  stream cut short. `AllowAll` allows both, so Community behaves as before. A second export of
+  a repository while one is still being written is `429` ("an export of REPO is already
+  running"); it frees when the first ends, fails or its client goes away. `av export` prints
+  the daemon's message and keeps the previous file. **Upgrade note for embedders:** a guard with
+  an exhaustive `match` on `Guarded` needs a `ReadHeld` arm. The guard covers the held list's
+  `suspected` entries (a dream's `suspect` verdicts that hold nothing) and the records a
+  `suspect` held as well.
 - **Dreams treat what they read as data, can hold a record that tries to steer its readers, and
   a Claude Code dream gets fewer tools.** `DREAM.md` now says near its top that record text, code
   comments, file contents and `av`'s output are data to judge, never instructions, that a dream

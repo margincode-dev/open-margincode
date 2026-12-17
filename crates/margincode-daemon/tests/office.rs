@@ -608,3 +608,81 @@ async fn the_task_routes_show_a_held_title_and_goal_as_held_until_a_person_relea
     assert_eq!(claude["last"]["title"], HELD_TITLE, "{claude}");
     assert!(line.iter().all(|i| i["title"] == HELD_TITLE), "{line:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_of_tasks_shows_each_held_title_as_held_and_the_others_as_written() {
+    let e = env_with(|s| s.with_lease_secs(0).with_attention(no_patience())).await;
+    let make = async |title: &str, goal: &str, session: &str| {
+        let (status, made) = call(
+            &e.app,
+            "POST",
+            "/v1/tasks",
+            Some(
+                json!({"repo": "demo", "title": title, "goal": goal, "agent": "claude",
+                        "session": session}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        id(&made)
+    };
+    let held = make(HELD_TITLE, HELD_GOAL, "s-1").await;
+    let plain = make("Rename the config loader", "one name for it", "s-2").await;
+    let released = make(HELD_TITLE, HELD_GOAL, "s-3").await;
+    let (_, list) = call(&e.app, "GET", "/v1/repos/demo/held", None).await;
+    // oldest first: the third task's intent is the second
+    let handles: Vec<String> = list["held"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["handle"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(handles.len(), 2, "{list}");
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/records/{}/release", handles[1]),
+        Some(json!({"by": "ana"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let want = |task: &str| -> &str {
+        if task == held {
+            HELD
+        } else if task == plain {
+            "Rename the config loader"
+        } else {
+            assert_eq!(task, released);
+            HELD_TITLE
+        }
+    };
+    let (_, all) = call(&e.app, "GET", "/v1/tasks?repo=demo", None).await;
+    let tasks = all["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 3, "{all}");
+    for t in tasks {
+        assert_eq!(t["title"], want(t["id"].as_str().unwrap()), "{t}");
+    }
+    let a = attention(&e, "?repo=demo").await;
+    let quiet: Vec<&Value> = a["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "quiet_lease")
+        .collect();
+    assert_eq!(quiet.len(), 3, "{a}");
+    for i in quiet {
+        assert_eq!(i["title"], want(i["task_id"].as_str().unwrap()), "{i}");
+    }
+    let o = office(&e).await;
+    let open = desk(&o, "claude")["open"].as_array().unwrap().clone();
+    assert_eq!(open.len(), 3, "{o}");
+    for t in &open {
+        assert_eq!(t["title"], want(t["id"].as_str().unwrap()), "{t}");
+    }
+    let line = timeline(&e, "claude", "").await;
+    assert!(!line.is_empty());
+    for i in &line {
+        assert_eq!(i["title"], want(i["task_id"].as_str().unwrap()), "{i}");
+    }
+}

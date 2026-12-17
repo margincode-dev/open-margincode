@@ -1877,7 +1877,15 @@ accepted; `av convention list` ends a promoted one with `(from vd:…)`.
   section of `DREAM.md` that explains it. `GET /v1/dreams/{id}`,
   `GET /v1/repos/{repo}/verdicts?state=&record=` and
   `GET /v1/verdicts/{id}` (one verdict with the record it judges and its `reviews`, oldest
-  first: `reviewer`, `dream` (null for a person), `agree`, `evidence`) read them. Search and
+  first: `reviewer`, `dream` (null for a person), `agree`, `evidence`) read them. While a
+  verdict's record is [held for a person](#records-held-for-a-person), these routes, and the
+  answers of `POST /v1/dreams/{id}/verdicts`, `.../review` and `.../retract`, show
+  `(held for a person)` in place of its `reason` (when it has one), each `quote` of its
+  `evidence` and of its reviews' `evidence` (what a quote cites, `record`, `code` or `rule`,
+  stays named) and a `promote`'s `convention.text`; `GET /v1/verdicts/{id}` shows the record's
+  `summary` and `body` the same way. Its kind, state, handles, author, run and `holds` are shown
+  as they are. Once the record is released they show what was written; `av export` and
+  `av held` read the stored text. Search and
   a task's records still list a hidden record, with `verdict: {kind, reason, handle}`. The feed
   gets `dream:started`, `dream:finished` and `verdict` (with its state).
 - An extension's `MergeGuard` is asked before a review is written (`Guarded::MemoryWrite` with
@@ -3157,7 +3165,9 @@ answered until released (`422`). A person's held answer leaves its question open
 `record:superseded` or `question:answered` until it is released, which sends both and closes the
 question. Another answer meanwhile is taken as the answer, and the held one, released later,
 supersedes nothing. A held intent is not the merge commit's message; the agent timeline shows a
-held record's entry without its text.
+held record's entry without its text. A dream's verdicts on a held record show
+`(held for a person)` in place of their reason, quotes and a promote's text
+([below](#a-second-look-at-records-dreams-and-verdicts)).
 
 A task's title and goal are held text while the intent the task wrote from them (its first) is
 held. When the title and goal trip the screen, alone or only read together, that intent is

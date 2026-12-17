@@ -69,14 +69,35 @@ pub(crate) fn vd_handle(id: Uuid) -> String {
     format!("vd:{}", &id.simple().to_string()[..8])
 }
 
+/// `v` as an agent is shown it: while its record is held for a person
+/// (`VerdictRow::record_held`), its reason, every quote of its evidence and a promote's text are
+/// `screen::HELD_TEXT`, since a dream writes them from the record's words. The export and the
+/// held list, guarded, read the stored text.
 fn verdict_json(v: &VerdictRow) -> Value {
     let mut out = json!(v);
     if out["convention"].is_null() {
         out.as_object_mut().map(|o| o.remove("convention"));
+    } else if v.record_held {
+        out["convention"]["text"] = json!(screen::HELD_TEXT);
+    }
+    if v.record_held {
+        if !v.reason.is_empty() {
+            out["reason"] = json!(screen::HELD_TEXT);
+        }
+        held_quotes(&mut out["evidence"]);
     }
     out["handle"] = json!(vd_handle(v.id));
     out["record"] = json!(rec_handle(v.record_id));
     out
+}
+
+/// Each quote of `evidence` as `screen::HELD_TEXT`; what it cites stays named.
+fn held_quotes(evidence: &mut Value) {
+    for entry in evidence.as_array_mut().into_iter().flatten() {
+        if entry.get("quote").is_some() {
+            entry["quote"] = json!(screen::HELD_TEXT);
+        }
+    }
 }
 
 async fn feed(st: &AppState, repo: &str, kind: &str, payload: Value) {
@@ -1553,16 +1574,24 @@ async fn latest(
 }
 
 /// One verdict (`id`: the full id or `vd:…`) with the record it judges and its reviews (oldest
-/// first, each with its run and evidence), so a person can read all of it before agreeing.
+/// first, each with its run and evidence), so a person can read all of it before agreeing;
+/// while the record is held its text and every quote are `screen::HELD_TEXT` (`verdict_json`).
 async fn show_verdict(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
     let v = st.pg.find_verdict(&id).await?;
     let rec = st.store.get_record(v.record_id).await?;
     let repo = repo_of(&st, &rec).await?;
-    let reviews = st.pg.verdict_reviews(v.id).await?;
+    let mut reviews = json!(st.pg.verdict_reviews(v.id).await?);
     let mut record = json!({"id": rec_handle(rec.id), "kind": rec.kind, "summary": rec.summary,
                             "body": rec.body, "anchors": rec.anchors, "author": rec.author_agent});
     if rec.draft {
         record["draft"] = json!(DRAFT_NOTE);
+    }
+    if rec.held() {
+        record["summary"] = json!(screen::HELD_TEXT);
+        record["body"] = json!(screen::HELD_TEXT);
+        for r in reviews.as_array_mut().into_iter().flatten() {
+            held_quotes(&mut r["evidence"]);
+        }
     }
     Ok(Json(json!({
         "verdict": verdict_json(&v),

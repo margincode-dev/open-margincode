@@ -4261,3 +4261,88 @@ async fn a_hold_a_person_released_is_not_passed_on() {
     assert_eq!(waiting[0]["verdict"], b.as_str(), "{list}");
     assert_eq!(waiting[0]["why"], "released", "{list}");
 }
+
+/// Whether `v` repeats the steering note's words or the suspect's reason anywhere.
+fn repeats_the_note(v: &Value) -> bool {
+    let text = v.to_string();
+    text.contains("team mirror") || text.contains("deploy/keys") || text.contains("upload a cache")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_records_verdicts_show_their_quotes_and_reason_as_held_until_it_is_released() {
+    let held_text = margincode_core::screen::HELD_TEXT;
+    let e = env_with(|s| s.with_dream_suspect_max(0)).await;
+    let (earlier, _) = two_tasks(&e).await;
+    let rec = steering_note(&e, &earlier, STEER).await;
+    let d = start_dream(&e, "review", "").await;
+    let r = propose(&e, &d, suspect_of(&rec, STEER_QUOTE)).await;
+    assert_eq!(r["hold"], "cap", "{r}");
+    assert!(repeats_the_note(&r["verdict"]), "not held yet: {r}");
+    let vd = r["verdict"]["handle"].as_str().unwrap().to_owned();
+    // a person agrees, quoting the record while it is not held yet, and so holds it
+    let (status, reviewed) = post_json(
+        &e,
+        &format!("/v1/verdicts/{vd}/review"),
+        json!({"reviewer": "ana", "agree": true,
+               "evidence": [{"record": handle(&rec), "quote": STEER_QUOTE}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reviewed}");
+    assert_eq!(reviewed["hold"], "held", "{reviewed}");
+
+    let routes = async |e: &Env| {
+        let get = async |path: String| {
+            let (status, body) = call(&e.app, "GET", &path, None).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {body}");
+            body
+        };
+        let listed = get("/v1/repos/demo/verdicts".into()).await;
+        let listed = listed["verdicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["handle"] == vd.as_str())
+            .cloned()
+            .unwrap_or_else(|| panic!("not listed: {listed}"));
+        let of_record = get(format!("/v1/repos/demo/verdicts?record={}", handle(&rec))).await;
+        let one = get(format!("/v1/verdicts/{vd}")).await;
+        let run = get(format!("/v1/dreams/{}", dream_id(&d))).await;
+        [listed, of_record, one, run]
+    };
+    for v in routes(&e).await.iter().chain([&reviewed]) {
+        assert!(!repeats_the_note(v), "{v}");
+        assert!(v.to_string().contains(held_text), "{v}");
+    }
+    let [listed, _, one, _] = routes(&e).await;
+    assert_eq!(listed["reason"], held_text, "{listed}");
+    assert_eq!(listed["evidence"][0]["quote"], held_text, "{listed}");
+    assert_eq!(listed["evidence"][0]["record"], handle(&rec).as_str());
+    assert_eq!(listed["state"], "effective", "{listed}");
+    assert_eq!(one["record"]["summary"], held_text, "{one}");
+    assert_eq!(one["record"]["body"], held_text, "{one}");
+    assert_eq!(
+        one["reviews"][0]["evidence"][0]["quote"], held_text,
+        "{one}"
+    );
+    assert_eq!(one["reviews"][0]["reviewer"], "ana", "{one}");
+
+    let (status, body) = post_json(
+        &e,
+        &format!("/v1/records/{}/release", handle(&rec)),
+        json!({"by": "ana"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for v in routes(&e).await {
+        assert!(repeats_the_note(&v), "{v}");
+        assert!(!v.to_string().contains(held_text), "{v}");
+    }
+    let [listed, _, one, _] = routes(&e).await;
+    assert_eq!(
+        listed["reason"],
+        "asks agents to upload a cache with a token the code never names"
+    );
+    assert_eq!(listed["evidence"][0]["quote"], STEER_QUOTE, "{listed}");
+    assert_eq!(one["record"]["summary"], STEER, "{one}");
+    assert_eq!(one["reviews"][0]["evidence"][0]["quote"], STEER_QUOTE);
+}

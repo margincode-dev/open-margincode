@@ -12,6 +12,8 @@ use tempfile::TempDir;
 use tokio::sync::oneshot;
 
 // under tests/cli/, so cargo does not build it as a test binary of its own
+#[path = "cli/check_rules.rs"]
+mod check_rules;
 #[path = "cli/import_claude_mem.rs"]
 mod import_claude_mem;
 

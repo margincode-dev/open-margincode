@@ -5,6 +5,7 @@ pub mod outcome;
 pub mod private;
 pub mod question;
 pub mod routing;
+pub mod rulefile;
 pub mod secretscan;
 pub mod standing;
 pub mod taskfile;

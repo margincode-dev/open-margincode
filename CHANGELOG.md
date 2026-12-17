@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `av check-rules [PATH]` checks a checkout's agent rule files (`CLAUDE.md`, `AGENTS.md`,
+  Cursor's rules, ...) against its code and prints, with file and line, each path, package
+  script, make target, cargo package or just recipe they name that the checkout no longer has.
+  It needs no daemon, account or network; `--json` prints one object, and it exits 1 when it
+  found something (`--exit-zero` for 0). It leaves out anything it cannot be sure of: templates,
+  examples, gitignored and generated paths, makefiles that include others. The rule for which
+  files are rule files moved to `margincode_core::rulefile`, shared with the seed.
+  `bench/rule-study/run.sh` runs it over a list of public repositories.
 - `av context backfill` leaves out holding tasks (the repository's memory, its rule files, its
   git history, an import): they are no one's work, so there is no pack outcome to measure.
   Outcomes an earlier backfill stored for them stay, so `av context stats` still counts them.

@@ -727,6 +727,87 @@ impl PgStore {
         let recs = self.hydrate_records(rows).await?;
         Ok((recs.into_iter().zip(slugs).collect(), truncated))
     }
+
+    /// How many records `repo` has, every kind of every task, and the export key
+    /// (`created_at`, `id`) of the newest; read in one statement.
+    pub async fn export_bounds(&self, repo: &str) -> Result<(i64, Option<ExportKey>)> {
+        let row = sqlx::query(
+            "SELECT count(*) OVER () AS n, r.created_at, r.id
+             FROM records r JOIN tasks t ON t.id = r.task_id WHERE t.repo = $1
+             ORDER BY r.created_at DESC, r.id DESC LIMIT 1",
+        )
+        .bind(repo)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(serr)?;
+        match row {
+            None => Ok((0, None)),
+            Some(r) => Ok((
+                r.try_get("n").map_err(serr)?,
+                Some((
+                    r.try_get("created_at").map_err(serr)?,
+                    r.try_get("id").map_err(serr)?,
+                )),
+            )),
+        }
+    }
+
+    /// At most `limit` records of `repo` after the key `after` and up to `last`, oldest first,
+    /// each with its task.
+    pub async fn export_records(
+        &self,
+        repo: &str,
+        after: Option<ExportKey>,
+        last: ExportKey,
+        limit: i64,
+    ) -> Result<Vec<(Record, ExportTask)>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {RECORD_COLS}, t.slug, t.title, t.goal, t.status, t.owner_agent
+             FROM records r JOIN tasks t ON t.id = r.task_id
+             WHERE t.repo = $1
+               AND ($2::timestamptz IS NULL OR (r.created_at, r.id) > ($2, $3))
+               AND (r.created_at, r.id) <= ($4, $5)
+             ORDER BY r.created_at, r.id LIMIT $6"
+        ))
+        .bind(repo)
+        .bind(after.map(|a| a.0))
+        .bind(after.map(|a| a.1))
+        .bind(last.0)
+        .bind(last.1)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        let tasks = rows
+            .iter()
+            .map(|r| {
+                Ok(ExportTask {
+                    id: TaskId(r.try_get("task_id").map_err(serr)?),
+                    slug: r.try_get("slug").map_err(serr)?,
+                    title: r.try_get("title").map_err(serr)?,
+                    goal: r.try_get("goal").map_err(serr)?,
+                    status: r.try_get("status").map_err(serr)?,
+                    owner_agent: r.try_get("owner_agent").map_err(serr)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let recs = self.hydrate_records(rows).await?;
+        Ok(recs.into_iter().zip(tasks).collect())
+    }
+}
+
+/// A record's place in an export: its `created_at` and `id`.
+pub type ExportKey = (chrono::DateTime<chrono::Utc>, Uuid);
+
+/// The task a record belongs to, as an export shows it: nothing of its workspace.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ExportTask {
+    pub id: TaskId,
+    pub slug: String,
+    pub title: String,
+    pub goal: String,
+    pub status: String,
+    pub owner_agent: String,
 }
 
 pub(crate) const RECORD_COLS: &str = "r.id, r.task_id, r.kind, r.summary, r.body, r.change_id, r.supersedes, r.author_agent, r.created_at, r.draft,

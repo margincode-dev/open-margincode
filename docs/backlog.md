@@ -7,6 +7,21 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-16: every page of `av export` sorts all of a repository's records again
+
+- **Where.** `GET /v1/repos/{name}/export` (`crates/margincode-daemon/src/export.rs`,
+  `PgStore::export_records`), on the `notes-export` branch, found in review.
+- **Seen.** Each page runs `... WHERE t.repo = $1 AND (r.created_at, r.id) > (...) ORDER BY
+  r.created_at, r.id LIMIT n`. `records` has no index on `(created_at, id)` (only `task_id`,
+  `supersedes` and the text search), so each page reads and sorts the repository's records: an
+  export of N records in pages of P costs about N/P full sorts. Not measured.
+- **Ruled out.** The page size cannot go below 50 (`MIN_PAGE`, default 500), so a caller can no
+  longer ask for one sort per record.
+- **Guess.** An index on `records (created_at, id)` would let each page start where the last one
+  ended. It needs a migration, and another open change holds the next number, so it should come
+  with the next migration rather than one of its own.
+- **Status.** Open.
+
 ## 2026-12-15: `swarm::a_slow_checkpoint_never_overwrites_a_newer_head` failed once under load
 
 - **Where.** `cargo test --workspace --no-fail-fast` on PR 202's branch at d61fb8d

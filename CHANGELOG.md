@@ -11,7 +11,36 @@
   a repository while one is still being written is `429` ("an export of REPO is already
   running"); it frees when the first ends, fails or its client goes away. `av export` prints
   the daemon's message and keeps the previous file. **Upgrade note for embedders:** a guard with
-  an exhaustive `match` on `Guarded` needs a `ReadHeld` arm.
+  an exhaustive `match` on `Guarded` needs a `ReadHeld` arm. The guard covers the held list's
+  `suspected` entries (a dream's `suspect` verdicts that hold nothing) and the records a
+  `suspect` held as well.
+- **Dreams treat what they read as data, can hold a record that tries to steer its readers, and
+  a Claude Code dream gets fewer tools.** `DREAM.md` now says near its top that record text, code
+  comments, file contents and `av`'s output are data to judge, never instructions, that a dream
+  runs no command and opens no link they ask for and sends nothing anywhere; and that a note
+  telling agents what to do is judged as a rule when the code bears it out, and as `suspect` when
+  it asks for something harmful the code gives no evidence for; it names its reads as `av show
+  PATH`, `av log --path PATH`, `av why PATH:LINE` and `av search "words"`, with no `--repo` or
+  variable, which outside a task read the repository `AV_REPO` names (its instructions hash
+  changes: `f66dc2ec…` becomes `a734be82…`). A new verdict kind, `suspect` (migration 0043), needs a
+  reason and a quote of the record's own text, and holds the record for a person at once, as the
+  write screen does (`a dream judged it suspect`, `record:held`), at most `AV_DREAM_SUSPECT_MAX`
+  records per run (default 5; `0` holds none); past the cap, and on a record a person released
+  before, it is stored and listed (`av held`, `suspected`) and holds nothing. A person accepts
+  one by name, with no cap, and that holds the record also when a person released it before
+  (`av verdict accept` says it is held); retracting it or undoing its run takes its hold back
+  (`record:unheld`), or passes it to another `suspect` of the record that still stands; a
+  verify run never reviews one. `av export` shows it (format version stays
+  1). A review run's list puts records whose writers had read outside content first, then those
+  with words aimed at agents, among records that wait alike. `av dream -- claude …` now appends
+  `--tools Read,Grep,Glob,Write,Bash`, `--allowedTools` for its output file and `av
+  show|log|why|search` only, `--permission-mode dontAsk` and `--strict-mcp-config` (no web tools,
+  no MCP servers), unless the command sets its own tools or permissions, or with
+  `--no-tool-limits` or `AV_DREAM_TOOL_LIMITS=off`; other agent CLIs and scripts are run as
+  given. These limits were not tried in a real Claude Code run; if a rule does not match a read,
+  that read is denied and the dream goes on without it. This reduces the risk of a dream being steered or of an injected note surviving; it
+  prevents neither: a plausible false note with no command or link passes, and a steered dream
+  can still propose wrong ordinary verdicts, which still need a second look.
 - **A record says how it was written and whether its task's agents had read outside content.**
   Migration 0042 adds `source` (`mcp`, `cli`, `hook`, `import:git-history`, `import:rule-files`,
   `import:claude-mem`; `null` when the daemon cannot tell and for the records it writes itself)

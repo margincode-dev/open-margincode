@@ -11,7 +11,8 @@ use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
 use crate::pg::{
-    CONVENTION_COLS, NOT_HELD, NOT_SUPERSEDED, PgStore, RECORD_COLS, convention_from_row, serr,
+    CONVENTION_COLS, NOT_HELD, NOT_SUPERSEDED, PgStore, RECORD_COLS, convention_from_row,
+    enqueue_record_upsert, enqueue_supersede, insert_event, serr,
 };
 
 /// A verdict's state, by its newest review and whether a `retracted` row names it:
@@ -33,7 +34,7 @@ pub(crate) const VERDICT_STATE: &str = "CASE
 /// `against` is the handle of the rule a `conflict` names, read from its row.
 const VERDICT_COLS: &str = "v.id, v.record_id, v.verdict, v.reason, v.canonical, v.retracts,
     v.evidence, v.anchor_hashes, v.author_agent, v.dream_id, v.created_at, v.convention_text,
-    v.scope_glob, (SELECT CASE WHEN c.article IS NULL THEN 'conv:' || c.id
+    v.scope_glob, v.holds, (SELECT CASE WHEN c.article IS NULL THEN 'conv:' || c.id
                                WHEN c.repo = '' THEN 'org:' || c.article
                                ELSE 'art:' || c.article END
                      FROM conventions c WHERE c.id = v.against) AS against";
@@ -74,7 +75,8 @@ pub struct NewDream<'a> {
 pub struct VerdictRow {
     pub id: Uuid,
     pub record_id: RecordId,
-    /// `confirmed`, `disputed`, `duplicate`, `outdated`, `promote`, `conflict` or `retracted`.
+    /// `confirmed`, `disputed`, `duplicate`, `outdated`, `promote`, `conflict`, `suspect` or
+    /// `retracted`.
     pub verdict: String,
     pub reason: String,
     pub canonical: Option<RecordId>,
@@ -94,6 +96,35 @@ pub struct VerdictRow {
     /// `conv:<id>`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub against: Option<String>,
+    /// For `suspect`: it held its record for a person (`PgStore::hold_suspect`); a retraction
+    /// takes that hold back. Left out when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub holds: bool,
+}
+
+/// What a `suspect` verdict did to its record (`PgStore::hold_suspect`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuspectHold {
+    /// Held for a person now.
+    Held,
+    /// Already held (by the write screen or another suspect): nothing changed.
+    AlreadyHeld,
+    /// A person released it once: a person decided, so a run does not hold it again (a
+    /// person's accept does).
+    Released,
+    /// The run already held as many records as it may: stored and listed for a person.
+    Cap,
+}
+
+impl SuspectHold {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SuspectHold::Held => "held",
+            SuspectHold::AlreadyHeld => "already held",
+            SuspectHold::Released => "released",
+            SuspectHold::Cap => "cap",
+        }
+    }
 }
 
 /// The convention a `promote` verdict proposes; an accepting review writes it.
@@ -211,7 +242,99 @@ fn verdict_from(r: &PgRow) -> Result<VerdictRow> {
             _ => None,
         },
         against: r.try_get("against").map_err(serr)?,
+        holds: r.try_get("holds").map_err(serr)?,
     })
+}
+
+/// The record `held` supersedes, when no other live record supersedes it too: the one a hold
+/// of `held` shows again, and its release or unhold supersedes again.
+async fn superseded_by_only(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    held: Uuid,
+) -> Result<Option<(Uuid, Uuid)>> {
+    sqlx::query_as(
+        "SELECT o.id, o.task_id FROM records r JOIN records o ON o.id = r.supersedes
+          WHERE r.id = $1
+            AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = o.id AND n.id <> r.id
+                              AND (n.held_reason IS NULL OR n.released_at IS NOT NULL))",
+    )
+    .bind(held)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(serr)
+}
+
+/// Takes back the hold of the `suspect` verdict `verdict`, when it held its record and nobody
+/// released it since. When another `suspect` of the record stands (proposed or accepted), the
+/// hold passes to the oldest of them and the record stays held; else the record is shown again
+/// as before (`record:unheld`), and supersedes again what it superseded. Any other verdict
+/// holds nothing.
+async fn unhold(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    verdict: Uuid,
+    by: &str,
+) -> Result<()> {
+    // the row `hold_suspect` locks
+    let holder: Option<Uuid> = sqlx::query_scalar(
+        "SELECT r.id FROM records r JOIN record_verdicts v ON v.record_id = r.id
+          WHERE v.id = $1 AND v.holds AND r.held_reason = $2 AND r.released_at IS NULL
+            FOR UPDATE OF r",
+    )
+    .bind(verdict)
+    .bind(margincode_core::screen::SUSPECT)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(serr)?;
+    let Some(record) = holder else {
+        return Ok(());
+    };
+    let heir: Option<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT v.id FROM record_verdicts v
+          WHERE v.record_id = $1 AND v.verdict = 'suspect' AND v.id <> $2
+            AND ({VERDICT_STATE}) IN ('proposed', 'effective')
+          ORDER BY v.created_at, v.id LIMIT 1"
+    ))
+    .bind(record)
+    .bind(verdict)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(serr)?;
+    if let Some(heir) = heir {
+        sqlx::query("UPDATE record_verdicts SET holds = true WHERE id = $1")
+            .bind(heir)
+            .execute(&mut **tx)
+            .await
+            .map_err(serr)?;
+        return Ok(());
+    }
+    let row: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+        "UPDATE records r SET held_reason = NULL
+           FROM record_verdicts v, tasks t
+          WHERE v.id = $1 AND v.holds AND r.id = v.record_id AND t.id = r.task_id
+            AND r.held_reason = $2 AND r.released_at IS NULL
+         RETURNING r.id, r.task_id, t.repo",
+    )
+    .bind(verdict)
+    .bind(margincode_core::screen::SUSPECT)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(serr)?;
+    let Some((id, task, repo)) = row else {
+        return Ok(());
+    };
+    if let Some((old, old_task)) = superseded_by_only(tx, id).await? {
+        enqueue_supersede(tx, &repo, RecordId(old), old_task).await?;
+    }
+    let payload = serde_json::json!({"record": RecordId(id), "by": by, "verdict": verdict});
+    insert_event(
+        tx,
+        &repo,
+        "record:unheld",
+        Some(TaskId(task)),
+        None,
+        payload,
+    )
+    .await
 }
 
 /// Whether one area contains the other (a path prefix by whole segments; '' contains all).
@@ -534,9 +657,145 @@ impl PgStore {
             .execute(&mut *tx)
             .await
             .map_err(serr)?;
+            unhold(&mut tx, taken_back, v.author_agent).await?;
         }
         tx.commit().await.map_err(serr)?;
         self.get_verdict(id).await
+    }
+
+    /// Holds the record of the `suspect` verdict `verdict` for a person, as the write screen
+    /// holds one (`held_reason` = `screen::SUSPECT`, `record:held` naming the verdict): unless it
+    /// is held already, or `cap` is set (a dream run's proposal) and a person released the record
+    /// once or the verdict's run has held that many records. With no `cap` (a person's accept) a
+    /// record released before is held again: its release is cleared, and no earlier verdict
+    /// holds it any more. `by` is who the event names. The record that it superseded is shown
+    /// again and embedded as live.
+    pub async fn hold_suspect(
+        &self,
+        verdict: Uuid,
+        cap: Option<u32>,
+        by: &str,
+    ) -> Result<SuspectHold> {
+        let mut tx = self.pool().begin().await.map_err(serr)?;
+        let (record, run): (Uuid, Option<Uuid>) = sqlx::query_as(
+            "SELECT record_id, dream_id FROM record_verdicts WHERE id = $1 AND verdict = 'suspect'",
+        )
+        .bind(verdict)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(serr)?
+        .ok_or_else(|| AvError::NotFound(format!("suspect verdict {verdict}")))?;
+        if let Some(run) = run {
+            // one count of a run's holds at a time
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtext('dream-holds:' || $1::text))")
+                .bind(run)
+                .execute(&mut *tx)
+                .await
+                .map_err(serr)?;
+        }
+        let (held, released, repo, task): (Option<String>, bool, String, Uuid) = sqlx::query_as(
+            "SELECT r.held_reason, r.released_at IS NOT NULL, t.repo, r.task_id
+               FROM records r JOIN tasks t ON t.id = r.task_id WHERE r.id = $1
+                FOR UPDATE OF r",
+        )
+        .bind(record)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(serr)?;
+        if released && cap.is_some() {
+            return Ok(SuspectHold::Released);
+        }
+        if released {
+            // a person's accept: the earlier release, and the hold it ended, are over
+            sqlx::query("UPDATE records SET released_at = NULL, released_by = NULL WHERE id = $1")
+                .bind(record)
+                .execute(&mut *tx)
+                .await
+                .map_err(serr)?;
+            sqlx::query("UPDATE record_verdicts SET holds = false WHERE record_id = $1")
+                .bind(record)
+                .execute(&mut *tx)
+                .await
+                .map_err(serr)?;
+        } else if held.is_some() {
+            return Ok(SuspectHold::AlreadyHeld);
+        }
+        if let (Some(cap), Some(run)) = (cap, run) {
+            let holds: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM record_verdicts v WHERE v.dream_id = $1 AND v.holds
+                   AND NOT EXISTS (SELECT 1 FROM record_verdicts x WHERE x.retracts = v.id)",
+            )
+            .bind(run)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(serr)?;
+            if holds >= i64::from(cap) {
+                return Ok(SuspectHold::Cap);
+            }
+        }
+        sqlx::query("UPDATE records SET held_reason = $2 WHERE id = $1")
+            .bind(record)
+            .bind(margincode_core::screen::SUSPECT)
+            .execute(&mut *tx)
+            .await
+            .map_err(serr)?;
+        sqlx::query("UPDATE record_verdicts SET holds = true WHERE id = $1")
+            .bind(verdict)
+            .execute(&mut *tx)
+            .await
+            .map_err(serr)?;
+        if let Some((old, _)) = superseded_by_only(&mut tx, record).await? {
+            let (task_id, kind, summary, body, change_id, author_agent): (
+                Uuid,
+                String,
+                String,
+                String,
+                Option<String>,
+                String,
+            ) = sqlx::query_as(
+                "SELECT task_id, kind, summary, body, change_id, author_agent
+                   FROM records WHERE id = $1",
+            )
+            .bind(old)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(serr)?;
+            let shown = NewRecord {
+                task_id: TaskId(task_id),
+                kind: kind.parse()?,
+                summary,
+                body,
+                change_id: None,
+                supersedes: None,
+                author_agent,
+                anchors: vec![],
+                draft: false,
+                source: None,
+                outside: None,
+            };
+            enqueue_record_upsert(
+                &mut tx,
+                &repo,
+                RecordId(old),
+                &shown,
+                change_id.map(ChangeId),
+            )
+            .await?;
+        }
+        let payload = serde_json::json!({"record": RecordId(record), "reason":
+                                         margincode_core::screen::SUSPECT, "by": by,
+                                         "verdict": verdict});
+        insert_event(
+            &mut tx,
+            &repo,
+            "record:held",
+            Some(TaskId(task)),
+            None,
+            payload,
+        )
+        .await?;
+        tx.commit().await.map_err(serr)?;
+        Ok(SuspectHold::Held)
     }
 
     pub async fn get_verdict(&self, id: Uuid) -> Result<VerdictRow> {
@@ -611,8 +870,8 @@ impl PgStore {
 
     /// The proposed verdicts of `repo` a verify run may be handed, at most `limit`, in the order
     /// it takes them: those no verify run that finished (`done`) left out, oldest first, then
-    /// the others, the one left out longest ago first. Every kind but `promote` and `conflict`,
-    /// which are reviewed by name, never by a run.
+    /// the others, the one left out longest ago first. Every kind but `promote`, `conflict` and
+    /// `suspect`, which are reviewed by name, never by a run.
     pub async fn proposed_for_verify(&self, repo: &str, limit: i64) -> Result<Vec<VerdictRow>> {
         let rows = sqlx::query(&format!(
             "SELECT * FROM (
@@ -622,7 +881,8 @@ impl PgStore {
                           AND jsonb_exists(d.worklist -> 'left_out', v.id::text)) AS left_out_at
                FROM record_verdicts v
                JOIN records r ON r.id = v.record_id JOIN tasks t ON t.id = r.task_id
-               WHERE t.repo = $1 AND v.verdict NOT IN ('promote', 'conflict', 'retracted')
+               WHERE t.repo = $1
+                 AND v.verdict NOT IN ('promote', 'conflict', 'suspect', 'retracted')
              ) q WHERE q.state = 'proposed'
              ORDER BY q.left_out_at NULLS FIRST, q.created_at, q.id LIMIT $2"
         ))
@@ -778,7 +1038,7 @@ impl PgStore {
                SELECT DISTINCT ON (v.record_id) v.record_id, v.created_at, v.verdict
                  FROM record_verdicts v JOIN records r ON r.id = v.record_id
                  JOIN tasks t ON t.id = r.task_id
-                WHERE t.repo = $1 AND v.verdict NOT IN ('promote', 'conflict')
+                WHERE t.repo = $1 AND v.verdict NOT IN ('promote', 'conflict', 'suspect')
                   AND ({VERDICT_STATE}) = 'effective'
                 ORDER BY v.record_id, v.created_at DESC, v.id
              ), lv AS (
@@ -840,6 +1100,8 @@ impl PgStore {
                  AND {NOT_SUPERSEDED}
                  AND NOT EXISTS (
                    SELECT 1 FROM record_verdicts v WHERE v.record_id = r.id
+                     -- a person released the record a suspect named: that suspect waits no more
+                     AND NOT (v.verdict = 'suspect' AND r.released_at IS NOT NULL)
                      AND (({VERDICT_STATE}) = 'proposed'
                           OR (({VERDICT_STATE}) = 'effective'
                               AND v.verdict IN ('duplicate', 'outdated'))))

@@ -6,7 +6,7 @@ mod outcomes;
 mod pg;
 mod sessions;
 pub use dreams::{
-    Dream, DreamCandidate, NewDream, NewVerdict, Promoted, VerdictReview, VerdictRow,
+    Dream, DreamCandidate, NewDream, NewVerdict, Promoted, SuspectHold, VerdictReview, VerdictRow,
     areas_overlap, promoted_source,
 };
 pub use outcomes::{NewOutcome, OutcomeRow, TaskPacks};

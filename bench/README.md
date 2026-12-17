@@ -25,6 +25,10 @@ The runs about memory you can trust (wrong notes, reverted work, irrelevant note
 summed up, with links to each result, in
 [`docs/trusted-memory-benchmark.md`](../docs/trusted-memory-benchmark.md).
 
+The guards against hostile records (the write screen, hidden-character removal, the pack's
+structure mark) are measured against a fixed corpus in [`injection/`](injection/README.md):
+plain `cargo test`, no model and no money.
+
 Plan 4 (`docs/superpowers/plans/2026-10-18-agentvcs-plan-4-benchmark.md`). Ten real tasks from
 a private Python repository (below, "the bench repo") run with headless Claude Code in three arms that start from the same scrubbed
 single-commit tree:

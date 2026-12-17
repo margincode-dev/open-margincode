@@ -1,5 +1,5 @@
-//! Records the write screen held (`margincode_core::screen`): listed for a person and released by
-//! one. No MCP tool offers these routes, but any holder of the daemon's token can call them
+//! Records the write screen held (`margincode_core::screen`), or a dream's `suspect` verdict:
+//! listed for a person and released by one. No MCP tool offers these routes, but any holder of the daemon's token can call them
 //! (Community has one shared token and no guard by default); a daemon built on Margincode limits
 //! who lists them with `Guarded::ReadHeld` and who releases with `Guarded::ReleaseHeld`.
 
@@ -41,7 +41,39 @@ async fn list(State(st): State<AppState>, Path(repo): Path<String>) -> ApiResult
             "outside": r.outside,
         }));
     }
-    Ok(Json(json!({ "held": held })))
+    Ok(Json(
+        json!({ "held": held, "suspected": suspected(&st, &repo).await? }),
+    ))
+}
+
+/// The `suspect` verdicts that wait for a person and did not hold their record: past the run's
+/// cap (`why`: `cap`), or on a record a person released once (`released`, with who did).
+async fn suspected(st: &AppState, repo: &str) -> margincode_core::Result<Vec<Value>> {
+    let mut out = vec![];
+    for v in st
+        .pg
+        .list_verdicts(repo, Some("proposed"), None, None, 1000)
+        .await?
+    {
+        if v.verdict != "suspect" || v.holds {
+            continue;
+        }
+        let r = st.store.get_record(v.record_id).await?;
+        if r.held() {
+            continue;
+        }
+        let mut entry = json!({
+            "verdict": crate::dream::vd_handle(v.id), "record": rec_handle(r.id),
+            "kind": r.kind.as_str(), "summary": r.summary, "reason": v.reason,
+            "by": v.author_agent, "dream": v.dream_id, "created_at": v.created_at,
+            "why": if r.released_at.is_some() { "released" } else { "cap" },
+        });
+        if let Some(by) = &r.released_by {
+            entry["released_by"] = json!(by);
+        }
+        out.push(entry);
+    }
+    Ok(out)
 }
 
 #[derive(Deserialize)]

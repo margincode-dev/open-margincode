@@ -121,11 +121,11 @@ pub enum Guarded<'a> {
     /// (`POST /v1/records/{id}/release`): other agents would then be shown it. Asked once the
     /// record is known to be held and before anything is written, so a refusal leaves it held.
     ReleaseHeld { record: &'a Record, by: &'a str },
-    /// A caller would read `repo`'s records the write screen held (`HeldRead`): the routes are
-    /// for a person, and carry no actor. Asked once the repository is known to exist and before
-    /// any record is read, whether or not it holds any; the export is asked before its first
-    /// line is sent, so a refusal is an ordinary answer, never a stream cut short. A refusal
-    /// reads nothing.
+    /// A caller would read `repo`'s records the write screen or a dream's `suspect` verdict held,
+    /// or that a `suspect` names (`HeldRead`): the routes are for a person, and carry no actor.
+    /// Asked once the repository is known to exist and before any record is read, whether or not
+    /// it holds any; the export is asked before its first line is sent, so a refusal is an
+    /// ordinary answer, never a stream cut short. A refusal reads nothing.
     ReadHeld { repo: &'a str, what: HeldRead },
 }
 
@@ -134,7 +134,8 @@ pub enum Guarded<'a> {
 pub enum HeldRead {
     /// `GET /v1/repos/{name}/export`: every record of the repository, held ones marked `held`.
     Export,
-    /// `GET /v1/repos/{name}/held`: the held records alone, with why each is held.
+    /// `GET /v1/repos/{name}/held`: the held records alone, with why each is held, and the
+    /// `suspect` verdicts that hold nothing, with their records' summaries (`suspected`).
     List,
 }
 
@@ -182,8 +183,9 @@ pub enum MemoryAction<'a> {
     /// with `record` the question.
     Supersede { record: &'a Record, answer: bool },
     /// The one review of a proposed verdict (`verdict` is its id, `kind` what it says of
-    /// `record`: `confirmed`, `disputed`, `duplicate`, `outdated`, `promote` or `conflict`; the
-    /// last two are reviewed by name only, never with `dream`). With `agree` it takes effect in
+    /// `record`: `confirmed`, `disputed`, `duplicate`, `outdated`, `promote`, `conflict` or
+    /// `suspect`; the last three are reviewed by name only, never with `dream`; an agreeing
+    /// review of a `suspect` holds its record for a person). With `agree` it takes effect in
     /// packs; without, it never does. `by` is the reviewer, `author` the agent name the verdict
     /// was proposed under (its run's agent), so a guard that knows whose each name is can tell a
     /// second look from the proposer's own.

@@ -1,12 +1,12 @@
 {
-  "description": "Margincode: av's pack at session start, other tasks' records when a file is opened, checkpoints after edits, a note when outside content was read, the record check at stop",
+  "description": "Margincode: av's pack at session start, other tasks' records when a file is opened, checkpoints after edits, a note when outside content was read (also after a failed tool call), the record check at stop",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "case \"${CLAUDE_PLUGIN_OPTION_SERVER_URL:-http://127.0.0.1:7420}\" in http://127.0.0.1*|http://localhost*|http://\\[::1\\]*) hint=1 ;; *) hint= ;; esac; if command -v av >/dev/null 2>&1; then if [ -n \"$hint\" ]; then AV_HOOK_SETUP_HINT=1 av hook session-start; else av hook session-start; fi; elif [ -n \"$hint\" ]; then echo \"Margincode's Claude Code plugin is installed, but av is not: /margincode:setup installs and sets it up.\"; fi; exit 0",
+            "command": "case \"${CLAUDE_PLUGIN_OPTION_SERVER_URL:-http://127.0.0.1:7420}\" in http://127.0.0.1*|http://localhost*|http://\\[::1\\]*) hint=1 ;; *) hint= ;; esac; if command -v av >/dev/null 2>&1; then if [ -n \"$hint\" ]; then AV_HOOK_SETUP_HINT=1 av hook session-start --outside-hook; else av hook session-start --outside-hook; fi; elif [ -n \"$hint\" ]; then echo \"Margincode's Claude Code plugin is installed, but av is not: /margincode:setup installs and sets it up.\"; fi; exit 0",
             "timeout": 45,
             "shell": "bash"
           }
@@ -38,6 +38,19 @@
           }
         ]
       },
+      {
+        "matcher": "^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v av >/dev/null 2>&1 && av hook outside; exit 0",
+            "timeout": 10,
+            "shell": "bash"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
       {
         "matcher": "^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$",
         "hooks": [

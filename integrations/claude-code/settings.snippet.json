@@ -19,6 +19,12 @@
         "hooks": [{ "type": "command", "command": "__AV_HOOKS__/outside.sh" }]
       }
     ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$",
+        "hooks": [{ "type": "command", "command": "__AV_HOOKS__/outside.sh" }]
+      }
+    ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "__AV_HOOKS__/stop.sh" }] }
     ]

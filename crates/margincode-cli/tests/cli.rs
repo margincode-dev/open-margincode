@@ -2519,7 +2519,7 @@ fn init_leaves_the_hooks_to_the_claude_code_plugin() {
     std::fs::write(&settings, older(r#"{"margincode@margincode":false}"#)).unwrap();
     let shown = ok(av_env(&url, repo.path(), &env, &["init", "--name", "demo"]));
     assert!(!shown.contains("margincode plugin"), "{shown}");
-    assert_eq!(av_hooks(&read()), 5, "{}", read());
+    assert_eq!(av_hooks(&read()), 6, "{}", read());
 }
 
 /// The plugin's SessionStart hook, run as Claude Code runs it: one line when `av` is missing or
@@ -2800,10 +2800,24 @@ fn install_sh_merges_both_hooks_and_is_idempotent() {
     let outside = post[2]["hooks"][0]["command"].as_str().unwrap();
     assert!(outside.ends_with("/av-hooks/outside.sh"), "{outside}");
     assert!(Path::new(outside).is_file(), "{outside}");
+    let failed = settings["hooks"]["PostToolUseFailure"].as_array().unwrap();
+    assert_eq!(
+        failed.len(),
+        1,
+        "a failed download is reported too: {settings}"
+    );
+    assert_eq!(failed[0]["hooks"][0]["command"], outside, "{settings}");
     let ours = post[1]["hooks"][0]["command"].as_str().unwrap();
     assert!(Path::new(ours).is_file(), "{ours}");
     let start = settings["hooks"]["SessionStart"].as_array().unwrap();
     assert_eq!(start.len(), 1, "{settings}");
+    let script = start[0]["hooks"][0]["command"].as_str().unwrap();
+    assert!(
+        std::fs::read_to_string(script)
+            .unwrap()
+            .contains("av hook session-start --outside-hook"),
+        "installed beside outside.sh, its start hook says so"
+    );
     assert!(
         start[0]["hooks"][0]["command"]
             .as_str()
@@ -5278,6 +5292,7 @@ fn init_adds_the_repo_and_wires_claude_code() {
         ("SessionStart", 1),
         ("PreToolUse", 1),
         ("PostToolUse", 2),
+        ("PostToolUseFailure", 1),
         ("Stop", 1),
     ] {
         assert_eq!(
@@ -14354,4 +14369,82 @@ fn a_web_fetch_marks_the_records_written_after_it() {
     assert_eq!(before["source"], "cli", "{before}");
     assert!(before["outside"].is_null(), "{before}");
     assert_eq!(by("after the fetch")["outside"], serde_json::json!(["web"]));
+}
+
+/// The whole path of a quiet record. The outside hook's first run in a session covers it, so a
+/// record after it may say nothing was read (`[]`), one before it is unknown; a report the
+/// daemon never got leaves later records unknown, across a compaction (a new session, covered
+/// by its start hook's `--outside-hook`); the next hook run delivers the kept report, and every
+/// later record of the task carries its kind, whichever session writes it.
+#[test]
+fn a_lost_report_and_a_compaction_never_leave_a_wrong_nothing_seen() {
+    let (d, ws, _scratch) = started();
+    let claude = [("CLAUDE_PROJECT_DIR", ws.to_str().unwrap())];
+    let note = |summary: &str| {
+        ok(av(
+            &d,
+            &ws,
+            &["record", "--kind", "note", "--summary", summary],
+        ))
+    };
+    let hook_outside = |url: &str, tool: &str, input: serde_json::Value, id: &str| {
+        let payload = serde_json::json!({"session_id": "cc-lost", "hook_event_name": "PostToolUse",
+            "tool_name": tool, "tool_use_id": id, "cwd": ws, "tool_input": input})
+        .to_string();
+        let o = av_stdin_env(url, &ws, &claude, &["hook", "outside"], &payload);
+        assert!(o.status.success(), "{}", err(&o));
+        assert!(out(&o).trim().is_empty(), "{}", out(&o));
+    };
+    let cargo = || serde_json::json!({"command": "cargo test"});
+
+    note("before the hook ran");
+    hook_outside(&d.url, "Bash", cargo(), "lost-1");
+    note("quiet and covered");
+    let dead = "http://127.0.0.1:9";
+    let fetch = serde_json::json!({"url": "https://example.com"});
+    hook_outside(dead, "WebFetch", fetch, "lost-2");
+    note("after a lost report");
+
+    let start = serde_json::json!({"session_id": "cc-lost", "hook_event_name": "SessionStart",
+                                   "source": "compact", "cwd": ws})
+    .to_string();
+    let before = task_file(&ws)["session"].as_str().unwrap().to_owned();
+    ok(av_stdin_env(
+        &d.url,
+        &ws,
+        &claude,
+        &["hook", "session-start", "--outside-hook"],
+        &start,
+    ));
+    let after = task_file(&ws)["session"].as_str().unwrap().to_owned();
+    assert_ne!(before, after, "a compaction starts a new session");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while session_row(&d, &after, 0)["outside_hook"] != true {
+        assert!(std::time::Instant::now() < deadline, "no flag on {after}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    note("after the compaction, still lost");
+    // a plain command has nothing of its own to report, but delivers what was kept
+    hook_outside(&d.url, "Bash", cargo(), "lost-3");
+    note("after delivery");
+
+    let task = task_file(&ws)["task"].as_str().unwrap().to_owned();
+    let records = get_json(&d, &format!("/v1/tasks/{task}/records"));
+    let outside = |s: &str| {
+        records["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["summary"] == s)
+            .unwrap_or_else(|| panic!("{s}: {records}"))["outside"]
+            .clone()
+    };
+    assert!(outside("before the hook ran").is_null(), "{records}");
+    assert_eq!(outside("quiet and covered"), serde_json::json!([]));
+    assert!(outside("after a lost report").is_null(), "{records}");
+    assert!(
+        outside("after the compaction, still lost").is_null(),
+        "{records}"
+    );
+    assert_eq!(outside("after delivery"), serde_json::json!(["web"]));
 }

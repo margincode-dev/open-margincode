@@ -1003,6 +1003,10 @@ enum HookCmd {
         /// may open.
         #[arg(long)]
         max_code: Option<usize>,
+        /// Written by an install that also has `av hook outside`: the daemon may then store this
+        /// session's records that follow no report as "nothing outside read", not "unknown".
+        #[arg(long)]
+        outside_hook: bool,
     },
     /// Checkpoint the task, at most every 2 s (Claude Code `PostToolUse` on edits).
     PostEdit,
@@ -2901,6 +2905,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             for mut item in items {
                 item["agent"] = json!(cli.agent);
                 item["session"] = json!(session);
+                item["outside_lost"] = json!(hook::outside_lost(&task));
                 if item["receipt"].is_null() {
                     item["receipt"] = json!(receipt);
                 }
@@ -2923,7 +2928,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             remaining,
             anchors,
         } => {
-            let (task, _) = resolve_task(&cli)?;
+            let (task, session) = resolve_task(&cli)?;
             // anchors are hashed against the daemon's workspace: send a remote checkout's edits
             remote::push_if_remote(&client, &task, generation_for(&cli, &task)?, &cwd()?)?;
             let anchors: Vec<Value> = anchors.iter().map(|a| parse_anchor(a)).collect();
@@ -2933,7 +2938,8 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                         "why": why, "depends": depends, "undo": undo, "anchors": anchors,
                         "state": {"done": done.clone().unwrap_or_default(),
                                   "remaining": remaining.clone().unwrap_or_default()},
-                        "agent": cli.agent}),
+                        "agent": cli.agent, "session": session,
+                        "outside_lost": hook::outside_lost(&task)}),
                 generation_for(&cli, &task)?,
             )?;
             println!(
@@ -3394,6 +3400,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             fit_summaries("records", &mut records);
             for r in &mut records {
                 r["session"] = json!(session);
+                r["outside_lost"] = json!(hook::outside_lost(&task));
             }
             let mut body = json!({"agent": cli.agent});
             if !records.is_empty() {
@@ -3703,7 +3710,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 &json!({"agent": cli.agent, "done": done, "remaining": remaining,
                         "broken": broken, "questions": questions, "budget": budget,
                         "needs": needs, "prefer": prefer, "remote_checkout": checkout,
-                        "session": session}),
+                        "session": session, "outside_lost": hook::outside_lost(&task)}),
                 generation_for(&cli, &task)?,
             )?;
             println!(
@@ -3721,6 +3728,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 code,
                 no_map,
                 max_code,
+                outside_hook,
             } => hook::session_start(
                 &client,
                 &hook::hook_agent(&cli.agent),
@@ -3728,6 +3736,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 code,
                 !*no_map,
                 *max_code,
+                *outside_hook,
             ),
             HookCmd::PostEdit => hook::post_edit(&client, &hook::hook_agent(&cli.agent)),
             HookCmd::PreRead => hook::pre_read(&client),

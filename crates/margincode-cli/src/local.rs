@@ -625,11 +625,13 @@ fn ours(entry: &Value) -> bool {
 /// Hook commands never fail the agent and do nothing where `av` is not installed. Each has a
 /// timeout (`hook::timeout_secs`): the Stop hook's exceeds its wait for work, since Claude Code
 /// discards the output of a hook it cancels.
+/// `sub` may carry arguments after the subcommand (`session-start --outside-hook`).
 fn hook(sub: &str) -> Value {
+    let name = sub.split(' ').next().unwrap_or(sub);
     json!({
         "type": "command",
         "command": format!("command -v av >/dev/null 2>&1 && av hook {sub}; exit 0"),
-        "timeout": crate::hook::timeout_secs(sub),
+        "timeout": crate::hook::timeout_secs(name),
     })
 }
 
@@ -645,21 +647,26 @@ fn claude_hook(sub: &str) -> Value {
 /// shells (it reports only a command that downloads) and every MCP tool (it skips av's own).
 pub const OUTSIDE_MATCHER: &str = "^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$";
 
-/// Replaces earlier Margincode hooks; the previous file is kept as `settings.json.bak`.
+/// Replaces earlier Margincode hooks; the previous file is kept as `settings.json.bak`. The
+/// session-start hook says `--outside-hook`: only an install that also has the outside hook
+/// tells the daemon so, and only its sessions' quiet records may say nothing outside was read.
 pub fn install_claude_hooks(path: &Path) -> Result<()> {
     let mut settings = agents::read_json_object(path)?;
+    let outside = || json!({ "matcher": OUTSIDE_MATCHER, "hooks": [claude_hook("outside")] });
     let add = [
         (
             "SessionStart",
-            vec![json!({ "hooks": [claude_hook("session-start")] })],
+            vec![json!({ "hooks": [claude_hook("session-start --outside-hook")] })],
         ),
         (
             "PostToolUse",
             vec![
                 json!({ "matcher": "Edit|Write|MultiEdit", "hooks": [claude_hook("post-edit")] }),
-                json!({ "matcher": OUTSIDE_MATCHER, "hooks": [claude_hook("outside")] }),
+                outside(),
             ],
         ),
+        // a tool call that fails fires this instead of PostToolUse (code.claude.com/docs/en/hooks)
+        ("PostToolUseFailure", vec![outside()]),
         (
             "PreToolUse",
             vec![json!({ "matcher": "Read|Edit|MultiEdit", "hooks": [claude_hook("pre-read")] })],
@@ -1044,7 +1051,13 @@ fn hooks_without_ours(path: &Path) -> Result<agents::Undo> {
 }
 
 /// The scripts `integrations/claude-code/install.sh` copies into `~/.claude/av-hooks/`.
-const INSTALL_SH_HOOKS: [&str; 4] = ["session-start.sh", "pre-read.sh", "post-edit.sh", "stop.sh"];
+const INSTALL_SH_HOOKS: [&str; 5] = [
+    "session-start.sh",
+    "pre-read.sh",
+    "post-edit.sh",
+    "outside.sh",
+    "stop.sh",
+];
 
 /// One file `av uninstall` checks, and what it would do to it.
 pub struct Step {
@@ -1722,6 +1735,25 @@ mod tests {
         assert!(shape[1].1.contains("av hook post-edit"), "{shape:?}");
         assert_eq!(shape[2].0, OUTSIDE_MATCHER);
         assert!(shape[2].1.contains("av hook outside"), "{shape:?}");
+        // a tool call that fails (a download that exits non-zero) fires PostToolUseFailure, not
+        // PostToolUse (code.claude.com/docs/en/hooks)
+        let failed = v["hooks"]["PostToolUseFailure"].as_array().unwrap();
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0]["matcher"], OUTSIDE_MATCHER);
+        assert!(
+            failed[0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .contains("av hook outside")
+        );
+        // the start hook of an install that has the outside hook says so
+        let start = v["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(
+            start.contains("av hook session-start --outside-hook"),
+            "{start}"
+        );
     }
 
     /// Claude Code reads a matcher with other characters than letters, digits, `_`, `-`, `,`,
@@ -1799,6 +1831,16 @@ mod tests {
             hook_shape(&plugin["hooks"]),
             expected,
             "the plugin's hooks.json and install_claude_hooks differ"
+        );
+        let start = plugin["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            start
+                .matches("av hook session-start --outside-hook")
+                .count(),
+            2,
+            "the plugin carries the outside hook, so its start hook says so: {start}"
         );
         for entries in plugin["hooks"].as_object().unwrap().values() {
             for h in entries[0]["hooks"].as_array().unwrap() {
@@ -2410,6 +2452,21 @@ mod tests {
         );
     }
 
+    /// Every script install.sh copies is one `av uninstall` takes out, `outside.sh` included.
+    #[test]
+    fn uninstall_knows_every_script_install_sh_copies() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/claude-code/hooks");
+        let mut shipped: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        shipped.sort();
+        let mut known: Vec<String> = INSTALL_SH_HOOKS.iter().map(|n| (*n).to_owned()).collect();
+        known.sort();
+        assert_eq!(known, shipped);
+    }
+
     #[test]
     fn uninstall_takes_out_install_sh_hooks_and_their_scripts() {
         let home = tempfile::tempdir().unwrap();
@@ -2424,7 +2481,7 @@ mod tests {
             &json!({ "model": "x", "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": command }] }] } })
                 .to_string(),
         );
-        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 6);
+        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 7);
         assert!(!dir.exists());
         same_config(&settings, r#"{"model":"x"}"#);
 
@@ -2461,7 +2518,7 @@ mod tests {
         let dir = home.path().join(".claude/av-hooks");
         std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&target, &dir).unwrap();
-        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 4);
+        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 5);
         assert!(dir.is_symlink());
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
     }

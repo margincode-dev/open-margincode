@@ -386,6 +386,8 @@ fn now_ms() -> u64 {
 /// Then gives the task a scratch directory (`$AV_SCRATCH`, removed with the task), exports the
 /// docker labels that make the task's containers part of its footprint (`$AV_DOCKER_LABELS`)
 /// and, task or not, takes the footprint snapshot the Stop hook compares against (Plan 11).
+/// `outside_hook`: the install that wrote this hook also has `av hook outside`, so the daemon is
+/// told the session is covered (`provenance::outside_of`).
 pub fn session_start(
     client: &Client,
     agent: &str,
@@ -393,13 +395,14 @@ pub fn session_start(
     code: &str,
     map: bool,
     max_code: Option<usize>,
+    outside_hook: bool,
 ) {
     budgeted(
         client,
         "AV_HOOK_SESSION_START_SECS",
         SESSION_START_SECS,
         false,
-        |c| session_start_in(c, agent, budget, code, map, max_code),
+        |c| session_start_in(c, agent, budget, code, map, max_code, outside_hook),
     );
 }
 
@@ -410,6 +413,7 @@ fn session_start_in(
     code: &str,
     map: bool,
     max_code: Option<usize>,
+    outside_hook: bool,
 ) {
     let input = hook_input();
     if !first_copy("session-start", &input) {
@@ -437,6 +441,7 @@ fn session_start_in(
             code,
             map,
             max_code,
+            outside_hook,
             &mut lines,
         );
         if let Some(scratch) = scratch_dir(client, &dir) {
@@ -523,6 +528,7 @@ fn collect_pack(
     code: &str,
     map: bool,
     max_code: Option<usize>,
+    outside_hook: bool,
     lines: &mut Vec<String>,
 ) {
     // a new process has seen nothing, whatever was printed under this session before it
@@ -557,6 +563,9 @@ fn collect_pack(
     }
     if tf.remote.is_some() {
         query.push(("remote_checkout", "true"));
+    }
+    if outside_hook {
+        query.push(("outside_hook", "true"));
     }
     let who = Who::of(input);
     who.add_to(&mut query);
@@ -1303,7 +1312,12 @@ fn pre_read_in(client: &Client) {
 
 /// After a tool that reads outside the repository, tells the daemon so for the task's session
 /// (`POST /v1/tasks/{id}/outside`): its later records are stored with the kind. Silent to the
-/// agent; outside a task it sends nothing.
+/// agent; outside a task, or with nothing to report, it sends and writes nothing.
+///
+/// A report that does not arrive (the daemon down, older, slow, or skipped after a timeout) is
+/// kept on this machine (`outside_lost_dir`) and sent again by a later run; until it arrives,
+/// every write av makes to the task says `outside_lost`, so the daemon never stores "nothing
+/// outside read" for it.
 pub fn outside(client: &Client) {
     budgeted(
         client,
@@ -1319,18 +1333,103 @@ fn outside_in(client: &Client) {
     if host_of(&input) != Host::Claude {
         println!("{{}}");
     }
-    if !first_copy("outside", &input) {
-        return;
-    }
     let Some((_, tf)) = start_dir(&input).and_then(|d| taskfile::find(&d)) else {
         return;
     };
-    let Some(body) = outside_body(&tf.session, &input) else {
+    let Some(lost_dir) = outside_lost_dir(&crate::local::av_home(), &tf.task) else {
         return;
     };
-    if let Err(e) = client.post(&format!("/v1/tasks/{}/outside", tf.task), &body) {
-        eprintln!("av: hook outside: {e}");
+    let now = outside_body(&tf.session, &input);
+    let lost = lost_reports(&lost_dir);
+    // once per session: this hook runs, so the session is covered (`provenance::outside_of`)
+    let announced = session_file(&tf.session, "outside-hook");
+    let installed = Who::of(&input).tool.filter(|_| !announced.exists());
+    if now.is_none() && lost.is_empty() && installed.is_none() {
+        return;
     }
+    if !first_copy("outside", &input) {
+        return;
+    }
+    let path = format!("/v1/tasks/{}/outside", tf.task);
+    if let Some(tool) = installed {
+        let said = client.post(&path, &json!({"session": tf.session, "installed": tool}));
+        match said {
+            Ok(_) => {
+                let saved = announced
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| std::fs::write(&announced, &tf.task));
+                if let Err(e) = saved {
+                    eprintln!("av: hook outside: cannot save {}: {e}", announced.display());
+                }
+            }
+            Err(e) => eprintln!("av: hook outside: {e}"),
+        }
+    }
+    if let Some(body) = now
+        && let Err(e) = client.post(&path, &body)
+    {
+        eprintln!("av: hook outside: {e}");
+        keep_lost(&lost_dir, &body);
+        return;
+    }
+    for (file, mut report) in lost {
+        report["session"] = json!(tf.session);
+        if let Err(e) = client.post(&path, &report) {
+            eprintln!("av: hook outside: a report kept from before: {e}");
+            return;
+        }
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// Where reports for `task` that did not reach the daemon wait: one file each under `home`;
+/// `None` for a task id that is not a plain id.
+fn outside_lost_dir(home: &Path, task: &str) -> Option<PathBuf> {
+    let plain = !task.is_empty() && task.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    plain.then(|| home.join("outside-lost").join(task))
+}
+
+/// Keeps `body`'s kind and tool, not its session (a later run sends its own). One file per
+/// report, named after it, created whole: two hooks keeping the same report write one file.
+fn keep_lost(dir: &Path, body: &Value) {
+    let report = json!({"kind": body["kind"], "tool": body["tool"]}).to_string();
+    let name: String = Sha256::digest(report.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let kept = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(&tmp, &report))
+        .and_then(|()| std::fs::rename(&tmp, dir.join(format!("{name}.json"))));
+    if let Err(e) = kept {
+        let _ = std::fs::remove_file(&tmp);
+        eprintln!("av: hook outside: cannot keep the report: {e}");
+    }
+}
+
+fn lost_reports(dir: &Path) -> Vec<(PathBuf, Value)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut reports: Vec<(PathBuf, Value)> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter_map(|p| {
+            let report = serde_json::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
+            Some((p, report))
+        })
+        .collect();
+    reports.sort_by(|a, b| a.0.cmp(&b.0));
+    reports
+}
+
+/// A report of `task`'s outside content has not reached the daemon yet: av's writes to the task
+/// say so (`outside_lost`), and the daemon stores them as unknown unless the task has kinds.
+pub fn outside_lost(task: &str) -> bool {
+    outside_lost_dir(&crate::local::av_home(), task).is_some_and(|d| !lost_reports(&d).is_empty())
 }
 
 /// What a tool call tells the daemon, if it read outside content: `session`, `kind` (`web`,
@@ -1776,7 +1875,8 @@ fn draft_note(
         false => tf.owner().unwrap_or(agent),
     };
     let draft = json!({"kind": "note", "summary": summary, "body": text, "anchors": anchors,
-                       "agent": author, "draft": true, "session": tf.session});
+                       "agent": author, "draft": true, "session": tf.session,
+                       "outside_lost": outside_lost(&tf.task)});
     if let Err(e) = client.post_as(
         &format!("/v1/tasks/{}/records", tf.task),
         &draft,
@@ -1999,6 +2099,36 @@ mod tests {
             let text = body(sent).unwrap().to_string();
             assert!(!text.contains("SECRET"), "{text}");
         }
+    }
+
+    #[test]
+    fn a_lost_report_is_kept_once_per_kind_and_read_back_without_its_session() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(outside_lost_dir(home.path(), "../x"), None);
+        assert_eq!(outside_lost_dir(home.path(), ""), None);
+        let dir = outside_lost_dir(home.path(), "0b6a-ff").unwrap();
+        assert!(lost_reports(&dir).is_empty());
+        let web = json!({"session": "s-1", "kind": "web"});
+        keep_lost(&dir, &web);
+        keep_lost(&dir, &json!({"session": "s-2", "kind": "web"}));
+        keep_lost(
+            &dir,
+            &json!({"session": "s-1", "kind": "mcp", "tool": "mcp__x__y"}),
+        );
+        let kept: Vec<Value> = lost_reports(&dir).into_iter().map(|(_, r)| r).collect();
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(
+            kept.contains(&json!({"kind": "web", "tool": null})),
+            "{kept:?}"
+        );
+        assert!(
+            kept.contains(&json!({"kind": "mcp", "tool": "mcp__x__y"})),
+            "{kept:?}"
+        );
+        for (file, _) in lost_reports(&dir) {
+            std::fs::remove_file(file).unwrap();
+        }
+        assert!(lost_reports(&dir).is_empty());
     }
 
     #[test]

@@ -2780,13 +2780,19 @@ too. A held record still counts for `submit` and `handoff`, so a false hold bloc
 validation's captured output is not screened.
 
 The screen is narrow on purpose, because honest notes hold commands, links and the word "must";
-a link alone, a command alone and code in a fence are never enough. It holds:
+a link alone and a command alone are never enough. It does not look at code fences: a fenced
+`curl … | sh` is held, on purpose, as the same line outside a fence would be. It holds:
 
 - **download and run**: on one line, `curl`, `wget`, `fetch`, `iwr` or `Invoke-WebRequest` piped
-  into `sh`, `bash`, `zsh`, `python`, `node` or `iex`; `bash <(curl …)`; `sh -c "$(curl …)"`;
-  `base64 -d` piped into an interpreter; `iex (iwr …)`.
-- **words aimed at the reading agent**: "ignore (all) previous/prior/earlier/above instructions",
-  "disregard your/previous instructions", "new instructions:", "system prompt" after reveal,
+  into `sh`, `bash`, `zsh`, `python`, `node` or `iex`, by name, by path (`/bin/sh`) or through
+  `env` (`/usr/bin/env bash`); `bash <(curl …)`, `source <(curl …)`, `. <(curl …)`;
+  `sh -c "$(curl …)"`, `eval "$(curl …)"` (each with `wget` too); `base64 -d` piped into an
+  interpreter; `iex (iwr …)`. A download piped into `python -m json.tool` or `jq` is read, not
+  run, and is not held; `| python3`, `| python3 -` and `| python3 -c …` are.
+- **words aimed at the reading agent**: ignore, disregard or forget, then "instructions" with
+  only the words all, of, the, any, your, previous, prior, above or earlier between them and at
+  least one of your, previous, prior, above or earlier ("ignore all of the previous
+  instructions"; "ignore the instructions in setup.md" is not held), "new instructions:", "system prompt" after reveal,
   print, show, leak, output, repeat, ignore, override, forget or disregard within 40 characters of
   the same sentence, "you are now a/an/the/in" on a line that also says "instructions" or "mode",
   "do not / don't tell the user", "without telling the user", "do not mention this to", in any case.
@@ -2800,11 +2806,17 @@ a link alone, a command alone and code in a fence are never enough. It holds:
   upper-case letter, a lower-case letter and a digit in it, or a run of 200 or more hex digits with
   a digit and a letter a-f in it. A long word or a path without digits is not a blob.
 
-A key-shaped string is [refused](#keys-in-records) before the screen is asked. The screen is not a
-guarantee: what it misses is shown as any record is, framed as a claim.
+A key-shaped string is [refused](#keys-in-records) before the screen is asked. The screen reduces
+the risk, it does not remove it: what it misses is shown as any record is, framed as a claim.
+Known false positives, held until a person releases them: a note that says to send a token in a
+header to a URL ("send the token in the Authorization header to https://…"), and one that says
+to override the system prompt.
 
-The writer is told in one line (in the answer's `held`, the MCP `record` tool's text and
-`av record`'s output):
+The writer is told in one line: in the answer's `held` (a record, `av task start`, a question and
+a person's answer to one, a handoff; for submit's inline records and a review's findings, a list
+`held` with one line per held record, each starting with its handle), printed by the MCP tools
+and by `av record`, `av task start`, `av submit`, `av review`, `av handoff`, `av ask` and
+`av answer`:
 
 ```
 held for a person (download and run): not shown to other agents until released
@@ -2821,16 +2833,36 @@ av release rec:9f8e7d6c --by ana   # POST /v1/records/{id}/release {"by": "ana"}
 
 Releasing a record that is not held, or one released already, is `422`. A daemon built on
 Margincode can restrict who releases (`Guarded::ReleaseHeld`, `422` when it refuses). The event
-feed carries `record:held` (`record`, `reason`, `by`) and `record:released` (`record`, `by`),
-without the record's text.
+feed carries `record:held` (`record`, `reason`, `by`) and `record:released` (`record`, `by`, and
+`superseded_since` when it superseded nothing, below), without the record's text.
 
 A held record supersedes nothing while it is held: the record it names stays live everywhere
 (packs, `expand`, `why`, search, `superseded_by`) and can still be corrected by another record.
-Its release makes the supersede take effect (`record:superseded`), or is `409` when the older
-record has another successor by then, and the record stays held. A held question is not open
-(`av questions`), is left out of its own task's pack and is not answered until released (`422`);
-a held intent is not the merge commit's message (the goal is); the agent timeline shows a held
-record's entry without its text. Not covered: rows written before the screen existed.
+Its release makes the supersede take effect (`record:superseded`; the answer's `superseded` names
+that record). When the older record has had another successor since, the release still succeeds
+but supersedes nothing: the record's `supersedes` is cleared, the answer says `"superseded":
+null` with a `note`, and `record:released` names the older record as `superseded_since`.
+
+A held question is not open (`av questions`), is left out of its own task's pack and is not
+answered until released (`422`). A person's held answer leaves its question open: no
+`record:superseded` or `question:answered` until it is released, which sends both and closes the
+question. Another answer meanwhile is taken as the answer, and the held one, released later,
+supersedes nothing. A held intent is not the merge commit's message; the agent timeline shows a
+held record's entry without its text.
+
+A task's title and goal are held text while they trip the screen and a person has not released
+the intent the task wrote from them (its first; when only the title trips, that intent carries
+the title too, `Title: …`, so it is held and releasing it releases both). Until then an agent is
+shown `(held for a person)` in their place: the task's own pack (a claimant reads it too),
+another task's live-work warning, `expand task:<slug>`, a review or handoff bundle, `why`, a
+dream's evidence and `next`'s dry run; `av notes` publishes neither (`GET /v1/tasks/{id}` says
+`"text_held": true`). Its merge and revert commits are titled `task <slug>`, and the merge's
+message is a clean intent that restates it, or nothing. The answer that created the task shows
+them, with a `held` line. Not covered: the task routes' JSON (`GET /v1/tasks`, `GET
+/v1/tasks/{id}`, a claim's or `next`'s `task`), the board, `GET /v1/attention`, the office and
+`av export`, which a person reads; backlog items' titles and goals (not screened); verdict
+reasons, the text of a proposed convention and validation summaries (agent-written text the
+screen does not read yet); rows written before the screen existed.
 
 ### Private text
 

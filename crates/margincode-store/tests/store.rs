@@ -1421,7 +1421,7 @@ async fn a_held_record_supersedes_nothing_until_it_is_released() {
 }
 
 #[tokio::test]
-async fn a_held_record_does_not_take_its_targets_one_successor() {
+async fn a_held_record_does_not_take_its_targets_one_successor_even_once_released() {
     let (_db, s) = store().await;
     let t = s.create_task(new_task("Honest")).await.unwrap();
     let a = vec![anchor("src/lib.rs", None)];
@@ -1445,11 +1445,23 @@ async fn a_held_record_does_not_take_its_targets_one_successor() {
         s.get_record(first.id).await.unwrap().superseded_by,
         Some(fix.id)
     );
-    assert!(matches!(
-        s.release_record(hostile.id, "ana").await,
-        Err(AvError::Conflict(_))
+    // released, it supersedes nothing: the target keeps its one successor
+    let released = s.release_record(hostile.id, "ana").await.unwrap();
+    assert!(!released.held());
+    assert_eq!(released.supersedes, None);
+    assert_eq!(
+        s.get_record(first.id).await.unwrap().superseded_by,
+        Some(fix.id)
+    );
+    let events = s.events_since(Some("demo"), 0, 100).await.unwrap();
+    assert!(!events.iter().any(
+        |e| e.kind == "record:superseded" && e.payload["new"] == serde_json::json!(hostile.id)
     ));
-    assert!(s.get_record(hostile.id).await.unwrap().held());
+    let released_event = events.iter().find(|e| e.kind == "record:released").unwrap();
+    assert_eq!(
+        released_event.payload["superseded_since"],
+        serde_json::json!(first.id)
+    );
 }
 
 #[tokio::test]

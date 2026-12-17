@@ -2970,14 +2970,15 @@ impl PgStore {
 
     /// Releases a held record: from now on it is shown as any other record, embedded, and it
     /// supersedes the record it names. The one UPDATE of a record's text row besides
-    /// `cite_receipt`: it sets `released_at` and `released_by` once, and nothing else.
-    /// `IllegalState` when it is not held (or was released already); `Conflict` when the record
-    /// it supersedes has had another successor since, so it stays held.
+    /// `cite_receipt`: it sets `released_at` and `released_by` once, and clears `supersedes` when
+    /// the record it names has had another successor since (the release supersedes nothing then;
+    /// `record:released` names that record as `superseded_since`). `IllegalState` when it is not
+    /// held (or was released already).
     pub async fn release_record(&self, id: RecordId, by: &str) -> Result<Record> {
         let mut tx = self.pool.begin().await.map_err(serr)?;
         // the target's row first, as `insert_record` locks it, so a release and an insert that
         // supersede the same record wait for each other
-        let target: Option<(Uuid, Uuid)> = sqlx::query_as(
+        let mut target: Option<(Uuid, Uuid)> = sqlx::query_as(
             "SELECT o.id, o.task_id FROM records r JOIN records o ON o.id = r.supersedes
              WHERE r.id = $1 FOR UPDATE OF o",
         )
@@ -2985,6 +2986,7 @@ impl PgStore {
         .fetch_optional(&mut *tx)
         .await
         .map_err(serr)?;
+        let mut superseded_since = None;
         if let Some((old, _)) = target {
             let successor: Option<Uuid> = sqlx::query_scalar(
                 "SELECT id FROM records WHERE supersedes = $1 AND id <> $2
@@ -2995,16 +2997,14 @@ impl PgStore {
             .fetch_optional(&mut *tx)
             .await
             .map_err(serr)?;
-            if let Some(next) = successor {
-                return Err(AvError::Conflict(format!(
-                    "record {id} supersedes record {}, which record {} superseded since; it stays held",
-                    RecordId(old),
-                    RecordId(next)
-                )));
+            if successor.is_some() {
+                superseded_since = Some(RecordId(old));
+                target = None;
             }
         }
         let row = sqlx::query(
-            "UPDATE records r SET released_at = now(), released_by = $2
+            "UPDATE records r SET released_at = now(), released_by = $2,
+                    supersedes = CASE WHEN $3 THEN NULL ELSE r.supersedes END
              FROM tasks t
              WHERE r.id = $1 AND t.id = r.task_id
                AND r.held_reason IS NOT NULL AND r.released_at IS NULL
@@ -3012,6 +3012,7 @@ impl PgStore {
         )
         .bind(id.0)
         .bind(by)
+        .bind(superseded_since.is_some())
         .fetch_optional(&mut *tx)
         .await
         .map_err(serr)?;
@@ -3039,7 +3040,10 @@ impl PgStore {
             .map_err(serr)?
             .map(ChangeId);
         enqueue_record_upsert(&mut tx, &repo, id, &released, change_id).await?;
-        let payload = serde_json::json!({"record": id, "by": by});
+        let mut payload = serde_json::json!({"record": id, "by": by});
+        if let Some(old) = superseded_since {
+            payload["superseded_since"] = serde_json::json!(old);
+        }
         insert_event(
             &mut tx,
             &repo,

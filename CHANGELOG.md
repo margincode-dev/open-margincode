@@ -21,8 +21,16 @@
   encoded blob. Such a record is stored with `held_reason` and shown to no other agent (packs,
   bundles, `expand`, search, `why`, `records/at`, the memory graph, `av notes`, dreams, semantic
   search, open questions, the merge commit's message, the agent timeline's text) until a person
-  releases it; nothing is refused. A held record supersedes nothing until it is released. The
-  writer is told in one line (the answer's `held`, the MCP `record` tool, `av record`). New routes
+  releases it; nothing is refused. A held record supersedes nothing until it is released, and
+  one whose target got another successor meanwhile is released superseding nothing (the release
+  answers `superseded: null` and a `note`). A task whose title and goal trip the screen keeps
+  them from every agent (its own and others' packs, bundles, `expand task:`, the live-work
+  warning, `why`, dreams, `next`'s dry run, `av notes`) and from its merge and revert commits
+  (`task <slug>`, or a clean intent that restates it) until a person releases its intent; `GET
+  /v1/tasks/{id}` says `text_held`. A held answer to a question leaves the question open and
+  sends no `question:answered` until its release. The writer is told in one line (the answer's
+  `held`: records, `av task start`, submit's and a review's inline records, a handoff, a
+  question and its answer; the MCP tools and `av` print it). New routes
   `GET /v1/repos/{name}/held` and `POST /v1/records/{id}/release`, commands `av held` and
   `av release`, events `record:held` and `record:released`. No MCP tool releases, but any holder
   of the daemon's token can (Community has no guard by default); a daemon built on Margincode

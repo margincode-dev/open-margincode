@@ -43,7 +43,8 @@ struct ReleaseBody {
 }
 
 /// A person releases a held record (`rec:<hex>`, a hex prefix or the full id): 422 when it is
-/// not held or the guard refuses (`Guarded::ReleaseHeld`).
+/// not held or the guard refuses (`Guarded::ReleaseHeld`). `superseded` is the record it
+/// supersedes now: none, with a `note`, when the one it named has had another successor since.
 async fn release(
     State(st): State<AppState>,
     Path(id): Path<String>,
@@ -65,8 +66,26 @@ async fn release(
     st.ask_guard(crate::Guarded::ReleaseHeld { record: &rec, by })
         .await
         .map_err(|reason| AvError::IllegalState(format!("cannot release {shown}: {reason}")))?;
-    let rec = st.pg.release_record(rec.id, by).await?;
-    Ok(Json(json!({
-        "id": rec.id, "handle": shown, "released_at": rec.released_at, "released_by": rec.released_by,
-    })))
+    let released = st.pg.release_record(rec.id, by).await?;
+    let mut out = json!({
+        "id": released.id, "handle": shown, "released_at": released.released_at,
+        "released_by": released.released_by, "superseded": released.supersedes.map(rec_handle),
+    });
+    match (rec.supersedes, released.supersedes) {
+        (Some(named), None) => {
+            out["note"] = json!(format!(
+                "{} has another successor since, so {shown} was released superseding nothing",
+                rec_handle(named)
+            ));
+        }
+        (Some(_), Some(_)) => {
+            // what answering would have done (`questions::answer`)
+            if let Some(q) = crate::questions::answered_question(&st, &released).await? {
+                let task = st.store.get_task(q.task_id).await?;
+                crate::questions::tell_answered(&st, &task.repo, &q, &released).await;
+            }
+        }
+        _ => {}
+    }
+    Ok(Json(out))
 }

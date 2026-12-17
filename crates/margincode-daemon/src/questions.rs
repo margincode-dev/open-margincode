@@ -140,14 +140,16 @@ async fn ask(
     {
         tracing::warn!(error = %e, record = %record.id, "question:asked event not written");
     }
-    Ok(Json(json!({
+    let mut out = json!({
         "id": record.id,
         "handle": rec_handle(record.id),
         "level": asked.level.as_str(),
         "instruction": asked.instruction.as_str(),
         "told": asked.told(),
-        "open": open.len() + 1,
-    })))
+        "open": open.len() + usize::from(!record.held()),
+    });
+    crate::api::tell_held(&mut out, &record);
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]
@@ -342,29 +344,42 @@ async fn answer(
         )
         .await?;
     let recommended = option == asked.question.recommended;
-    for (kind, payload) in [
-        (
-            "record:superseded",
-            json!({"old": replaced.id, "new": decision.id, "by": by}),
-        ),
-        (
-            "question:answered",
-            json!({"question": q.id, "decision": decision.id, "option": option, "by": by,
-                   "recommended": recommended, "corrects": earlier.as_ref().map(|r| r.id)}),
-        ),
-    ] {
+    // a held answer answers nothing until a person releases it (`held::release` tells then)
+    if !decision.held() {
+        let payload = json!({"old": replaced.id, "new": decision.id, "by": by});
         if let Err(e) = st
             .store
-            .add_event(&task.repo, kind, Some(task.id), payload)
+            .add_event(&task.repo, "record:superseded", Some(task.id), payload)
             .await
         {
-            tracing::warn!(error = %e, record = %decision.id, "{kind} event not written");
+            tracing::warn!(error = %e, record = %decision.id, "record:superseded event not written");
         }
+        tell_answered(&st, &task.repo, &q, &decision).await;
     }
-    Ok(Json(json!({
+    let mut out = json!({
         "question": q.id,
         "decision": decision,
         "option": option,
         "recommended": recommended,
-    })))
+    });
+    crate::api::tell_held(&mut out, &decision);
+    Ok(Json(out))
+}
+
+/// `question:answered` for `decision`, a person's answer to `q` or a correction of one.
+pub(crate) async fn tell_answered(st: &AppState, repo: &str, q: &Record, decision: &Record) {
+    let option = margincode_core::question::chosen(&decision.body).unwrap_or_default();
+    let recommended = serde_json::from_str::<Asked>(&q.body)
+        .is_ok_and(|asked| asked.question.recommended == option);
+    let corrects = decision.supersedes.filter(|earlier| *earlier != q.id);
+    let payload = json!({"question": q.id, "decision": decision.id, "option": option,
+                         "by": decision.author_agent, "recommended": recommended,
+                         "corrects": corrects});
+    if let Err(e) = st
+        .store
+        .add_event(repo, "question:answered", Some(q.task_id), payload)
+        .await
+    {
+        tracing::warn!(error = %e, record = %decision.id, "question:answered event not written");
+    }
 }

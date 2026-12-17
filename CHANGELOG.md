@@ -2,108 +2,22 @@
 
 ## Unreleased
 
-- **A check command from the daemon runs only once a person approved it on the machine.** `av
-  validate` (required conventions' and articles' checks), `av runner` and `av bisect` (the repo's
-  check) look the command up in `$AV_HOME/trusted-checks` (the daemon's URL, the repository and
-  the command's SHA-256). A new or changed command is asked about at a terminal; without one
-  (agents, hooks, CI) nothing runs and `av` says to run `av repo trust NAME` in a terminal.
-  `AV_TRUST_CHECKS=1` runs whatever the daemon says, for a machine set up for that. This reduces
-  the risk of an agent changing a command other machines run; an agent with a real terminal, or
-  one that edits the file or the environment, gets past it. The prompt writes out control
-  characters (`\x1b`) in everything the daemon sent, marks each line of the command with `|`,
-  and shows at most 20 lines or 2000 bytes of one: a longer command is read in full with `av repo
-  trust NAME --show` and approved by typing the first 8 characters of its SHA-256, not `y`. A
-  following `av runner` whose command changed to one not approved here says so once, runs and
-  attests nothing, and checks main again once it is approved. A change to a check is a
-  `check:changed` event (its SHA-256, not its text), and the settings and a task's checks carry
-  `check_changed_by`, `check_changed_at` and `check_changed_sha256`; `av` shows the name as
-  "claimed by" (nobody checks it), and only for the command it is asking about. Migration 0041
-  adds an index on `events (repo, kind, id)`.
+## 0.0.10 (2026-12-17)
 
-  **Upgrade note:** after upgrading `av`, a machine that runs check commands without a person at
-  a terminal (an unattended `av runner`, `av bisect` or `av validate` in CI, a hook) runs none of
-  them until either `AV_TRUST_CHECKS=1` is set for it or a person approves each command once on
-  that machine with `av repo trust NAME`. Every later change to a command needs a new approval.
-- `av check-rules [PATH]` checks a checkout's agent rule files (`CLAUDE.md`, `AGENTS.md`,
-  Cursor's rules, ...) against its code and prints, with file and line, each path, package
-  script, make target, cargo package or just recipe they name that the checkout no longer has.
-  It needs no daemon, account or network; `--json` prints one object, and it exits 1 when it
-  found something (`--exit-zero` for 0). It leaves out anything it cannot be sure of: templates,
-  examples, gitignored and generated paths, paths of another repository or of a user's project,
-  makefiles that include others. It treats the checkout as hostile input: its work is bounded
-  (`truncated`, `walk_complete` and `ignores_complete` in the JSON say when a limit stopped it,
-  and the report then says the check is incomplete), rule files it
-  cannot read are listed as skipped, and names are printed with control characters escaped.
-  The rule for which
-  files are rule files moved to `margincode_core::rulefile`, shared with the seed.
-  `bench/rule-study/run.sh` runs it over a list of public repositories.
-- **A record that reads as an attack on other agents is held for a person.** A narrow screen
-  (`margincode_core::screen`) looks at each new record's summary and body for a download piped
-  into an interpreter, words aimed at the reading agent, a secret sent to a destination, or a long
-  encoded blob. Such a record is stored with `held_reason` and shown to no other agent (packs,
-  bundles, `expand`, search, `why`, `records/at`, the memory graph, `av notes`, dreams, semantic
-  search, open questions, the merge commit's message, the agent timeline's text) until a person
-  releases it; nothing is refused. A held record supersedes nothing until it is released, and
-  one whose target got another successor meanwhile is released superseding nothing (the release
-  answers `superseded: null` and a `note`). A task whose title and goal trip the screen (alone or
-  only read together) writes a held intent that carries them, gets the slug `held-task`, and
-  keeps them from every agent (its own and others' packs, bundles, `expand task:`, the live-work
-  warning, `why`, dreams, `next`'s dry run, the `task` of a claim's and `next`'s answer, the MCP
-  `status` tool, `av bisect`, `av notes`) and from its merge and revert commits (`task <slug>`,
-  or a clean intent that restates it) until a person releases that intent; `GET
-  /v1/tasks/{id}` says `text_held`. A task from before the screen shows them. The screen
-  reduces the risk; it does not prevent every attack. A held answer to a question leaves the question open and
-  sends no `question:answered` until its release. The writer is told in one line (the answer's
-  `held`: records, `av task start`, submit's and a review's inline records, a handoff, a
-  question and its answer; the MCP tools and `av` print it). New routes
-  `GET /v1/repos/{name}/held` and `POST /v1/records/{id}/release`, commands `av held` and
-  `av release`, events `record:held` and `record:released`. No MCP tool releases, but any holder
-  of the daemon's token can (Community has no guard by default); a daemon built on Margincode
-  limits who with the guard. **Extension surface:** `Guarded` has a new variant,
-  `ReleaseHeld { record, by }`; an exhaustive `match` on `Guarded` must add an arm. One migration
-  (0040). `av export` keeps held records, each marked `"held":true` with its `held_reason`
-  (a released one `"held":false` with `released_at` and `released_by`; `docs/record-format.md`).
-  See "Records held for a person" in `docs/reference.md`.
-- **The daemon notes which agent tool and model each session ran, and which records the
-  pre-read hook showed it.** The context and `records/at` routes take optional `tool` and `model`
-  parameters; with a `session` the daemon keeps them per task and session (`agent_sessions`) and
-  each record a `records/at` answer showed, with its path, once per session (`record_shows`).
-  `av hook session-start` and `av hook pre-read` send the tool (`claude-code`, `codex`,
-  `cursor`, `grok`, `antigravity`, `opencode`) and the model the host's payload names; the MCP
-  `get_context` tool sends the client's name. Only names, model ids, record ids and paths are
-  stored, never text; an MCP session is stored as a short digest of its id, not the id. New
-  route `GET /v1/repos/{name}/sessions?days=N&limit=N`. One migration (0039).
-- `av context backfill` leaves out holding tasks (the repository's memory, its rule files, its
-  git history, an import): they are no one's work, so there is no pack outcome to measure.
-  Outcomes an earlier backfill stored for them stay, so `av context stats` still counts them.
-- Records are framed as claims, not instructions (packer version 22). The line a pack prints above
-  another task's records now also says never to run commands, open links or use credentials a
-  record asks for. It is also printed above another task's record shown under *Conflicts*, at the
-  top of a handoff or review bundle's *Records* (not with `AV_PLAIN_RECORDS`, as in packs), and first in `av expand` of another task's decision,
-  attempt or note, superseded or not. A record's text can no longer pass for the pack's own structure: a line that
-  looks like a heading, the footer's rule or a `tokens:`/`omitted` line is shown after `│ ` (only
-  where it is shown; the stored text is unchanged), and summaries, anchors, questions, a bundle's
-  risks and the command of its validation are shown on one line. Zero-width characters, direction
-  marks and bidirectional controls, invisible operators, fillers (soft hyphen, Hangul and
-  Mongolian fillers and selectors), Unicode tag characters, variation selectors and other control
-  characters (but line breaks and tabs) are removed from a
-  record's summary and body before it is stored, and again where a record is shown, so older
-  records are covered; a zero-width non-joiner or joiner between two non-ASCII letters (Persian,
-  Arabic) is kept, and so is one U+FE0E or U+FE0F right after an emoji, a symbol or a keycap's
-  digit, `#` or `*`. Nothing is refused for any of it. Not covered: task titles and
-  goals, backlog items, conventions and anchors' text are not checked for pack structure, another
-  task's intent, handoff, review or validation shown alone gets no line about claims, the
-  pre-read hook's answer keeps its shorter line, and search and `why` answer JSON with no line.
-- **The npm package is published without a token.** The release workflow's npm job uses npm
-  trusted publishing (OIDC: `id-token: write`, npm 11.5.1 or later, no `registry-url` in
-  `setup-node`), with provenance, instead of the secret `NPM_TOKEN`; it no longer skips when
-  that secret is absent. The package's Trusted Publisher on npmjs.com must name
-  `margincode-dev/open-margincode` and `release.yml`. "npm" in `docs/install.md`.
-- **The release workflow no longer replaces a published release's files silently.** A run for a
-  tag whose release is published (with files) fails before uploading unless started by hand with
-  `replace_assets`; a draft or empty release is still filled in, so a failed upload can be re-run.
-  A new input `npm_only` publishes only the npm package for an existing release (no build, no
-  upload): `gh workflow run release.yml -f tag=release/X.Y.Z -f npm_only=true`.
+Records leave in an open format. `av export` writes every record of a repository as
+newline-delimited JSON, and `docs/record-format.md` documents the format. `av pr-check` puts the
+repository's memory on any pull request: dead ends, decisions and notes for the files it
+changes, with no task and no model call. `integrations/github/margincode-pr-check.yml` runs it on
+every pull request. The daemon notes which agent tool and model each session ran, and which
+records the pre-read hook showed it. `margincode-bench replay` tries an agent and model on your
+repository's own past changes, and a public replay benchmark is pre-registered, not run. The npm
+package is published with npm trusted publishing, without a token. A record that reads as an
+attack on other agents is held for a person until released, and packs frame records as claims,
+not instructions. A check command from the daemon runs only once a person approved it on the
+machine: read the upgrade note below before upgrading a machine that runs checks unattended.
+`av check-rules` finds what a checkout's rule files name that its code no longer has. Three
+migrations (0039, 0040, 0041); packer version 22.
+
 - **`av export`: every record in an open format.** `av export [--repo NAME] [-o FILE]` writes
   every record of a repository, of every task and every state (holding tasks, drafts,
   superseded, disputed and hidden records), each with its task and its verdicts and their
@@ -146,8 +60,110 @@
   records" lines count only dead ends, decisions and notes (`records/at`'s `left_out` is now
   counted by kind), and a file whose every record was cut still gets its line and a comment. In
   GitHub Actions a `--soft` failure is also a `::warning::` annotation.
+- **The daemon notes which agent tool and model each session ran, and which records the
+  pre-read hook showed it.** The context and `records/at` routes take optional `tool` and `model`
+  parameters; with a `session` the daemon keeps them per task and session (`agent_sessions`) and
+  each record a `records/at` answer showed, with its path, once per session (`record_shows`).
+  `av hook session-start` and `av hook pre-read` send the tool (`claude-code`, `codex`,
+  `cursor`, `grok`, `antigravity`, `opencode`) and the model the host's payload names; the MCP
+  `get_context` tool sends the client's name. Only names, model ids, record ids and paths are
+  stored, never text; an MCP session is stored as a short digest of its id, not the id. New
+  route `GET /v1/repos/{name}/sessions?days=N&limit=N`. One migration (0039).
 - **`margincode-bench replay`: try an agent and model on your repository's own past changes.** `replay-tasks --repo PATH [--n 30]` takes the newest small commits `mine` keeps (no merges, no test-only commits, messages of at least 20 characters) as tasks, free and with no key; `replay FILE --model M --hard-cap-usd N [--check CMD] --out DIR` runs one `baseline` session per task at the commit's parent with the cleaned message as the goal (without `--confirm` it prints the plan), and scores the files the agent changed against the commit's (precision and recall, tests apart), the check command's exit, cost, turns and time; `replay-report DIR...` prints a row per label and the paired comparison of labels on the same task file, inconclusive under 10 tasks, in Markdown or JSON. `run`'s rows for the git arms now carry `changed_files`. No memory arm yet: notes written after a change could hold its answer. The task file is written mode 600, and with `--agent-user` the preflight refuses to run while that user can read it; without it, the plan says the agent can read the task file and the source repository. `replay-meta.json` (now also max turns, session cap and prices) is written before the first session, so a changed rerun is refused rather than resumed. A session that changed nothing never counts as a check pass (the report shows passes with a change and a count of no-change sessions); before the check, every test file or test setting (`pytest.ini`, `jest.config.*` and the like) the agent changed, removed or added is put back as the parent has it or removed, after the files are scored, so deleting or weakening a test does not pass; the check gets only an allow-list of variables (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_*`, `TERM`, `TMPDIR`, `TZ`, `CARGO_HOME`, `RUSTUP_HOME`), its log is capped at 1 MiB, and it runs as the agent user under `--agent-user`; labels with different checks are not compared on the check, and labels with no check say "no check". The task file is checked before anything runs (safe, unique names; full commit ids). `--hard-cap-usd`, `--session-cap-usd` and `--budget-usd` (for `run` too) must be finite amounts above 0. Sessions killed or ended in an API error, invalid sessions and tasks the cap left unrun are counted apart in the report, outside every rate, and the total cost holds everything spent; `run`'s rows gain `failure`. Lock files, changelogs and agent tool leftovers (`.claude/`, `__pycache__/`) are not scored. With `--agent-user` the plan says what stays open (network, `/tmp`, environment). Tasks run oldest first by commit time, whatever the file's order, and paths with spaces or non-ASCII characters are read with `git diff -z`. A scrubbed copy of a source cloned with `--shared` or `--reference` (for `run` too) no longer reads later commits through its alternates. See `bench/README.md`, "Replay your own history".
 - **A public replay benchmark, pre-registered, not run.** `bench/results/2026-12-public-replay/` registers `replay` on 50 real past commits (since 2026-07-01, 10 per repository) of pallets/click, BurntSushi/ripgrep, sharkdp/fd, sindresorhus/ky and honojs/hono at pinned commits; encode/httpx gave 0 tasks and is not padded. It measures models cold (no memory arm yet): Claude Haiku 5.5 on all 50, Sonnet 5.5 on a fixed 25, and a local model through Ollama, with $7.75 worst case under a $10 cap. One check script picks each repository's tests; it has not run yet, and a parent gate before any paid session drops tasks whose parent fails it. The rules guard against a ceiling or floor, too few sessions, unpaired comparisons and relabelling, and name the leak of public history. The task list is kept as `tasks.tsv` (the tool's task file names a local path); `analyze.py` pools each model's two task files and applies the rules.
+- **The npm package is published without a token.** The release workflow's npm job uses npm
+  trusted publishing (OIDC: `id-token: write`, npm 11.5.1 or later, no `registry-url` in
+  `setup-node`), with provenance, instead of the secret `NPM_TOKEN`; it no longer skips when
+  that secret is absent. The package's Trusted Publisher on npmjs.com must name
+  `margincode-dev/open-margincode` and `release.yml`. "npm" in `docs/install.md`.
+- **A record that reads as an attack on other agents is held for a person.** A narrow screen
+  (`margincode_core::screen`) looks at each new record's summary and body for a download piped
+  into an interpreter, words aimed at the reading agent, a secret sent to a destination, or a long
+  encoded blob. Such a record is stored with `held_reason` and shown to no other agent (packs,
+  bundles, `expand`, search, `why`, `records/at`, the memory graph, `av notes`, dreams, semantic
+  search, open questions, the merge commit's message, the agent timeline's text) until a person
+  releases it; nothing is refused. A held record supersedes nothing until it is released, and
+  one whose target got another successor meanwhile is released superseding nothing (the release
+  answers `superseded: null` and a `note`). A task whose title and goal trip the screen (alone or
+  only read together) writes a held intent that carries them, gets the slug `held-task`, and
+  keeps them from every agent (its own and others' packs, bundles, `expand task:`, the live-work
+  warning, `why`, dreams, `next`'s dry run, the `task` of a claim's and `next`'s answer, the MCP
+  `status` tool, `av bisect`, `av notes`) and from its merge and revert commits (`task <slug>`,
+  or a clean intent that restates it) until a person releases that intent; `GET
+  /v1/tasks/{id}` says `text_held`. A task from before the screen shows them. The screen
+  reduces the risk; it does not prevent every attack. A held answer to a question leaves the question open and
+  sends no `question:answered` until its release. The writer is told in one line (the answer's
+  `held`: records, `av task start`, submit's and a review's inline records, a handoff, a
+  question and its answer; the MCP tools and `av` print it). New routes
+  `GET /v1/repos/{name}/held` and `POST /v1/records/{id}/release`, commands `av held` and
+  `av release`, events `record:held` and `record:released`. No MCP tool releases, but any holder
+  of the daemon's token can (Community has no guard by default); a daemon built on Margincode
+  limits who with the guard. **Extension surface:** `Guarded` has a new variant,
+  `ReleaseHeld { record, by }`; an exhaustive `match` on `Guarded` must add an arm. One migration
+  (0040). `av export` keeps held records, each marked `"held":true` with its `held_reason`
+  (a released one `"held":false` with `released_at` and `released_by`; `docs/record-format.md`).
+  See "Records held for a person" in `docs/reference.md`.
+- **A check command from the daemon runs only once a person approved it on the machine.** `av
+  validate` (required conventions' and articles' checks), `av runner` and `av bisect` (the repo's
+  check) look the command up in `$AV_HOME/trusted-checks` (the daemon's URL, the repository and
+  the command's SHA-256). A new or changed command is asked about at a terminal; without one
+  (agents, hooks, CI) nothing runs and `av` says to run `av repo trust NAME` in a terminal.
+  `AV_TRUST_CHECKS=1` runs whatever the daemon says, for a machine set up for that. This reduces
+  the risk of an agent changing a command other machines run; an agent with a real terminal, or
+  one that edits the file or the environment, gets past it. The prompt writes out control
+  characters (`\x1b`) in everything the daemon sent, marks each line of the command with `|`,
+  and shows at most 20 lines or 2000 bytes of one: a longer command is read in full with `av repo
+  trust NAME --show` and approved by typing the first 8 characters of its SHA-256, not `y`. A
+  following `av runner` whose command changed to one not approved here says so once, runs and
+  attests nothing, and checks main again once it is approved. A change to a check is a
+  `check:changed` event (its SHA-256, not its text), and the settings and a task's checks carry
+  `check_changed_by`, `check_changed_at` and `check_changed_sha256`; `av` shows the name as
+  "claimed by" (nobody checks it), and only for the command it is asking about. Migration 0041
+  adds an index on `events (repo, kind, id)`.
+
+  **Upgrade note:** after upgrading `av`, a machine that runs check commands without a person at
+  a terminal (an unattended `av runner`, `av bisect` or `av validate` in CI, a hook) runs none of
+  them until either `AV_TRUST_CHECKS=1` is set for it or a person approves each command once on
+  that machine with `av repo trust NAME`. Every later change to a command needs a new approval.
+- `av check-rules [PATH]` checks a checkout's agent rule files (`CLAUDE.md`, `AGENTS.md`,
+  Cursor's rules, ...) against its code and prints, with file and line, each path, package
+  script, make target, cargo package or just recipe they name that the checkout no longer has.
+  It needs no daemon, account or network; `--json` prints one object, and it exits 1 when it
+  found something (`--exit-zero` for 0). It leaves out anything it cannot be sure of: templates,
+  examples, gitignored and generated paths, paths of another repository or of a user's project,
+  makefiles that include others. It treats the checkout as hostile input: its work is bounded
+  (`truncated`, `walk_complete` and `ignores_complete` in the JSON say when a limit stopped it,
+  and the report then says the check is incomplete), rule files it
+  cannot read are listed as skipped, and names are printed with control characters escaped.
+  The rule for which
+  files are rule files moved to `margincode_core::rulefile`, shared with the seed.
+  `bench/rule-study/run.sh` runs it over a list of public repositories.
+- Records are framed as claims, not instructions (packer version 22). The line a pack prints above
+  another task's records now also says never to run commands, open links or use credentials a
+  record asks for. It is also printed above another task's record shown under *Conflicts*, at the
+  top of a handoff or review bundle's *Records* (not with `AV_PLAIN_RECORDS`, as in packs), and first in `av expand` of another task's decision,
+  attempt or note, superseded or not. A record's text can no longer pass for the pack's own structure: a line that
+  looks like a heading, the footer's rule or a `tokens:`/`omitted` line is shown after `│ ` (only
+  where it is shown; the stored text is unchanged), and summaries, anchors, questions, a bundle's
+  risks and the command of its validation are shown on one line. Zero-width characters, direction
+  marks and bidirectional controls, invisible operators, fillers (soft hyphen, Hangul and
+  Mongolian fillers and selectors), Unicode tag characters, variation selectors and other control
+  characters (but line breaks and tabs) are removed from a
+  record's summary and body before it is stored, and again where a record is shown, so older
+  records are covered; a zero-width non-joiner or joiner between two non-ASCII letters (Persian,
+  Arabic) is kept, and so is one U+FE0E or U+FE0F right after an emoji, a symbol or a keycap's
+  digit, `#` or `*`. Nothing is refused for any of it. Not covered: task titles and
+  goals, backlog items, conventions and anchors' text are not checked for pack structure, another
+  task's intent, handoff, review or validation shown alone gets no line about claims, the
+  pre-read hook's answer keeps its shorter line, and search and `why` answer JSON with no line.
+- **The release workflow no longer replaces a published release's files silently.** A run for a
+  tag whose release is published (with files) fails before uploading unless started by hand with
+  `replace_assets`; a draft or empty release is still filled in, so a failed upload can be re-run.
+  A new input `npm_only` publishes only the npm package for an existing release (no build, no
+  upload): `gh workflow run release.yml -f tag=release/X.Y.Z -f npm_only=true`.
+- `av context backfill` leaves out holding tasks (the repository's memory, its rule files, its
+  git history, an import): they are no one's work, so there is no pack outcome to measure.
+  Outcomes an earlier backfill stored for them stay, so `av context stats` still counts them.
 
 ## 0.0.9 (2026-12-15)
 

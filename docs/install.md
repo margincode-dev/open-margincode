@@ -43,9 +43,11 @@ after an install can be Margincode's own CLI rather than this package.
 - `MARGINCODE_RELEASE_BASE` replaces the download address; it exists for the package's own tests
   (`node --test` in `npm/`), not for installs.
 
-The release workflow publishes the package at the tag's version when the repository secret
-`NPM_TOKEN` is set and the tag is `release/X.Y.Z` (the release the package downloads), and skips
-with a notice otherwise.
+The release workflow publishes the package at the tag's version when the tag is
+`release/X.Y.Z` (the release the package downloads), and skips with a notice otherwise. It
+publishes with npm trusted publishing (OIDC), with no token and with npm provenance: the
+package's settings on npmjs.com name this repository and the workflow `release.yml` as its
+Trusted Publisher. Without that setting the publish step fails; the GitHub release stands.
 
 ## Homebrew
 

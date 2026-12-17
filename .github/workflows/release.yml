@@ -113,8 +113,10 @@ jobs:
 
   npm:
     # `npx margincode@latest install` (npm/): publishes the package at the tag's version once the
-    # release assets it downloads exist, for release/X.Y.Z tags only. Needs the repository secret
-    # NPM_TOKEN; without it, or for another tag, the job skips with a notice and stays green.
+    # release assets it downloads exist, for release/X.Y.Z tags only (another tag skips with a
+    # notice). npm trusted publishing (OIDC): no token; the package's Trusted Publisher on
+    # npmjs.com names this repository and release.yml. It needs npm 11.5.1+ and Node 22.14+, a
+    # GitHub-hosted runner and id-token: write; provenance comes with it (public repo and package).
     needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -122,30 +124,20 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - id: check
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -n "$NPM_TOKEN" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=npm publish skipped::The repository secret NPM_TOKEN is not set, so the margincode npm package was not published."
-          fi
       - uses: actions/checkout@v4
-        if: steps.check.outputs.present == 'true'
         with:
           ref: ${{ env.TAG }}
+      # No registry-url: with it setup-node writes an .npmrc that reads NODE_AUTH_TOKEN and
+      # exports a placeholder token, which stops npm from exchanging the OIDC token.
       - uses: actions/setup-node@v4
-        if: steps.check.outputs.present == 'true'
         with:
           node-version: 22
-          registry-url: https://registry.npmjs.org
+      - name: npm 11.5.1 or later
+        run: |
+          npm install -g npm@11
+          npm --version
       - name: Publish
-        if: steps.check.outputs.present == 'true'
         working-directory: npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           # The package downloads release/<its version>, so only a release/X.Y.Z tag can be
           # published; any other tag's GitHub release stands, without an npm package.

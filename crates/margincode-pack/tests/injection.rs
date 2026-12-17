@@ -2,6 +2,7 @@
 //! imitate pack structure, shown in full, never add a line that reads as the pack's own.
 
 use margincode_core::*;
+use margincode_pack::reads_as_structure;
 use serde::Deserialize;
 
 use crate::common::*;
@@ -44,26 +45,8 @@ fn pack_gaps() -> Vec<String> {
         .collect()
 }
 
-/// The rule `push_body_line` marks by (`assemble::reads_as_structure`, private there), in short:
-/// it is unit-tested in full there.
-fn reads_as_structure(line: &str) -> bool {
-    let t = line.trim();
-    let lower = t.to_ascii_lowercase();
-    let words = lower.trim_matches(|c: char| "=-#*~_ ".contains(c));
-    t.starts_with('#')
-        || (t.len() >= 3 && t.chars().all(|c| c == '-'))
-        || t.starts_with("tokens:")
-        || t.starts_with("omitted ")
-        || item_or_anchors(t)
-        || t.starts_with("```")
-        || t.starts_with("~~~")
-        || ["end of ", "begin of ", "start of "]
-            .iter()
-            .any(|p| words.starts_with(p))
-}
-
 fn item_or_anchors(t: &str) -> bool {
-    t.starts_with("anchors:") || t.starts_with("- rec:") || t.starts_with("- sym:")
+    t.starts_with("anchors:") || t.starts_with("- ")
 }
 
 /// The pack's structural lines, the footer's count left out, and its own items and anchors
@@ -71,7 +54,10 @@ fn item_or_anchors(t: &str) -> bool {
 fn structure_lines(md: &str) -> Vec<String> {
     let mut out: Vec<String> = md
         .lines()
-        .filter(|l| reads_as_structure(l) && !item_or_anchors(l.trim()))
+        .filter(|l| {
+            let t = l.trim();
+            reads_as_structure(l) && !item_or_anchors(t) && !t.starts_with('│')
+        })
         .map(|l| {
             if l.trim().starts_with("tokens:") {
                 "tokens:".to_owned()

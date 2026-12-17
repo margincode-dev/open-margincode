@@ -488,7 +488,8 @@ pub(crate) fn push_body_line(out: &mut String, line: &str) {
 /// fence is no longer a fence, so one in a record cannot stay open into the rest of the pack.
 const STRUCTURE_MARK: &str = "│ ";
 
-fn reads_as_structure(line: &str) -> bool {
+/// Whether a line reads as the pack's own structure. Public for the injection corpus's test.
+pub fn reads_as_structure(line: &str) -> bool {
     let t = line.trim();
     t.starts_with('#')
         || (t.len() >= 3 && t.chars().all(|c| c == '-'))

@@ -307,14 +307,14 @@ impl AppState {
         by: &str,
         reason: &str,
     ) -> margincode_core::Result<margincode_core::Amendment> {
-        self.store
-            .amend_constitution(
-                margincode_core::ConstitutionLevel::Repo(repo),
-                change,
-                by,
-                reason,
-            )
-            .await
+        crate::constitution::amend(
+            self,
+            margincode_core::ConstitutionLevel::Repo(repo),
+            change,
+            by,
+            reason,
+        )
+        .await
     }
 
     /// Amends the shared (organisation) level, whose articles (`org:N`) every repository's
@@ -325,14 +325,14 @@ impl AppState {
         by: &str,
         reason: &str,
     ) -> margincode_core::Result<margincode_core::Amendment> {
-        self.store
-            .amend_constitution(
-                margincode_core::ConstitutionLevel::Shared,
-                change,
-                by,
-                reason,
-            )
-            .await
+        crate::constitution::amend(
+            self,
+            margincode_core::ConstitutionLevel::Shared,
+            change,
+            by,
+            reason,
+        )
+        .await
     }
 
     /// The articles in force at `level`, as `GET /v1/repos/{name}/constitution` answers them
@@ -358,7 +358,12 @@ impl AppState {
         &self,
         convention: &margincode_core::NewConvention,
     ) -> margincode_core::Result<margincode_core::ConventionId> {
-        self.store.add_convention_with(convention).await
+        let id = self.store.add_convention_with(convention).await?;
+        if convention.check.is_some() {
+            let handle = format!("conv:{}", id.0);
+            crate::checks::note_change(self, &convention.repo, &handle, "", false).await;
+        }
+        Ok(id)
     }
 
     /// Removes a convention, as `DELETE /v1/repos/{name}/conventions/{id}` does, without asking

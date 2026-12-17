@@ -2331,22 +2331,20 @@ impl IntentStore for PgStore {
         .fetch_all(&self.pool)
         .await
         .map_err(serr)?;
-        rows.iter()
-            .map(|r| {
-                Ok(AvEvent {
-                    id: r.try_get("id").map_err(serr)?,
-                    repo: r.try_get("repo").map_err(serr)?,
-                    kind: r.try_get("kind").map_err(serr)?,
-                    task_id: r
-                        .try_get::<Option<Uuid>, _>("task_id")
-                        .map_err(serr)?
-                        .map(TaskId),
-                    change: r.try_get("change").map_err(serr)?,
-                    payload: r.try_get("payload").map_err(serr)?,
-                    at: r.try_get("at").map_err(serr)?,
-                })
-            })
-            .collect()
+        rows.iter().map(event_from_row).collect()
+    }
+
+    async fn events_of_kind(&self, repo: &str, kind: &str) -> Result<Vec<AvEvent>> {
+        let rows = sqlx::query(
+            "SELECT id, repo, kind, task_id, change, payload, at FROM events
+             WHERE repo IN ($1, '') AND kind = $2 ORDER BY id",
+        )
+        .bind(repo)
+        .bind(kind)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        rows.iter().map(event_from_row).collect()
     }
 
     async fn last_event_id(&self, repo: Option<&str>) -> Result<i64> {
@@ -2693,6 +2691,21 @@ fn verdict_row(r: &PgRow) -> Result<VerdictRow> {
 /// Advisory lock taken by every event insert: event ids then commit in the order they were
 /// drawn, so a reader paging by `id > since` never skips one that committed late.
 const EVENTS_LOCK: i64 = 0x6176_6576_656e_7473; // "avevents"
+
+fn event_from_row(r: &PgRow) -> Result<AvEvent> {
+    Ok(AvEvent {
+        id: r.try_get("id").map_err(serr)?,
+        repo: r.try_get("repo").map_err(serr)?,
+        kind: r.try_get("kind").map_err(serr)?,
+        task_id: r
+            .try_get::<Option<Uuid>, _>("task_id")
+            .map_err(serr)?
+            .map(TaskId),
+        change: r.try_get("change").map_err(serr)?,
+        payload: r.try_get("payload").map_err(serr)?,
+        at: r.try_get("at").map_err(serr)?,
+    })
+}
 
 async fn insert_event(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,

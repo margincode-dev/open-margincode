@@ -14,6 +14,49 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::error::ApiResult;
 
+/// The feed event for a check command that was set, changed or cleared. Its payload: `check`,
+/// `repo` (the settings' command, which `av runner` and `av bisect` run) or a rule's handle
+/// (`conv:N`, `art:N`; `org:N` on the shared level, repo `""`), `by` as the request named the
+/// writer, and `cleared`. The command's text is left out: agents read the feed too, and `av`
+/// asks a person on each machine before it runs a new or changed command.
+pub(crate) const CHANGED: &str = "check:changed";
+
+pub(crate) async fn note_change(st: &AppState, repo: &str, check: &str, by: &str, cleared: bool) {
+    let payload = json!({"check": check, "by": by, "cleared": cleared});
+    if let Err(e) = st.store.add_event(repo, CHANGED, None, payload).await {
+        tracing::warn!(error = %e, check, "check change event not written");
+    }
+}
+
+/// When and by whom each check of `repo` last changed (newest event per `check`), as
+/// `check_changed_at` and `check_changed_by`.
+pub(crate) async fn last_changes(st: &AppState, repo: &str) -> Result<HashMap<String, Value>> {
+    let mut out = HashMap::new();
+    for e in st.store.events_of_kind(repo, CHANGED).await? {
+        if let Some(check) = e.payload["check"].as_str() {
+            out.insert(
+                check.to_owned(),
+                json!({"check_changed_at": e.at, "check_changed_by": e.payload["by"]}),
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// `value` (an object) with `check_changed_at` and `check_changed_by` of `check`, null when the
+/// feed has no change of it.
+pub(crate) fn with_change(
+    mut value: Value,
+    changes: &HashMap<String, Value>,
+    check: &str,
+) -> Value {
+    let change = changes.get(check);
+    for key in ["check_changed_at", "check_changed_by"] {
+        value[key] = change.map_or(Value::Null, |c| c[key].clone());
+    }
+    value
+}
+
 /// How far back on main health looks for checked commits.
 const HEALTH_DEPTH: usize = 200;
 

@@ -241,6 +241,12 @@ async fn answer(
     }
     let _guard = st.lock_task(found.task_id).await;
     let q = st.store.get_record(found.id).await?;
+    if q.held() {
+        return Err(AvError::IllegalState(format!(
+            "{shown} is held for a person: release it first (`av release {shown}`)"
+        ))
+        .into());
+    }
     let task = st.store.get_task(q.task_id).await?;
     if matches!(task.status, TaskStatus::Merged | TaskStatus::Abandoned) {
         return Err(AvError::IllegalState(format!(

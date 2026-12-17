@@ -2779,19 +2779,27 @@ The writer is told in one line (in the answer's `held`, the MCP `record` tool's 
 held for a person (download and run): not shown to other agents until released
 ```
 
-A person lists and releases them; no MCP tool does either, so an agent cannot release its own:
+A person lists and releases them. No MCP tool does either, but the routes are behind the one
+shared `AV_TOKEN`, so anything that holds the token (an agent running `av release` in a shell
+too) can call them: by default nothing tells a person from an agent here.
 
 ```bash
 av held [--repo R]                 # GET /v1/repos/{name}/held
 av release rec:9f8e7d6c --by ana   # POST /v1/records/{id}/release {"by": "ana"}
 ```
 
-Releasing a record that is not held is `422`. A daemon built on Margincode can restrict who
-releases (`Guarded::ReleaseHeld`, `422` when it refuses). The event feed carries `record:held`
-(`record`, `reason`, `by`) and `record:released` (`record`, `by`), without the record's text.
-Not covered: rows written before the screen existed, a held record that supersedes another (the
-older record is still hidden as superseded), a held question in its own task's pack and the
-agent timeline.
+Releasing a record that is not held, or one released already, is `422`. A daemon built on
+Margincode can restrict who releases (`Guarded::ReleaseHeld`, `422` when it refuses). The event
+feed carries `record:held` (`record`, `reason`, `by`) and `record:released` (`record`, `by`),
+without the record's text.
+
+A held record supersedes nothing while it is held: the record it names stays live everywhere
+(packs, `expand`, `why`, search, `superseded_by`) and can still be corrected by another record.
+Its release makes the supersede take effect (`record:superseded`), or is `409` when the older
+record has another successor by then, and the record stays held. A held question is not open
+(`av questions`), is left out of its own task's pack and is not answered until released (`422`);
+a held intent is not the merge commit's message (the goal is); the agent timeline shows a held
+record's entry without its text. Not covered: rows written before the screen existed.
 
 ### Private text
 

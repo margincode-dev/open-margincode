@@ -1178,11 +1178,11 @@ async fn merged_already(st: &AppState, task: &Task) -> Result<Option<(ChangeId, 
 }
 
 /// What the task says it does now: once the intent made from its goal was superseded, its newest
-/// live intent; until then the goal.
+/// live intent; until then the goal. A held intent is not stated (`Record::held`).
 fn stated_intent(task: &Task, records: &[margincode_core::Record]) -> String {
     let intents: Vec<_> = records
         .iter()
-        .filter(|r| r.kind == RecordKind::Intent)
+        .filter(|r| r.kind == RecordKind::Intent && !r.held())
         .collect();
     let restated = intents.first().is_some_and(|r| r.superseded_by.is_some());
     match intents.iter().rev().find(|r| r.superseded_by.is_none()) {

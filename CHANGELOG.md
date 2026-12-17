@@ -20,10 +20,13 @@
   into an interpreter, words aimed at the reading agent, a secret sent to a destination, or a long
   encoded blob. Such a record is stored with `held_reason` and shown to no other agent (packs,
   bundles, `expand`, search, `why`, `records/at`, the memory graph, `av notes`, dreams, semantic
-  search) until a person releases it; nothing is refused. The writer is told in one line (the
-  answer's `held`, the MCP `record` tool, `av record`). New routes `GET /v1/repos/{name}/held` and
-  `POST /v1/records/{id}/release`, commands `av held` and `av release`, events `record:held` and
-  `record:released`. **Extension surface:** `Guarded` has a new variant,
+  search, open questions, the merge commit's message, the agent timeline's text) until a person
+  releases it; nothing is refused. A held record supersedes nothing until it is released. The
+  writer is told in one line (the answer's `held`, the MCP `record` tool, `av record`). New routes
+  `GET /v1/repos/{name}/held` and `POST /v1/records/{id}/release`, commands `av held` and
+  `av release`, events `record:held` and `record:released`. No MCP tool releases, but any holder
+  of the daemon's token can (Community has no guard by default); a daemon built on Margincode
+  limits who with the guard. **Extension surface:** `Guarded` has a new variant,
   `ReleaseHeld { record, by }`; an exhaustive `match` on `Guarded` must add an arm. One migration
   (0040). See "Records held for a person" in `docs/reference.md`.
 - **The daemon notes which agent tool and model each session ran, and which records the

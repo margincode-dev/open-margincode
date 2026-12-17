@@ -1222,7 +1222,8 @@ async fn gather_structural(
         .filter(|l| l.hops <= 2)
         .map(|l| l.sym.symbol.qname.clone())
         .collect();
-    let own = d.store.task_records(task.id).await?;
+    let mut own = d.store.task_records(task.id).await?;
+    own.retain(|r| !r.held());
     let (asked, answers) = question_items(&own);
     items.extend(asked);
     let anchored = d

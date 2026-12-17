@@ -731,10 +731,16 @@ impl PgStore {
 
 pub(crate) const RECORD_COLS: &str = "r.id, r.task_id, r.kind, r.summary, r.body, r.change_id, r.supersedes, r.author_agent, r.created_at, r.draft,
     r.held_reason, r.released_at, r.released_by,
-    (SELECT n.id FROM records n WHERE n.supersedes = r.id ORDER BY n.created_at LIMIT 1) AS superseded_by";
+    (SELECT n.id FROM records n WHERE n.supersedes = r.id AND (n.held_reason IS NULL OR n.released_at IS NOT NULL)
+     ORDER BY n.created_at LIMIT 1) AS superseded_by";
 
 /// `r` is not held for a person (`Record::held`): what every reader for another agent adds.
 pub(crate) const NOT_HELD: &str = "(r.held_reason IS NULL OR r.released_at IS NOT NULL)";
+
+/// Nothing supersedes `r`. A held record supersedes nothing until it is released.
+pub(crate) const NOT_SUPERSEDED: &str =
+    "NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id
+                   AND (n.held_reason IS NULL OR n.released_at IS NOT NULL))";
 
 #[async_trait]
 impl IntentStore for PgStore {
@@ -1353,9 +1359,9 @@ impl IntentStore for PgStore {
     async fn open_questions(&self, repo: Option<&str>) -> Result<Vec<Record>> {
         let rows = sqlx::query(&format!(
             "SELECT {RECORD_COLS} FROM records r JOIN tasks t ON t.id = r.task_id
-             WHERE r.kind = 'question' AND ($1::text IS NULL OR t.repo = $1)
+             WHERE r.kind = 'question' AND ($1::text IS NULL OR t.repo = $1) AND {NOT_HELD}
                AND t.status NOT IN ('merged', 'abandoned')
-               AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id)
+               AND {NOT_SUPERSEDED}
              ORDER BY r.created_at, r.id"
         ))
         .bind(repo)
@@ -2008,7 +2014,7 @@ impl IntentStore for PgStore {
         let rows = sqlx::query(&format!(
             "SELECT {RECORD_COLS} FROM records r JOIN tasks t ON t.id = r.task_id
              WHERE t.repo = $1 AND {NOT_HELD}
-               AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id)
+               AND {NOT_SUPERSEDED}
                AND EXISTS (SELECT 1 FROM anchors a WHERE a.record_id = r.id
                            AND (a.path = ANY($2) OR a.symbol = ANY($3)))
              ORDER BY r.created_at, r.id"
@@ -2026,7 +2032,7 @@ impl IntentStore for PgStore {
         let rows = sqlx::query(&format!(
             "SELECT {RECORD_COLS} FROM records r JOIN tasks t ON t.id = r.task_id
              WHERE t.repo = $1 AND r.kind IN ('decision', 'attempt', 'note') AND {NOT_HELD}
-               AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id)
+               AND {NOT_SUPERSEDED}
              ORDER BY (r.draft OR r.author_agent = $3), r.created_at DESC, r.id DESC
              LIMIT $2"
         ))
@@ -2529,7 +2535,7 @@ impl IntentStore for PgStore {
              JOIN tasks t ON t.id = r.task_id
              WHERE t.repo = $1 AND {NOT_HELD}
                AND r.tsv @@ plainto_tsquery('english', $2)
-               AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id)
+               AND {NOT_SUPERSEDED}
              ORDER BY ts_rank(r.tsv, plainto_tsquery('english', $2)) DESC, r.created_at DESC, r.summary COLLATE \"C\", r.id
              LIMIT $3"
         ))
@@ -2565,7 +2571,7 @@ impl IntentStore for PgStore {
              CROSS JOIN q
              WHERE t.repo = $1 AND r.task_id <> $2 AND {NOT_HELD}
                AND r.tsv @@ q.q
-               AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id)
+               AND {NOT_SUPERSEDED}
              ORDER BY ts_rank(r.tsv, q.q) DESC, r.created_at DESC, r.summary COLLATE \"C\", r.id
              LIMIT $4"
         ))
@@ -2693,7 +2699,8 @@ async fn insert_record(
             .map_err(serr)?;
         let open: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM records q WHERE q.task_id = $1 AND q.kind = 'question'
-               AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = q.id)",
+               AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = q.id
+                               AND (n.held_reason IS NULL OR n.released_at IS NOT NULL))",
         )
         .bind(r.task_id.0)
         .fetch_one(&mut **tx)
@@ -2737,12 +2744,14 @@ async fn insert_record(
                     r.kind.as_str()
                 )));
             }
-            let successor: Option<Uuid> =
-                sqlx::query_scalar("SELECT id FROM records WHERE supersedes = $1 LIMIT 1")
-                    .bind(old.0)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(serr)?;
+            let successor: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM records WHERE supersedes = $1
+                       AND (held_reason IS NULL OR released_at IS NOT NULL) LIMIT 1",
+            )
+            .bind(old.0)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(serr)?;
             if let Some(by) = successor {
                 return Err(AvError::Conflict(format!(
                     "record {old} is already superseded, by record {}",
@@ -2787,36 +2796,48 @@ async fn insert_record(
         .map_err(serr)?;
     }
     let record_id = RecordId(id);
-    // a held record is embedded once a person releases it (`PgStore::release_record`)
+    // a held record is embedded, and supersedes, once a person releases it
+    // (`PgStore::release_record`)
     match held {
-        None => enqueue_record_upsert(tx, &repo, record_id, r, r.change_id.clone()).await?,
+        None => {
+            enqueue_record_upsert(tx, &repo, record_id, r, r.change_id.clone()).await?;
+            if let Some((old, old_task)) = superseded {
+                enqueue_supersede(tx, &repo, old, old_task).await?;
+            }
+        }
         Some(h) => {
             let payload = serde_json::json!({"record": record_id, "reason": h.as_str(),
                                              "by": r.author_agent});
             insert_event(tx, &repo, "record:held", Some(r.task_id), None, payload).await?;
         }
     }
-    if let Some((old, old_task)) = superseded {
-        PgStore::enqueue(
-            &mut **tx,
-            &NewOutbox {
-                kind: SemanticKind::Record,
-                op: OutboxOp::Supersede,
-                entity_id: old.to_string(),
-                repo,
-                task_id: Some(TaskId(old_task)),
-                record_id: Some(old),
-                symbol_id: None,
-                convention_id: None,
-                path: None,
-                change_id: None,
-                superseded: true,
-                text: None,
-            },
-        )
-        .await?;
-    }
     Ok(record_id)
+}
+
+async fn enqueue_supersede(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &str,
+    old: RecordId,
+    old_task: Uuid,
+) -> Result<()> {
+    PgStore::enqueue(
+        &mut **tx,
+        &NewOutbox {
+            kind: SemanticKind::Record,
+            op: OutboxOp::Supersede,
+            entity_id: old.to_string(),
+            repo: repo.to_owned(),
+            task_id: Some(TaskId(old_task)),
+            record_id: Some(old),
+            symbol_id: None,
+            convention_id: None,
+            path: None,
+            change_id: None,
+            superseded: true,
+            text: None,
+        },
+    )
+    .await
 }
 
 async fn enqueue_record_upsert(
@@ -2866,16 +2887,47 @@ impl PgStore {
         self.hydrate_records(rows).await
     }
 
-    /// Releases a held record: from now on it is shown as any other record, and embedded.
-    /// `IllegalState` when it is not held.
+    /// Releases a held record: from now on it is shown as any other record, embedded, and it
+    /// supersedes the record it names. The one UPDATE of a record's text row besides
+    /// `cite_receipt`: it sets `released_at` and `released_by` once, and nothing else.
+    /// `IllegalState` when it is not held (or was released already); `Conflict` when the record
+    /// it supersedes has had another successor since, so it stays held.
     pub async fn release_record(&self, id: RecordId, by: &str) -> Result<Record> {
         let mut tx = self.pool.begin().await.map_err(serr)?;
+        // the target's row first, as `insert_record` locks it, so a release and an insert that
+        // supersede the same record wait for each other
+        let target: Option<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT o.id, o.task_id FROM records r JOIN records o ON o.id = r.supersedes
+             WHERE r.id = $1 FOR UPDATE OF o",
+        )
+        .bind(id.0)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(serr)?;
+        if let Some((old, _)) = target {
+            let successor: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM records WHERE supersedes = $1 AND id <> $2
+                   AND (held_reason IS NULL OR released_at IS NOT NULL) LIMIT 1",
+            )
+            .bind(old)
+            .bind(id.0)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(serr)?;
+            if let Some(next) = successor {
+                return Err(AvError::Conflict(format!(
+                    "record {id} supersedes record {}, which record {} superseded since; it stays held",
+                    RecordId(old),
+                    RecordId(next)
+                )));
+            }
+        }
         let row = sqlx::query(
             "UPDATE records r SET released_at = now(), released_by = $2
              FROM tasks t
              WHERE r.id = $1 AND t.id = r.task_id
                AND r.held_reason IS NOT NULL AND r.released_at IS NULL
-             RETURNING t.repo, r.task_id, r.kind, r.summary, r.body, r.change_id",
+             RETURNING t.repo, r.task_id, r.kind, r.summary, r.body, r.change_id, r.author_agent",
         )
         .bind(id.0)
         .bind(by)
@@ -2896,7 +2948,7 @@ impl PgStore {
             body: row.try_get("body").map_err(serr)?,
             change_id: None,
             supersedes: None,
-            author_agent: String::new(),
+            author_agent: row.try_get("author_agent").map_err(serr)?,
             anchors: vec![],
             draft: false,
         };
@@ -2916,6 +2968,20 @@ impl PgStore {
             payload,
         )
         .await?;
+        if let Some((old, old_task)) = target {
+            enqueue_supersede(&mut tx, &repo, RecordId(old), old_task).await?;
+            let payload =
+                serde_json::json!({"old": RecordId(old), "new": id, "by": released.author_agent});
+            insert_event(
+                &mut tx,
+                &repo,
+                "record:superseded",
+                Some(released.task_id),
+                None,
+                payload,
+            )
+            .await?;
+        }
         tx.commit().await.map_err(serr)?;
         self.get_record(id).await
     }
@@ -2978,7 +3044,9 @@ impl PgStore {
     ) -> Result<Vec<TimelineItem>> {
         let rows = sqlx::query(
             "SELECT x.at, x.kind, x.task_id, t.repo, t.slug, t.title, x.text FROM (
-                 SELECT r.created_at AS at, r.kind, r.task_id, r.summary AS text, r.id::text AS k
+                 SELECT r.created_at AS at, r.kind, r.task_id,
+                        CASE WHEN r.held_reason IS NULL OR r.released_at IS NOT NULL
+                             THEN r.summary ELSE '' END AS text, r.id::text AS k
                  FROM records r WHERE r.author_agent = $1
                UNION ALL
                  SELECT e.at, e.kind, e.task_id, '', e.id::text

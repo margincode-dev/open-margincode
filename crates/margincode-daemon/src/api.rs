@@ -1105,7 +1105,8 @@ pub(crate) async fn write_record(
             b.receipt.as_deref(),
         )
         .await?;
-    if let Some(old) = old {
+    // a held record supersedes once released (`PgStore::release_record` adds the event then)
+    if let Some(old) = old.filter(|_| !record.held()) {
         // The feed says who corrected what. The record is written: a failure here is logged.
         let payload = json!({"old": old.id, "new": record.id, "by": record.author_agent});
         if let Err(e) = st

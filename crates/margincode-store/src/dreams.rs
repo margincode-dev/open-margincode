@@ -10,7 +10,9 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
-use crate::pg::{CONVENTION_COLS, NOT_HELD, PgStore, RECORD_COLS, convention_from_row, serr};
+use crate::pg::{
+    CONVENTION_COLS, NOT_HELD, NOT_SUPERSEDED, PgStore, RECORD_COLS, convention_from_row, serr,
+};
 
 /// A verdict's state, by its newest review and whether a `retracted` row names it:
 /// `proposed` (no review yet, no effect), `effective` (the newest review agrees), `rejected`
@@ -794,7 +796,7 @@ impl PgStore {
                WHERE t.repo = $1
                  AND r.kind IN ('decision', 'attempt', 'note')
                  AND r.author_agent <> $2 AND {NOT_HELD}
-                 AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id)
+                 AND {NOT_SUPERSEDED}
                  AND NOT EXISTS (
                    SELECT 1 FROM record_verdicts v WHERE v.record_id = r.id
                      AND (({VERDICT_STATE}) = 'proposed'

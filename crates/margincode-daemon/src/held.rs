@@ -1,5 +1,7 @@
 //! Records the write screen held (`margincode_core::screen`): listed for a person and released by
-//! one. No MCP tool reaches these routes, so an agent cannot release what was held from it.
+//! one. No MCP tool offers these routes, but any holder of the daemon's token can call them
+//! (Community has one shared token and no guard by default); a daemon built on Margincode limits
+//! who releases with `Guarded::ReleaseHeld`.
 
 use axum::extract::{Path, State};
 use axum::routing::{get, post};

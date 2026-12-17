@@ -2185,7 +2185,9 @@ av export --repo myrepo         # outside a task or checkout of the repo
 ```
 
 The route is `GET /v1/repos/{name}/export` (behind the token like every route; `404` for an
-unknown repository), answering `application/x-ndjson`: a header line `{format, version, repo,
+unknown repository; `429` while another export of the same repository is still being written,
+which `av export` prints, keeping the previous file; `422` when a daemon built on Margincode
+refuses the caller, `Guarded::ReadHeld`), answering `application/x-ndjson`: a header line `{format, version, repo,
 exported_at, records}`, then one line per record, oldest first, then an end line `{"end":true,
 "records":N}` counting the record lines. The daemon reads the records 500 at a time while it
 writes the answer (`?page=N`, 50 to 500, reads fewer per query), and leaves out records written
@@ -3069,7 +3071,8 @@ av release rec:9f8e7d6c --by ana   # POST /v1/records/{id}/release {"by": "ana"}
 ```
 
 Releasing a record that is not held, or one released already, is `422`. A daemon built on
-Margincode can restrict who releases (`Guarded::ReleaseHeld`, `422` when it refuses). The event
+Margincode can restrict who releases (`Guarded::ReleaseHeld`) and who reads held records through
+the list and the export (`Guarded::ReadHeld`), `422` when it refuses. The event
 feed carries `record:held` (`record`, `reason`, `by`) and `record:released` (`record`, `by`, and
 `superseded_since` when it superseded nothing, below), without the record's text.
 

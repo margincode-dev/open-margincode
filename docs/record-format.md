@@ -13,7 +13,9 @@ av export --repo myrepo -o myrepo.ndjson
 Inside a task workspace the repository is the task's; in your own checkout it is the
 repository of that directory; elsewhere pass `--repo`. The same answer comes from the daemon's
 route `GET /v1/repos/{name}/export` (behind the token like every route; `404` for a repository
-the daemon does not have), so `curl` works too.
+the daemon does not have), so `curl` works too. One export of a repository runs at a time: a
+second while the first is still being written is `429`. A daemon built on Margincode may refuse
+the export to some callers (`422`), since it holds records held for a person.
 
 ## What is exported, and what is not
 

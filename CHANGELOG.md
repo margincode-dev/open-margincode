@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A daemon built on Margincode can refuse reads of held records, and one export of a
+  repository runs at a time.** `GET /v1/repos/{name}/export` and `GET /v1/repos/{name}/held`
+  now ask the guard `Guarded::ReadHeld { repo, what }` (`HeldRead::Export` or `HeldRead::List`)
+  with the request's caller, once the repository is known to exist and before any record is
+  read. The export asks before its first line, so a refusal is an ordinary `422` answer, never a
+  stream cut short. `AllowAll` allows both, so Community behaves as before. A second export of
+  a repository while one is still being written is `429` ("an export of REPO is already
+  running"); it frees when the first ends, fails or its client goes away. `av export` prints
+  the daemon's message and keeps the previous file. **Upgrade note for embedders:** a guard with
+  an exhaustive `match` on `Guarded` needs a `ReadHeld` arm.
 - **A record says how it was written and whether its task's agents had read outside content.**
   Migration 0042 adds `source` (`mcp`, `cli`, `hook`, `import:git-history`, `import:rule-files`,
   `import:claude-mem`; `null` when the daemon cannot tell and for the records it writes itself)

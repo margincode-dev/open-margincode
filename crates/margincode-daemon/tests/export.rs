@@ -476,3 +476,58 @@ async fn a_held_record_is_exported_marked_held_with_its_reason() {
     assert_eq!(got["held_reason"], Value::Null, "{got}");
     assert_eq!(got["released_at"], Value::Null, "{got}");
 }
+
+async fn export_response(e: &Env) -> axum::response::Response {
+    let req = Request::builder()
+        .uri("/v1/repos/demo/export")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    tower::ServiceExt::oneshot(e.app.clone(), req)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_export_of_a_repository_waits_for_the_first_to_end() {
+    let e = env().await;
+    filled(&e).await;
+    let first = export_response(&e).await;
+    assert_eq!(first.status(), StatusCode::OK);
+
+    let (status, body) = call(&e.app, "GET", "/v1/repos/demo/export", None).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(
+        body["error"],
+        "an export of demo is already running; run `av export` again once it ends"
+    );
+    post(
+        &e,
+        "/v1/repos",
+        json!({"name": "other", "git_source": e.src_path}),
+    )
+    .await;
+    let (status, _, body) = export_of(&e, "other", "").await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "another repository exports meanwhile: {body}"
+    );
+
+    let bytes = axum::body::to_bytes(first.into_body(), 10 << 20)
+        .await
+        .unwrap();
+    lines(std::str::from_utf8(&bytes).unwrap());
+    let (status, _, body) = export(&e, "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    lines(&body);
+
+    let dropped = export_response(&e).await;
+    assert_eq!(dropped.status(), StatusCode::OK);
+    drop(dropped);
+    let (status, _, body) = export(&e, "").await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a client that goes away frees it: {body}"
+    );
+}

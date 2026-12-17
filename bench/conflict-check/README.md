@@ -50,7 +50,7 @@ a revised `CONFLICTS` text needs a new set, since this one will have been read.
    in each round is kept outside that directory (`av dream` removes it before a fix round), and
    `av dream`'s output is kept as `dream.log`.
 3. Checks each run was handed all 24 records with their code, rules only with `--conflicts`, and
-   `DREAM.md` as pinned (sha256 `5f09820e…`, then the section every run gets) only without it.
+   `DREAM.md` as pinned (sha256 `a734be82…`, then the section every run gets) only without it.
 4. Scores, from the key:
    - **(a)** at least 6 of the 8 planted records have a `conflict` the daemon accepted, against
      the keyed rule, in the run with `--conflicts`;

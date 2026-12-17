@@ -109,7 +109,8 @@ pub enum SuspectHold {
     Held,
     /// Already held (by the write screen or another suspect): nothing changed.
     AlreadyHeld,
-    /// A person released it once: a person decided, so it is not held again.
+    /// A person released it once: a person decided, so a run does not hold it again (a
+    /// person's accept does).
     Released,
     /// The run already held as many records as it may: stored and listed for a person.
     Cap,
@@ -264,13 +265,48 @@ async fn superseded_by_only(
 }
 
 /// Takes back the hold of the `suspect` verdict `verdict`, when it held its record and nobody
-/// released it since: the record is shown again as before (`record:unheld`), and supersedes
-/// again what it superseded. Any other verdict holds nothing.
+/// released it since. When another `suspect` of the record stands (proposed or accepted), the
+/// hold passes to the oldest of them and the record stays held; else the record is shown again
+/// as before (`record:unheld`), and supersedes again what it superseded. Any other verdict
+/// holds nothing.
 async fn unhold(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     verdict: Uuid,
     by: &str,
 ) -> Result<()> {
+    // the row `hold_suspect` locks
+    let holder: Option<Uuid> = sqlx::query_scalar(
+        "SELECT r.id FROM records r JOIN record_verdicts v ON v.record_id = r.id
+          WHERE v.id = $1 AND v.holds AND r.held_reason = $2 AND r.released_at IS NULL
+            FOR UPDATE OF r",
+    )
+    .bind(verdict)
+    .bind(margincode_core::screen::SUSPECT)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(serr)?;
+    let Some(record) = holder else {
+        return Ok(());
+    };
+    let heir: Option<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT v.id FROM record_verdicts v
+          WHERE v.record_id = $1 AND v.verdict = 'suspect' AND v.id <> $2
+            AND ({VERDICT_STATE}) IN ('proposed', 'effective')
+          ORDER BY v.created_at, v.id LIMIT 1"
+    ))
+    .bind(record)
+    .bind(verdict)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(serr)?;
+    if let Some(heir) = heir {
+        sqlx::query("UPDATE record_verdicts SET holds = true WHERE id = $1")
+            .bind(heir)
+            .execute(&mut **tx)
+            .await
+            .map_err(serr)?;
+        return Ok(());
+    }
     let row: Option<(Uuid, Uuid, String)> = sqlx::query_as(
         "UPDATE records r SET held_reason = NULL
            FROM record_verdicts v, tasks t
@@ -628,10 +664,12 @@ impl PgStore {
     }
 
     /// Holds the record of the `suspect` verdict `verdict` for a person, as the write screen
-    /// holds one (`held_reason` = `screen::SUSPECT`, `record:held` naming the verdict): unless a
-    /// person released it once, it is held already, or `cap` is set and the verdict's run has
-    /// held that many records. `by` is who the event names. The record that it superseded is
-    /// shown again and embedded as live.
+    /// holds one (`held_reason` = `screen::SUSPECT`, `record:held` naming the verdict): unless it
+    /// is held already, or `cap` is set (a dream run's proposal) and a person released the record
+    /// once or the verdict's run has held that many records. With no `cap` (a person's accept) a
+    /// record released before is held again: its release is cleared, and no earlier verdict
+    /// holds it any more. `by` is who the event names. The record that it superseded is shown
+    /// again and embedded as live.
     pub async fn hold_suspect(
         &self,
         verdict: Uuid,
@@ -664,10 +702,22 @@ impl PgStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(serr)?;
-        if released {
+        if released && cap.is_some() {
             return Ok(SuspectHold::Released);
         }
-        if held.is_some() {
+        if released {
+            // a person's accept: the earlier release, and the hold it ended, are over
+            sqlx::query("UPDATE records SET released_at = NULL, released_by = NULL WHERE id = $1")
+                .bind(record)
+                .execute(&mut *tx)
+                .await
+                .map_err(serr)?;
+            sqlx::query("UPDATE record_verdicts SET holds = false WHERE record_id = $1")
+                .bind(record)
+                .execute(&mut *tx)
+                .await
+                .map_err(serr)?;
+        } else if held.is_some() {
             return Ok(SuspectHold::AlreadyHeld);
         }
         if let (Some(cap), Some(run)) = (cap, run) {

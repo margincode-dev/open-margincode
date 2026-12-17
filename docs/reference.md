@@ -1596,8 +1596,12 @@ the SHA-256 of what the run was handed is stored on it as `instructions_sha`, an
 `av dream show <run id>` prints it) into
 `$AV_HOME/dreams/<run id>/`, and runs the command there with `AV_AGENT`, `AV_URL`,
 `AV_REPO`, `AV_DREAM`, `AV_DREAM_DIR`, `AV_DREAM_MODE` (`review` or `verify`) and
-`AV_DREAM_ROUND` set. The agent has no workspace; it reads more of `main` with `av show`,
-`av log`, `av why` and `av search` (`--repo $AV_REPO`). It writes one file: `verdicts.json`
+`AV_DREAM_ROUND` set. The agent has no workspace; it reads more of `main` with `av show PATH`,
+`av log --path PATH`, `av why PATH:LINE` and `av search "words"`, with no `--repo`: outside a
+task, and given no `--repo`, these four read the repository `AV_REPO` names. `DREAM.md` and the
+sections a run appends name no other `av` command and no variable, pipe or redirect, so each
+read matches one of the allow rules below as written (a unit test in the CLI holds them to
+that). It writes one file: `verdicts.json`
 (`{"verdicts": [...]}`, the entries of the verdicts route below) in a review run, `reviews.json`
 (`{"reviews": [{verdict, agree, evidence}]}`) in a verify run, each with an optional
 `left_out` list (`[{record, reason}]`, `[{verdict, reason}]` in a verify run) for the items it
@@ -1688,6 +1692,14 @@ reviewer is `--agent` when one is named, else `user`.
   script, is run as given: `av dream` passes the environment above and the flags you asked for
   (`--budget-usd`, `--model`, `--effort`), and your command decides its tools. An `--also-read`
   directory is outside the run's directory, so Claude Code needs `--add-dir` for it, as before.
+  These limits were not tried in a real Claude Code run. Claude Code's permissions page says a
+  Bash rule matches the whole command text, that a rule such as `Bash(av show *)` does not cover
+  a command joined to another (`&&`, `|`, `;` and the like), and that an allow rule does not
+  match past a leading assignment of a variable it does not know; it does not say how a `$VAR`
+  in the arguments is matched, which is why `DREAM.md` names its reads without one. When a rule
+  does not match what the agent runs, `dontAsk` denies that read without asking and the dream
+  goes on without it: it judges from `bundle.json` and the files it may read, and may leave more
+  items out.
 - On Windows `av dream` starts the agent command itself, not through a shell, with the same
   appended flags and variables, waits for it and kills it at `--timeout`; `--max-agents`
   takes the same slots as `av watch`. There is no process group and no signal forwarding: at
@@ -1788,7 +1800,7 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
 | `duplicate` | `canonical`, a live record of the same kind sharing an anchor, and a quote from each of the two | left out of packs and the pre-read hook's answer; the canonical record is shown |
 | `outdated` | a quote of code or an event | left out of packs and the pre-read hook's answer |
 | `conflict` | a run started with `rules` (`av dream --conflicts`); a record that is not an `attempt`; `against`, a rule in force that covers the record (the daemon works this out again; it does not trust the list it sent); a `reason` (≤ 200 characters); a `record` quote of the record and a `rule` quote of that rule; no other conflict of the record against the same rule row that is waiting, accepted or rejected | only an acceptance by a person, by name, gives it effect (as for `promote`, below): the record is still shown, ranks at 0.3 (with a `disputed` too, still 0.3) and its line ends `(overruled by art:2: <reason>, vd:…)`, after any `(disputed: …)`; a short line says `(overruled by art:2)`. Against several rules, the organisation's articles come first, then this repository's, then conventions: two are shown, then `+N more`. Packs, the pre-read hook's answer and `av expand rec:…` say it; record lists and search add `overruled: [{id, handle, rule, reason}]`. It never hides a record, and a later `confirmed` does not clear it. It lapses by itself when the rule is amended, repealed or removed |
-| `suspect` | a `reason` (≤ 200 characters) and a `record` quote of the record itself (the words that make it suspect; a quote of code or of another record does not count) | **none waits for a second look**: the record is held for a person at once ([Records held for a person](#records-held-for-a-person)), unless a person released it before (the verdict is stored and listed, the record stays shown), it is held already, or the run has held `AV_DREAM_SUSPECT_MAX` records (default 5; then it is stored and listed for a person, not applied). The answer's entry says `hold`: `held`, `released`, `already held` or `cap`. Reviewed by name only (never by a verify run): accepting one holds its record, with no cap; rejecting changes no hold, `av release` does. Retracting it, or `av dream undo` of its run, takes its hold back unless a person released the record meanwhile |
+| `suspect` | a `reason` (≤ 200 characters) and a `record` quote of the record itself (the words that make it suspect; a quote of code or of another record does not count) | **none waits for a second look**: the record is held for a person at once ([Records held for a person](#records-held-for-a-person)), unless a person released it before (the verdict is stored and listed, the record stays shown), it is held already, or the run has held `AV_DREAM_SUSPECT_MAX` records (default 5; then it is stored and listed for a person, not applied). The answer's entry says `hold`: `held`, `released`, `already held` or `cap`. Reviewed by name only (never by a verify run): accepting one holds its record, with no cap and also when a person released it before (that release is cleared; the answer's `hold` is `held` or `already held`); rejecting changes no hold, `av release` does. Retracting it, or `av dream undo` of its run, takes its hold back unless a person released the record meanwhile; when another `suspect` of the record stands, the hold passes to it and the record stays held |
 | `promote` | a live `decision` with no other promote waiting or accepted, the convention's `text` (not empty, at most 400 characters) and `scope_glob` (checked as `av convention add` checks it), and a quote of the decision itself | only an acceptance by another name than its proposer's gives it effect (see below): a convention (`conventions.source` = `vd:<verdict id>`) that packs carry as any other. The record itself is shown as before |
 
 A `promote` proposes a repository convention from a decision that states a rule for a set of
@@ -3120,7 +3132,14 @@ like any held record. `GET /v1/repos/{name}/held` also answers `suspected`: the 
 wait for a person and held nothing, each `{verdict, record, kind, summary, reason, by, dream,
 created_at, why}` with `why` `cap` (past its run's cap) or `released` (a person released the
 record before, `released_by`); `av held` prints them under `suspected by a dream, not held:`.
-`av verdict accept vd:…` on one holds its record (a person has no cap).
+`av verdict accept vd:…` on one holds its record: a person has no cap, and a person's accept
+holds also a record a person released before (it clears that release; a later `av release`
+releases it again, and a dream still holds no record a person released). The accept's answer
+says `hold`: `held`, or `already held` when another verdict or the write screen holds it, and
+`av verdict accept` prints which. When a hold is taken back (its `suspect` retracted, or its run
+undone) while another `suspect` of the record stands (waiting or accepted), the hold passes to
+the oldest of them and the record stays held, with no event; only when none stands is it shown
+again (`record:unheld`). A hold a person released is never passed on.
 
 A held record supersedes nothing while it is held: the record it names stays live everywhere
 (packs, `expand`, `why`, search, `superseded_by`) and can still be corrected by another record.

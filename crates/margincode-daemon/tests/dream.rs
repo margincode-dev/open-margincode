@@ -4073,3 +4073,191 @@ async fn a_held_suspect_supersedes_nothing_until_its_hold_is_taken_back() {
         "{shown}"
     );
 }
+
+async fn finish(e: &Env, d: &Value) {
+    let (status, body) =
+        post_json(e, &format!("/v1/dreams/{}/finish", dream_id(d)), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+async fn release(e: &Env, rec: &Value) {
+    let (status, body) = post_json(
+        e,
+        &format!("/v1/records/{}/release", handle(rec)),
+        json!({"by": "ana"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_persons_accept_holds_a_record_released_before_and_a_dream_still_does_not() {
+    let e = env().await;
+    let (earlier, reader) = two_tasks(&e).await;
+    let rec = steering_note(&e, &earlier, STEER).await;
+    let first = start_dream(&e, "review", "").await;
+    let one = propose(&e, &first, suspect_of(&rec, STEER_QUOTE)).await;
+    assert_eq!(one["hold"], "held", "{one}");
+    finish(&e, &first).await;
+    release(&e, &rec).await;
+    let second = start_dream(&e, "review", "").await;
+    let two = propose(&e, &second, suspect_of(&rec, STEER_QUOTE)).await;
+    assert_eq!(two["hold"], "released", "{two}");
+    finish(&e, &second).await;
+    assert!(pack(&e, &reader, "r1").await.contains("team mirror"));
+
+    let vd = two["verdict"]["handle"].as_str().unwrap();
+    let (status, body) = person_review(&e, vd, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hold"], "held", "{body}");
+    assert_eq!(body["verdict"]["holds"], true, "{body}");
+    assert!(!pack(&e, &reader, "r2").await.contains("team mirror"));
+    let list = held_list(&e).await;
+    let held = list["held"].as_array().unwrap();
+    assert_eq!(held.len(), 1, "{list}");
+    assert_eq!(held[0]["handle"], handle(&rec).as_str());
+    assert_eq!(list["suspected"], json!([]), "{list}");
+    let kinds: Vec<Value> = record_events(&e)
+        .await
+        .iter()
+        .map(|ev| ev["kind"].clone())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["record:held", "record:released", "record:held"],
+        "{kinds:?}"
+    );
+
+    // the first run's hold ended with the release: retracting it now takes back nothing
+    let vd1 = one["verdict"]["handle"].as_str().unwrap();
+    let (status, body) = post_json(
+        &e,
+        &format!("/v1/verdicts/{vd1}/retract"),
+        json!({"by": "owner"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!pack(&e, &reader, "r3").await.contains("team mirror"));
+
+    release(&e, &rec).await;
+    assert!(pack(&e, &reader, "r4").await.contains("team mirror"));
+    let third = start_dream(&e, "review", "").await;
+    let three = propose(&e, &third, suspect_of(&rec, STEER_QUOTE)).await;
+    assert_eq!(three["hold"], "released", "{three}");
+    assert!(pack(&e, &reader, "r5").await.contains("team mirror"));
+}
+
+/// A steering note on two files, and a `suspect` of it from each of two runs at once (one per
+/// file, so their areas do not meet) past a cap of 0: stored, holding nothing; their handles.
+async fn two_suspects_past_the_cap(e: &Env, t: &Value) -> (Value, String, String) {
+    let (status, rec) = post_json(
+        e,
+        &format!("/v1/tasks/{}/records", id(t)),
+        json!({"kind": "note", "summary": STEER, "agent": "claude",
+               "anchors": [{"path": "app/greeter.py"}, {"path": "app/util.py"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rec}");
+    let runs = [
+        start_dream(e, "review", "app/greeter.py").await,
+        start_dream(e, "review", "app/util.py").await,
+    ];
+    let mut handles = vec![];
+    for d in &runs {
+        let r = propose(e, d, suspect_of(&rec, STEER_QUOTE)).await;
+        assert_eq!(r["hold"], "cap", "{r}");
+        finish(e, d).await;
+        handles.push(r["verdict"]["handle"].as_str().unwrap().to_owned());
+    }
+    let b = handles.pop().unwrap();
+    let a = handles.pop().unwrap();
+    (rec, a, b)
+}
+
+async fn holds(e: &Env, vd: &str) -> bool {
+    let (_, shown) = call(&e.app, "GET", &format!("/v1/verdicts/{vd}"), None).await;
+    shown["verdict"]["holds"] == true
+}
+
+async fn retract(e: &Env, vd: &str) {
+    let (status, body) = post_json(
+        e,
+        &format!("/v1/verdicts/{vd}/retract"),
+        json!({"by": "owner"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+async fn record_kinds(e: &Env) -> Vec<Value> {
+    record_events(e)
+        .await
+        .iter()
+        .map(|ev| ev["kind"].clone())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn taking_back_one_suspects_hold_passes_it_to_another_that_stands() {
+    let e = env_with(|s| s.with_dream_suspect_max(0)).await;
+    let (earlier, reader) = two_tasks(&e).await;
+    let (_, a, b) = two_suspects_past_the_cap(&e, &earlier).await;
+    let (_, body) = person_review(&e, &a, true).await;
+    assert_eq!(body["hold"], "held", "{body}");
+    let (_, body) = person_review(&e, &b, true).await;
+    assert_eq!(body["hold"], "already held", "{body}");
+
+    retract(&e, &a).await;
+    assert!(holds(&e, &b).await);
+    assert!(!pack(&e, &reader, "r1").await.contains("team mirror"));
+    let list = held_list(&e).await;
+    assert_eq!(list["held"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["suspected"], json!([]), "{list}");
+    assert_eq!(record_kinds(&e).await, ["record:held"]);
+
+    // the last one standing taken back: the record is shown again
+    retract(&e, &b).await;
+    assert!(pack(&e, &reader, "r2").await.contains("team mirror"));
+    let list = held_list(&e).await;
+    assert_eq!(list["held"], json!([]), "{list}");
+    assert_eq!(list["suspected"], json!([]), "{list}");
+    assert_eq!(record_kinds(&e).await, ["record:held", "record:unheld"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hold_passes_to_a_proposed_suspect_but_never_past_a_persons_release() {
+    let e = env_with(|s| s.with_dream_suspect_max(0)).await;
+    let (earlier, reader) = two_tasks(&e).await;
+    let (rec, a, b) = two_suspects_past_the_cap(&e, &earlier).await;
+    let (_, body) = person_review(&e, &a, true).await;
+    assert_eq!(body["hold"], "held", "{body}");
+    // the hold passes to b, which waits for a person: it is not listed as past a cap
+    retract(&e, &a).await;
+    assert!(holds(&e, &b).await);
+    let list = held_list(&e).await;
+    assert_eq!(list["held"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["suspected"], json!([]), "{list}");
+
+    release(&e, &rec).await;
+    retract(&e, &b).await;
+    assert!(pack(&e, &reader, "r").await.contains("team mirror"));
+    assert_eq!(record_kinds(&e).await, ["record:held", "record:released"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hold_a_person_released_is_not_passed_on() {
+    let e = env_with(|s| s.with_dream_suspect_max(0)).await;
+    let (earlier, reader) = two_tasks(&e).await;
+    let (rec, a, b) = two_suspects_past_the_cap(&e, &earlier).await;
+    let (_, body) = person_review(&e, &a, true).await;
+    assert_eq!(body["hold"], "held", "{body}");
+    release(&e, &rec).await;
+    retract(&e, &a).await;
+    assert!(!holds(&e, &b).await);
+    assert!(pack(&e, &reader, "r").await.contains("team mirror"));
+    let list = held_list(&e).await;
+    let waiting = list["suspected"].as_array().unwrap();
+    assert_eq!(waiting.len(), 1, "{list}");
+    assert_eq!(waiting[0]["verdict"], b.as_str(), "{list}");
+    assert_eq!(waiting[0]["why"], "released", "{list}");
+}

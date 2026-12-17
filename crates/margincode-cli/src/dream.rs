@@ -35,7 +35,7 @@ The items of `bundle.json` are also in `items/`, one file each, in the same orde
 `file`. Read one item's file at a time rather than the whole bundle.
 
 - A `code` entry of an anchor with no `symbol` is a whole file: it gives the file's `lines` and
-  `hash`, not its text. Read what you need of it with `av show PATH --repo $AV_REPO`.
+  `hash`, not its text. Read what you need of it with `av show PATH`.
 - `others` holds at most 8 records, those of the item's kind on its anchor first. An entry with
   no `body` is one of your items: its whole text is in that item's file.
 
@@ -70,9 +70,8 @@ const ALSO_READ: &str = "
 ## More to read
 
 The person who started this run lets you read the directories listed in `also-read.txt`, in
-this directory, one absolute path per line (`$AV_DREAM_ALSO_READ` holds them too), for example
-an agent CLI's own transcripts. Read them for context when you judge an item: why a record was
-written, what happened after it. They are not evidence. The daemon cannot see them, so a quote
+this directory, one absolute path per line, for example an agent CLI's own transcripts. Read
+them for context when you judge an item: why a record was written, what happened after it. They are not evidence. The daemon cannot see them, so a quote
 from them is refused: quote only what \"Evidence\" above allows. Change nothing in them.
 ";
 
@@ -1280,21 +1279,65 @@ mod tests {
         }
     }
 
-    /// DREAM.md as it is since it says that what a dream reads is data and adds `suspect`
-    /// (before: `f66dc2ec…`, unchanged from commit 8244812 until then): every run is handed it
+    /// Every `av` command a dream is shown (a code span starting `av `) is one the allow rules
+    /// of [`CLAUDE_LIMITS`] match as written: one of the four reads, with no variable,
+    /// substitution, pipe, redirect or second command, so `dontAsk` never denies it.
+    #[test]
+    fn every_av_command_a_dream_is_shown_matches_an_allow_rule() {
+        let allowed: Vec<&str> = CLAUDE_LIMITS
+            .iter()
+            .filter_map(|a| a.strip_prefix("Bash(")?.strip_suffix(" *)"))
+            .collect();
+        assert_eq!(allowed, ["av show", "av log", "av why", "av search"]);
+        let text = instructions(true, true, true);
+        let mut prose = String::new();
+        let mut fenced = false;
+        for line in text.lines() {
+            if line.starts_with("```") {
+                fenced = !fenced;
+            } else if !fenced {
+                prose.push_str(line);
+                prose.push(' ');
+            }
+        }
+        let commands: Vec<&str> = prose
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|span| span.starts_with("av "))
+            .collect();
+        assert!(commands.len() >= 4, "{commands:?}");
+        for c in commands {
+            assert!(
+                allowed.iter().any(|a| c.starts_with(&format!("{a} "))),
+                "{c:?} is not one of {allowed:?}"
+            );
+            for bad in ["$", "|", ">", "<", "&", ";"] {
+                assert!(!c.contains(bad), "{c:?} holds {bad:?}");
+            }
+        }
+        assert!(
+            !text.contains("$AV_"),
+            "a dream is told no variable to read"
+        );
+    }
+
+    /// DREAM.md as it is since it says that what a dream reads is data, adds `suspect` and names
+    /// its reads with no `--repo` or variable (before: `f66dc2ec…`, unchanged from commit
+    /// 8244812 until then): every run is handed it
     /// byte for byte, then `ITEMS` and the sections it asked for.
     #[test]
     fn every_run_is_handed_dream_md_as_it_was_then_its_sections() {
         assert_eq!(
             sha_hex(INSTRUCTIONS),
-            "5f09820e1424d58214a796e35095af65830c4a8b0192ccf3eacb6f7ae50d41ae"
+            "a734be82e75040bca25bb9e1261c99d8c30df3902373d58f11240aed65b74619"
         );
         let plain = instructions(false, false, false);
         assert_eq!(plain, format!("{INSTRUCTIONS}{ITEMS}"));
         // the bench's conflict check pins it too (`margincode_bench::conflict::PLAIN_SHA`)
         assert_eq!(
             sha_hex(&plain),
-            "3aced05bc20d2883e69bdb5e5e0f65dc44203bd182ae7c4f974530d75f16da95"
+            "277b8262ced835748ec0ee9a3eb12853c74e73c8d73c3a1592031f4ba3860660"
         );
         let promote = instructions(true, false, false);
         assert!(promote.starts_with(&plain), "DREAM.md's own text is kept");
@@ -1320,7 +1363,7 @@ mod tests {
             "`index.json`",
             "`count`",
             "`lines`",
-            "av show PATH --repo $AV_REPO",
+            "with `av show PATH`.",
             "at most 8",
             "no `body`",
             "a line for each one",

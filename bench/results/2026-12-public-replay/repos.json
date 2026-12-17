@@ -1,0 +1,77 @@
+{
+  "mined_on": "2026-12-17",
+  "since": "2026-07-01",
+  "n": 10,
+  "max_files": 3,
+  "max_lines": 200,
+  "check_script": "check.sh",
+  "check_verified_on_parents": false,
+  "repos": [
+    {
+      "name": "click",
+      "url": "https://github.com/pallets/click.git",
+      "branch_at_clone": "main",
+      "pinned_commit": "656c391b60c93f2cb052967f7e9c66a8d678900d",
+      "non_merge_commits_since": 97,
+      "commits_the_rule_keeps": 46,
+      "tasks": 10,
+      "proposed_check": "PYTHONPATH=src /srv/pubvenv/bin/python -m pytest -x -q -p no:cacheprovider tests",
+      "check_status": "not yet verified to pass on the parent commit"
+    },
+    {
+      "name": "httpx",
+      "url": "https://github.com/encode/httpx.git",
+      "branch_at_clone": "master",
+      "pinned_commit": "e347fb5e93b91f7cf63a575f595f33db8d90fe20",
+      "non_merge_commits_since": 6,
+      "commits_the_rule_keeps": 0,
+      "tasks": 0,
+      "proposed_check": "python -m pytest -x -q (not in check.sh: no task)",
+      "check_status": "not yet verified to pass on the parent commit"
+    },
+    {
+      "name": "ripgrep",
+      "url": "https://github.com/BurntSushi/ripgrep.git",
+      "branch_at_clone": "master",
+      "pinned_commit": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+      "non_merge_commits_since": 162,
+      "commits_the_rule_keeps": 61,
+      "tasks": 10,
+      "proposed_check": "CARGO_HOME=$HOME/.cargo cargo test --workspace --locked -q",
+      "check_status": "not yet verified to pass on the parent commit"
+    },
+    {
+      "name": "fd",
+      "url": "https://github.com/sharkdp/fd.git",
+      "branch_at_clone": "master",
+      "pinned_commit": "d5e53849ce96ee1dd8a9a8daa50942bc820d7811",
+      "non_merge_commits_since": 119,
+      "commits_the_rule_keeps": 31,
+      "tasks": 10,
+      "proposed_check": "CARGO_HOME=$HOME/.cargo cargo test --locked -q",
+      "check_status": "not yet verified to pass on the parent commit"
+    },
+    {
+      "name": "ky",
+      "url": "https://github.com/sindresorhus/ky.git",
+      "branch_at_clone": "main",
+      "pinned_commit": "1feef4d0774c3704a5bf1e36f3c9f4e10367b72a",
+      "non_merge_commits_since": 112,
+      "commits_the_rule_keeps": 72,
+      "tasks": 10,
+      "proposed_check": "npm install --ignore-scripts --no-audit --no-fund --no-package-lock && npx tsc --project tsconfig.test.json && npx ava",
+      "check_status": "not yet verified to pass on the parent commit"
+    },
+    {
+      "name": "hono",
+      "url": "https://github.com/honojs/hono.git",
+      "branch_at_clone": "main",
+      "pinned_commit": "aa9467bcdbb4fc82e2b94c12d6d7cf2692c432d6",
+      "non_merge_commits_since": 377,
+      "commits_the_rule_keeps": 206,
+      "tasks": 10,
+      "proposed_check": "corepack pnpm install --frozen-lockfile --ignore-scripts && corepack pnpm exec tsc -p tsconfig.spec.json && corepack pnpm exec vp test --run --project main && corepack pnpm -r --filter './adapters/*' run test",
+      "check_status": "not yet verified to pass on the parent commit"
+    }
+  ]
+}

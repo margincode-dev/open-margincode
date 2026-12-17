@@ -2896,7 +2896,8 @@ holding task on the daemon (`memory`), as any memory route does. It prints one b
 `<!-- margincode:check v1 -->` and `<!-- /margincode:check -->`: a summary line (how many records
 about how many of the changed files, by kind), then **Dead ends recorded here**, Decisions and
 Notes, each grouped by file (a deleted one marked `(deleted in this change)`) with the record's
-`rec:` id, author and anchor symbols, and a last line on correcting a record with `--supersedes`.
+`rec:` id, author and its first three anchor symbols (then `+N more`), and a last line on
+correcting a record with `--supersedes`.
 The records are the ones the `pre-read` hook would show at those files: from every task of the
 repository and its memory, superseded and hidden ones left out, review findings and handoffs not
 listed. Each carries the caveats the hook's answer gives it: `(draft, unchecked)`, `(disputed)`,
@@ -2906,8 +2907,10 @@ fits the answer's 400-token cap, and a line says how many more dead ends, decisi
 that file were not shown (also when none was). The block stays under 60,000 bytes (GitHub
 refuses a comment over 65,536 characters): past that, records are dropped from the end (notes
 first, dead ends last) and a line says how many. All record text, author names, paths, symbols
-and ids are escaped: hidden characters (`margincode_core::hidden`) are removed, no HTML, image,
-link or code span can form from them, they cannot close the block, and a word joiner (U+2060)
+and ids are escaped: hidden characters (`margincode_core::hidden`) are removed, no HTML, entity,
+image, link or code span can form from them (`&`, `<` and `>` become entities, so a reference
+written as an entity, such as `&commat;name` or `&#x23;123`, shows as typed; paths, symbols and
+ids sit in code spans, where GitHub decodes no entity), they cannot close the block, and a word joiner (U+2060)
 in `@name`, `#123`, `owner/repo#123`, `GH-123`, `www.` and `://` keeps GitHub from notifying
 anyone, adding a "mentioned" entry to an issue or linking an address; an author name is cut at
 64 characters. With nothing found the block is one line. `--pr` posts it through `gh` as `av

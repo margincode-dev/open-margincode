@@ -45,12 +45,13 @@ impl FileNotes {
 
 /// Makes record text inert inside the block. Records are written by agents that read untrusted
 /// content, so the text may try to break out: hidden characters are dropped
-/// (`margincode_core::hidden::strip`), no HTML, image, link or code span can form (`<` and `>`
-/// as entities; `\\`, `[`, `]`, backticks and `|` escaped), it cannot close the block's comment
-/// markers, and GitHub links nothing in it: a word joiner (U+2060, added after the strip) breaks
-/// `@name`, `#123` (so `owner/repo#123`), `GH-123`, `www.` and `://`. GitHub matches those in the
-/// rendered text, where an HTML entity or a backslash escape is already undone. Line breaks are
-/// kept.
+/// (`margincode_core::hidden::strip`), no HTML, entity, image, link or code span can form (`&`,
+/// `<` and `>` as entities, each character escaped once; `\\`, `[`, `]`, backticks and `|`
+/// escaped), it cannot close the block's comment markers, and GitHub links nothing in it: a word
+/// joiner (U+2060, added after the strip) breaks `@name`, `#123` (so `owner/repo#123`), `GH-123`,
+/// `www.` and `://`. GitHub matches those in the rendered text, where an HTML entity or a
+/// backslash escape is already undone: so `&commat;name` or `&#x23;123` keeps its `&` escaped and
+/// renders as typed. Line breaks are kept.
 pub fn sanitize(text: &str) -> String {
     let text = margincode_core::hidden::strip(text);
     let mut out = String::with_capacity(text.len());
@@ -62,6 +63,7 @@ pub fn sanitize(text: &str) -> String {
             out.push(WORD_JOINER);
         }
         match c {
+            '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '\\' | '[' | ']' | '`' | '|' => {
@@ -106,7 +108,8 @@ const MAX_CODE_CHARS: usize = 200;
 
 /// `text` for inside a code span: hidden characters, control characters (line breaks too) and
 /// backticks, which would end the span or the line, are dropped, `<` and `>` are entities so no
-/// comment marker forms, and it is cut to `MAX_CODE_CHARS`.
+/// comment marker forms, and it is cut to `MAX_CODE_CHARS`. `&` needs no escape: GitHub decodes no
+/// entity in a code span and links nothing there.
 pub fn code(text: &str) -> String {
     let kept: String = margincode_core::hidden::strip(text)
         .chars()
@@ -820,7 +823,7 @@ mod tests {
         );
         let got = render(&task, &records, &files);
         assert!(
-            !got.contains("zoltan") && got.contains("\\`cd ~/src && cargo test\\` exit 0"),
+            !got.contains("zoltan") && got.contains("\\`cd ~/src &amp;&amp; cargo test\\` exit 0"),
             "{got}"
         );
     }
@@ -954,6 +957,21 @@ mod tests {
         let long = "x".repeat(300);
         assert_eq!(clip(&long, 64), format!("{}…", "x".repeat(64)));
         assert_eq!(clip("short", 64), "short");
+    }
+
+    #[test]
+    fn sanitize_escapes_ampersands_so_no_entity_forms_a_reference() {
+        let wj = '\u{2060}';
+        assert_eq!(sanitize("&commat;name"), "&amp;commat;name");
+        assert_eq!(sanitize("&#x23;123"), "&amp;#x23;123");
+        assert_eq!(sanitize("&#35;123"), format!("&amp;#{wj}35;123"));
+        assert_eq!(sanitize("&#64;name"), format!("&amp;#{wj}64;name"));
+        assert_eq!(sanitize("a & b"), "a &amp; b");
+        assert_eq!(
+            sanitize("<&>"),
+            "&lt;&amp;&gt;",
+            "each character escaped once"
+        );
     }
 
     #[test]

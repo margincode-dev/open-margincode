@@ -91,7 +91,9 @@
   unknown: a new comment). The block stays under 60,000 bytes (GitHub refuses a comment over
   65,536 characters), dropping records from the end and saying how many; an author name is cut
   at 64 characters; hidden characters are removed from text, names, paths and symbols; `#123`,
-  `GH-123`, `owner/repo#123` and `www.` no longer link (a word joiner, as for `@name`); the "more
+  `GH-123`, `owner/repo#123` and `www.` no longer link (a word joiner, as for `@name`), and `&`
+  is escaped so a reference written as an HTML entity (`&commat;name`, `&#x23;123`) links nothing
+  either (`av notes` too); a record line names its first three anchor symbols, then `+N more`; the "more
   records" lines count only dead ends, decisions and notes (`records/at`'s `left_out` is now
   counted by kind), and a file whose every record was cut still gets its line and a comment. In
   GitHub Actions a `--soft` failure is also a `::warning::` annotation.

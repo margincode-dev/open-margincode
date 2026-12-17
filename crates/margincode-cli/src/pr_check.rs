@@ -15,6 +15,8 @@ pub const START: &str = "<!-- margincode:check v1 -->";
 pub const END: &str = "<!-- /margincode:check -->";
 /// Most characters of a record's author (an agent's name) in a line.
 const MAX_AUTHOR_CHARS: usize = 64;
+/// Anchor symbols named on a record's line; the rest are counted.
+const MAX_SYMBOLS: usize = 3;
 /// Most bytes of the block. GitHub refuses a comment over 65,536 characters; a UTF-8 byte count
 /// is never below the character count (nor the UTF-16 one), and the rest is margin.
 const MAX_COMMENT_BYTES: usize = 60_000;
@@ -257,8 +259,19 @@ fn record_line(r: &Shown) -> String {
     let symbols = if r.symbols.is_empty() {
         String::new()
     } else {
-        let list: Vec<String> = r.symbols.iter().map(|x| format!("`{}`", code(x))).collect();
-        format!(" · {}", list.join(", "))
+        let list: Vec<String> = r
+            .symbols
+            .iter()
+            .take(MAX_SYMBOLS)
+            .map(|x| format!("`{}`", code(x)))
+            .collect();
+        let more = r.symbols.len().saturating_sub(MAX_SYMBOLS);
+        let more = if more > 0 {
+            format!(" +{more} more")
+        } else {
+            String::new()
+        };
+        format!(" · {}{more}", list.join(", "))
     };
     format!(
         "- {}{} (`{}`, {}){symbols}",
@@ -722,6 +735,21 @@ mod tests {
             "{line}"
         );
         assert!(got.contains("`app/ab.py`"), "{got}");
+    }
+
+    #[test]
+    fn a_record_line_shows_the_first_symbols_and_counts_the_rest() {
+        let file = changed("a.py");
+        let anchors: Vec<Value> = (0..5)
+            .map(|i| json!({"path": "a.py", "symbol": format!("f{i}")}))
+            .collect();
+        let found = vec![found(
+            &file,
+            vec![item("rec:1", "note", "x", json!(anchors), false)],
+        )];
+        let got = render(&collect(&found), &found, &scope(1, 1));
+        let line = got.lines().find(|l| l.starts_with("- ")).unwrap();
+        assert!(line.ends_with(" · `f0`, `f1`, `f2` +2 more"), "{line}");
     }
 
     #[test]

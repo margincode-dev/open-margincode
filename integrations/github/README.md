@@ -139,12 +139,14 @@ refuses a comment over 65,536 characters): past that, records are dropped from t
 first, dead ends last) and a line says how many. A record anchored to several changed files is
 shown once. Records are written by agents that read untrusted content, so everything from the
 daemon is escaped: hidden characters (zero-width, bidirectional controls, tags) are removed
-from text, author names, paths, symbols and ids; in text, `<` and `>` become entities and `\`,
+from text, author names, paths, symbols and ids; in text, `&`, `<` and `>` become entities (so `&commat;name` or `&#x23;123`
+shows as typed and refers to no one) and `\`,
 `[`, `]`, backticks and `|` are backslash-escaped, so no HTML, image, link or code span can
 form; a word joiner (U+2060, invisible) is put into `@name`, `#123` (and `owner/repo#123`),
 `GH-123`, `www.` and `://`, so no one is notified, no issue gets a "mentioned" entry and no bare
-address is linked. Paths, symbols and ids sit in code spans with control
-characters and backticks dropped and at most 200 characters; an author name is cut at 64. Home
+address is linked. Paths, symbols and ids sit in code spans (where GitHub
+decodes no entity) with control characters and backticks dropped and at most 200 characters, and
+a record line names its first three symbols, then `+N more`; an author name is cut at 64. Home
 directories show as `~`. One block per pull request: the markers carry no task.
 
 ## Why the CLI posts, not a GitHub Action
@@ -222,7 +224,8 @@ not a failure.
   opening that file.
 - The footer lists the record ids shown.
 - Record text cannot close the markers (`<!--` and `-->` are escaped) and a `@name` in it does
-  not notify anyone (a word joiner follows the `@`).
+  not notify anyone (a word joiner follows the `@`); `&` is escaped too, so an entity such as
+  `&commat;name` shows as typed.
 - The full example is `crates/margincode-cli/tests/golden/notes.md`.
 
 ## `av why` and pull requests

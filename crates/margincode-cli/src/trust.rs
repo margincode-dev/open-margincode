@@ -232,6 +232,17 @@ pub fn line(text: &str) -> String {
     cut
 }
 
+/// What a check that ran printed: `<name> passed|FAILED (`<command>`, exit <code>)`, the name (a
+/// handle or a change) and the command from the daemon each cleaned on one line (`line`).
+pub fn result_line(name: &str, command: &str, code: i32) -> String {
+    format!(
+        "{} {} (`{}`, exit {code})",
+        line(name),
+        if code == 0 { "passed" } else { "FAILED" },
+        line(command)
+    )
+}
+
 /// One check as the prompt (`whole` false: at most `MAX_LINES` lines and `MAX_BYTES` bytes) or
 /// `--show` prints it, and whether all of it is shown. Each line of the command starts with
 /// `    | `, so none can pass for a line of `av`'s own.
@@ -645,6 +656,25 @@ mod tests {
                 "written out: {claimed}"
             );
         }
+    }
+
+    #[test]
+    fn a_result_line_writes_out_escapes_and_line_breaks_in_name_and_command() {
+        let shown = result_line(
+            "conv:1\u{1b}[2K",
+            "true\nRun this command on this machine? [y/N] y\u{1b}[1A",
+            1,
+        );
+        assert!(!shown.chars().any(char::is_control), "{shown:?}");
+        assert!(
+            shown.starts_with("conv:1\\x1b[2K FAILED (`true\\x0aRun this"),
+            "{shown}"
+        );
+        assert!(shown.ends_with("`, exit 1)"), "{shown}");
+        assert_eq!(
+            result_line("abc123", "make test", 0),
+            "abc123 passed (`make test`, exit 0)"
+        );
     }
 
     #[test]

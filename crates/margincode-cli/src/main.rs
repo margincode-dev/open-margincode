@@ -3584,11 +3584,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                     &root,
                     cmd,
                 )?;
-                let handle = check_handle(c);
-                println!(
-                    "check {handle} {} (`{cmd}`, exit {exit})",
-                    if exit == 0 { "passed" } else { "FAILED" }
-                );
+                println!("check {}", trust::result_line(&check_handle(c), cmd, exit));
                 checks_failed |= exit != 0;
                 checks.push(
                     json!({"convention_id": c["convention_id"], "exit_code": exit,

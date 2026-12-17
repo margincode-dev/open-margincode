@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A check command from the daemon runs only once a person approved it on the machine.** `av
+  validate` (required conventions' and articles' checks), `av runner` and `av bisect` (the repo's
+  check) look the command up in `$AV_HOME/trusted-checks` (the daemon's URL, the repository and
+  the command's SHA-256). A new or changed command is asked about at a terminal; without one
+  (agents, hooks, CI) nothing runs and `av` says to run `av repo trust NAME` in a terminal.
+  `AV_TRUST_CHECKS=1` runs whatever the daemon says, for a machine set up for that. This reduces
+  the risk of an agent changing a command other machines run; an agent with a real terminal, or
+  one that edits the file or the environment, gets past it. A change to a check is a
+  `check:changed` event (not its text), and the settings and a task's checks say who changed it
+  and when (`check_changed_by`, `check_changed_at`).
 - `av check-rules [PATH]` checks a checkout's agent rule files (`CLAUDE.md`, `AGENTS.md`,
   Cursor's rules, ...) against its code and prints, with file and line, each path, package
   script, make target, cargo package or just recipe they name that the checkout no longer has.

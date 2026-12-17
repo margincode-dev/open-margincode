@@ -70,10 +70,10 @@ fn item(id: String, group: &str, score: f32, tiers: [String; 3]) -> Item {
 }
 
 /// `label: text` as handle (first line, clipped), summary (first three lines) and full text; the
-/// lines after the first as a record's body lines (`push_body_line`).
+/// first line as `one_line`, the lines after it as a record's body lines (`push_body_line`).
 fn labelled(label: &str, text: &str) -> [String; 3] {
     let lines: Vec<&str> = text.trim().lines().collect();
-    let first = lines.first().copied().unwrap_or("");
+    let first = one_line(lines.first().copied().unwrap_or(""));
     let handle = if first.chars().count() > 80 || lines.len() > 1 {
         format!(
             "{label}: {}…",
@@ -422,10 +422,11 @@ fn checklist_items(conventions: &[Convention]) -> Vec<Item> {
         .collect()
 }
 
-/// The Records section starts with `CORRECT_HINT` when it shows a record: whoever reads a
-/// bundle, the next agent or a reviewer, reads another agent's claims.
+/// The Records section starts with `CORRECT_HINT` when it shows a record and `hint` is set:
+/// whoever reads a bundle, the next agent or a reviewer, reads another agent's claims.
 fn render_bundle(
     layout: &Layout,
+    hint: bool,
     chosen: &[(Item, Tier)],
     omitted: &[String],
     omitted_total: usize,
@@ -438,8 +439,8 @@ fn render_bundle(
             .iter()
             .filter(|(i, _)| i.group.as_deref() == Some(*group))
             .collect();
-        let hint = (*group == "records" && !items.is_empty()).then_some(CORRECT_HINT);
-        push_section_noted(&mut out, heading, hint, &items, true);
+        let note = (hint && *group == "records" && !items.is_empty()).then_some(CORRECT_HINT);
+        push_section_noted(&mut out, heading, note, &items, true);
     }
     push_footer(&mut out, omitted, omitted_total, tokens, budget);
     out
@@ -457,6 +458,8 @@ pub(crate) struct BundleInputs<'a> {
     pub symbols: &'a [IndexedSymbol],
     /// `Some`: the review bundle.
     pub review: Option<ReviewInputs>,
+    /// No `CORRECT_HINT`, as in packs (`Packer::with_plain_records`).
+    pub plain_records: bool,
 }
 
 pub(crate) async fn build(
@@ -487,9 +490,9 @@ pub(crate) async fn build(
         None => HANDOFF,
     };
 
-    let hint = items.iter().any(|i| i.group.as_deref() == Some("records"));
+    let hint = !inp.plain_records && items.iter().any(|i| i.group.as_deref() == Some("records"));
     let skeleton = estimate_tokens(
-        &render_bundle(layout, &[], &[], 99_999, 99_999, 99_999),
+        &render_bundle(layout, false, &[], &[], 99_999, 99_999, 99_999),
         req.family,
     ) + if hint {
         estimate_tokens(&format!("{CORRECT_HINT}\n"), req.family)
@@ -513,7 +516,7 @@ pub(crate) async fn build(
         &mut omitted_total,
         req.budget_tokens,
         req.family,
-        |c, total, n| render_bundle(layout, c, &alloc.omitted, total, n, req.budget_tokens),
+        |c, total, n| render_bundle(layout, hint, c, &alloc.omitted, total, n, req.budget_tokens),
     );
     Ok(Bundle {
         markdown,

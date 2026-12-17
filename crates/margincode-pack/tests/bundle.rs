@@ -421,6 +421,23 @@ async fn handoff_and_pr_bundles_frame_records_as_claims() {
     assert!(!b.markdown.contains(CORRECT_HINT), "{}", b.markdown);
 }
 
+/// With plain records (`AV_PLAIN_RECORDS`) a bundle, like a pack, prints no line about records.
+#[tokio::test]
+async fn bundles_with_plain_records_print_no_line_about_records() {
+    let fx = handed_off().await;
+    let packer = margincode_pack::Packer::new(fx.vcs.clone(), fx.store.clone(), fx.index.clone())
+        .with_plain_records(true);
+    for b in [
+        packer.handoff_bundle(breq(&fx.task, 8000)).await.unwrap(),
+        packer.pr_bundle(breq(&fx.task, 8000)).await.unwrap(),
+    ] {
+        let md = &b.markdown;
+        assert!(md.contains("## Records\n- rec:"), "{md}");
+        assert!(!md.contains(CORRECT_HINT), "{md}");
+        assert_eq!(b.tokens, estimate_tokens(md, FAM), "{md}");
+    }
+}
+
 #[tokio::test]
 async fn pr_bundle_keeps_a_records_text_on_its_line() {
     let fx = handed_off().await;
@@ -476,5 +493,49 @@ async fn pr_bundle_keeps_a_records_text_on_its_line() {
         md.lines().filter(|l| *l == "## Checklist").count(),
         1,
         "{md}"
+    );
+}
+
+/// A handoff stored before hidden characters were removed at write is covered where it is shown.
+#[tokio::test]
+async fn handoff_bundle_strips_hidden_characters_from_the_state() {
+    let fx = handed_off().await;
+    let st = HandoffState {
+        done: "hello\u{200B} is done\u{202E}".into(),
+        remaining: "run\u{E0041} goodbye\nthen\u{200B} ship".into(),
+        ..state()
+    };
+    let rec = fx
+        .store
+        .add_record(record(
+            fx.task.id,
+            RecordKind::Handoff,
+            "goodbye next",
+            "",
+            vec![],
+        ))
+        .await
+        .unwrap();
+    // The store removes hidden characters at write; an older record is written by hand here.
+    sqlx::query("UPDATE records SET body = $1 WHERE id = $2")
+        .bind(serde_json::to_string(&st).unwrap())
+        .bind(rec.id.0)
+        .execute(fx.store.pool())
+        .await
+        .unwrap();
+    let b = fx
+        .packer
+        .handoff_bundle(breq(&fx.task, 8000))
+        .await
+        .unwrap();
+    let md = &b.markdown;
+    assert!(md.contains("Done: hello is done\n"), "{md:?}");
+    assert!(
+        md.contains("Remaining: run goodbye\n  then ship\n"),
+        "{md:?}"
+    );
+    assert!(
+        !md.contains(['\u{200B}', '\u{202E}', '\u{E0041}']),
+        "{md:?}"
     );
 }

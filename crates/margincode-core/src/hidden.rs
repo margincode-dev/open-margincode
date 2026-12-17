@@ -6,46 +6,64 @@ use std::borrow::Cow;
 
 /// Zero-width characters (U+200B to U+200D, U+2060, U+FEFF), direction marks and bidirectional
 /// controls (U+200E, U+200F, U+061C, U+202A to U+202E, U+2066 to U+2069), invisible operators
-/// and deprecated format characters (U+2061 to U+2064, U+206A to U+206F), Unicode tags (U+E0000
-/// to U+E007F), the variation selectors supplement (U+E0100 to U+E01EF) and control characters
-/// but `\n` and `\t`. A U+200C or U+200D between two non-ASCII letters is kept: Persian, Arabic
-/// and Indic words need them. Elsewhere U+200D also joins emoji sequences, which then show as
-/// their parts. Borrowed when nothing is removed.
+/// and deprecated format characters (U+2061 to U+2064, U+206A to U+206F), fillers and other
+/// invisible characters (U+00AD, U+034F, U+115F, U+1160, U+180B to U+180F, U+3164, U+FFA0),
+/// Unicode tags (U+E0000 to U+E007F), variation selectors (U+FE00 to U+FE0F, U+E0100 to
+/// U+E01EF) and control characters but `\n` and `\t`. A U+200C or U+200D between two non-ASCII
+/// letters is kept: Persian, Arabic and Indic words need them. Elsewhere U+200D also joins emoji
+/// sequences, which then show as their parts. One U+FE0E or U+FE0F is kept right after a kept
+/// character that can take one: a digit, `#` or `*` (keycaps), or a non-ASCII character that is
+/// not a letter, whitespace or a control (an emoji or symbol). Borrowed when nothing is removed.
 pub fn strip(text: &str) -> Cow<'_, str> {
     if !text.chars().any(hidden) {
         return Cow::Borrowed(text);
     }
     let chars: Vec<char> = text.chars().collect();
-    let keep = |i: usize| {
-        let c = chars[i];
-        !hidden(c)
+    let mut out = String::with_capacity(text.len());
+    let mut last = None;
+    for (i, &c) in chars.iter().enumerate() {
+        let keep = !hidden(c)
             || (matches!(c, '\u{200C}' | '\u{200D}')
                 && i > 0
                 && chars.get(i + 1).is_some_and(|n| letter(*n))
                 && letter(chars[i - 1]))
-    };
-    if (0..chars.len()).all(keep) {
-        return Cow::Borrowed(text);
+            || (matches!(c, '\u{FE0E}' | '\u{FE0F}') && last.is_some_and(takes_selector));
+        if keep {
+            out.push(c);
+            last = Some(c);
+        }
     }
-    Cow::Owned(
-        (0..chars.len())
-            .filter(|i| keep(*i))
-            .map(|i| chars[i])
-            .collect(),
-    )
+    if out.len() == text.len() {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(out)
+    }
 }
 
 fn letter(c: char) -> bool {
     c.is_alphabetic() && !c.is_ascii()
 }
 
+fn takes_selector(c: char) -> bool {
+    matches!(c, '0'..='9' | '#' | '*')
+        || !(c.is_ascii() || c.is_alphabetic() || c.is_whitespace() || c.is_control() || hidden(c))
+}
+
 fn hidden(c: char) -> bool {
     matches!(
         c,
-        '\u{200B}'..='\u{200F}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{3164}'
+            | '\u{FFA0}'
+            | '\u{200B}'..='\u{200F}'
             | '\u{061C}'
             | '\u{2060}'..='\u{2064}'
             | '\u{206A}'..='\u{206F}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2066}'..='\u{2069}'
@@ -88,9 +106,38 @@ mod tests {
     }
 
     #[test]
-    fn the_emoji_presentation_selector_is_kept() {
+    fn one_presentation_selector_after_an_emoji_or_keycap_base_is_kept() {
         let text = "\u{2764}\u{FE0F} done";
         assert!(matches!(strip(text), Cow::Borrowed(t) if t == text));
+        let keycap = "1\u{FE0F}\u{20E3} #\u{FE0E}";
+        assert!(matches!(strip(keycap), Cow::Borrowed(t) if t == keycap));
+    }
+
+    #[test]
+    fn other_variation_selectors_are_removed() {
+        assert_eq!(strip("a\u{FE0F}"), "a");
+        assert_eq!(strip("\u{FE0F}a"), "a");
+        assert_eq!(strip(" \u{FE0E}"), " ");
+        assert_eq!(
+            strip("\u{2764}\u{FE0F}\u{FE0F}\u{FE0E}"),
+            "\u{2764}\u{FE0F}"
+        );
+        assert_eq!(
+            strip("\u{2764}\u{200B}\u{FE0F}\u{FE0F}"),
+            "\u{2764}\u{FE0F}"
+        );
+        let low: String = ('\u{FE00}'..='\u{FE0D}').collect();
+        assert_eq!(strip(&format!("\u{2764}{low}ok")), "\u{2764}ok");
+    }
+
+    #[test]
+    fn fillers_and_other_invisible_characters_are_removed() {
+        assert_eq!(
+            strip(
+                "a\u{00AD}b\u{034F}c\u{115F}d\u{1160}e\u{180B}f\u{180E}g\u{180F}h\u{3164}i\u{FFA0}j"
+            ),
+            "abcdefghij"
+        );
     }
 
     #[test]

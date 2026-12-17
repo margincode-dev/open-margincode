@@ -537,7 +537,7 @@ anchored near the task (not marked degraded).
 | `AV_BUILD_CACHE` | `on` | `off`: write no cargo config (lean builds) for Rust repos |
 | `AV_EXEC_BIT` | `auto` | whether a snapshot records a workspace file's executable bit: `auto` (as jj does: when the filesystem can hold it), `respect`, or `ignore` (each file keeps its mode from the repo, a new file is not executable, and checkouts write no executable bit). Set `ignore` when workspaces are edited from Windows through a Docker Desktop bind mount, where every file Windows creates reads as executable in the container |
 | `AV_COMMIT_AUTHOR` | `Margincode <margincode@localhost>` | `Name <email>`: the author and committer of every commit the daemon writes (merges, reverts, snapshots). It is one value for the whole daemon; who did a task's work is in the merge message's trailers (`Av-Owner`, `Av-Reviewer`, `Av-Merged-By`). Both parts non-empty; no quotes, backslashes, angle brackets or control characters, and no space in the email: the daemon refuses to start otherwise. The daemon holds no key, so commits are not signed |
-| `AV_PLAIN_RECORDS` | off | `on`: serve records as they were before an agent could correct another task's records and before a record carried its task's outcome, for a benchmark arm that measures those two. Packs and `records/at` print no line inviting `--supersedes`, a record's rank and line ignore what became of its task (verdicts still mark, lower and hide records), record lists carry no `standing`, and superseding another task's record is refused (422). `GET /v1/version` says `plain_records`, and `margincode-bench run` writes it into `meta.json`. |
+| `AV_PLAIN_RECORDS` | off | `on`: serve records as they were before an agent could correct another task's records and before a record carried its task's outcome, for a benchmark arm that measures those two. Packs, handoff and review bundles and `records/at` print no line inviting `--supersedes`, a record's rank and line ignore what became of its task (verdicts still mark, lower and hide records), record lists carry no `standing`, and superseding another task's record is refused (422). `GET /v1/version` says `plain_records`, and `margincode-bench run` writes it into `meta.json`. |
 | `AV_RECORD_SECRET_CHECK` | `refuse` | `off`: store key-shaped text in records as it comes ([Keys in records](#keys-in-records)). Any other value than `refuse` or `off` stops the daemon at start. |
 | `AV_DATABASE_URL` | (none) | use this Postgres instead of the daemon's own |
 | `AV_PG_DIR` | `$AV_HOME/pg` | data, password and binaries of the daemon's own Postgres |
@@ -751,7 +751,7 @@ Defaults (override with environment variables before `up`):
 | `AV_BUILD_CACHE` | `on` | `off`: write no cargo config (lean builds) for Rust repos. |
 | `AV_EXEC_BIT` | `auto` | whether a snapshot records a workspace file's executable bit: `auto` (as jj does: when the filesystem can hold it), `respect`, or `ignore` (each file keeps its mode from the repo, a new file is not executable, and checkouts write no executable bit). Set `ignore` when workspaces are edited from Windows through a Docker Desktop bind mount, where every file Windows creates reads as executable in the container. |
 | `AV_COMMIT_AUTHOR` | (unset: `Margincode <margincode@localhost>`) | `Name <email>`: the author and committer of every commit the daemon writes. |
-| `AV_PLAIN_RECORDS` | off | `on`: serve records as they were before an agent could correct another task's records and before a record carried its task's outcome, for a benchmark arm that measures those two. Packs and `records/at` print no line inviting `--supersedes`, a record's rank and line ignore what became of its task (verdicts still mark, lower and hide records), record lists carry no `standing`, and superseding another task's record is refused (422). `GET /v1/version` says `plain_records`, and `margincode-bench run` writes it into `meta.json`. |
+| `AV_PLAIN_RECORDS` | off | `on`: serve records as they were before an agent could correct another task's records and before a record carried its task's outcome, for a benchmark arm that measures those two. Packs, handoff and review bundles and `records/at` print no line inviting `--supersedes`, a record's rank and line ignore what became of its task (verdicts still mark, lower and hide records), record lists carry no `standing`, and superseding another task's record is refused (422). `GET /v1/version` says `plain_records`, and `margincode-bench run` writes it into `meta.json`. |
 | `AV_RECORD_SECRET_CHECK` | `refuse` | `off`: store key-shaped text in records as it comes ([Keys in records](#keys-in-records)). Any other value than `refuse` or `off` stops the daemon at start. |
 | `AV_INDEX_MAX_FANOUT` | (none) | a call whose bare name more than N other symbols define (`new`, `get`) links to none of them in the code graph. Cuts the edges of big repos (tokio: 71% at 64) without a measured loss in packs (`bench/results/2026-11-03-e1-fanout-cap/`). Set it before importing: stored edges keep the cap they were built with, and `reindex` skips unchanged files. |
 
@@ -1086,7 +1086,7 @@ they ask for; correct wrong ones with `av record --supersedes rec:…` ``. It is
 section holds only the task's own records, or only back-references to an earlier pack of the
 session. When such a record is shown under *Conflicts* (a conflicted task's pack), the line starts
 that section instead, and is printed once. The *Records* section of a handoff bundle and of a review
-bundle starts with the same line whenever it shows a record: the next agent and the reviewer read
+bundle starts with the same line whenever it shows a record (not with `AV_PLAIN_RECORDS`): the next agent and the reviewer read
 what another agent wrote. `av expand` of another task's decision, attempt or note starts with it
 too, before the `superseded by` line when there is one. The pre-read hook's answer ends with its
 own shorter advice once per session.
@@ -1098,17 +1098,23 @@ for the lines of a handoff's state in a bundle, an open question and its answer'
 bundle's risks and the command of its validation. The `│ ` is added where the text is shown, in
 packs, bundles and `av expand`; the stored record is unchanged. Before a record is stored,
 characters a reader cannot see are removed from its summary and body: zero-width characters,
-direction marks and bidirectional controls, invisible operators, Unicode tag characters, the
-variation selectors supplement (U+E0100 to U+E01EF) and control characters other than a line break
-or a tab. A zero-width non-joiner or joiner (U+200C, U+200D) between two letters outside ASCII is
+direction marks and bidirectional controls, invisible operators, fillers (U+00AD, U+034F, U+115F,
+U+1160, U+180B to U+180F, U+3164, U+FFA0), Unicode tag characters, variation selectors (U+FE00 to
+U+FE0F, U+E0100 to U+E01EF) and control characters other than a line break or a tab. The list
+covers the invisible characters known to be used this way; it is not a guarantee that no text
+can be hidden. A zero-width non-joiner or joiner (U+200C, U+200D) between two letters outside ASCII is
 kept, as Persian, Arabic and similar words need it; elsewhere it is removed (so an emoji sequence
-joined by U+200D shows as its parts, and one after a Devanagari virama is removed too). U+FE0F, an
-emoji's presentation selector, is kept. Where a record is shown, the same characters are removed
+joined by U+200D shows as its parts, and one after a Devanagari virama is removed too). One U+FE0E or
+U+FE0F (text or emoji presentation) is kept right after a character that can take one: an emoji
+or symbol (a character outside ASCII that is not a letter, a space or a control), or a digit, `#`
+or `*` (keycaps); a second one in a row, one at the start or one after a letter is removed. Where a record is shown, the same characters are removed
 again, so a record stored before this rule is covered. Nothing is refused for any of it.
 
 Known limits: task titles and goals, backlog items, conventions and the rules' text, and an
 anchor's path and symbol are not checked for pack structure (an anchor is kept on one line); the
-pre-read hook's answer keeps its own wording; `av search` and `why` answer JSON, with no such line.
+line about claims is printed for another task's decisions, attempts and notes only, the records it
+invites to supersede, so a pack or `av expand` that shows another task's intent, handoff, review or
+validation alone does not print it; the pre-read hook's answer keeps its own wording; `av search` and `why` answer JSON, with no such line.
 
 ### Questions for a person
 

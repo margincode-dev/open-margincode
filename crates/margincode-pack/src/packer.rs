@@ -373,6 +373,7 @@ impl Packer {
                 changed: &changed,
                 symbols: &symbols,
                 review,
+                plain_records: self.plain_records,
             },
             &req,
         )

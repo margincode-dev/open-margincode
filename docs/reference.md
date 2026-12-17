@@ -1997,7 +1997,8 @@ task}`.
 ### Export (`av export`)
 
 `av export` writes every record of a repository (every task, the holding tasks without a
-workspace, drafts, superseded and judged records, each with its task and verdicts) as
+workspace, drafts, superseded and judged records, and records held for a person, marked
+`"held":true` with their reason, each with its task and verdicts) as
 newline-delimited JSON; the format, every field and its version rule are in
 [docs/record-format.md](record-format.md). No account is needed. It holds the records only: not
 the repository's conventions (rules, required checks), constitution amendments, backlog or dream

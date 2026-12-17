@@ -28,7 +28,9 @@
   of the daemon's token can (Community has no guard by default); a daemon built on Margincode
   limits who with the guard. **Extension surface:** `Guarded` has a new variant,
   `ReleaseHeld { record, by }`; an exhaustive `match` on `Guarded` must add an arm. One migration
-  (0040). See "Records held for a person" in `docs/reference.md`.
+  (0040). `av export` keeps held records, each marked `"held":true` with its `held_reason`
+  (a released one `"held":false` with `released_at` and `released_by`; `docs/record-format.md`).
+  See "Records held for a person" in `docs/reference.md`.
 - **The daemon notes which agent tool and model each session ran, and which records the
   pre-read hook showed it.** The context and `records/at` routes take optional `tool` and `model`
   parameters; with a `session` the daemon keeps them per task and session (`agent_sessions`) and

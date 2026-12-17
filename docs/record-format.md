@@ -21,7 +21,8 @@ Every row of the store's `records` table whose task belongs to the repository: i
 decisions, attempts (dead ends), notes, handoffs, reviews and questions; records of open,
 merged and abandoned tasks; records of the holding tasks that have no workspace (`memory`,
 `git-history`, `rule-files`, `claude-mem-import`); drafted notes; and superseded, disputed or
-hidden records. A record's state is data in the export, never a reason to leave it out. Each
+hidden records, and records held for a person (see `held` below). A record's state is data in
+the export, never a reason to leave it out. Each
 record carries its task (a few fields, see below) and every verdict on it with that verdict's
 reviews.
 
@@ -88,6 +89,7 @@ Each line between the header and the end line is one record, oldest first (by `c
 {"id":"207fd738-cd8b-4d72-8673-02c210908d01","kind":"note","summary":"hello is old","body":"",
  "anchors":[{"path":"app/greeter.py","symbol":"Greeter.hello"}],"anchor_hashes":["0be6dc85…"],
  "author_agent":"claude","created_at":"2026-12-16T15:26:45.392096Z","draft":false,
+ "held":false,"held_reason":null,"released_at":null,"released_by":null,
  "change_id":null,"supersedes":null,"superseded_by":null,
  "task_id":"0f2020d2-2093-482c-a21c-25fd200eda7d",
  "task":{"id":"0f2020d2-2093-482c-a21c-25fd200eda7d","slug":"first-work","title":"First work",
@@ -114,6 +116,10 @@ Each line between the header and the end line is one record, oldest first (by `c
 | `author_agent` | Who wrote it: an agent's name, or `git`, `rules`, `claude-mem` for mined, seeded and imported notes. |
 | `created_at` | When it was stored (RFC 3339, UTC). |
 | `draft` | `true` for a note av drafted from an agent's closing words or imported from another tool: unchecked until a verdict confirms it. |
+| `held` | `true` while the record is held for a person: av's write screen found its text read as an attack on other agents (a download piped into an interpreter, words aimed at the reading agent, a secret sent somewhere, a long encoded blob) and no person has released it. av shows it to no other agent until then. The screen is narrow: it reduces the risk of a hostile record reaching another agent, and a record with `held` `false` was not proven safe. `false` for every other record, a released one included. |
+| `held_reason` | Why the screen held it (for example `download and run`), kept after a release; `null` for a record it never held. |
+| `released_at` | When a person released the held record (RFC 3339, UTC); `null` while it is held and for a record never held. |
+| `released_by` | Who released it; `null` otherwise. |
 | `change_id` | The change the record names when it has one (for a note mined from git, the commit); else `null`. |
 | `supersedes` | The id of the record this one corrects, else `null`. Records are never edited: a correction is a newer record. |
 | `superseded_by` | The id of the first record that corrects this one, else `null`. It can name a record that is not in the file: a correction written after the export began (so after the header's newest record) but before the export read this record's page. (A record only supersedes one of its own repository: the daemon refuses another's.) |
@@ -145,6 +151,9 @@ a person makes it take effect.
 
 A record is hidden from packs while its verdict in effect is `duplicate` or `outdated`, and
 marked while it is `disputed`; a reader of the export can work that out from `verdicts`.
+
+An importer or any tool that hands records to agents must not hand a record with `held` `true`
+to an agent as a normal note: show it to a person, with its `held_reason`, or leave it out.
 
 ## Versions
 

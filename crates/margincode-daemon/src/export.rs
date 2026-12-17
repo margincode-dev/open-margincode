@@ -121,6 +121,7 @@ async fn lines(
     for (rec, task) in recs {
         let on = verdicts.remove(&rec.id).unwrap_or_default();
         let mut line = json!(rec);
+        line["held"] = json!(rec.held());
         line["task"] = json!(task);
         line["verdicts"] = Value::Array(on);
         text.push_str(&line.to_string());

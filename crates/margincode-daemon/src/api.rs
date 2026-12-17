@@ -630,12 +630,13 @@ pub(crate) async fn create_started(
     } else {
         goal
     };
-    // the intent holds the title too when only the title trips the screen, so a person who
-    // releases the intent releases the title (`screen::task_text_held`)
+    // title and goal that trip the screen, alone or only joined, are held text exactly while
+    // this intent is held (`screen::task_text_held`): when the intent would not trip it, it
+    // carries the title and the goal as joined, so it is held and a person judges both
     if screen::screen(&task.title, &task.goal).is_some()
         && screen::screen(&summary, &body).is_none()
     {
-        body = format!("Title: {}\n\n{body}", task.title)
+        body = format!("Title: {}\n{}", task.title, task.goal)
             .trim_end()
             .to_owned();
     }
@@ -720,7 +721,7 @@ async fn get_task(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult
         answer["next"] = json!(next);
     }
     // `av notes` publishes neither (`screen::task_text_held`)
-    if screen::task_text_held(&task, &records) {
+    if screen::task_text_held(&records) {
         answer["text_held"] = json!(true);
     }
     Ok(Json(answer))

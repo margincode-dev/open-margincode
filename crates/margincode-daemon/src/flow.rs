@@ -1223,14 +1223,14 @@ fn stated_intent(task: &Task, records: &[margincode_core::Record]) -> Option<Str
     match live {
         Some(live) if restated && live.body.trim().is_empty() => Some(live.summary.clone()),
         Some(live) if restated => Some(format!("{}\n\n{}", live.summary, live.body.trim())),
-        _ if margincode_core::screen::task_text_held(task, records) => None,
+        _ if margincode_core::screen::task_text_held(records) => None,
         _ => Some(task.goal.clone()),
     }
 }
 
 /// The task's title in a commit message: `task <slug>` while it is held for a person.
 fn commit_title(task: &Task, records: &[margincode_core::Record]) -> String {
-    if margincode_core::screen::task_text_held(task, records) {
+    if margincode_core::screen::task_text_held(records) {
         format!("task {}", task.slug)
     } else {
         task.title.clone()
@@ -1783,7 +1783,7 @@ pub(crate) async fn claim_as(
     Ok(json!({
         "generation": task.generation,
         "session": session,
-        "task": task,
+        "task": margincode_core::screen::shown_task(&*st.store, task).await?,
         "bundle": bundle,
     }))
 }
@@ -1835,7 +1835,7 @@ pub(crate) async fn resume_as(
     Ok(json!({
         "generation": task.generation,
         "session": session,
-        "task": task,
+        "task": margincode_core::screen::shown_task(&*st.store, task).await?,
         "bundle": bundle,
     }))
 }

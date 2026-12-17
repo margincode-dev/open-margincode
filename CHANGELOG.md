@@ -23,11 +23,14 @@
   search, open questions, the merge commit's message, the agent timeline's text) until a person
   releases it; nothing is refused. A held record supersedes nothing until it is released, and
   one whose target got another successor meanwhile is released superseding nothing (the release
-  answers `superseded: null` and a `note`). A task whose title and goal trip the screen keeps
-  them from every agent (its own and others' packs, bundles, `expand task:`, the live-work
-  warning, `why`, dreams, `next`'s dry run, `av notes`) and from its merge and revert commits
-  (`task <slug>`, or a clean intent that restates it) until a person releases its intent; `GET
-  /v1/tasks/{id}` says `text_held`. A held answer to a question leaves the question open and
+  answers `superseded: null` and a `note`). A task whose title and goal trip the screen (alone or
+  only read together) writes a held intent that carries them, gets the slug `held-task`, and
+  keeps them from every agent (its own and others' packs, bundles, `expand task:`, the live-work
+  warning, `why`, dreams, `next`'s dry run, the `task` of a claim's and `next`'s answer, the MCP
+  `status` tool, `av bisect`, `av notes`) and from its merge and revert commits (`task <slug>`,
+  or a clean intent that restates it) until a person releases that intent; `GET
+  /v1/tasks/{id}` says `text_held`. A task from before the screen shows them. The screen
+  reduces the risk; it does not prevent every attack. A held answer to a question leaves the question open and
   sends no `question:answered` until its release. The writer is told in one line (the answer's
   `held`: records, `av task start`, submit's and a review's inline records, a handoff, a
   question and its answer; the MCP tools and `av` print it). New routes

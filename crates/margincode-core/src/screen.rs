@@ -42,23 +42,20 @@ pub fn told(reason: &str) -> String {
 /// What an agent is shown in place of a task's title or goal held for a person.
 pub const HELD_TEXT: &str = "(held for a person)";
 
-/// A task's title and goal are held text while the screen trips on them and a person has not
-/// released the intent written from them (the task's first intent; `records` oldest first): no
-/// agent is shown them but in the answer that created the task, and no commit carries them.
-pub fn task_text_held(task: &Task, records: &[Record]) -> bool {
-    screen(&task.title, &task.goal).is_some()
-        && !records
-            .iter()
-            .find(|r| r.kind == RecordKind::Intent)
-            .is_some_and(|r| r.released_at.is_some())
+/// A task's title and goal are held text while the intent written from them (the task's first
+/// intent; `records` oldest first) is held (`Record::held`): no agent is shown them but in the
+/// answer that created the task, and no commit carries them. A task whose first intent was
+/// never held (one from before the screen) shows them.
+pub fn task_text_held(records: &[Record]) -> bool {
+    records
+        .iter()
+        .find(|r| r.kind == RecordKind::Intent)
+        .is_some_and(Record::held)
 }
 
-/// `task` as an agent is shown it: title and goal `HELD_TEXT` while `task_text_held`. Its records
-/// are read only when the screen trips.
+/// `task` as an agent is shown it: title and goal `HELD_TEXT` while `task_text_held`.
 pub async fn shown_task(store: &dyn IntentStore, mut task: Task) -> Result<Task> {
-    if screen(&task.title, &task.goal).is_some()
-        && task_text_held(&task, &store.task_records(task.id).await?)
-    {
+    if task_text_held(&store.task_records(task.id).await?) {
         task.title = HELD_TEXT.into();
         task.goal = HELD_TEXT.into();
     }

@@ -833,6 +833,16 @@ fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
 }
 
+/// The task route's answer for an agent: a title and goal held for a person are not shown.
+fn status_text(v: &Value) -> String {
+    let mut v = v.clone();
+    if v["text_held"] == true {
+        v["task"]["title"] = json!(margincode_core::screen::HELD_TEXT);
+        v["task"]["goal"] = json!(margincode_core::screen::HELD_TEXT);
+    }
+    pretty(&v)
+}
+
 /// Method, URI, JSON body, generation header, and how the response becomes the tool's text.
 type Call = (
     &'static str,
@@ -1391,7 +1401,7 @@ async fn run_tool(
                         _ => format!("task {}", r["status"].as_str().unwrap_or_default()),
                     },
                 ),
-                "status" => ("GET", format!("/v1/tasks/{t}"), None, None, pretty),
+                "status" => ("GET", format!("/v1/tasks/{t}"), None, None, status_text),
                 other => return Err(invalid(format!("unknown tool: {other}"))),
             }
         }

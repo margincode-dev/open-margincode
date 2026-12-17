@@ -2850,19 +2850,22 @@ question. Another answer meanwhile is taken as the answer, and the held one, rel
 supersedes nothing. A held intent is not the merge commit's message; the agent timeline shows a
 held record's entry without its text.
 
-A task's title and goal are held text while they trip the screen and a person has not released
-the intent the task wrote from them (its first; when only the title trips, that intent carries
-the title too, `Title: …`, so it is held and releasing it releases both). Until then an agent is
-shown `(held for a person)` in their place: the task's own pack (a claimant reads it too),
-another task's live-work warning, `expand task:<slug>`, a review or handoff bundle, `why`, a
-dream's evidence and `next`'s dry run; `av notes` publishes neither (`GET /v1/tasks/{id}` says
-`"text_held": true`). Its merge and revert commits are titled `task <slug>`, and the merge's
-message is a clean intent that restates it, or nothing. The answer that created the task shows
-them, with a `held` line. Not covered: the task routes' JSON (`GET /v1/tasks`, `GET
-/v1/tasks/{id}`, a claim's or `next`'s `task`), the board, `GET /v1/attention`, the office and
-`av export`, which a person reads; backlog items' titles and goals (not screened); verdict
+A task's title and goal are held text while the intent the task wrote from them (its first) is
+held. When the title and goal trip the screen, alone or only read together, that intent is
+stored held: when its own text would not trip it, it carries them too (`Title: …` and the goal),
+so a person judges both and releasing it releases both. Such a task's slug is `held-task` (`-2`,
+`-3`, … when taken), not one made from its title. Until the release an agent is shown `(held for
+a person)` in their place: the task's own pack (a claimant reads it too), another task's
+live-work warning, `expand task:<slug>`, a review or handoff bundle, `why`, a dream's evidence,
+`next`'s dry run, the `task` of a claim's and of `next`'s answer, the MCP `status` tool and `av
+bisect`; `av notes` publishes neither (`GET /v1/tasks/{id}` says `"text_held": true`). Its merge
+and revert commits are titled `task <slug>`, and the merge's message is a clean intent that
+restates it, or nothing. The answer that created the task shows them, with a `held` line. A task
+from before the screen (its intent neither held nor released) shows them. Not covered: the task
+routes' JSON (`GET /v1/tasks`, `GET /v1/tasks/{id}`), the board, `GET /v1/attention`, the office
+and `av export`, which a person reads; backlog items' titles and goals (not screened); verdict
 reasons, the text of a proposed convention and validation summaries (agent-written text the
-screen does not read yet); rows written before the screen existed.
+screen does not read yet). The screen reduces the risk; it does not prevent every attack.
 
 ### Private text
 

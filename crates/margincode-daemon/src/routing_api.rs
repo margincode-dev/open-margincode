@@ -958,7 +958,7 @@ async fn review_choices(
 }
 
 /// Offers `task` to `agent` for review: reserves it, unless another agent got it meanwhile.
-fn offer_review(st: &AppState, task: Task, approved: bool, agent: &str) -> Result<Value> {
+async fn offer_review(st: &AppState, task: Task, approved: bool, agent: &str) -> Result<Value> {
     {
         let mut reviews = st.reviews.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
@@ -975,6 +975,7 @@ fn offer_review(st: &AppState, task: Task, approved: bool, agent: &str) -> Resul
         );
     }
     let todo = if approved { MERGE_TODO } else { REVIEW_TODO };
+    let task = margincode_core::screen::shown_task(&*st.store, task).await?;
     Ok(json!({ "from": "review", "task": task, "approved": approved, "next": todo }))
 }
 
@@ -1152,7 +1153,7 @@ async fn act(
     let mut first_err: Option<AvError> = None;
     for choice in choices {
         let made = match choice {
-            Choice::Review { task, approved } => offer_review(st, task, approved, agent),
+            Choice::Review { task, approved } => offer_review(st, task, approved, agent).await,
             Choice::Returned(item) => resume_as(
                 st,
                 TaskId(item.id),
@@ -1298,5 +1299,6 @@ async fn start_from_backlog(
     crate::api::pause_before_pack(st).await;
     let req = first_pack_request(task.id, b.budget, b.session.clone(), b.remote_checkout);
     let (task, pack) = pack_for_task(st, task.id, req).await?;
+    let task = margincode_core::screen::shown_task(&*st.store, task).await?;
     Ok(json!({ "task": task, "pack": pack, "from": "backlog", "backlog_id": item.id }))
 }

@@ -1106,7 +1106,13 @@ impl IntentStore for PgStore {
             "this task's title or goal",
             secretscan::first_secret([t.title.as_str(), t.goal.as_str()]),
         )?;
-        let base = task_slug(&t.title);
+        // the slug names the workspace and the held task's commits (`task <slug>`), so a title
+        // the screen holds does not make it
+        let base = if margincode_core::screen::screen(&t.title, &t.goal).is_some() {
+            "held-task".to_owned()
+        } else {
+            task_slug(&t.title)
+        };
         let id = Uuid::new_v4();
         for n in 1u32.. {
             let slug = if n == 1 {

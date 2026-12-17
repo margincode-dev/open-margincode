@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -2084,6 +2084,23 @@ impl IntentStore for PgStore {
         .await
         .map_err(serr)?;
         self.hydrate_records(rows).await
+    }
+
+    async fn tasks_text_held(&self, ids: &[TaskId]) -> Result<HashSet<TaskId>> {
+        let ids: Vec<Uuid> = ids.iter().map(|t| t.0).collect();
+        // each task's first intent, in `task_records`' order, decides (`screen::task_text_held`)
+        let held: Vec<Uuid> = sqlx::query_scalar(&format!(
+            "SELECT f.task_id FROM (
+                 SELECT DISTINCT ON (r.task_id) r.task_id, NOT {NOT_HELD} AS held
+                 FROM records r WHERE r.task_id = ANY($1) AND r.kind = 'intent'
+                 ORDER BY r.task_id, r.created_at, r.id
+             ) f WHERE f.held"
+        ))
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        Ok(held.into_iter().map(TaskId).collect())
     }
 
     async fn count_task_records(&self, id: TaskId) -> Result<i64> {

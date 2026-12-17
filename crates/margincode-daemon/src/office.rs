@@ -46,8 +46,18 @@ async fn timeline(
     }
     let repo = q.repo.as_deref().filter(|r| !r.is_empty());
     let limit = q.limit.unwrap_or(TIMELINE_DEFAULT).clamp(1, TIMELINE_MAX);
-    let items = st.pg.agent_timeline(name, repo, limit).await?;
+    let items = shown_timeline(&st, st.pg.agent_timeline(name, repo, limit).await?).await?;
     Ok(Json(json!({ "agent": name, "items": items })))
+}
+
+/// `items` with each task's title as an agent is shown it (`api::shown_title`).
+async fn shown_timeline(st: &AppState, mut items: Vec<TimelineItem>) -> Result<Vec<TimelineItem>> {
+    let ids: Vec<TaskId> = items.iter().map(|i| TaskId(i.task_id)).collect();
+    let held = st.store.tasks_text_held(&ids).await?;
+    for i in &mut items {
+        i.title = crate::api::shown_title(&held, i.task_id, std::mem::take(&mut i.title));
+    }
+    Ok(items)
 }
 
 #[derive(Deserialize)]
@@ -84,10 +94,12 @@ async fn office(State(st): State<AppState>, Query(q): Query<OfficeQuery>) -> Api
         .pg
         .list_tasks(repo, Some(TaskStatus::Open), OFFICE_TASKS)
         .await?;
+    let open = crate::api::shown_rows(&st, open).await?;
     let in_review = st
         .pg
         .list_tasks(repo, Some(TaskStatus::InReview), OFFICE_TASKS)
         .await?;
+    let in_review = crate::api::shown_rows(&st, in_review).await?;
     let reserved: Vec<(TaskId, String, u64)> = {
         let now = Instant::now();
         let map = st.reviews.lock().unwrap_or_else(|p| p.into_inner());
@@ -129,9 +141,7 @@ async fn office(State(st): State<AppState>, Query(q): Query<OfficeQuery>) -> Api
                 Some(v)
             })
             .collect();
-        let last = st
-            .pg
-            .agent_timeline(name, repo, 1)
+        let last = shown_timeline(&st, st.pg.agent_timeline(name, repo, 1).await?)
             .await?
             .into_iter()
             .next();

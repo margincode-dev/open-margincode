@@ -156,6 +156,15 @@ async fn outcomes(
     let rows = st.pg.outcomes(&repo).await?;
     let mut answer = summary(&repo, &rows);
     if q.tasks == Some(1) {
+        let ids: Vec<TaskId> = rows.iter().map(|r| TaskId(r.task_id)).collect();
+        let held = st.store.tasks_text_held(&ids).await?;
+        let rows: Vec<OutcomeRow> = rows
+            .into_iter()
+            .map(|r| OutcomeRow {
+                title: crate::api::shown_title(&held, r.task_id, r.title),
+                ..r
+            })
+            .collect();
         answer["rows"] = json!(rows);
     }
     Ok(Json(answer))

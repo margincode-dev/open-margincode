@@ -7,6 +7,19 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-17: a client that stops reading holds a repository's export permit
+
+- **Where.** `GET /v1/repos/{name}/export` (`crates/margincode-daemon/src/export.rs`, `Permit`),
+  pull request 223, found in review.
+- **Seen.** The permit is given back when the answer's stream ends, fails or is dropped. A client
+  that keeps the connection open and stops reading leaves the stream pending on a full socket
+  buffer, so every other export of that repository answers `429` until the connection closes.
+  The `429` carries no `Retry-After`. Not reproduced with a real stalled client.
+- **Ruled out.** A client that goes away frees it (`a_second_export_of_a_repository_waits_for_the_first_to_end`).
+- **Guess.** A time limit on each page write (dropping the stream when a write does not finish in
+  time) would bound it; `Retry-After` on the `429` would tell a script when to try again.
+- **Status.** Open.
+
 ## 2026-12-16: every page of `av export` sorts all of a repository's records again
 
 - **Where.** `GET /v1/repos/{name}/export` (`crates/margincode-daemon/src/export.rs`,

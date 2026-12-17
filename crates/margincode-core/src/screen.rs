@@ -61,10 +61,31 @@ pub fn task_text_held(records: &[Record]) -> bool {
 /// `task` as an agent is shown it: title and goal `HELD_TEXT` while `task_text_held`.
 pub async fn shown_task(store: &dyn IntentStore, mut task: Task) -> Result<Task> {
     if task_text_held(&store.task_records(task.id).await?) {
-        task.title = HELD_TEXT.into();
-        task.goal = HELD_TEXT.into();
+        hide_text(&mut task);
     }
     Ok(task)
+}
+
+/// `tasks` as an agent is shown them (`shown_task`), in one query for the whole list
+/// (`IntentStore::tasks_text_held`).
+pub async fn shown_tasks<'a>(
+    store: &dyn IntentStore,
+    tasks: impl IntoIterator<Item = &'a mut Task>,
+) -> Result<()> {
+    let tasks: Vec<&mut Task> = tasks.into_iter().collect();
+    let ids: Vec<_> = tasks.iter().map(|t| t.id).collect();
+    let held = store.tasks_text_held(&ids).await?;
+    for task in tasks {
+        if held.contains(&task.id) {
+            hide_text(task);
+        }
+    }
+    Ok(())
+}
+
+fn hide_text(task: &mut Task) {
+    task.title = HELD_TEXT.into();
+    task.goal = HELD_TEXT.into();
 }
 
 /// An interpreter, by its name or a path to it, or through `env`: `sh`, `/bin/sh`,

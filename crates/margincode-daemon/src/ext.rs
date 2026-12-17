@@ -121,6 +121,22 @@ pub enum Guarded<'a> {
     /// (`POST /v1/records/{id}/release`): other agents would then be shown it. Asked once the
     /// record is known to be held and before anything is written, so a refusal leaves it held.
     ReleaseHeld { record: &'a Record, by: &'a str },
+    /// A caller would read `repo`'s records the write screen or a dream's `suspect` verdict held,
+    /// or that a `suspect` names (`HeldRead`): the routes are for a person, and carry no actor.
+    /// Asked once the repository is known to exist and before any record is read, whether or not
+    /// it holds any; the export is asked before its first line is sent, so a refusal is an
+    /// ordinary answer, never a stream cut short. A refusal reads nothing.
+    ReadHeld { repo: &'a str, what: HeldRead },
+}
+
+/// What `Guarded::ReadHeld` would read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldRead {
+    /// `GET /v1/repos/{name}/export`: every record of the repository, held ones marked `held`.
+    Export,
+    /// `GET /v1/repos/{name}/held`: the held records alone, with why each is held, and the
+    /// `suspect` verdicts that hold nothing, with their records' summaries (`suspected`).
+    List,
 }
 
 /// What `Guarded::ProfileWrite` would do.
@@ -259,8 +275,8 @@ pub enum RuleChange<'a> {
 /// end of a dream, a change to an article or a required convention), a caller's change to the
 /// backup or advance of trunk (`Guarded::Backup`), an agent name a caller takes
 /// (`Guarded::ActAs`), a write to an agent's profile (`Guarded::ProfileWrite`), a change to a
-/// repository's settings (`Guarded::SettingsWrite`) and the release of a held record
-/// (`Guarded::ReleaseHeld`). The daemon asks
+/// repository's settings (`Guarded::SettingsWrite`), the release of a held record
+/// (`Guarded::ReleaseHeld`) and a read that shows held records (`Guarded::ReadHeld`). The daemon asks
 /// `check_as`, which is told the request's caller and by default asks `check`. `Err(reason)`
 /// refuses the request with HTTP 422 and the reason; the task (or item, record or verdict) stays
 /// as it was. A review verdict asks `Review` first and, for an approval, `Approve`

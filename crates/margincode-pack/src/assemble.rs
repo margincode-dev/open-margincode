@@ -1489,11 +1489,12 @@ async fn gather_structural(
 
     if !our_paths.is_empty() {
         let ours: BTreeSet<&String> = our_paths.iter().collect();
-        for other in d
+        let mut others = d
             .store
             .live_tasks_touching(repo, &our_paths, task.id)
-            .await?
-        {
+            .await?;
+        margincode_core::screen::shown_tasks(d.store, others.iter_mut()).await?;
+        for other in others {
             let touched = d.store.touched_paths(other.id).await?;
             let overlap: Vec<&str> = touched
                 .iter()
@@ -1514,7 +1515,6 @@ async fn gather_structural(
                 other.slug,
                 overlap.join(", ")
             );
-            let other = margincode_core::screen::shown_task(d.store, other).await?;
             let full = format!(
                 "{handle} (owner {}; \"{}\")",
                 other.owner_agent,

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -701,8 +701,11 @@ async fn changed_for(st: &AppState, task: &Task) -> Result<Vec<String>> {
         .await
 }
 
+/// A title and goal held for a person are `screen::HELD_TEXT` here (`screen::shown_task`), as on
+/// every task route; the start's answer, the held list and the export show them.
 async fn get_task(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<Value> {
     let task = st.store.get_task(task_id(id)).await?;
+    let task = screen::shown_task(&*st.store, task).await?;
     let records = st.store.task_records(task.id).await?;
     let record_count = records.len();
     let changed = changed_for(&st, &task).await?;
@@ -752,7 +755,8 @@ async fn list_tasks(
         .transpose()?;
     let limit = q.limit.unwrap_or(200).clamp(1, MAX_TASKS);
     let rows = st.pg.list_tasks(q.repo.as_deref(), status, limit).await?;
-    let tasks: Vec<Value> = rows
+    let tasks: Vec<Value> = shown_rows(&st, rows)
+        .await?
         .into_iter()
         .map(|r| {
             let mut t = json!(r.task);
@@ -762,6 +766,24 @@ async fn list_tasks(
         })
         .collect();
     Ok(Json(json!({ "tasks": tasks })))
+}
+
+/// `rows` with each task as an agent is shown it (`screen::shown_tasks`).
+pub(crate) async fn shown_rows(
+    st: &AppState,
+    mut rows: Vec<margincode_store::TaskSummary>,
+) -> Result<Vec<margincode_store::TaskSummary>> {
+    screen::shown_tasks(&*st.store, rows.iter_mut().map(|r| &mut r.task)).await?;
+    Ok(rows)
+}
+
+/// `title` as an agent is shown it, for a task of `held` (`IntentStore::tasks_text_held`).
+pub(crate) fn shown_title(held: &HashSet<TaskId>, task: Uuid, title: String) -> String {
+    if held.contains(&TaskId(task)) {
+        screen::HELD_TEXT.into()
+    } else {
+        title
+    }
 }
 
 /// Every record of a task, oldest first, superseded ones included (`superseded_by` says so);

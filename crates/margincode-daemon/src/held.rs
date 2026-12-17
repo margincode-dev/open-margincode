@@ -1,7 +1,7 @@
 //! Records the write screen held (`margincode_core::screen`), or a dream's `suspect` verdict:
 //! listed for a person and released by one. No MCP tool offers these routes, but any holder of the daemon's token can call them
 //! (Community has one shared token and no guard by default); a daemon built on Margincode limits
-//! who releases with `Guarded::ReleaseHeld`.
+//! who lists them with `Guarded::ReadHeld` and who releases with `Guarded::ReleaseHeld`.
 
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
@@ -25,6 +25,12 @@ async fn list(State(st): State<AppState>, Path(repo): Path<String>) -> ApiResult
     if !st.store.list_repos().await?.iter().any(|r| r.name == repo) {
         return Err(AvError::NotFound(format!("repo {repo}")).into());
     }
+    let what = crate::HeldRead::List;
+    st.ask_guard(crate::Guarded::ReadHeld { repo: &repo, what })
+        .await
+        .map_err(|reason| {
+            AvError::IllegalState(format!("cannot list the held records of {repo}: {reason}"))
+        })?;
     let mut held = vec![];
     for r in st.pg.held_records(&repo).await? {
         let task = st.store.get_task(r.task_id).await?;

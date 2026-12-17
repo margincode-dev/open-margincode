@@ -57,9 +57,9 @@ pub use disk::RECLAIM_TICK;
 pub use embed_choice::EmbedChoice;
 pub use embedded_pg::EmbeddedPg;
 pub use ext::{
-    AllowAll, BackupAction, Caller, CallerResolver, CheckpointHook, ExtTool, Guarded, MemoryAction,
-    MergeGuard, NoCaller, NoCheckpointHook, NoUsage, ProfileAction, RuleChange, RuleKind,
-    ToolAnnotations, ToolHandler, UsageReport, UsageSink, current_caller,
+    AllowAll, BackupAction, Caller, CallerResolver, CheckpointHook, ExtTool, Guarded, HeldRead,
+    MemoryAction, MergeGuard, NoCaller, NoCheckpointHook, NoUsage, ProfileAction, RuleChange,
+    RuleKind, ToolAnnotations, ToolHandler, UsageReport, UsageSink, current_caller,
 };
 pub use reindex::{SEMANTIC_LOCK_KEY, worker_tick};
 pub use remote::MAX_PATCH_BYTES;
@@ -131,6 +131,7 @@ pub struct AppState {
     /// would take every connection and other requests would fail with `pool timed out`.
     pub(crate) starts: Arc<tokio::sync::Semaphore>,
     pub(crate) imports: api::Imports,
+    pub(crate) exports: export::Running,
     /// Reviews offered by `next`, by task: who was offered it and until when.
     pub(crate) reviews: routing_api::Reviews,
     pub(crate) max_wait: std::time::Duration,
@@ -200,6 +201,7 @@ impl AppState {
             checkpoint_hook: Arc::new(ext::NoCheckpointHook),
             starts: Arc::new(tokio::sync::Semaphore::new(starts)),
             imports: Arc::default(),
+            exports: Arc::default(),
             reviews: Arc::default(),
             max_wait: std::time::Duration::from_secs(routing_api::MAX_WAIT_SECS),
             wait_tick: routing_api::WAIT_TICK,

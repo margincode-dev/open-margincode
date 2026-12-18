@@ -4346,3 +4346,25 @@ async fn a_held_records_verdicts_show_their_quotes_and_reason_as_held_until_it_i
     assert_eq!(one["record"]["summary"], STEER, "{one}");
     assert_eq!(one["reviews"][0]["evidence"][0]["quote"], STEER_QUOTE);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_persons_hold_over_a_suspects_is_not_taken_back_by_a_retraction() {
+    let e = env_with(|s| s.with_dream_suspect_max(0)).await;
+    let (earlier, reader) = two_tasks(&e).await;
+    let (rec, a, b) = two_suspects_past_the_cap(&e, &earlier).await;
+    let (_, body) = person_review(&e, &a, true).await;
+    assert_eq!(body["hold"], "held", "{body}");
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/records/{}/hold", handle(&rec)),
+        Some(json!({"by": "ana", "reason": "keep it held"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hold"], "already held", "{body}");
+    retract(&e, &a).await;
+    retract(&e, &b).await;
+    assert!(!pack(&e, &reader, "r").await.contains("team mirror"));
+    assert_eq!(held_list(&e).await["held"].as_array().unwrap().len(), 1);
+}

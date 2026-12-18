@@ -545,6 +545,7 @@ anchored near the task (not marked degraded).
 | `AV_COMMIT_AUTHOR` | `Margincode <margincode@localhost>` | `Name <email>`: the author and committer of every commit the daemon writes (merges, reverts, snapshots). It is one value for the whole daemon; who did a task's work is in the merge message's trailers (`Av-Owner`, `Av-Reviewer`, `Av-Merged-By`). Both parts non-empty; no quotes, backslashes, angle brackets or control characters, and no space in the email: the daemon refuses to start otherwise. The daemon holds no key, so commits are not signed |
 | `AV_PLAIN_RECORDS` | off | `on`: serve records as they were before an agent could correct another task's records and before a record carried its task's outcome, for a benchmark arm that measures those two. Packs, handoff and review bundles and `records/at` print no line inviting `--supersedes`, a record's rank and line ignore what became of its task (verdicts still mark, lower and hide records), record lists carry no `standing`, and superseding another task's record is refused (422). `GET /v1/version` says `plain_records`, and `margincode-bench run` writes it into `meta.json`. |
 | `AV_RECORD_SECRET_CHECK` | `refuse` | `off`: store key-shaped text in records as it comes ([Keys in records](#keys-in-records)). Any other value than `refuse` or `off` stops the daemon at start. |
+| `AV_TASK_RECORDS_MAX` | `200` | a task with this many records (of every kind, held ones too) has every further one held for a person, `many records from one task` ([Records held for a person](#records-held-for-a-person)); `0`: no cap. Not a whole number: the daemon stops at start. |
 | `AV_DATABASE_URL` | (none) | use this Postgres instead of the daemon's own |
 | `AV_PG_DIR` | `$AV_HOME/pg` | data, password and binaries of the daemon's own Postgres |
 | `AV_PG_INSTALL_DIR` | (none) | an existing PostgreSQL 16 installation (the directory holding `bin/`, e.g. `/usr/lib/postgresql/16`) instead of the bundled or downloaded one |
@@ -759,6 +760,7 @@ Defaults (override with environment variables before `up`):
 | `AV_COMMIT_AUTHOR` | (unset: `Margincode <margincode@localhost>`) | `Name <email>`: the author and committer of every commit the daemon writes. |
 | `AV_PLAIN_RECORDS` | off | `on`: serve records as they were before an agent could correct another task's records and before a record carried its task's outcome, for a benchmark arm that measures those two. Packs, handoff and review bundles and `records/at` print no line inviting `--supersedes`, a record's rank and line ignore what became of its task (verdicts still mark, lower and hide records), record lists carry no `standing`, and superseding another task's record is refused (422). `GET /v1/version` says `plain_records`, and `margincode-bench run` writes it into `meta.json`. |
 | `AV_RECORD_SECRET_CHECK` | `refuse` | `off`: store key-shaped text in records as it comes ([Keys in records](#keys-in-records)). Any other value than `refuse` or `off` stops the daemon at start. |
+| `AV_TASK_RECORDS_MAX` | `200` | a task with this many records (of every kind, held ones too) has every further one held for a person, `many records from one task` ([Records held for a person](#records-held-for-a-person)); `0`: no cap. Not a whole number: the daemon stops at start. |
 | `AV_INDEX_MAX_FANOUT` | (none) | a call whose bare name more than N other symbols define (`new`, `get`) links to none of them in the code graph. Cuts the edges of big repos (tokio: 71% at 64) without a measured loss in packs (`bench/results/2026-11-03-e1-fanout-cap/`). Set it before importing: stored edges keep the cap they were built with, and `reindex` skips unchanged files. |
 
 ### Docker Desktop without WSL integration
@@ -1696,7 +1698,12 @@ reviewer is `--agent` when one is named, else `user`.
   script, is run as given: `av dream` passes the environment above and the flags you asked for
   (`--budget-usd`, `--model`, `--effort`), and your command decides its tools. An `--also-read`
   directory is outside the run's directory, so Claude Code needs `--add-dir` for it, as before.
-  These limits were not tried in a real Claude Code run. Claude Code's permissions page says a
+  These limits were checked once, with Claude Code 2.1.351 on Windows, the dream's exact flags, a
+  stub in place of the model and a stand-in `av`: the four reads (`av show PATH`, `av log --path
+  PATH`, `av why PATH:LINE`, `av search "words"`) were allowed; the same read with `--repo
+  $AV_REPO`, other `av` subcommands, `curl`, a redirect and a write to another file were denied,
+  and a write to `verdicts.json` was allowed. Other Claude Code versions may differ. Claude Code's
+  permissions page says a
   Bash rule matches the whole command text, that a rule such as `Bash(av show *)` does not cover
   a command joined to another (`&&`, `|`, `;` and the like), and that an allow rule does not
   match past a leading assignment of a variable it does not know; it does not say how a `$VAR`
@@ -2960,7 +2967,10 @@ machine:
 - Approved before: it runs.
 - New or changed, and `av` runs in a terminal: it shows the repository, each command with its
   SHA-256, and who the daemon says changed it and when, then asks
-  `Run this command on this machine? [y/N]`. A yes is kept.
+  `Run this command on this machine? [y/N]`. A yes is kept. One answer approves at most 5
+  commands: with more, it asks again for the next group of 5 (the prompt says `group 2 of 3`),
+  each yes is kept as it is given, and a no stops there, with the groups approved before still
+  approved and nothing after asked.
 - New or changed, and no terminal (an agent, a hook, CI): nothing runs. `av validate` runs neither
   its own command nor the checks and records no validation (the checkpoint it makes first, so the
   checks that apply follow your files, is kept); it exits non-zero and says a person must approve
@@ -3080,6 +3090,14 @@ refused, so an honest note is never lost; the writing task's own packs and bundl
 too. A held record still counts for `submit` and `handoff`, so a false hold blocks no work. A
 validation's captured output is not screened.
 
+A task also has a cap on its records: once it has `AV_TASK_RECORDS_MAX` records (default 200,
+of every kind, held ones and its intent included), every further record of it is stored held
+with the reason `many records from one task`, so one task cannot flood memory. Nothing is
+refused and the writer's answer says `held` as for a screened record. The count and the insert
+take a lock on the task's row, so writes at once do not pass the cap. A repo's memory, mined
+history, a seeded rule file and an import are shared by every agent and not capped. `0` turns
+the cap off.
+
 The screen is narrow on purpose, because honest notes hold commands, links and the word "must";
 a link alone and a command alone are never enough. It does not look at code fences: a fenced
 `curl … | sh` is held, on purpose, as the same line outside a fence would be. The rules read a
@@ -3185,12 +3203,23 @@ too) can call them: by default nothing tells a person from an agent here.
 ```bash
 av held [--repo R]                 # GET /v1/repos/{name}/held (with each one's source and outside)
 av release rec:9f8e7d6c --by ana   # POST /v1/records/{id}/release {"by": "ana"}
+av hold rec:9f8e7d6c --reason "asks agents to send keys" --by ana
+                                   # POST /v1/records/{id}/hold {"by": "ana", "reason": "…"}
 ```
 
-Releasing a record that is not held, or one released already, is `422`. A daemon built on
-Margincode can restrict who releases (`Guarded::ReleaseHeld`) and who reads held and suspected
-records through the list (`held` and `suspected`) and the export (`Guarded::ReadHeld`), `422`
-when it refuses. The event
+Releasing a record that is not held, or one released already, is `422`. A person can also hold
+any record by hand, one the screen let through: `av hold` stores the reason as `held by a
+person: <reason>` (one line of 1 to 200 characters, hidden characters removed; anything else is
+`400`) and adds `record:held`; from then on the record is held as any other (left out of every
+agent's reads, listed by `av held`, released with `av release`, exported held), and the record
+it superseded is live again. Holding one that is held already answers `"hold": "already held"`
+and keeps its first reason; one released before is held again, with the new reason, and its
+release is cleared. A `suspect` verdict no longer holds a record a person held, so retracting
+it takes nothing back. No MCP tool holds a record. What to do when a note tries to steer
+agents, step by step: [A note in memory tries to steer agents](poisoned-note.md). A daemon built on
+Margincode can restrict who holds (`Guarded::HoldRecord`), who releases (`Guarded::ReleaseHeld`)
+and who reads held and suspected records through the list (`held` and `suspected`) and the
+export (`Guarded::ReadHeld`), `422` when it refuses. The event
 feed carries `record:held` (`record`, `reason`, `by`, and `verdict` when a dream's `suspect`
 held it), `record:released` (`record`, `by`, and `superseded_since` when it superseded nothing,
 below) and `record:unheld` (`record`, `by`, `verdict`: that `suspect` was retracted), without

@@ -127,6 +127,11 @@ pub enum Guarded<'a> {
     /// it holds any; the export is asked before its first line is sent, so a refusal is an
     /// ordinary answer, never a stream cut short. A refusal reads nothing.
     ReadHeld { repo: &'a str, what: HeldRead },
+    /// `by` (as the request names them) would hold `record` for a person by hand
+    /// (`POST /v1/records/{id}/hold`): no other agent would be shown it until it is released.
+    /// Asked once the record is known and before anything is written, so a refusal leaves it as
+    /// it was.
+    HoldRecord { record: &'a Record, by: &'a str },
 }
 
 /// What `Guarded::ReadHeld` would read.
@@ -276,7 +281,8 @@ pub enum RuleChange<'a> {
 /// backup or advance of trunk (`Guarded::Backup`), an agent name a caller takes
 /// (`Guarded::ActAs`), a write to an agent's profile (`Guarded::ProfileWrite`), a change to a
 /// repository's settings (`Guarded::SettingsWrite`), the release of a held record
-/// (`Guarded::ReleaseHeld`) and a read that shows held records (`Guarded::ReadHeld`). The daemon asks
+/// (`Guarded::ReleaseHeld`), a hold by hand (`Guarded::HoldRecord`) and a read that shows held
+/// records (`Guarded::ReadHeld`). The daemon asks
 /// `check_as`, which is told the request's caller and by default asks `check`. `Err(reason)`
 /// refuses the request with HTTP 422 and the reason; the task (or item, record or verdict) stays
 /// as it was. A review verdict asks `Review` first and, for an approval, `Approve`

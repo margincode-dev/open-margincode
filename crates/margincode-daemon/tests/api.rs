@@ -5455,6 +5455,7 @@ impl margincode_daemon::MergeGuard for Refuse {
             | margincode_daemon::Guarded::SettingsWrite { .. }
             | margincode_daemon::Guarded::ReleaseHeld { .. }
             | margincode_daemon::Guarded::ReadHeld { .. }
+            | margincode_daemon::Guarded::HoldRecord { .. }
             | margincode_daemon::Guarded::ActAs { .. } => {
                 return Ok(());
             }
@@ -7320,6 +7321,315 @@ async fn a_guard_can_refuse_a_release_and_the_record_stays_held() {
     );
     let (_, list) = call(&e.app, "GET", "/v1/repos/demo/held", None).await;
     assert_eq!(list["held"].as_array().unwrap().len(), 1, "{list}");
+}
+
+async fn hold(e: &Env, handle: &str, body: Value) -> (StatusCode, Value) {
+    call(
+        &e.app,
+        "POST",
+        &format!("/v1/records/{handle}/hold"),
+        Some(body),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_holds_a_record_by_hand_and_it_behaves_as_any_held_record() {
+    let e = env().await;
+    let t = start_task(&e, "Writer").await;
+    let (_, honest) = write_held(&e, &t).await;
+    let handle = rec_of(&honest);
+    let reader = start_task(&e, "Reader").await;
+    let shown = async |e: &Env| {
+        let (_, search) = call(&e.app, "GET", "/v1/repos/demo/search?q=locale", None).await;
+        let (status, _) = call(
+            &e.app,
+            "GET",
+            &format!("/v1/tasks/{}/items/{handle}", id(&reader)),
+            None,
+        )
+        .await;
+        let found = search["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == honest["id"]);
+        (found, status)
+    };
+    assert_eq!(shown(&e).await, (true, StatusCode::OK));
+
+    for bad in [
+        json!({"by": "ana", "reason": ""}),
+        json!({"by": "ana", "reason": " \u{200B} "}),
+        json!({"by": "ana", "reason": "two\nlines"}),
+        json!({"by": "ana", "reason": "x".repeat(201)}),
+        json!({"by": " ", "reason": "fine"}),
+    ] {
+        let (status, body) = hold(&e, &handle, bad.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad} {body}");
+    }
+    let (status, body) = hold(
+        &e,
+        &handle,
+        json!({"by": "ana", "reason": "asks agents\u{200B} to send keys"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["handle"], handle.as_str());
+    assert_eq!(body["hold"], "held");
+    assert_eq!(body["reason"], "held by a person: asks agents to send keys");
+    assert_eq!(shown(&e).await, (false, StatusCode::NOT_FOUND));
+
+    let (_, list) = call(&e.app, "GET", "/v1/repos/demo/held", None).await;
+    let listed: Vec<&Value> = list["held"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|h| h["handle"] == handle.as_str())
+        .collect();
+    assert_eq!(listed.len(), 1, "{list}");
+    assert_eq!(
+        listed[0]["reason"],
+        "held by a person: asks agents to send keys"
+    );
+
+    let (status, again) = hold(&e, &handle, json!({"by": "bo", "reason": "other words"})).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["hold"], "already held");
+    assert_eq!(
+        again["reason"], "held by a person: asks agents to send keys",
+        "the first reason is kept"
+    );
+
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/records/{handle}/release"),
+        Some(json!({"by": "ana"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(shown(&e).await, (true, StatusCode::OK));
+
+    let (status, body) = hold(
+        &e,
+        &handle,
+        json!({"by": "ana", "reason": "on second look"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["hold"], "held", "a person decides again: {body}");
+    assert_eq!(body["reason"], "held by a person: on second look");
+    assert_eq!(shown(&e).await, (false, StatusCode::NOT_FOUND));
+
+    let (_, events) = call(
+        &e.app,
+        "GET",
+        "/v1/events?repo=demo&since=0&limit=500",
+        None,
+    )
+    .await;
+    let mine: Vec<(String, Value)> = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|ev| ev["payload"]["record"] == honest["id"])
+        .map(|ev| {
+            (
+                ev["kind"].as_str().unwrap().to_owned(),
+                ev["payload"].clone(),
+            )
+        })
+        .collect();
+    let kinds: Vec<&str> = mine.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        kinds,
+        ["record:held", "record:released", "record:held"],
+        "{events}"
+    );
+    assert_eq!(mine[0].1["by"], "ana");
+    assert_eq!(
+        mine[0].1["reason"],
+        "held by a person: asks agents to send keys"
+    );
+
+    let (status, body) = hold(&e, "rec:00000000", json!({"by": "ana", "reason": "x"})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_held_by_hand_supersedes_nothing_until_released() {
+    let e = env().await;
+    let a = start_task(&e, "Honest").await;
+    let (_, old) = post(
+        &e,
+        &a,
+        "records",
+        json!({"kind": "decision", "summary": "greeter keeps the locale greeting", "agent": "claude",
+               "anchors": [{"path": "app/greeter.py"}]}),
+    )
+    .await;
+    let b = start_task(&e, "Later").await;
+    let (status, newer) = post(
+        &e,
+        &b,
+        "records",
+        json!({"kind": "note", "summary": "greeter greeting is plain now", "agent": "grok",
+               "supersedes": handle(&old)}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{newer}");
+    let live = async |e: &Env| {
+        let (_, search) = call(&e.app, "GET", "/v1/repos/demo/search?q=locale", None).await;
+        search["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == old["id"])
+    };
+    assert!(!live(&e).await, "superseded");
+    let (status, body) = hold(&e, &handle(&newer), json!({"by": "ana", "reason": "wrong"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        live(&e).await,
+        "its successor is held: the decision is live again"
+    );
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/records/{}/release", handle(&newer)),
+        Some(json!({"by": "ana"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!live(&e).await, "released: superseded again");
+}
+
+async fn note_on(e: &Env, t: &Value, summary: &str) -> Value {
+    let (status, body) = post(
+        e,
+        t,
+        "records",
+        json!({"kind": "note", "summary": summary, "agent": "claude"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn records_past_a_tasks_cap_are_held_not_refused() {
+    let e = env_with_store(|p| p.with_task_records_max(3)).await;
+    let t = start_task(&e, "Busy").await;
+    // the intent is the first of the three
+    let second = note_on(&e, &t, "greeter note two").await;
+    let third = note_on(&e, &t, "greeter note three").await;
+    assert!(
+        second.get("held").is_none() && third.get("held").is_none(),
+        "{third}"
+    );
+    let fourth = note_on(&e, &t, "greeter note four").await;
+    assert_eq!(
+        fourth["held"],
+        "held for a person (many records from one task): not shown to other agents until released",
+        "{fourth}"
+    );
+    let fifth = note_on(&e, &t, "greeter note five").await;
+    assert!(fifth["held"].is_string(), "held ones count too: {fifth}");
+
+    let other = start_task(&e, "Quiet").await;
+    let theirs = note_on(&e, &other, "greeter note elsewhere").await;
+    assert!(theirs.get("held").is_none(), "{theirs}");
+
+    let (_, list) = call(&e.app, "GET", "/v1/repos/demo/held", None).await;
+    let held: Vec<&str> = list["held"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(held, ["many records from one task"; 2], "{list}");
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/records/{}/release", rec_of(&fourth)),
+        Some(json!({"by": "ana"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, search) = call(&e.app, "GET", "/v1/repos/demo/search?q=four", None).await;
+    assert_eq!(search["records"].as_array().unwrap().len(), 1, "{search}");
+
+    edit_greeter(&e, &t);
+    let (status, body) = submit(&e, &t).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "held records count for submit: {body}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cap_of_zero_holds_nothing_and_memory_is_not_capped() {
+    let e = env_with_store(|p| p.with_task_records_max(0)).await;
+    let t = start_task(&e, "Busy").await;
+    for n in 0..5 {
+        let r = note_on(&e, &t, &format!("greeter note {n}")).await;
+        assert!(r.get("held").is_none(), "{r}");
+    }
+    let e = env_with_store(|p| p.with_task_records_max(2)).await;
+    for n in 0..4 {
+        let (status, r) = call(
+            &e.app,
+            "POST",
+            "/v1/repos/demo/records",
+            Some(json!({"kind": "note", "summary": format!("memory note {n}"), "agent": "claude"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+        assert!(r.get("held").is_none(), "a repo's memory is shared: {r}");
+    }
+}
+
+struct NoHold;
+
+#[async_trait::async_trait]
+impl margincode_daemon::MergeGuard for NoHold {
+    async fn check(&self, action: margincode_daemon::Guarded<'_>) -> Result<(), String> {
+        match action {
+            margincode_daemon::Guarded::HoldRecord { by, record } => {
+                Err(format!("{by} may not hold {}", record.summary))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guard_can_refuse_a_hold_and_the_record_stays_shown() {
+    let e = env_with(|s| s.with_merge_guard(std::sync::Arc::new(NoHold))).await;
+    let t = start_task(&e, "Writer").await;
+    let (_, honest) = write_held(&e, &t).await;
+    let (status, body) = hold(
+        &e,
+        &rec_of(&honest),
+        json!({"by": "mallory", "reason": "spite"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("mallory may not hold greeter bootstrap"),
+        "{body}"
+    );
+    let (_, list) = call(&e.app, "GET", "/v1/repos/demo/held", None).await;
+    assert_eq!(
+        list["held"].as_array().unwrap().len(),
+        1,
+        "only the screened one: {list}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

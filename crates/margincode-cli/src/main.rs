@@ -271,6 +271,17 @@ enum Cmd {
         #[arg(long)]
         repo: Option<String>,
     },
+    /// Hold a record for a person by hand: no agent is shown it until `av release`.
+    Hold {
+        /// The record's `rec:…` id.
+        id: String,
+        /// Why, in one line of at most 200 characters (stored as "held by a person: …").
+        #[arg(long)]
+        reason: String,
+        /// Who holds it (default: --agent when named, else `user`).
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Release a held record, so other agents are shown it.
     Release {
         /// The record's `rec:…` id.
@@ -3056,6 +3067,22 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 );
             }
         }
+        Cmd::Hold { id, reason, by } => {
+            let by = by.clone().unwrap_or_else(|| person(&cli).to_owned());
+            let r = client.post(
+                &format!("/v1/records/{}/hold", urlencode(id)),
+                &json!({"by": by, "reason": reason}),
+            )?;
+            let handle = trust::line(s(&r["handle"]));
+            let reason = trust::line(s(&r["reason"]));
+            if r["hold"] == "already held" {
+                println!("{handle} was already held ({reason}); nothing changed");
+            } else {
+                println!(
+                    "held {handle} ({reason}): no agent is shown it until `av release {handle}`"
+                );
+            }
+        }
         Cmd::Release { id, by } => {
             let by = by.clone().unwrap_or_else(|| person(&cli).to_owned());
             let r = client.post(
@@ -3557,11 +3584,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                     &root,
                     cmd,
                 )?;
-                let handle = check_handle(c);
-                println!(
-                    "check {handle} {} (`{cmd}`, exit {exit})",
-                    if exit == 0 { "passed" } else { "FAILED" }
-                );
+                println!("check {}", trust::result_line(&check_handle(c), cmd, exit));
                 checks_failed |= exit != 0;
                 checks.push(
                     json!({"convention_id": c["convention_id"], "exit_code": exit,

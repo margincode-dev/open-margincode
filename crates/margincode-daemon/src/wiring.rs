@@ -339,6 +339,18 @@ pub(crate) fn suspect_max_from(value: Option<&str>) -> Result<u32> {
     }
 }
 
+/// `AV_TASK_RECORDS_MAX`: a whole number, `crate::TASK_RECORDS_MAX` when unset or blank.
+pub(crate) fn task_records_max_from(value: Option<&str>) -> Result<u32> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(crate::TASK_RECORDS_MAX),
+        Some(v) => v.parse().map_err(|_| {
+            AvError::Invalid(format!(
+                "AV_TASK_RECORDS_MAX must be a whole number (0: no cap), got {v}"
+            ))
+        }),
+    }
+}
+
 /// `AV_RECORD_SECRET_CHECK`: `refuse` (also when unset or blank) is `true`, `off` is `false`.
 pub(crate) fn record_secret_check_from(value: Option<&str>) -> Result<bool> {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
@@ -462,10 +474,12 @@ pub async fn build_state(cfg: &Config, database_url: &str) -> Result<AppState> {
     // read here, not into `Config`, for the reason `AV_ALLOWED_HOSTS` is
     let refuse_secrets =
         record_secret_check_from(std::env::var("AV_RECORD_SECRET_CHECK").ok().as_deref())?;
+    let records_max = task_records_max_from(std::env::var("AV_TASK_RECORDS_MAX").ok().as_deref())?;
     let store = Arc::new(
         PgStore::connect_with(database_url, cfg.pg_max_connections)
             .await?
-            .with_record_secret_check(refuse_secrets),
+            .with_record_secret_check(refuse_secrets)
+            .with_task_records_max(records_max),
     );
     let index = Arc::new(PgIndex::new(store.pool().clone()).with_max_fanout(cfg.index_max_fanout));
     let mut jj =
@@ -535,6 +549,16 @@ pub async fn build_state(cfg: &Config, database_url: &str) -> Result<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_task_records_cap_is_two_hundred_unless_set_and_zero_is_none() {
+        assert_eq!(task_records_max_from(None).unwrap(), 200);
+        assert_eq!(task_records_max_from(Some("")).unwrap(), 200);
+        assert_eq!(task_records_max_from(Some("0")).unwrap(), 0);
+        assert_eq!(task_records_max_from(Some(" 50 ")).unwrap(), 50);
+        assert!(task_records_max_from(Some("-1")).is_err());
+        assert!(task_records_max_from(Some("lots")).is_err());
+    }
 
     #[test]
     fn the_dream_suspect_cap_is_five_unless_set_and_zero_holds_none() {

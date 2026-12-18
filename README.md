@@ -244,6 +244,7 @@ second look, and `av init --for antigravity` connects Google's Antigravity CLI
 
 - **[Reference](docs/reference.md)**: every command, configuration, the Docker stack, design,
   architecture and the full measurements.
+- [A note in memory tries to steer agents: what to do](docs/poisoned-note.md)
 - [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Benchmarks](bench/README.md)
 - The CLI is `margincode`, with the short alias `av`.
 

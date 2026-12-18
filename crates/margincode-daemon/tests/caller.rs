@@ -76,6 +76,7 @@ impl MergeGuard for Seen {
             ),
             Guarded::ReleaseHeld { by, .. } => format!("release by {by}"),
             Guarded::ReadHeld { repo, what } => format!("read held {what:?} of {repo}"),
+            Guarded::HoldRecord { by, .. } => format!("hold by {by}"),
         };
         self.0
             .lock()

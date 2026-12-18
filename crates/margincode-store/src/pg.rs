@@ -16,6 +16,9 @@ pub struct PgStore {
     /// `AV_RECORD_SECRET_CHECK`: refuse key-shaped text in what agents share for good (on unless
     /// turned off with `with_record_secret_check`).
     refuse_secrets: bool,
+    /// `AV_TASK_RECORDS_MAX`: a task with this many records has every further one held for a
+    /// person (`screen::MANY_RECORDS`); `0` (the default here) holds none.
+    task_records_max: u32,
 }
 
 pub(crate) fn serr(e: sqlx::Error) -> AvError {
@@ -561,12 +564,19 @@ impl PgStore {
         Ok(Self {
             pool,
             refuse_secrets: true,
+            task_records_max: 0,
         })
     }
 
     /// `false` stores key-shaped text as it comes (`AV_RECORD_SECRET_CHECK=off`).
     pub fn with_record_secret_check(mut self, on: bool) -> Self {
         self.refuse_secrets = on;
+        self
+    }
+
+    /// Holds every record of a task past its first `n` (`AV_TASK_RECORDS_MAX`; `0`: no cap).
+    pub fn with_task_records_max(mut self, n: u32) -> Self {
+        self.task_records_max = n;
         self
     }
 
@@ -1237,7 +1247,7 @@ impl IntentStore for PgStore {
         let to = margincode_core::lifecycle::next(from, event)?;
         let mut tx = self.pool.begin().await.map_err(serr)?;
         set_status_reporting(&mut tx, id, from, to, event).await?;
-        let record_id = insert_record(&mut tx, &r, &[], None).await?;
+        let record_id = insert_record(&mut tx, &r, &[], None, self.task_records_max).await?;
         tx.commit().await.map_err(serr)?;
         Ok((to, self.get_record(record_id).await?))
     }
@@ -2070,7 +2080,14 @@ impl IntentStore for PgStore {
             None => None,
         };
         let mut tx = self.pool.begin().await.map_err(serr)?;
-        let record_id = insert_record(&mut tx, &r, anchor_hashes, receipt_hex).await?;
+        let record_id = insert_record(
+            &mut tx,
+            &r,
+            anchor_hashes,
+            receipt_hex,
+            self.task_records_max,
+        )
+        .await?;
         tx.commit().await.map_err(serr)?;
         self.get_record(record_id).await
     }
@@ -2802,20 +2819,41 @@ async fn insert_record(
     r: &NewRecord,
     anchor_hashes: &[Option<String>],
     receipt_hex: Option<String>,
+    task_records_max: u32,
 ) -> Result<RecordId> {
     let id = Uuid::new_v4();
-    let held = r.held();
     let outside = r.outside.clone().map(|mut kinds| {
         kinds.sort();
         kinds.dedup();
         kinds
     });
-    let repo: String = sqlx::query_scalar("SELECT repo FROM tasks WHERE id = $1")
-        .bind(r.task_id.0)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(serr)?
-        .ok_or_else(|| AvError::NotFound(format!("task {}", r.task_id)))?;
+    // a holding task (mined history, a repo's memory, a seed or an import: merged, with no
+    // base) is shared by every agent, so it is not capped
+    let (repo, holding): (String, bool) = sqlx::query_as(
+        "SELECT repo, status = 'merged' AND base_change = '' FROM tasks WHERE id = $1",
+    )
+    .bind(r.task_id.0)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(serr)?
+    .ok_or_else(|| AvError::NotFound(format!("task {}", r.task_id)))?;
+    let mut held = r.held().map(|h| h.as_str());
+    if task_records_max > 0 && !holding {
+        // the task's row is locked, so of two inserts at once the second counts the first's
+        sqlx::query("SELECT 1 FROM tasks WHERE id = $1 FOR UPDATE")
+            .bind(r.task_id.0)
+            .execute(&mut **tx)
+            .await
+            .map_err(serr)?;
+        let written: i64 = sqlx::query_scalar("SELECT count(*) FROM records WHERE task_id = $1")
+            .bind(r.task_id.0)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(serr)?;
+        if held.is_none() && written >= i64::from(task_records_max) {
+            held = Some(margincode_core::screen::MANY_RECORDS);
+        }
+    }
     if r.kind == RecordKind::Question {
         // the task's row is locked, so of two inserts at once the second counts the first's
         sqlx::query("SELECT 1 FROM tasks WHERE id = $1 FOR UPDATE")
@@ -2905,7 +2943,7 @@ async fn insert_record(
     .bind(&r.author_agent)
     .bind(receipt_hex)
     .bind(r.draft)
-    .bind(held.map(|h| h.as_str()))
+    .bind(held)
     .bind(&r.source)
     .bind(outside)
     .execute(&mut **tx)
@@ -2934,7 +2972,7 @@ async fn insert_record(
             }
         }
         Some(h) => {
-            let payload = serde_json::json!({"record": record_id, "reason": h.as_str(),
+            let payload = serde_json::json!({"record": record_id, "reason": h,
                                              "by": r.author_agent});
             insert_event(tx, &repo, "record:held", Some(r.task_id), None, payload).await?;
         }

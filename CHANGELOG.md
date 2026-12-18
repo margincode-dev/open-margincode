@@ -4,6 +4,30 @@
 
 ## 0.0.11 (2026-12-17)
 
+- **`av export --no-held`: an export without the records held for a person.** `av export
+  --no-held` (`GET /v1/repos/{name}/export?held=false`) writes the same format (version 1) but
+  leaves out every record held when its page is read, with its verdicts and their reviews, and
+  writes `(held for a person)` for the title and goal of a task whose text is held. Its header
+  adds `"held":false` and counts the records not held; its end line adds `"held_left_out":N`,
+  which `av export` prints on standard error; `av export --no-held` fails on a header without
+  `"held":false` (a daemon that ignored the parameter and sent everything). Such a file is not a
+  complete backup: held records are missing until a person releases them, and a verdict on a
+  kept record whose evidence quotes a held one is exported as cited (in `docs/backlog.md`). The
+  guard is asked with a new kind, `HeldRead::ExportWithoutHeld`, in place of `HeldRead::Export`,
+  so a daemon built on Margincode may allow this export where it refuses the full one; when a
+  full export is refused (`422`), `av export` adds the line "try `av export --no-held`, or ask a
+  person with board access". One export of a repository at a time, in either mode. The full
+  export is unchanged. `PgStore::export_bounds` now also returns how many records are held. No
+  migration.
+- **A daemon built on Margincode can refuse the sessions list.** `GET /v1/repos/{name}/sessions`
+  (which agent tool and model ran each session, what outside content its hooks reported, how
+  many records the pre-read hook showed it) asks a new guard question, `Guarded::ReadSessions {
+  repo }`, once the repository is known to exist and before any row is read; a refusal is `422`
+  ("cannot list the sessions of REPO: ..."). `AllowAll` allows it, so Community behaves as
+  before. It is the only route that returns session rows; the export has none. **Upgrade note
+  for embedders:** `Guarded` gains `ReadSessions` and `HeldRead` gains `ExportWithoutHeld`, so a
+  guard that matches either enum exhaustively needs a new match arm (a `ReadHeld` arm that
+  refuses every `what` now refuses the export without held records too).
 - **A person can hold a record by hand, a task's records past a cap are held, and the trust
   prompt asks in groups.** `av hold rec:ID --reason "…"` (`POST /v1/records/{id}/hold`, `{by,
   reason}`: one line of 1 to 200 characters) holds any record for a person, stored with the

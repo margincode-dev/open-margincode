@@ -132,6 +132,11 @@ pub enum Guarded<'a> {
     /// Asked once the record is known and before anything is written, so a refusal leaves it as
     /// it was.
     HoldRecord { record: &'a Record, by: &'a str },
+    /// A caller would list `repo`'s agent sessions (`GET /v1/repos/{name}/sessions`): which
+    /// agent tool and model ran each, what outside content its hooks reported and how many
+    /// records the pre-read hook showed it. The route carries no actor. Asked once the
+    /// repository is known to exist and before any row is read; a refusal reads nothing.
+    ReadSessions { repo: &'a str },
 }
 
 /// What `Guarded::ReadHeld` would read.
@@ -139,6 +144,10 @@ pub enum Guarded<'a> {
 pub enum HeldRead {
     /// `GET /v1/repos/{name}/export`: every record of the repository, held ones marked `held`.
     Export,
+    /// `GET /v1/repos/{name}/export?held=false`: the records not held now, with a held task's
+    /// title and goal as `screen::HELD_TEXT`; held records' words are not in it (but for a
+    /// verdict's evidence quoting one, `docs/record-format.md`).
+    ExportWithoutHeld,
     /// `GET /v1/repos/{name}/held`: the held records alone, with why each is held, and the
     /// `suspect` verdicts that hold nothing, with their records' summaries (`suspected`).
     List,

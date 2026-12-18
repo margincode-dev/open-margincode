@@ -8,6 +8,7 @@ plan. It is the records only: what else the daemon keeps about a repository is l
 av export                       # this repository's records to standard output
 av export -o memory.ndjson      # to a file; prints the count on standard error
 av export --repo myrepo -o myrepo.ndjson
+av export --no-held -o shared.ndjson   # without the records held for a person (not a backup)
 ```
 
 Inside a task workspace the repository is the task's; in your own checkout it is the
@@ -16,7 +17,8 @@ route `GET /v1/repos/{name}/export` (behind the token like every route; `404` fo
 the daemon does not have), so `curl` works too. One export of a repository runs at a time: a
 second while the first is still being written is `429`. A daemon built on Margincode may refuse
 the export to some callers (`422`), since it holds records held for a person, those a
-dream's `suspect` verdict held included.
+dream's `suspect` verdict held included; it may still allow them the export without held records
+(below), and `av export` then says to try `av export --no-held`.
 
 ## What is exported, and what is not
 
@@ -162,6 +164,35 @@ not through its state.
 
 An importer or any tool that hands records to agents must not hand a record with `held` `true`
 to an agent as a normal note: show it to a person, with its `held_reason`, or leave it out.
+
+## Without held records (`av export --no-held`)
+
+`av export --no-held` (`GET /v1/repos/{name}/export?held=false`) writes the same format, but
+leaves out every record held for a person at the moment its page is read (`held` `true`), with
+everything that would carry its words: its verdicts and their reviews go with it. A task whose
+title and goal are held (its first intent is held) is written with `(held for a person)` for its
+`title` and `goal` on every record of it the file carries; its `slug` stays (a task started with
+held text has the slug `held-task`). Every record in the file has `held` `false`.
+
+The header says so with `"held":false` (absent from a full export), counts the records that were
+not held when the export began, and the end line adds how many records it left out:
+
+```json
+{"format":"margincode-records","version":1,"repo":"demo","exported_at":"2026-12-16T15:26:45.401872Z","records":5,"held":false}
+{"end":true,"records":5,"held_left_out":2}
+```
+
+`records` in the end line is still the number of record lines written. `av export --no-held`
+prints the number left out on standard error, and fails when the header lacks `"held":false`
+(an older daemon that ignores `held=false` and sends every record).
+
+**A file written with `--no-held` is not a complete backup**: the held records are missing until
+a person releases them (`av release`); a released record is in the next export. Two things can
+still carry a held record's words: a verdict on a record in the file whose `evidence` quotes the
+held record (`{record, quote}`), which is exported as cited; and the `superseded_by` and
+`supersedes` ids, which name a record without its text. A daemon built on Margincode asks its
+guard about this export apart from the full one (`HeldRead::ExportWithoutHeld`), so it may allow
+it to callers it refuses the full export.
 
 ## Versions
 

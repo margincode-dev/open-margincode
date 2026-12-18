@@ -7,8 +7,14 @@
 //! (`created_at` is the transaction's start) can be added or left out, so the header's count may
 //! differ from the lines; the end line's never does.
 //!
-//! Before the first line the guard is asked (`Guarded::ReadHeld`, as held records are in it),
-//! and one export of a repository runs at a time: a second is HTTP 429 until the first ends.
+//! With `held=false` the records held now (`Record::held`) are left out, with their verdicts,
+//! and a task whose text is held (`screen::task_text_held`) is written with `screen::HELD_TEXT`
+//! for its title and goal; the header says `"held": false` and the end line counts the records
+//! left out (`held_left_out`). Not a complete backup.
+//!
+//! Before the first line the guard is asked (`Guarded::ReadHeld`, as held records are in it, or
+//! `HeldRead::ExportWithoutHeld` with `held=false`), and one export of a repository runs at a
+//! time, in either mode: a second is HTTP 429 until the first ends.
 
 use axum::Json;
 use axum::body::Body;
@@ -19,7 +25,7 @@ use futures::{StreamExt, stream};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use margincode_core::{AvError, RecordId, Result, private};
+use margincode_core::{AvError, RecordId, Result, TaskId, private, screen};
 use margincode_store::ExportKey;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -65,6 +71,8 @@ impl Drop for Permit {
 #[derive(Deserialize)]
 pub(crate) struct ExportQuery {
     page: Option<i64>,
+    /// `false`: leave out the records held now.
+    held: Option<bool>,
 }
 
 pub(crate) async fn export(
@@ -75,7 +83,12 @@ pub(crate) async fn export(
     if !st.store.list_repos().await?.iter().any(|r| r.name == repo) {
         return Err(AvError::NotFound(format!("repo {repo}")).into());
     }
-    let what = crate::HeldRead::Export;
+    let with_held = q.held.unwrap_or(true);
+    let what = if with_held {
+        crate::HeldRead::Export
+    } else {
+        crate::HeldRead::ExportWithoutHeld
+    };
     st.ask_guard(crate::Guarded::ReadHeld { repo: &repo, what })
         .await
         .map_err(|reason| AvError::IllegalState(format!("cannot export {repo}: {reason}")))?;
@@ -89,34 +102,43 @@ pub(crate) async fn export(
             .into_response());
     };
     let page = q.page.unwrap_or(PAGE).clamp(MIN_PAGE, PAGE);
-    let (count, last) = st.pg.export_bounds(&repo).await?;
-    let head = json!({
+    let (count, held, last) = st.pg.export_bounds(&repo).await?;
+    let mut head = json!({
         "format": FORMAT,
         "version": VERSION,
         "repo": repo,
         "exported_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
         "records": count,
     });
+    if !with_held {
+        head["records"] = json!(count - held);
+        head["held"] = json!(false);
+    }
     let first = stream::once(async move { Ok::<_, AvError>(format!("{head}\n")) });
     let rest = stream::try_unfold(
-        Some((st, repo, last, None::<ExportKey>, 0usize, permit)),
+        Some((st, repo, last, None::<ExportKey>, (0usize, 0usize), permit)),
         move |state| async move {
-            let Some((st, repo, last, after, written, permit)) = state else {
+            let Some((st, repo, last, after, (written, left), permit)) = state else {
                 return Ok(None);
             };
             let page = match last {
-                Some(last) if after != Some(last) => lines(&st, &repo, after, last, page).await?,
+                Some(last) if after != Some(last) => {
+                    lines(&st, &repo, after, last, page, with_held).await?
+                }
                 _ => None,
             };
             Ok(Some(match page {
-                Some((text, key, n)) => {
-                    let next = (st, repo, last, Some(key), written + n, permit);
+                Some((text, key, n, out)) => {
+                    let next = (st, repo, last, Some(key), (written + n, left + out), permit);
                     (text, Some(next))
                 }
-                None => (
-                    format!("{}\n", json!({"end": true, "records": written})),
-                    None,
-                ),
+                None => {
+                    let mut end = json!({"end": true, "records": written});
+                    if !with_held {
+                        end["held_left_out"] = json!(left);
+                    }
+                    (format!("{end}\n"), None)
+                }
             }))
         },
     );
@@ -139,20 +161,31 @@ fn clean_quotes(st: &AppState, evidence: &mut Value) {
     }
 }
 
-/// One page as lines, the key of its last record and how many records it holds; `None` when
-/// nothing is left.
+/// One page as lines, the key of its last record, how many records it writes and how many held
+/// ones it leaves out (none `with_held`); `None` when nothing is left.
 async fn lines(
     st: &AppState,
     repo: &str,
     after: Option<ExportKey>,
     last: ExportKey,
     page: i64,
-) -> Result<Option<(String, ExportKey, usize)>> {
-    let recs = st.pg.export_records(repo, after, last, page).await?;
+    with_held: bool,
+) -> Result<Option<(String, ExportKey, usize, usize)>> {
+    let mut recs = st.pg.export_records(repo, after, last, page).await?;
     let Some((newest, _)) = recs.last() else {
         return Ok(None);
     };
     let key = (newest.created_at, newest.id.0);
+    let read = recs.len();
+    if !with_held {
+        recs.retain(|(r, _)| !r.held());
+        let tasks: Vec<TaskId> = recs.iter().map(|(_, t)| t.id).collect();
+        let text_held = st.store.tasks_text_held(&tasks).await?;
+        for (_, task) in recs.iter_mut().filter(|(_, t)| text_held.contains(&t.id)) {
+            task.title = screen::HELD_TEXT.into();
+            task.goal = screen::HELD_TEXT.into();
+        }
+    }
     let ids: Vec<_> = recs.iter().map(|(r, _)| r.id).collect();
     let mut verdicts: HashMap<RecordId, Vec<Value>> = HashMap::new();
     for (v, reviews) in st.pg.verdicts_on(&ids).await? {
@@ -176,5 +209,5 @@ async fn lines(
         text.push_str(&line.to_string());
         text.push('\n');
     }
-    Ok(Some((text, key, n)))
+    Ok(Some((text, key, n, read - n)))
 }

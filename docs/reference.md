@@ -2268,7 +2268,7 @@ av export --no-held -o shared.ndjson  # without the records held for a person (n
 
 `av export --no-held` (`?held=false`) leaves out every record held for a person when its page is
 read, with its verdicts and their reviews, and writes `(held for a person)` for the title and goal
-of a task whose text is held. Its header adds `"held":false`, its end line `"held_left_out":N`,
+of a task whose text is held, and `held-task` for its slug. Its header adds `"held":false`, its end line `"held_left_out":N`,
 and `av export` prints that number on standard error; it fails when the daemon sent a header
 without `"held":false` (an older daemon), and writes nothing anywhere before that header has
 arrived whole and been checked. Such a file is not a complete backup: the held records
@@ -3292,8 +3292,12 @@ live-work warning, `expand task:<slug>`, a review or handoff bundle, `why`, a dr
 `next`'s dry run, the `task` of a claim's and of `next`'s answer, the MCP `status` tool, `av
 bisect`, and the task routes: `GET /v1/tasks/{id}` (which also says `"text_held": true`, so `av
 notes` publishes neither), `GET /v1/tasks`, `GET /v1/attention`, `GET /v1/office`, an agent's
-timeline and the context outcomes' rows, so the dashboard (`/ui`) shows the stand-in too. Its
-merge and revert commits are titled `task <slug>`, and the merge's message is a clean intent that
+timeline, the open questions (`GET /v1/questions`) and the context outcomes' rows, so the
+dashboard (`/ui`) shows the stand-in too. In the same places its slug is shown as `held-task`,
+also for a task held after it started (its slug was made from its title): that stand-in names no
+task, so `av expand task:<slug>`, `at=task:<slug>` and `av <command> <slug>` still take the
+stored slug, which the task's workspace path also names (its owner works there). Its merge and
+revert commits are titled `task <slug>` (the stored slug), and the merge's message is a clean intent that
 restates it, or nothing. The answer that created the task shows them, with a `held` line. A task
 from before the screen (its intent neither held nor released) shows them. A person reads them in
 the held list (`av held`, the held intent's text) and in `av export`, which a daemon built on

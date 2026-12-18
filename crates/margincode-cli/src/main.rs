@@ -4237,10 +4237,14 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             if s(&t["base_change"]).is_empty() {
                 return Err(CliError::Local("the task has no workspace yet".into()));
             }
-            let head = format!("task:{}", s(&t["slug"]));
+            // what `task:<slug>` names, by commit: a held task is shown with a stand-in slug
+            let head = match s(&t["head_change"]) {
+                "" => s(&t["base_change"]),
+                head => head,
+            };
             let r = client.get(
                 &format!("/v1/repos/{}/diff", s(&t["repo"])),
-                &[("from", s(&t["base_change"])), ("to", head.as_str())],
+                &[("from", s(&t["base_change"])), ("to", head)],
             )?;
             let files = r["files"].as_array().cloned().unwrap_or_default();
             let found: Vec<String> = files

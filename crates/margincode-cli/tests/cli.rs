@@ -1150,6 +1150,47 @@ fn diff_check_fails_on_trailing_whitespace_and_passes_clean() {
     assert!(clean.contains("in 1 text file(s)"), "{clean}");
 }
 
+/// A task held after it started is shown with the slug `held-task`, which names no workspace:
+/// `av diff --check` reads its change by commit.
+#[test]
+fn diff_check_reads_a_task_held_after_it_started() {
+    let (d, ws, scratch) = started();
+    std::fs::write(ws.join("notes.md"), "fine\nspace \n").unwrap();
+    ok(av(&d, &ws, &["checkpoint"]));
+    let task = task_file(&ws)["task"].as_str().unwrap().to_owned();
+    let recs = get_json(&d, &format!("/v1/tasks/{task}/records"));
+    let intent = recs["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "intent")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ok(av(
+        &d,
+        scratch.path(),
+        &[
+            "hold",
+            &intent,
+            "--reason",
+            "names a customer",
+            "--by",
+            "ana",
+        ],
+    ));
+    let shown = get_json(&d, &format!("/v1/tasks/{task}"));
+    assert_eq!(shown["task"]["slug"], "held-task", "{shown}");
+    let o = av(&d, &ws, &["diff", "--check"]);
+    assert_eq!(o.status.code(), Some(2), "{}{}", out(&o), err(&o));
+    assert!(
+        out(&o).contains("notes.md:2: trailing whitespace"),
+        "{}",
+        out(&o)
+    );
+}
+
 #[test]
 fn validate_runs_the_required_convention_checks() {
     let (d, ws, scratch) = started();

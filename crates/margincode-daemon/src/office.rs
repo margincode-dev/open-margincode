@@ -50,12 +50,12 @@ async fn timeline(
     Ok(Json(json!({ "agent": name, "items": items })))
 }
 
-/// `items` with each task's title as an agent is shown it (`api::shown_title`).
+/// `items` with each task's title and slug as an agent is shown them (`api::hide_held`).
 async fn shown_timeline(st: &AppState, mut items: Vec<TimelineItem>) -> Result<Vec<TimelineItem>> {
     let ids: Vec<TaskId> = items.iter().map(|i| TaskId(i.task_id)).collect();
     let held = st.store.tasks_text_held(&ids).await?;
     for i in &mut items {
-        i.title = crate::api::shown_title(&held, i.task_id, std::mem::take(&mut i.title));
+        crate::api::hide_held(&held, i.task_id, &mut i.title, &mut i.slug);
     }
     Ok(items)
 }

@@ -55,6 +55,10 @@ pub fn told(reason: &str) -> String {
 /// What an agent is shown in place of a task's title or goal held for a person.
 pub const HELD_TEXT: &str = "(held for a person)";
 
+/// The slug of a task started with held text, and what an agent is shown in place of the slug
+/// of a task whose text is held: a slug is made from the title.
+pub const HELD_SLUG: &str = "held-task";
+
 /// A task's title and goal are held text while the intent written from them (the task's first
 /// intent; `records` oldest first) is held (`Record::held`): no agent is shown them but in the
 /// answer that created the task, and no commit carries them. A task whose first intent was
@@ -66,7 +70,9 @@ pub fn task_text_held(records: &[Record]) -> bool {
         .is_some_and(Record::held)
 }
 
-/// `task` as an agent is shown it: title and goal `HELD_TEXT` while `task_text_held`.
+/// `task` as an agent is shown it: title and goal `HELD_TEXT` and slug `HELD_SLUG` while
+/// `task_text_held`. Its workspace path still names the stored slug, and so does every lookup
+/// by slug: a shown task's slug names no task.
 pub async fn shown_task(store: &dyn IntentStore, mut task: Task) -> Result<Task> {
     if task_text_held(&store.task_records(task.id).await?) {
         hide_text(&mut task);
@@ -92,6 +98,7 @@ pub async fn shown_tasks<'a>(
 }
 
 fn hide_text(task: &mut Task) {
+    task.slug = HELD_SLUG.into();
     task.title = HELD_TEXT.into();
     task.goal = HELD_TEXT.into();
 }

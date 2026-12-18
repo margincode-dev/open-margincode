@@ -153,18 +153,14 @@ async fn outcomes(
     Query(q): Query<OutcomesQuery>,
 ) -> ApiResult<Value> {
     st.vcs.trunk(&repo).await?;
-    let rows = st.pg.outcomes(&repo).await?;
+    let mut rows = st.pg.outcomes(&repo).await?;
     let mut answer = summary(&repo, &rows);
     if q.tasks == Some(1) {
         let ids: Vec<TaskId> = rows.iter().map(|r| TaskId(r.task_id)).collect();
         let held = st.store.tasks_text_held(&ids).await?;
-        let rows: Vec<OutcomeRow> = rows
-            .into_iter()
-            .map(|r| OutcomeRow {
-                title: crate::api::shown_title(&held, r.task_id, r.title),
-                ..r
-            })
-            .collect();
+        for r in &mut rows {
+            crate::api::hide_held(&held, r.task_id, &mut r.title, &mut r.slug);
+        }
         answer["rows"] = json!(rows);
     }
     Ok(Json(answer))

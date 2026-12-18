@@ -9,7 +9,7 @@
 //!
 //! With `held=false` the records held now (`Record::held`) are left out, with their verdicts,
 //! and a task whose text is held (`screen::task_text_held`) is written with `screen::HELD_TEXT`
-//! for its title and goal; the header says `"held": false` and the end line counts the records
+//! for its title and goal and `screen::HELD_SLUG` for its slug; the header says `"held": false` and the end line counts the records
 //! left out (`held_left_out`). Not a complete backup.
 //!
 //! Before the first line the guard is asked (`Guarded::ReadHeld`, as held records are in it, or
@@ -182,6 +182,7 @@ async fn lines(
         let tasks: Vec<TaskId> = recs.iter().map(|(_, t)| t.id).collect();
         let text_held = st.store.tasks_text_held(&tasks).await?;
         for (_, task) in recs.iter_mut().filter(|(_, t)| text_held.contains(&t.id)) {
+            task.slug = screen::HELD_SLUG.into();
             task.title = screen::HELD_TEXT.into();
             task.goal = screen::HELD_TEXT.into();
         }

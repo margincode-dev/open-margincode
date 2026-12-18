@@ -171,8 +171,8 @@ to an agent as a normal note: show it to a person, with its `held_reason`, or le
 leaves out every record held for a person at the moment its page is read (`held` `true`), with
 everything that would carry its words: its verdicts and their reviews go with it. A task whose
 title and goal are held (its first intent is held) is written with `(held for a person)` for its
-`title` and `goal` on every record of it the file carries; its `slug` stays (a task started with
-held text has the slug `held-task`). Every record in the file has `held` `false`.
+`title` and `goal`, and `held-task` for its `slug` (made from its title), on every record of it
+the file carries; the full export keeps the stored slug. Every record in the file has `held` `false`.
 
 The header says so with `"held":false` (absent from a full export), counts the records that were
 not held when the export began, and the end line adds how many records it left out:

@@ -1153,7 +1153,7 @@ async fn gather_structural(
     let handle = format!(
         "# {} · {} · {}",
         shown.title,
-        task.slug,
+        shown.slug,
         task.status.as_str()
     );
     // a checkout holds every file of the head
@@ -1178,7 +1178,7 @@ async fn gather_structural(
         format!(
             "{handle}\nGoal: {} (`av expand task:{}` prints the rest)",
             clip(goal, MAX_GOAL_CHARS),
-            task.slug
+            shown.slug
         )
     };
     // a repo's memory changes nothing: no Changed line
@@ -1198,7 +1198,7 @@ async fn gather_structural(
     };
     items.push(
         item(
-            format!("task:{}", task.slug),
+            format!("task:{}", shown.slug),
             Section::Task,
             1.0,
             [handle, summary, full],

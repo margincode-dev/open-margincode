@@ -1124,7 +1124,7 @@ impl IntentStore for PgStore {
         // the slug names the workspace and the held task's commits (`task <slug>`), so a title
         // the screen holds does not make it
         let base = if margincode_core::screen::screen(&t.title, &t.goal).is_some() {
-            "held-task".to_owned()
+            margincode_core::screen::HELD_SLUG.to_owned()
         } else {
             task_slug(&t.title)
         };

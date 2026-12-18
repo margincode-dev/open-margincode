@@ -21,6 +21,13 @@
   --no-held`, or ask a person with board access". One export of a repository at a time, in
   either mode. The full export is unchanged. `PgStore::export_bounds` now also returns how many
   records are held. No migration.
+- **A held task's slug no longer shows its title.** A task whose title and goal are held is now
+  shown with the slug `held-task` wherever it is shown with `(held for a person)` (the task
+  routes, attention, the office, timelines, outcome rows, open questions, packs, bundles, claims
+  and `next`, `av export --no-held`), also when its intent was held after the task started, when
+  its slug was made from the title. The stand-in names no task: lookups by slug, the workspace
+  path and the merge commit's `task <slug>` keep the stored one, and `av diff --check` now names
+  the task's head commit rather than `task:<slug>`.
 - **A daemon built on Margincode can refuse the sessions list.** `GET /v1/repos/{name}/sessions`
   (which agent tool and model ran each session, what outside content its hooks reported, how
   many records the pre-read hook showed it) asks a new guard question, `Guarded::ReadSessions {

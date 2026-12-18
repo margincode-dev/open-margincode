@@ -172,6 +172,7 @@ async fn open(State(st): State<AppState>, Query(q): Query<OpenQuery>) -> ApiResu
     let mut out = vec![];
     for r in st.store.open_questions(repo).await? {
         let task = st.store.get_task(r.task_id).await?;
+        let task = margincode_core::screen::shown_task(&*st.store, task).await?;
         let asked: Option<Asked> = serde_json::from_str(&r.body).ok();
         out.push(json!({
             "id": r.id,

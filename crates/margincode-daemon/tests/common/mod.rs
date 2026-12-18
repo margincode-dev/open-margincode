@@ -122,26 +122,32 @@ pub async fn env_with_vcs(
     wrap: impl FnOnce(Arc<dyn margincode_core::Vcs>) -> Arc<dyn margincode_core::Vcs>,
     tweak: impl FnOnce(AppState) -> AppState,
 ) -> Env {
-    env_full(wrap, |i| i, tweak, Router::new()).await
+    env_full(wrap, |i| i, |p| p, tweak, Router::new()).await
 }
 
 pub async fn env_with_index(
     wrap: impl FnOnce(Arc<dyn CodeIndex>) -> Arc<dyn CodeIndex>,
     tweak: impl FnOnce(AppState) -> AppState,
 ) -> Env {
-    env_full(|v| v, wrap, tweak, Router::new()).await
+    env_full(|v| v, wrap, |p| p, tweak, Router::new()).await
 }
 
 pub async fn env_with_routes(
     tweak: impl FnOnce(AppState) -> AppState,
     extra: Router<AppState>,
 ) -> Env {
-    env_full(|v| v, |i| i, tweak, extra).await
+    env_full(|v| v, |i| i, |p| p, tweak, extra).await
+}
+
+/// An env whose store is built with `store` (`PgStore::with_task_records_max`).
+pub async fn env_with_store(store: impl FnOnce(PgStore) -> PgStore) -> Env {
+    env_full(|v| v, |i| i, store, |s| s, Router::new()).await
 }
 
 async fn env_full(
     wrap: impl FnOnce(Arc<dyn margincode_core::Vcs>) -> Arc<dyn margincode_core::Vcs>,
     wrap_index: impl FnOnce(Arc<dyn CodeIndex>) -> Arc<dyn CodeIndex>,
+    wrap_store: impl FnOnce(PgStore) -> PgStore,
     tweak: impl FnOnce(AppState) -> AppState,
     extra: Router<AppState>,
 ) -> Env {
@@ -149,7 +155,7 @@ async fn env_full(
     let src = fixture_git_repo();
     let store_dir = TempDir::new().unwrap();
     let ws = TempDir::new().unwrap();
-    let store = Arc::new(PgStore::connect(&db.url).await.unwrap());
+    let store = Arc::new(wrap_store(PgStore::connect(&db.url).await.unwrap()));
     let index = wrap_index(Arc::new(PgIndex::new(store.pool().clone())));
     let vcs = wrap(Arc::new(JjVcs::new(
         store_dir.path().to_path_buf(),

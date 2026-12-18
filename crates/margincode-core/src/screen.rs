@@ -39,6 +39,14 @@ impl Held {
 /// The `held_reason` of a record a dream's `suspect` verdict held (`PgStore::hold_suspect`).
 pub const SUSPECT: &str = "a dream judged it suspect";
 
+/// The `held_reason` of a record written past its task's cap (`AV_TASK_RECORDS_MAX`).
+pub const MANY_RECORDS: &str = "many records from one task";
+
+/// The `held_reason` of a record a person held by hand (`POST /v1/records/{id}/hold`).
+pub fn by_person(reason: &str) -> String {
+    format!("held by a person: {reason}")
+}
+
 /// What the writer of a held record is told.
 pub fn told(reason: &str) -> String {
     format!("held for a person ({reason}): not shown to other agents until released")

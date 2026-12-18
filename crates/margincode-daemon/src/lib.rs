@@ -154,6 +154,9 @@ pub struct AppState {
 /// `AV_DREAM_SUSPECT_MAX` when unset.
 pub const DREAM_SUSPECT_MAX: u32 = 5;
 
+/// `AV_TASK_RECORDS_MAX` when unset.
+pub const TASK_RECORDS_MAX: u32 = 200;
+
 impl AppState {
     /// No semantic layer: `POST /v1/reindex` only rebuilds the outbox.
     pub fn new(

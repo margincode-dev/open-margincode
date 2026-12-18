@@ -94,11 +94,8 @@ impl Runner<'_> {
                     "output_tail": tail, "runner": self.name}),
         )?;
         let _ = std::fs::remove_dir_all(&dir);
-        println!(
-            "{} {} (`{command}`, exit {code})",
-            &change[..change.len().min(12)],
-            if code == 0 { "passed" } else { "FAILED" }
-        );
+        let short: String = change.chars().take(12).collect();
+        println!("{}", trust::result_line(&short, command, code));
         Ok(code)
     }
 

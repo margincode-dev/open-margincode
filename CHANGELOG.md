@@ -4,6 +4,25 @@
 
 ## 0.0.11 (2026-12-17)
 
+- **A person can hold a record by hand, a task's records past a cap are held, and the trust
+  prompt asks in groups.** `av hold rec:ID --reason "…"` (`POST /v1/records/{id}/hold`, `{by,
+  reason}`: one line of 1 to 200 characters) holds any record for a person, stored with the
+  reason `held by a person: …` and `record:held`; it is then held as any other (hidden from every
+  agent, listed by `av held`, released with `av release`, exported held), the record it
+  superseded is live again, holding it again keeps the first reason, and a record released
+  before is held again. No MCP tool holds a record. A new guard question,
+  `Guarded::HoldRecord { record, by }`, is asked before the hold and allowed by default; a guard
+  that matches every `Guarded` variant needs a new match arm. A task with `AV_TASK_RECORDS_MAX`
+  records (default 200, of every kind, held ones included; `0` turns it off) has every further
+  record held (`many records from one task`), not refused; the count takes a lock on the task's
+  row, so writes at once do not pass it, and a repo's memory, mined history, seeds and imports
+  are not capped. `av validate`'s `check` lines and `av runner`'s result line now write out
+  control characters in a rule's handle, a change and a command from the daemon. The trust
+  prompt for new or changed check commands approves at most 5 per answer and asks again for the
+  next group; a no stops there and keeps the approvals given before. A runbook,
+  [docs/poisoned-note.md](docs/poisoned-note.md), says what to do when a note tries to steer
+  agents. These reduce the risk; they prevent nothing: a plausible false note with no command or
+  link passes every screen.
 - **The write screen holds more records for a person, and packs mark more record lines.** The
   screen now reads full-width letters as ASCII, Cyrillic and Greek look-alike letters inside a
   Latin word as Latin, and a line ending in `\` joined to the next (the stored text is
@@ -91,8 +110,12 @@
   show|log|why|search` only, `--permission-mode dontAsk` and `--strict-mcp-config` (no web tools,
   no MCP servers), unless the command sets its own tools or permissions, or with
   `--no-tool-limits` or `AV_DREAM_TOOL_LIMITS=off`; other agent CLIs and scripts are run as
-  given. These limits were not tried in a real Claude Code run; if a rule does not match a read,
-  that read is denied and the dream goes on without it. This reduces the risk of a dream being steered or of an injected note surviving; it
+  given. These limits were checked once, with Claude Code 2.1.351 on Windows, the dream's exact
+  flags, a stub in place of the model and a stand-in `av`: the four reads (`av show PATH`, `av
+  log --path PATH`, `av why PATH:LINE`, `av search "words"`) and a write to `verdicts.json` were
+  allowed; the same read with `--repo $AV_REPO`, other `av` subcommands, `curl`, a redirect and a
+  write to another file were denied. Other Claude Code versions may differ; if a rule does not
+  match a read, that read is denied and the dream goes on without it. This reduces the risk of a dream being steered or of an injected note surviving; it
   prevents neither: a plausible false note with no command or link passes, and a steered dream
   can still propose wrong ordinary verdicts, which still need a second look.
 - **A record says how it was written and whether its task's agents had read outside content.**

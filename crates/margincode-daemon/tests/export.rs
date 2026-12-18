@@ -533,6 +533,34 @@ async fn a_second_export_of_a_repository_waits_for_the_first_to_end() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_record_held_by_hand_is_exported_held_with_the_persons_reason() {
+    let e = env().await;
+    let t = start_task(&e, "First work").await;
+    let rec = post(
+        &e,
+        &format!("/v1/tasks/{}/records", id(&t)),
+        note("greeter is plain"),
+    )
+    .await;
+    let handle = format!("rec:{}", &rec["id"].as_str().unwrap().replace('-', "")[..8]);
+    post(
+        &e,
+        &format!("/v1/records/{handle}/hold"),
+        json!({"by": "ana", "reason": "steers agents"}),
+    )
+    .await;
+    let (status, _, body) = export(&e, "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let all = lines(&body);
+    let got = by_summary(&all[1..], "greeter is plain");
+    assert_eq!(got["held"], true, "{got}");
+    assert_eq!(
+        got["held_reason"], "held by a person: steers agents",
+        "{got}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_suspect_verdict_is_exported_with_the_hold_it_made() {
     let e = env().await;
     let t = start_task(&e, "First work").await;

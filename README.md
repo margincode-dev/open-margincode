@@ -214,7 +214,8 @@ Bugs and ideas are welcome in [issues](https://github.com/margincode-dev/open-ma
 outside content (web, MCP, downloads), and packs, `av pr-check` and `av search` mark one that came
 after outside content. Dreams treat what they read as data and can hold a record that tries to
 steer its readers (`suspect`), and a Claude Code dream gets fewer tools. Held words stay held on
-the task and verdict routes, and the write screen holds more kinds of steering text. **In 0.0.10:** `av export` writes every record in an open format (`docs/record-format.md`),
+the task and verdict routes, the write screen holds more kinds of steering text,
+and a person can hold any record by hand (`av hold`). **In 0.0.10:** `av export` writes every record in an open format (`docs/record-format.md`),
 `av pr-check` puts the repository's memory on any pull request (with a GitHub workflow), the
 daemon notes which agent tool and model each session ran, and `margincode-bench replay` tries an
 agent and model on your repository's own past changes. A record that reads as an attack on
@@ -248,6 +249,7 @@ second look, and `av init --for antigravity` connects Google's Antigravity CLI
 
 - **[Reference](docs/reference.md)**: every command, configuration, the Docker stack, design,
   architecture and the full measurements.
+- [A note in memory tries to steer agents: what to do](docs/poisoned-note.md)
 - [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Benchmarks](bench/README.md)
 - The CLI is `margincode`, with the short alias `av`.
 

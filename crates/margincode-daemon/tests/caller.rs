@@ -697,6 +697,40 @@ async fn the_guard_can_allow_the_export_without_held_records_and_refuse_the_full
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_export_without_held_asks_for_the_full_one_and_a_bad_held_is_a_400() {
+    let (e, seen) = guarded(true).await;
+    start_task(&e, "First work").await;
+    for uri in ["/v1/repos/demo/export", "/v1/repos/demo/export?held=true"] {
+        let before = seen.asked().len();
+        let (status, body) = call_with(&e.app, "GET", uri, None, &[(KEY, "agent")]).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
+        let asked: Vec<_> = seen.asked()[before..]
+            .iter()
+            .map(|(w, _)| w.clone())
+            .filter(|w| w.starts_with("read held"))
+            .collect();
+        assert_eq!(
+            asked,
+            [format!("read held {:?} of demo", HeldRead::Export)],
+            "{uri}"
+        );
+    }
+    for held in ["0", "no", ""] {
+        let uri = format!("/v1/repos/demo/export?held={held}");
+        let before = seen.asked().len();
+        let (status, body) = call_with(&e.app, "GET", &uri, None, &[(KEY, "admin")]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        assert!(
+            !seen.asked()[before..]
+                .iter()
+                .any(|(w, _)| w.starts_with("read held")),
+            "{uri}: the guard is not asked: {:?}",
+            seen.asked()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_guard_can_refuse_the_sessions_list_before_any_row_is_read() {
     let (e, seen) = guarded(true).await;
     let t = start_task(&e, "First work").await;

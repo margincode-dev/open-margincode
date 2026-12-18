@@ -2270,11 +2270,12 @@ av export --no-held -o shared.ndjson  # without the records held for a person (n
 read, with its verdicts and their reviews, and writes `(held for a person)` for the title and goal
 of a task whose text is held. Its header adds `"held":false`, its end line `"held_left_out":N`,
 and `av export` prints that number on standard error; it fails when the daemon sent a header
-without `"held":false` (an older daemon). Such a file is not a complete backup: the held records
+without `"held":false` (an older daemon), and writes nothing anywhere before that header has
+arrived whole and been checked. Such a file is not a complete backup: the held records
 are missing until a person releases them (`av release`), and a verdict that quotes a held record
 in its evidence is exported as cited. A daemon built on Margincode asks its guard about it apart
 (`HeldRead::ExportWithoutHeld`), so it may allow it where it refuses the full export; when the
-full export is refused (`422`), `av export` adds a line suggesting `av export --no-held` or a
+guard refuses the full export (`422`), `av export` adds a line suggesting `av export --no-held` or a
 person with board access.
 
 The route is `GET /v1/repos/{name}/export` (behind the token like every route; `404` for an

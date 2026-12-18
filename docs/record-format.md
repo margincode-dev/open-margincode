@@ -184,7 +184,8 @@ not held when the export began, and the end line adds how many records it left o
 
 `records` in the end line is still the number of record lines written. `av export --no-held`
 prints the number left out on standard error, and fails when the header lacks `"held":false`
-(an older daemon that ignores `held=false` and sends every record).
+(an older daemon that ignores `held=false` and sends every record); it writes nothing, to
+standard output, a file or a pipe, before that header has arrived whole and been checked.
 
 **A file written with `--no-held` is not a complete backup**: the held records are missing until
 a person releases them (`av release`); a released record is in the next export. Two things can

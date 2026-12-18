@@ -1756,10 +1756,14 @@ fn export_temp(file: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
 }
 
 /// A writer that keeps an export's first line, its last complete one and how many lines it saw.
+/// With `no_held` it forwards nothing until the first line is complete and says `"held": false`,
+/// so an export of a daemon that ignores `?held=false` reaches no output.
 struct Tally<W> {
     inner: W,
     /// The export was asked to leave held records out.
     no_held: bool,
+    /// What arrived before the header was checked, held back from `inner`.
+    held_back: Vec<u8>,
     head: Vec<u8>,
     last: Vec<u8>,
     /// The line being written, empty once the last one ended.
@@ -1772,6 +1776,7 @@ impl<W: std::io::Write> Tally<W> {
         Tally {
             inner,
             no_held,
+            held_back: Vec::new(),
             head: Vec::new(),
             last: Vec::new(),
             line: Vec::new(),
@@ -1803,11 +1808,6 @@ impl<W: std::io::Write> Tally<W> {
                 "the daemon's export of {repo} is not margincode-records version 1: its header \
                  says format {}, version {}; update av",
                 head["format"], head["version"]
-            )));
-        }
-        if self.no_held && head["held"] != false {
-            return Err(CliError::Local(format!(
-                "the daemon's export of {repo} does not leave held records out; update the daemon"
             )));
         }
         let end: serde_json::Value = serde_json::from_slice(&self.last)
@@ -1843,8 +1843,33 @@ impl<W: std::io::Write> Tally<W> {
 
 impl<W: std::io::Write> std::io::Write for Tally<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let n = self.inner.write(buf)?;
-        for piece in buf[..n].split_inclusive(|&b| b == b'\n') {
+        if !self.no_held || self.lines > 0 {
+            let n = self.inner.write(buf)?;
+            self.count(&buf[..n]);
+            return Ok(n);
+        }
+        self.count(buf);
+        self.held_back.extend_from_slice(buf);
+        if self.lines > 0 {
+            let head = serde_json::from_slice::<serde_json::Value>(&self.head);
+            if !head.is_ok_and(|h| h["held"] == false) {
+                return Err(std::io::Error::other(
+                    "the daemon's export does not leave held records out; update the daemon",
+                ));
+            }
+            self.inner.write_all(&std::mem::take(&mut self.held_back))?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<W> Tally<W> {
+    fn count(&mut self, buf: &[u8]) {
+        for piece in buf.split_inclusive(|&b| b == b'\n') {
             self.line.extend_from_slice(piece);
             if piece.ends_with(b"\n") {
                 self.lines += 1;
@@ -1856,11 +1881,6 @@ impl<W: std::io::Write> std::io::Write for Tally<W> {
                 }
             }
         }
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
     }
 }
 
@@ -4145,9 +4165,15 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 r => r?,
             };
             export(&client, &repo, output.as_deref(), no_held).map_err(|e| match e {
-                CliError::Api { status: 422, .. } if !no_held => CliError::Local(format!(
-                    "{e}\ntry `av export --no-held`, or ask a person with board access"
-                )),
+                CliError::Api {
+                    status: 422,
+                    ref message,
+                    ..
+                } if !no_held && message.starts_with("not allowed now: cannot export ") => {
+                    CliError::Local(format!(
+                        "{e}\ntry `av export --no-held`, or ask a person with board access"
+                    ))
+                }
                 e => e,
             })?;
         }

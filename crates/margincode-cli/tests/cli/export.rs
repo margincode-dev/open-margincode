@@ -459,3 +459,116 @@ fn no_held_from_a_daemon_that_exports_everything_fails_and_keeps_the_file() {
     );
     assert_eq!(names(dir.path()), ["memory.ndjson"]);
 }
+
+/// A full export, as a daemon that ignores `?held=false` sends it.
+const EVERYTHING: &str = "{\"format\":\"margincode-records\",\"version\":1,\"records\":1}\n\
+                          {\"id\":\"a\",\"summary\":\"dev box bootstrap\"}\n\
+                          {\"end\":true,\"records\":1}\n";
+
+#[test]
+fn no_held_to_stdout_from_a_daemon_that_exports_everything_prints_nothing() {
+    let dir = TempDir::new().unwrap();
+    let o = av_with(
+        &fake_export(EVERYTHING),
+        dir.path(),
+        &["export", "--repo", "demo", "--no-held"],
+    );
+    assert!(!o.status.success(), "{}", out(&o));
+    assert_eq!(out(&o), "", "nothing reaches stdout");
+    assert!(
+        err(&o).contains("does not leave held records out"),
+        "{}",
+        err(&o)
+    );
+}
+
+#[test]
+fn no_held_to_stdout_cut_before_its_first_line_prints_nothing() {
+    let dir = TempDir::new().unwrap();
+    let o = av_with(
+        &fake_export("{\"format\":\"margincode-records\",\"version\":1,\"held\":false"),
+        dir.path(),
+        &["export", "--repo", "demo", "--no-held"],
+    );
+    assert!(!o.status.success(), "{}", out(&o));
+    assert_eq!(out(&o), "", "nothing reaches stdout");
+    assert!(
+        err(&o).contains("ended in the middle of a line"),
+        "{}",
+        err(&o)
+    );
+}
+
+#[test]
+fn no_held_to_stdout_from_a_daemon_that_leaves_them_out_prints_everything() {
+    let dir = TempDir::new().unwrap();
+    let body = "{\"format\":\"margincode-records\",\"version\":1,\"records\":1,\"held\":false}\n\
+                {\"id\":\"b\",\"summary\":\"greeter is plain\"}\n\
+                {\"end\":true,\"records\":1,\"held_left_out\":1}\n";
+    let o = av_with(
+        &fake_export_slowly(
+            &[&body[..20], &body[20..90], &body[90..]],
+            std::time::Duration::from_millis(50),
+        ),
+        dir.path(),
+        &["export", "--repo", "demo", "--no-held"],
+    );
+    assert_eq!(ok(o), body);
+}
+
+/// `-o` naming a FIFO, which is not a regular file, so the export is written to it as it arrives.
+#[cfg(unix)]
+#[test]
+fn no_held_to_a_fifo_from_a_daemon_that_exports_everything_writes_nothing() {
+    let dir = TempDir::new().unwrap();
+    let fifo = dir.path().join("pipe");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let reader = {
+        let fifo = fifo.clone();
+        std::thread::spawn(move || std::fs::read(fifo).unwrap())
+    };
+    let o = av_with(
+        &fake_export(EVERYTHING),
+        dir.path(),
+        &[
+            "export",
+            "--repo",
+            "demo",
+            "--no-held",
+            "-o",
+            fifo.to_str().unwrap(),
+        ],
+    );
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(
+        err(&o).contains("does not leave held records out"),
+        "{}",
+        err(&o)
+    );
+    assert_eq!(reader.join().unwrap(), b"", "nothing reaches the FIFO");
+}
+
+#[test]
+fn a_422_that_is_not_the_guard_s_refusal_suggests_nothing() {
+    let dir = TempDir::new().unwrap();
+    let url = fake_answer(
+        "422 Unprocessable Entity",
+        "application/json",
+        &["{\"error\":\"not allowed now: the repository is being moved\"}"],
+        std::time::Duration::ZERO,
+    );
+    let o = av_with(&url, dir.path(), &["export", "--repo", "demo"]);
+    assert!(!o.status.success(), "{}", out(&o));
+    let e = err(&o);
+    assert!(
+        e.contains("the repository is being moved (HTTP 422)"),
+        "{e}"
+    );
+    assert!(!e.contains("--no-held"), "{e}");
+}

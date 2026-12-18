@@ -28,6 +28,14 @@
   its slug was made from the title. The stand-in names no task: lookups by slug, the workspace
   path and the merge commit's `task <slug>` keep the stored one, and `av diff --check` now names
   the task's head commit rather than `task:<slug>`.
+- **The npm package of a release appears once a maintainer approves it.** The release
+  workflow's npm job now stages the package (`npm stage publish --provenance --access public`)
+  rather than publishing it, as the package's Trusted Publisher on npmjs.com allows staged
+  publishing only: the version goes live after a maintainer approves it with 2FA on npmjs.com
+  (the package's Staged Packages tab, or `npm stage approve`). The job checks for npm 11.15.0 or
+  later and Node 22.14 or later first, ends with a notice that the version is staged and not live
+  while the GitHub release already stands, and says so plainly when the version is already
+  staged. `npm_only` now stages only the npm package for an existing release.
 - **A daemon built on Margincode can refuse the sessions list.** `GET /v1/repos/{name}/sessions`
   (which agent tool and model ran each session, what outside content its hooks reported, how
   many records the pre-read hook showed it) asks a new guard question, `Guarded::ReadSessions {

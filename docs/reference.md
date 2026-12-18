@@ -27,7 +27,16 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.10:** `av export` and the open record format (`GET /v1/repos/{name}/export`,
+**New in 0.0.11:** each record's `source` and `outside` (migration 0042) and the Claude Code
+outside hook (`av hook outside`, `POST /v1/tasks/{id}/outside`), the dream's `suspect` verdict
+(migration 0043, `AV_DREAM_SUSPECT_MAX`) and its tool limits (`--no-tool-limits`,
+`AV_DREAM_TOOL_LIMITS`), held titles, goals and verdict words shown as held on the task and
+verdict routes, the guard's `Guarded::ReadHeld` for the export and the held list, one export
+of a repository at a time, a wider write screen with more record lines marked in packs
+(packer version 23), `av hold` (`POST /v1/records/{id}/hold`, `Guarded::HoldRecord`), a cap on one
+task's records (`AV_TASK_RECORDS_MAX`), the guard's `Guarded::ReadSessions` for the sessions route,
+and `av export --no-held` (`?held=false`, `HeldRead::ExportWithoutHeld`).
+**In 0.0.10:** `av export` and the open record format (`GET /v1/repos/{name}/export`,
 `docs/record-format.md`), `av pr-check` and `integrations/github/margincode-pr-check.yml`,
 sessions recorded per agent tool and model (`GET /v1/repos/{name}/sessions`), records held for a
 person (`av held`, `av release`), `av check-rules`, check commands approved per machine (`av repo
@@ -1384,7 +1393,10 @@ which is the handle that acts as the session.
 `limit` of them: `{days, limit, sessions: [{task_id, session, tool, model, first_seen, last_seen,
 shown, outside_kinds, outside_tools, outside_first, outside_last, outside_hook}]}`, `shown` being
 how many records the pre-read hook showed in it, and the `outside_` fields what its hooks reported
-it read and whether its outside hook is known to be installed (below).
+it read and whether its outside hook is known to be installed (below). A daemon built on
+Margincode may refuse the list to some callers (`422`, "cannot list the sessions of REPO: ...",
+`Guarded::ReadSessions`, asked before any row is read); Community allows it. It is the only route
+that returns session rows; the export has none.
 
 ### Where a record came from: source and outside content
 
@@ -2251,7 +2263,20 @@ runs; the full list is in that page.
 av export                       # standard output
 av export -o memory.ndjson      # a file; "exported N records of REPO to FILE" on standard error
 av export --repo myrepo         # outside a task or checkout of the repo
+av export --no-held -o shared.ndjson  # without the records held for a person (not a backup)
 ```
+
+`av export --no-held` (`?held=false`) leaves out every record held for a person when its page is
+read, with its verdicts and their reviews, and writes `(held for a person)` for the title and goal
+of a task whose text is held, and `held-task` for its slug. Its header adds `"held":false`, its end line `"held_left_out":N`,
+and `av export` prints that number on standard error; it fails when the daemon sent a header
+without `"held":false` (an older daemon), and writes nothing anywhere before that header has
+arrived whole and been checked. Such a file is not a complete backup: the held records
+are missing until a person releases them (`av release`), and a verdict that quotes a held record
+in its evidence is exported as cited. A daemon built on Margincode asks its guard about it apart
+(`HeldRead::ExportWithoutHeld`), so it may allow it where it refuses the full export; when the
+guard refuses the full export (`422`), `av export` adds a line suggesting `av export --no-held` or a
+person with board access.
 
 The route is `GET /v1/repos/{name}/export` (behind the token like every route; `404` for an
 unknown repository; `429` while another export of the same repository is still being written,
@@ -3267,8 +3292,12 @@ live-work warning, `expand task:<slug>`, a review or handoff bundle, `why`, a dr
 `next`'s dry run, the `task` of a claim's and of `next`'s answer, the MCP `status` tool, `av
 bisect`, and the task routes: `GET /v1/tasks/{id}` (which also says `"text_held": true`, so `av
 notes` publishes neither), `GET /v1/tasks`, `GET /v1/attention`, `GET /v1/office`, an agent's
-timeline and the context outcomes' rows, so the dashboard (`/ui`) shows the stand-in too. Its
-merge and revert commits are titled `task <slug>`, and the merge's message is a clean intent that
+timeline, the open questions (`GET /v1/questions`) and the context outcomes' rows, so the
+dashboard (`/ui`) shows the stand-in too. In the same places its slug is shown as `held-task`,
+also for a task held after it started (its slug was made from its title): that stand-in names no
+task, so `av expand task:<slug>`, `at=task:<slug>` and `av <command> <slug>` still take the
+stored slug, which the task's workspace path also names (its owner works there). Its merge and
+revert commits are titled `task <slug>` (the stored slug), and the merge's message is a clean intent that
 restates it, or nothing. The answer that created the task shows them, with a `held` line. A task
 from before the screen (its intent neither held nor released) shows them. A person reads them in
 the held list (`av held`, the held intent's text) and in `av export`, which a daemon built on

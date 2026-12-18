@@ -740,22 +740,25 @@ impl PgStore {
         Ok((recs.into_iter().zip(slugs).collect(), truncated))
     }
 
-    /// How many records `repo` has, every kind of every task, and the export key
-    /// (`created_at`, `id`) of the newest; read in one statement.
-    pub async fn export_bounds(&self, repo: &str) -> Result<(i64, Option<ExportKey>)> {
-        let row = sqlx::query(
-            "SELECT count(*) OVER () AS n, r.created_at, r.id
+    /// How many records `repo` has, every kind of every task, how many of them are held now
+    /// (`Record::held`), and the export key (`created_at`, `id`) of the newest; read in one
+    /// statement.
+    pub async fn export_bounds(&self, repo: &str) -> Result<(i64, i64, Option<ExportKey>)> {
+        let row = sqlx::query(&format!(
+            "SELECT count(*) OVER () AS n, count(*) FILTER (WHERE NOT {NOT_HELD}) OVER () AS held,
+                    r.created_at, r.id
              FROM records r JOIN tasks t ON t.id = r.task_id WHERE t.repo = $1
-             ORDER BY r.created_at DESC, r.id DESC LIMIT 1",
-        )
+             ORDER BY r.created_at DESC, r.id DESC LIMIT 1"
+        ))
         .bind(repo)
         .fetch_optional(&self.pool)
         .await
         .map_err(serr)?;
         match row {
-            None => Ok((0, None)),
+            None => Ok((0, 0, None)),
             Some(r) => Ok((
                 r.try_get("n").map_err(serr)?,
+                r.try_get("held").map_err(serr)?,
                 Some((
                     r.try_get("created_at").map_err(serr)?,
                     r.try_get("id").map_err(serr)?,
@@ -1121,7 +1124,7 @@ impl IntentStore for PgStore {
         // the slug names the workspace and the held task's commits (`task <slug>`), so a title
         // the screen holds does not make it
         let base = if margincode_core::screen::screen(&t.title, &t.goal).is_some() {
-            "held-task".to_owned()
+            margincode_core::screen::HELD_SLUG.to_owned()
         } else {
             task_slug(&t.title)
         };

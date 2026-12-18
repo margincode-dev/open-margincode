@@ -686,3 +686,147 @@ async fn a_list_of_tasks_shows_each_held_title_as_held_and_the_others_as_written
         assert_eq!(i["title"], want(i["task_id"].as_str().unwrap()), "{i}");
     }
 }
+
+/// Holds `task`'s first intent by hand, as a person does after the task started.
+async fn hold_intent(e: &Env, task: &str) -> String {
+    let (_, recs) = call(&e.app, "GET", &format!("/v1/tasks/{task}/records"), None).await;
+    let intent = recs["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "intent")
+        .unwrap_or_else(|| panic!("no intent: {recs}"));
+    let handle = format!(
+        "rec:{}",
+        &intent["id"].as_str().unwrap().replace('-', "")[..8]
+    );
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/records/{handle}/hold"),
+        Some(json!({"by": "ana", "reason": "names a customer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    handle
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_held_after_it_started_shows_no_agent_its_slug() {
+    let e = env_with(|s| s.with_lease_secs(0).with_attention(no_patience())).await;
+    let t = start_task(&e, "Tidy the walrus greeter").await;
+    assert_eq!(t["task"]["slug"], "tidy-the-walrus-greeter", "{t}");
+    let tid = id(&t);
+    let ws = t["task"]["workspace_path"].as_str().unwrap().to_owned();
+    // the workspace's directory is named by the stored slug: its owner works there
+    let leaks = |v: &str| v.replace(&ws, "").contains("walrus");
+    edit_greeter(&e, &t);
+    let other = start_task(&e, "Reader").await;
+    edit_greeter(&e, &other);
+    record_decision(&e, &t).await;
+    record_decision(&e, &other).await;
+    let (status, asked) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{tid}/questions"),
+        Some(
+            json!({"question": "Which name?", "options": ["a", "b"], "recommended": "a",
+                    "why": "shorter", "depends": "the greeter", "undo": "workspace",
+                    "agent": "claude"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let handle = hold_intent(&e, &tid).await;
+
+    let (_, one) = call(&e.app, "GET", &format!("/v1/tasks/{tid}"), None).await;
+    assert_eq!(one["text_held"], true, "{one}");
+    assert_eq!(one["task"]["slug"], "held-task", "{one}");
+    let (_, all) = call(&e.app, "GET", "/v1/tasks?repo=demo", None).await;
+    let listed = all["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == tid.as_str())
+        .cloned()
+        .unwrap();
+    assert_eq!(listed["slug"], "held-task", "{listed}");
+    let a = attention(&e, "?repo=demo").await;
+    let o = office(&e).await;
+    let line = timeline(&e, "claude", "").await;
+    let (_, questions) = call(&e.app, "GET", "/v1/questions", None).await;
+    assert_eq!(
+        questions["questions"][0]["task"]["slug"], "held-task",
+        "{questions}"
+    );
+    let (_, own) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/tasks/{tid}/context?budget=8000&session=p1"),
+        None,
+    )
+    .await;
+    let (_, theirs) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/tasks/{}/context?budget=8000&session=p2", id(&other)),
+        None,
+    )
+    .await;
+    let theirs = theirs["markdown"].as_str().unwrap().to_owned();
+    assert!(theirs.contains("live:held-task"), "{theirs}");
+    let (_, _, export) = {
+        let req = axum::http::Request::builder()
+            .uri("/v1/repos/demo/export?held=false")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = tower::ServiceExt::oneshot(e.app.clone(), req)
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, (), String::from_utf8(bytes.to_vec()).unwrap())
+    };
+    assert!(export.contains("\"slug\":\"held-task\""), "{export}");
+    for (route, v) in [
+        ("task", one.to_string()),
+        ("tasks", all.to_string()),
+        ("attention", a.to_string()),
+        ("office", o.to_string()),
+        ("timeline", json!(line).to_string()),
+        ("questions", questions.to_string()),
+        ("own pack", own.to_string()),
+        ("another's pack", theirs),
+        ("export", export),
+    ] {
+        assert!(!leaks(&v), "{route}: {v}");
+    }
+
+    assert_eq!(handoff(&e, &t, "claude").await.0, StatusCode::OK);
+    let (status, claimed) = claim(&e, &t, "codex").await;
+    assert_eq!(status, StatusCode::OK, "{claimed}");
+    assert_eq!(claimed["task"]["slug"], "held-task", "{claimed}");
+    assert!(!leaks(&claimed.to_string()), "{claimed}");
+
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/records/{handle}/release"),
+        Some(json!({"by": "ana"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, one) = call(&e.app, "GET", &format!("/v1/tasks/{tid}"), None).await;
+    assert_eq!(one["task"]["slug"], "tidy-the-walrus-greeter", "{one}");
+    let (_, all) = call(&e.app, "GET", "/v1/tasks?repo=demo", None).await;
+    assert!(
+        all["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["slug"] == "tidy-the-walrus-greeter"),
+        "{all}"
+    );
+}

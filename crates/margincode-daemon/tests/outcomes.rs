@@ -374,3 +374,52 @@ async fn an_outcome_shows_a_held_title_as_held() {
         .unwrap_or_else(|| panic!("no outcome of the task: {rows}"));
     assert_eq!(row["title"], "(held for a person)", "{row}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outcome_row_of_a_task_held_after_it_merged_shows_neither_title_nor_slug() {
+    let e = env().await;
+    let t = approved(&e, "Louder walrus hello").await;
+    merge(&e, &t).await;
+    let (_, recs) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/tasks/{}/records", id(&t)),
+        None,
+    )
+    .await;
+    let intent = recs["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "intent")
+        .unwrap()
+        .clone();
+    let handle = format!(
+        "rec:{}",
+        &intent["id"].as_str().unwrap().replace('-', "")[..8]
+    );
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/records/{handle}/hold"),
+        Some(json!({"by": "ana", "reason": "names a customer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let o = outcomes(&e).await;
+    assert_eq!(o["rows"][0]["slug"], "held-task", "{o}");
+    assert_eq!(o["rows"][0]["title"], "(held for a person)", "{o}");
+    assert!(!o.to_string().contains("walrus"), "{o}");
+
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/records/{handle}/release"),
+        Some(json!({"by": "ana"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let o = outcomes(&e).await;
+    assert_eq!(o["rows"][0]["slug"], "louder-walrus-hello", "{o}");
+    assert_eq!(o["rows"][0]["title"], "Louder walrus hello", "{o}");
+}

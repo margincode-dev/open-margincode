@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+## 0.0.11 (2026-12-17)
+
+- **`av export --no-held`: an export without the records held for a person.** `av export
+  --no-held` (`GET /v1/repos/{name}/export?held=false`) writes the same format (version 1) but
+  leaves out every record held when its page is read, with its verdicts and their reviews, and
+  writes `(held for a person)` for the title and goal of a task whose text is held. Its header
+  adds `"held":false` and counts the records not held; its end line adds `"held_left_out":N`,
+  which `av export` prints on standard error; `av export --no-held` fails on a header without
+  `"held":false` (a daemon that ignored the parameter and sent everything), and writes nothing
+  before it has checked that header: not on standard output, not to a file or a pipe given with
+  `-o`, not even the header itself. Such a file is not a complete backup: held records are
+  missing until a person releases them, and a verdict on a kept record whose evidence quotes a
+  held one is exported as cited (in `docs/backlog.md`). The guard is asked with a new kind,
+  `HeldRead::ExportWithoutHeld`, in place of `HeldRead::Export`, so a daemon built on Margincode
+  may allow this export where it refuses the full one; when the guard refuses a full export
+  (`422`, "not allowed now: cannot export …"), `av export` adds the line "try `av export
+  --no-held`, or ask a person with board access". One export of a repository at a time, in
+  either mode. The full export is unchanged. `PgStore::export_bounds` now also returns how many
+  records are held. No migration.
+- **A held task's slug no longer shows its title.** A task whose title and goal are held is now
+  shown with the slug `held-task` wherever it is shown with `(held for a person)` (the task
+  routes, attention, the office, timelines, outcome rows, open questions, packs, bundles, claims
+  and `next`, `av export --no-held`), also when its intent was held after the task started, when
+  its slug was made from the title. The stand-in names no task: lookups by slug, the workspace
+  path and the merge commit's `task <slug>` keep the stored one, and `av diff --check` now names
+  the task's head commit rather than `task:<slug>`.
+- **The npm package of a release appears once a maintainer approves it.** The release
+  workflow's npm job now stages the package (`npm stage publish --provenance --access public`)
+  rather than publishing it, as the package's Trusted Publisher on npmjs.com allows staged
+  publishing only: the version goes live after a maintainer approves it with 2FA on npmjs.com
+  (the package's Staged Packages tab, or `npm stage approve`). The job checks for npm 11.15.0 or
+  later and Node 22.14 or later first, ends with a notice that the version is staged and not live
+  while the GitHub release already stands, and says so plainly when the version is already
+  staged. `npm_only` now stages only the npm package for an existing release.
+- **A daemon built on Margincode can refuse the sessions list.** `GET /v1/repos/{name}/sessions`
+  (which agent tool and model ran each session, what outside content its hooks reported, how
+  many records the pre-read hook showed it) asks a new guard question, `Guarded::ReadSessions {
+  repo }`, once the repository is known to exist and before any row is read; a refusal is `422`
+  ("cannot list the sessions of REPO: ..."). `AllowAll` allows it, so Community behaves as
+  before. It is the only route that returns session rows; the export has none. **Upgrade note
+  for embedders:** `Guarded` gains `ReadSessions` and `HeldRead` gains `ExportWithoutHeld`, so a
+  guard that matches either enum exhaustively needs a new match arm (a `ReadHeld` arm that
+  refuses every `what` now refuses the export without held records too).
 - **A person can hold a record by hand, a task's records past a cap are held, and the trust
   prompt asks in groups.** `av hold rec:ID --reason "…"` (`POST /v1/records/{id}/hold`, `{by,
   reason}`: one line of 1 to 200 characters) holds any record for a person, stored with the

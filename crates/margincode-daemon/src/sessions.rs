@@ -1,13 +1,14 @@
 //! Which agent tool and model each session came from, and which records the pre-read hook
 //! showed in it (migration 0039): for comparing agents and models later, since history cannot
 //! be filled in afterwards. Names, record ids and a path; never the text of a record or of code.
-//! `GET /v1/repos/{name}/sessions` reads them back. The rows are kept, not pruned with the
+//! `GET /v1/repos/{name}/sessions` reads them back, once the guard allows it
+//! (`Guarded::ReadSessions`). The rows are kept, not pruned with the
 //! 30-day ledger (the history is the point): roughly 250 bytes, indexes included, for each
 //! session and for each record shown.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use margincode_core::{RecordId, TaskId};
+use margincode_core::{AvError, RecordId, TaskId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -120,13 +121,19 @@ pub(crate) struct SessionsQuery {
 
 /// The repo's sessions seen in the last `days` (default 30, at most 365), most recent first, at
 /// most `limit` (default 500, at most 5000): task, session, tool, model, first and last seen, and
-/// how many records the pre-read hook showed.
+/// how many records the pre-read hook showed. 422 when the guard refuses
+/// (`Guarded::ReadSessions`), asked before any row is read.
 pub(crate) async fn list(
     State(st): State<AppState>,
     Path(repo): Path<String>,
     Query(q): Query<SessionsQuery>,
 ) -> ApiResult<Value> {
     st.vcs.trunk(&repo).await?;
+    st.ask_guard(crate::Guarded::ReadSessions { repo: &repo })
+        .await
+        .map_err(|reason| {
+            AvError::IllegalState(format!("cannot list the sessions of {repo}: {reason}"))
+        })?;
     let days = q.days.unwrap_or(DEFAULT_DAYS).clamp(1, MAX_DAYS);
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let sessions = st.pg.sessions(&repo, days, limit).await?;

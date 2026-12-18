@@ -527,6 +527,10 @@ enum Cmd {
         /// Write to this file (default: standard output).
         #[arg(short = 'o', long = "output", value_name = "FILE")]
         output: Option<PathBuf>,
+        /// Leave out the records held for a person, and their verdicts; a held task's title and
+        /// goal are "(held for a person)". Not a complete backup.
+        #[arg(long)]
+        no_held: bool,
     },
     /// Why a line of main is the way it is: the merge that last changed it, its task and goal,
     /// and the task's decisions, dead ends and notes. `path:line`.
@@ -1677,11 +1681,15 @@ fn memory_context(
 /// Writes `GET /v1/repos/{repo}/export` to `output` (else stdout) as it arrives. A regular file
 /// is written beside itself, readable by its owner only, and renamed over only once the export is
 /// complete and checked, so a failed export leaves the previous one as it was. A symbolic link is
-/// written through: the new file goes beside its target and replaces that.
-fn export(client: &Client, repo: &str, output: Option<&Path>) -> Result<()> {
-    let path = format!("/v1/repos/{}/export", urlencode(repo));
+/// written through: the new file goes beside its target and replaces that. `no_held`: the
+/// records held for a person are left out (`?held=false`), and stderr says how many.
+fn export(client: &Client, repo: &str, output: Option<&Path>, no_held: bool) -> Result<()> {
+    let mut path = format!("/v1/repos/{}/export", urlencode(repo));
+    if no_held {
+        path.push_str("?held=false");
+    }
     let Some(file) = output else {
-        let mut out = Tally::new(std::io::stdout().lock());
+        let mut out = Tally::new(std::io::stdout().lock(), no_held);
         client.get_to(&path, &mut out)?;
         out.records(repo).map(|_| ())?;
         return Ok(());
@@ -1699,13 +1707,14 @@ fn export(client: &Client, repo: &str, output: Option<&Path>) -> Result<()> {
                 .write(true)
                 .open(&target)
                 .map_err(local)?,
+            no_held,
         );
         client.get_to(&path, &mut out)?;
         out.records(repo)?;
         return Ok(());
     }
     let (tmp, created) = export_temp(&target).map_err(local)?;
-    let mut out = Tally::new(std::io::BufWriter::new(created));
+    let mut out = Tally::new(std::io::BufWriter::new(created), no_held);
     let done = client
         .get_to(&path, &mut out)
         .and_then(|_| out.records(repo))
@@ -1747,8 +1756,14 @@ fn export_temp(file: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
 }
 
 /// A writer that keeps an export's first line, its last complete one and how many lines it saw.
+/// With `no_held` it forwards nothing until the first line is complete and says `"held": false`,
+/// so an export of a daemon that ignores `?held=false` reaches no output.
 struct Tally<W> {
     inner: W,
+    /// The export was asked to leave held records out.
+    no_held: bool,
+    /// What arrived before the header was checked, held back from `inner`.
+    held_back: Vec<u8>,
     head: Vec<u8>,
     last: Vec<u8>,
     /// The line being written, empty once the last one ended.
@@ -1757,9 +1772,11 @@ struct Tally<W> {
 }
 
 impl<W: std::io::Write> Tally<W> {
-    fn new(inner: W) -> Self {
+    fn new(inner: W, no_held: bool) -> Self {
         Tally {
             inner,
+            no_held,
+            held_back: Vec::new(),
             head: Vec::new(),
             last: Vec::new(),
             line: Vec::new(),
@@ -1812,14 +1829,47 @@ impl<W: std::io::Write> Tally<W> {
                  (a record written as the export began); the lines are what was exported"
             );
         }
+        if self.no_held {
+            let n = end["held_left_out"].as_u64().unwrap_or(0);
+            let s = if n == 1 { "" } else { "s" };
+            eprintln!(
+                "left out {n} held record{s} of {repo} (held for a person): this export is not a \
+                 complete backup"
+            );
+        }
         Ok(records)
     }
 }
 
 impl<W: std::io::Write> std::io::Write for Tally<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let n = self.inner.write(buf)?;
-        for piece in buf[..n].split_inclusive(|&b| b == b'\n') {
+        if !self.no_held || self.lines > 0 {
+            let n = self.inner.write(buf)?;
+            self.count(&buf[..n]);
+            return Ok(n);
+        }
+        self.count(buf);
+        self.held_back.extend_from_slice(buf);
+        if self.lines > 0 {
+            let head = serde_json::from_slice::<serde_json::Value>(&self.head);
+            if !head.is_ok_and(|h| h["held"] == false) {
+                return Err(std::io::Error::other(
+                    "the daemon's export does not leave held records out; update the daemon",
+                ));
+            }
+            self.inner.write_all(&std::mem::take(&mut self.held_back))?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<W> Tally<W> {
+    fn count(&mut self, buf: &[u8]) {
+        for piece in buf.split_inclusive(|&b| b == b'\n') {
             self.line.extend_from_slice(piece);
             if piece.ends_with(b"\n") {
                 self.lines += 1;
@@ -1831,11 +1881,6 @@ impl<W: std::io::Write> std::io::Write for Tally<W> {
                 }
             }
         }
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
     }
 }
 
@@ -4106,7 +4151,12 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 }
             }
         }
-        Cmd::Export { repo, output } => {
+        Cmd::Export {
+            repo,
+            output,
+            no_held,
+        } => {
+            let no_held = *no_held;
             let repo = match repo_for(&cli, &client, repo) {
                 Err(CliError::NoTask) => memory_repo(&client).map_err(|e| match e {
                     CliError::NoTask => CliError::Local("export needs --repo <name>".into()),
@@ -4114,7 +4164,18 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 })?,
                 r => r?,
             };
-            export(&client, &repo, output.as_deref())?;
+            export(&client, &repo, output.as_deref(), no_held).map_err(|e| match e {
+                CliError::Api {
+                    status: 422,
+                    ref message,
+                    ..
+                } if !no_held && message.starts_with("not allowed now: cannot export ") => {
+                    CliError::Local(format!(
+                        "{e}\ntry `av export --no-held`, or ask a person with board access"
+                    ))
+                }
+                e => e,
+            })?;
         }
         Cmd::Why { target, repo } => {
             let repo = read_repo(&cli, &client, repo)?;
@@ -4176,10 +4237,14 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             if s(&t["base_change"]).is_empty() {
                 return Err(CliError::Local("the task has no workspace yet".into()));
             }
-            let head = format!("task:{}", s(&t["slug"]));
+            // what `task:<slug>` names, by commit: a held task is shown with a stand-in slug
+            let head = match s(&t["head_change"]) {
+                "" => s(&t["base_change"]),
+                head => head,
+            };
             let r = client.get(
                 &format!("/v1/repos/{}/diff", s(&t["repo"])),
-                &[("from", s(&t["base_change"])), ("to", head.as_str())],
+                &[("from", s(&t["base_change"])), ("to", head)],
             )?;
             let files = r["files"].as_array().cloned().unwrap_or_default();
             let found: Vec<String> = files

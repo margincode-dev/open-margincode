@@ -43,16 +43,22 @@ after an install can be Margincode's own CLI rather than this package.
 - `MARGINCODE_RELEASE_BASE` replaces the download address; it exists for the package's own tests
   (`node --test` in `npm/`), not for installs.
 
-The release workflow publishes the package at the tag's version when the tag is
-`release/X.Y.Z` (the release the package downloads), and skips with a notice otherwise. It
-publishes with npm trusted publishing (OIDC), with no token and with npm provenance: the
-package's settings on npmjs.com name this repository and the workflow `release.yml` as its
-Trusted Publisher. Without that setting the publish step fails; the GitHub release stands.
-A release that is already published is not rebuilt over: run the workflow by hand (`gh workflow
-run release.yml -f tag=release/X.Y.Z -f npm_only=true`) to publish only the npm package for it,
-with no build and no upload; `-f replace_assets=true` rebuilds and replaces its files on purpose
-(new SHA-256 sums, so the Homebrew formula must be updated). Without either, a tag push or run
-for a published release fails before uploading anything.
+The release workflow stages the package at the tag's version when the tag is `release/X.Y.Z`
+(the release the package downloads), and skips with a notice otherwise. It stages with npm
+trusted publishing (OIDC), with no token and with npm provenance: the package's settings on
+npmjs.com name this repository and the workflow `release.yml` as its Trusted Publisher, which
+allows staged publishing only. So the workflow runs `npm stage publish` (npm 11.15.0 or later,
+Node 22.14 or later, both checked first) and the version is **not live** until a maintainer
+approves it with 2FA, on the package's page on npmjs.com (the "Staged Packages" tab) or with
+`npm stage approve <stage-id>` (`npm stage list margincode` lists the staged versions); the
+workflow never approves. Without the Trusted Publisher setting the stage step fails; the GitHub
+release stands either way. A version already staged cannot be staged again: the step then says
+so and fails, and the staged one waits for approval. A release that is already published is not
+rebuilt over: run the workflow by hand (`gh workflow run release.yml -f tag=release/X.Y.Z -f
+npm_only=true`) to stage only the npm package for it, with no build and no upload; `-f
+replace_assets=true` rebuilds and replaces its files on purpose (new SHA-256 sums, so the
+Homebrew formula must be updated). Without either, a tag push or run for a published release
+fails before uploading anything.
 
 ## Homebrew
 
@@ -92,7 +98,7 @@ to start. Publish the port wider only with a token.
 The image holds `margincode-daemon`, `margincode` and `av`. With no `AV_DATABASE_URL` the daemon runs
 its own Postgres under `/data/pg` (lite mode); keep `/data` on a volume. The dashboard is at
 `http://localhost:7420/ui`. To use Compose with a separate Postgres and Qdrant, see
-`deploy/docker-compose.yml`. Tags: the release version (e.g. `0.0.10`) and `latest`.
+`deploy/docker-compose.yml`. Tags: the release version (e.g. `0.0.11`) and `latest`.
 
 ## Uninstall
 

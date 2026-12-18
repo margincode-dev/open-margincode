@@ -777,12 +777,12 @@ pub(crate) async fn shown_rows(
     Ok(rows)
 }
 
-/// `title` as an agent is shown it, for a task of `held` (`IntentStore::tasks_text_held`).
-pub(crate) fn shown_title(held: &HashSet<TaskId>, task: Uuid, title: String) -> String {
+/// A row's `title` and `slug` as an agent is shown them, for a task of `held`
+/// (`IntentStore::tasks_text_held`).
+pub(crate) fn hide_held(held: &HashSet<TaskId>, task: Uuid, title: &mut String, slug: &mut String) {
     if held.contains(&TaskId(task)) {
-        screen::HELD_TEXT.into()
-    } else {
-        title
+        *title = screen::HELD_TEXT.into();
+        *slug = screen::HELD_SLUG.into();
     }
 }
 

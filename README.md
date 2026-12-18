@@ -210,7 +210,14 @@ Bugs and ideas are welcome in [issues](https://github.com/margincode-dev/open-ma
 
 ## What's new
 
-**New in 0.0.10:** `av export` writes every record in an open format (`docs/record-format.md`),
+**New in 0.0.11:** a record says how it was written and whether its task's agents had read
+outside content (web, MCP, downloads), and packs, `av pr-check` and `av search` mark one that came
+after outside content. Dreams treat what they read as data and can hold a record that tries to
+steer its readers (`suspect`), and a Claude Code dream gets fewer tools. Held words stay held on
+the task and verdict routes, the write screen holds more kinds of steering text,
+a person can hold any record by hand (`av hold`), `av export --no-held` writes the records
+without the held ones, and a daemon built on Margincode can refuse the sessions list
+(`Guarded::ReadSessions`). **In 0.0.10:** `av export` writes every record in an open format (`docs/record-format.md`),
 `av pr-check` puts the repository's memory on any pull request (with a GitHub workflow), the
 daemon notes which agent tool and model each session ran, and `margincode-bench replay` tries an
 agent and model on your repository's own past changes. A record that reads as an attack on

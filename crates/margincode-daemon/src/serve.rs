@@ -99,6 +99,13 @@ where
         Some(EmbedChoice::Api { base_url, api_key }) => {
             tracing::info!(%base_url, api_key = api_key.is_some(), "embedder: api");
         }
+        Some(EmbedChoice::OpenAi {
+            base_url,
+            model,
+            api_key,
+        }) => {
+            tracing::info!(%base_url, %model, api_key = api_key.is_some(), "embedder: openai");
+        }
         None => tracing::info!("embedder: off"),
     }
     let (state, extra) = customize(state).await?;

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Embeddings from any OpenAI-compatible endpoint.** `AV_EMBED_PROVIDER=openai` with
+  `AV_EMBED_URL` (for example `https://api.openai.com/v1`) and `AV_EMBED_MODEL` embeds through
+  `POST {url}/embeddings`, with `AV_EMBED_API_KEY` as a bearer token when set. Run
+  `av reindex` after changing the model.
+
 ## 0.0.11 (2026-12-17)
 
 - **`av export --no-held`: an export without the records held for a person.** `av export

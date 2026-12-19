@@ -4,4 +4,5 @@
 
 mod embed;
 mod ollama;
+mod openai;
 mod qdrant;

@@ -6,6 +6,12 @@
   `AV_EMBED_URL` (for example `https://api.openai.com/v1`) and `AV_EMBED_MODEL` embeds through
   `POST {url}/embeddings`, with `AV_EMBED_API_KEY` as a bearer token when set. Run
   `av reindex` after changing the model.
+- **Packs send less weak memory, and say when nothing is known.** A record of another task that
+  is anchored away from the task's code, or on nothing, now reaches a pack only when it shares a
+  word with the goal or is one of the 8 such records most similar to it; the rest are
+  left out, not listed in the footer. A pack of 600 tokens or more with no record for History or
+  Conflicts says `Nothing known here: no recorded decision or dead end fits this task.` instead of
+  leaving the section out. Packer version 24.
 
 ## 0.0.12 (2026-12-19)
 

@@ -152,6 +152,13 @@ async fn tools_list_contains_every_tool_name() {
             .contains("kind=attempt immediately when an approach fails"),
         "{record}"
     );
+    assert!(
+        record["description"]
+            .as_str()
+            .unwrap()
+            .contains("Body: where it lives, a test or command that shows it."),
+        "{record}"
+    );
     assert_eq!(record["inputSchema"]["type"], "object");
 }
 
@@ -1588,10 +1595,13 @@ async fn the_tool_list_stays_small() {
     // limit to 12,050: without it an agent in a checkout on another host is told a workspace
     // path that is not on its host. `repo` on `record` and `get_context` added 140 bytes to the
     // 12,046 before it, which raised the limit to 12,200: without it an MCP-only agent in its
-    // own checkout, with no task, can neither keep nor read the repo's memory.
+    // own checkout, with no task, can neither keep nor read the repo's memory. `record` asking
+    // for where a fact lives and what shows it added 25 bytes to the 12,186 before it, which
+    // raised the limit to 12,250: a record that says how to check it can be confirmed from the
+    // code rather than trusted.
     assert!(
-        bytes <= 12_200,
-        "tools/list is {bytes} bytes; it was 12,186 after `repo`"
+        bytes <= 12_250,
+        "tools/list is {bytes} bytes; it was 12,211 after `record` asked for a check"
     );
     let record = community.iter().find(|t| t["name"] == "record").unwrap();
     assert_eq!(

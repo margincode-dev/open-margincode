@@ -762,7 +762,8 @@ fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
 
 const MEMORY_NUDGE: &str = "av: you changed this checkout and recorded nothing: record this \
                             session's decisions and dead ends with `av record --json -` (kinds \
-                            decision, attempt, note), or reply that there are none.";
+                            decision, attempt, note; in body, where each fact lives and how \
+                            to check it), or reply that there are none.";
 
 /// Stop with no task, in a repo the daemon has: blocks once per session when the checkout has
 /// uncommitted changes or a commit since the session started and the repo's memory gained no
@@ -813,14 +814,19 @@ fn memory_nudge(client: &Client, input: &Value, host: Host) -> bool {
     true
 }
 
+/// A record's body says where its fact lives and what shows it, so a later agent or a dream can
+/// confirm it from the code instead of trusting it. The session-start example shows the form.
+const CHECK_ASK: &str = "where it lives, how to check it";
+const CHECK_EXAMPLE: &str = "where: src/app.py:changed_fn; check: pytest -k changed_fn";
+
 /// `record_first` for a session with no task: its stop blocks at most once, by `memory_nudge`.
 fn record_learned() -> String {
     format!(
         "av: before your final message, record what the next agent should know in one call: \
          `av record --json -` with [{{\"kind\": \"decision\", \"summary\": \"why, ≤ \
-         {MAX_SUMMARY_CHARS} chars\", \"anchors\": [\"src/app.py:changed_fn\", \"src/app.py\"]}}]. \
-         Kinds: decision, note, attempt (dead end). Anchor each symbol it is about plus its \
-         file's bare path."
+         {MAX_SUMMARY_CHARS} chars\", \"body\": \"{CHECK_EXAMPLE}\", \"anchors\": \
+         [\"src/app.py:changed_fn\", \"src/app.py\"]}}]. Kinds: decision, note, attempt (dead \
+         end). Anchor each symbol it is about plus its file's bare path."
     )
 }
 
@@ -833,9 +839,10 @@ fn record_first() -> String {
     format!(
         "av: before your final message, record why you changed code in one call: \
          `av record --json -` with [{{\"kind\": \"decision\", \"summary\": \"why, ≤ \
-         {MAX_SUMMARY_CHARS} chars\", \"anchors\": [\"src/app.py:changed_fn\", \"src/app.py\"]}}]. \
-         Kinds: decision, note, attempt (dead end). Anchor each symbol you changed plus its \
-         file's bare path (it covers the rest). Otherwise your stop is blocked to ask for it."
+         {MAX_SUMMARY_CHARS} chars\", \"body\": \"{CHECK_EXAMPLE}\", \"anchors\": \
+         [\"src/app.py:changed_fn\", \"src/app.py\"]}}]. Kinds: decision, note, attempt (dead \
+         end). Anchor each symbol you changed plus its file's bare path (it covers the rest). \
+         Otherwise your stop is blocked to ask for it."
     )
 }
 
@@ -1962,7 +1969,7 @@ fn nudge_to_record(
     let reason = format!(
         "av: no record explains your changes to {names}. Record why in one call so the next \
          agent does not redo or undo it: `av record --json -` with [{{kind, summary, anchors}}] \
-         (summary ≤ {MAX_SUMMARY_CHARS} chars, rest in body; kind attempt for a dead end), or \
+         (summary ≤ {MAX_SUMMARY_CHARS} chars, rest in body: {CHECK_ASK}; kind attempt for a dead end), or \
          `av submit --record \"decision: ... @ path:Symbol\"` if done. Then end your turn in a \
          line; do not recap. If nothing is worth recording, say so and stop."
     );

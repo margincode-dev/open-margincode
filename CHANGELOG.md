@@ -8,6 +8,12 @@
   left out, not listed in the footer. A pack of 600 tokens or more with no record for History or
   Conflicts says `Nothing known here: no recorded decision or dead end fits this task.` instead of
   leaving the section out. Packer version 24.
+- **Agents are asked to say where a fact lives and how to check it.** The session-start line's
+  example record now has a body (`where: src/app.py:changed_fn; check: pytest -k changed_fn`),
+  and the Stop hook's requests, the MCP `record` tool's description and `av record --body`'s help
+  ask for a body that names where the fact lives and the test or command that shows it, so a
+  later agent or a dream can confirm a record from the code. Wording only: no new field. The MCP
+  tool list grows by 25 bytes.
 
 ## 0.0.12 (2026-12-19)
 

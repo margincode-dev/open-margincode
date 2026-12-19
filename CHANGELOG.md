@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Embeddings from any OpenAI-compatible endpoint.** `AV_EMBED_PROVIDER=openai` with
+  `AV_EMBED_URL` (for example `https://api.openai.com/v1`) and `AV_EMBED_MODEL` embeds through
+  `POST {url}/embeddings`, with `AV_EMBED_API_KEY` as a bearer token when set. Run
+  `av reindex` after changing the model.
 - **Packs send less weak memory, and say when nothing is known.** A record of another task that
   is anchored away from the task's code, or on nothing, now reaches a pack only when it shares a
   word with the goal or is one of the 8 such records most similar to it; the rest are

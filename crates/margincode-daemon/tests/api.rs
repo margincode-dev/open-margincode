@@ -1356,8 +1356,39 @@ async fn a_conflicted_task_says_what_is_left_until_it_is_submitted() {
     assert!(
         next.as_str()
             .unwrap()
-            .contains("resolve the conflict markers in app/util.py"),
+            .contains("resolve the conflict markers in app/util.py:"),
         "{next}"
+    );
+
+    let slug = second["task"]["slug"].as_str().unwrap();
+    let on_disk = std::fs::read_to_string(ws_dir(&e, &second).join("app/util.py")).unwrap();
+    let (status, file) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/repos/demo/files/app/util.py?at=task:{slug}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{file}");
+    assert_eq!(
+        file["content"], on_disk,
+        "a conflicted head reads as its workspace"
+    );
+    let (status, diff) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/repos/demo/diff?from=main&to=task:{slug}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    assert_eq!(diff["files"][0]["status"], "modified", "{diff}");
+    assert!(
+        diff["files"][0]["diff"]
+            .as_str()
+            .unwrap()
+            .contains("+<<<<<<< "),
+        "{diff}"
     );
 
     let fixed = "def format_name(n):\n    return n.upper().strip()\n";

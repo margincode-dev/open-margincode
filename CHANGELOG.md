@@ -18,6 +18,10 @@
   ask for a body that names where the fact lives and the test or command that shows it, so a
   later agent or a dream can confirm a record from the code. Wording only: no new field. The MCP
   tool list grows by 25 bytes.
+- **A conflicted file reads as its workspace holds it.** After `av sync` leaves conflict markers,
+  `av show PATH --at task:<slug>` (MCP `read_file`) answers the file with its markers instead of
+  `not found`, `av diff` (MCP `diff`) shows the markers instead of an emptied file, and
+  `av status`'s `next:` line names the first marker's line (`app/util.py:3`).
 
 ## 0.0.12 (2026-12-19)
 

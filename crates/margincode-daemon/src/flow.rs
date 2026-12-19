@@ -611,11 +611,15 @@ pub(crate) async fn conflicted_next(
     let mut found = vec![];
     if !head.0.is_empty() {
         found = first_markers(st, repo, head, changed).await?;
-        // a conflict jj has not seen rewritten stays a conflict in the tree, with no file to read
+        // a conflict jj has not seen rewritten stays a conflict in the tree, markers or not
+        // (a binary file, a file against a directory)
         if st.vcs.tree_id(repo, head).await?.contains('+') {
-            for (path, bytes) in st.vcs.read_files(repo, head, conflicts).await? {
-                if bytes.is_err() {
-                    found.push(path);
+            for path in conflicts {
+                if !found.iter().any(|f| {
+                    f.strip_prefix(path.as_str())
+                        .is_some_and(|l| l.starts_with(':'))
+                }) {
+                    found.push(path.clone());
                 }
             }
         }

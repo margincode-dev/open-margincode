@@ -2155,11 +2155,17 @@ fn hook_session_start_asks_for_the_record_before_the_final_message() {
             && line.ends_with("Otherwise your stop is blocked to ask for it."),
         "{line}"
     );
-    assert!(line.split_whitespace().count() < 60, "{line}");
+    // under 60 words before the example's body said where the fact lives and how to check it
+    assert!(line.split_whitespace().count() < 66, "{line}");
     assert!(!line.contains("margincode"), "{line}");
     // the example is what `av record --json -` takes, as written
     let example = &line[line.find("[{").unwrap()..line.find("}]").unwrap() + 2];
     assert!(example.contains("\"kind\": \"decision\""), "{example}");
+    // a body that says where the fact lives and how to check it
+    assert!(
+        example.contains("\"body\": \"where: src/app.py:changed_fn; check: "),
+        "{example}"
+    );
     let o = av_stdin(&d, &ws, &["record", "--json", "-"], example);
     assert!(o.status.success(), "{example}: {}", err(&o));
     let no_pack = av_with("http://127.0.0.1:1", &ws, &["hook", "session-start"]);
@@ -5086,12 +5092,14 @@ fn hook_stop_asks_for_records_before_it_keeps_the_agent_busy() {
     assert!(
         reason.contains("in one call")
             && reason.contains("Then end your turn in a line; do not recap.")
-            && reason.contains("say so and stop"),
+            && reason.contains("say so and stop")
+            && reason.contains("rest in body: where it lives, how to check it"),
         "{reason}"
     );
-    // 408 chars for these names before it asked for a one-line end
+    // 408 chars for these names before it asked for a one-line end; 440 once the body was
+    // asked to say where a fact lives and how to check it
     assert!(
-        reason.chars().count() <= 408,
+        reason.chars().count() <= 440,
         "no longer than before ({} chars): {reason}",
         reason.chars().count()
     );

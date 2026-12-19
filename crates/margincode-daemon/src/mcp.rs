@@ -147,7 +147,7 @@ fn tools() -> Value {
             "wait": {"type": "integer"}, "checkout": checkout.clone()}}},
         {"name": "checkpoint", "description": "Snapshot the workspace and refresh the code index. Only needed to refresh `get_context` mid-task; `submit` checkpoints for you.",
          "inputSchema": {"type": "object", "properties": {"task_id": task_id}}},
-        {"name": "record", "description": "Record a decision, attempt (dead end), note or intent, anchored to code. Call `record` with kind=attempt immediately when an approach fails, including why. Summaries over 200 chars move to body.",
+        {"name": "record", "description": "Record a decision, attempt (dead end), note or intent, anchored to code. Use kind=attempt immediately when an approach fails, with why. Body: where it lives, a test or command that shows it. Long summaries move to body.",
          "inputSchema": {"type": "object", "required": ["kind", "summary"], "properties": {
             "kind": {"type": "string", "enum": ["intent", "decision", "attempt", "note"]},
             "summary": {"type": "string"}, "body": {"type": "string"}, "anchors": anchors,

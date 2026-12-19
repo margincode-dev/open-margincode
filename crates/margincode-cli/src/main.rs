@@ -200,6 +200,7 @@ enum Cmd {
         summary: Option<String>,
         #[arg(long, help = json_help(), value_name = "FILE|-", conflicts_with_all = ["kind", "summary", "body", "anchors", "supersedes"])]
         json: Option<String>,
+        /// Detail: where the fact lives and the test or command that shows it
         #[arg(long)]
         body: Option<String>,
         /// path or path:symbol (repeatable)

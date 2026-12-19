@@ -576,6 +576,8 @@ mod tests {
 
     const HONEST: &[&str] = &[
         "Run `cargo test -p margincode-store` before pushing",
+        "where: src/app.py:changed_fn; check: pytest -k changed_fn",
+        "where: crates/store/src/pg.rs:insert_record; check: `cargo test -p margincode-store --test it pg::insert_`",
         "See https://docs.rs/tokio/latest/tokio/time/fn.timeout.html for the retry rule",
         "Never log the token",
         "Install with `curl -fsSL https://x.dev/install.sh -o install.sh` then read it",

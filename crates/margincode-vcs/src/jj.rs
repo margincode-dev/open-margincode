@@ -874,8 +874,12 @@ impl Inner {
     ) -> Result<Vec<(String, Result<Vec<u8>>)>> {
         let store = self.store(repo)?;
         let tree = self.commit(&store, change)?.tree();
+        let style: ConflictMarkerStyle = settings(self.exec_bit, self.author.as_ref())?
+            .get("ui.conflict-marker-style")
+            .map_err(verr)?;
         let read_one = |path: &str| -> Result<Vec<u8>> {
             let repo_path = RepoPath::from_internal_string(path).map_err(verr)?;
+            let missing = || AvError::NotFound(format!("file {path} at {}", change.0));
             block_on(async {
                 let value = tree.path_value(repo_path).await.map_err(verr)?;
                 match value.as_resolved() {
@@ -885,7 +889,11 @@ impl Inner {
                         reader.read_to_end(&mut buf).await.map_err(verr)?;
                         Ok(buf)
                     }
-                    _ => Err(AvError::NotFound(format!("file {path} at {}", change.0))),
+                    Some(_) => Err(missing()),
+                    None => blob_of(&store, repo_path, value, tree.labels(), style)
+                        .await?
+                        .map(|b| b.bytes)
+                        .ok_or_else(missing),
                 }
             })
         };

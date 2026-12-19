@@ -87,7 +87,7 @@ memory:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   script:
-    - npx --yes margincode@0.0.10 install --no-init && export PATH="$HOME/.local/bin:$PATH"
+    - npx --yes margincode@0.0.11 install --no-init && export PATH="$HOME/.local/bin:$PATH"
     - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - av pr-check --base "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --repo "$AV_REPO" > check.md
     - >

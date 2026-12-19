@@ -78,6 +78,18 @@ pub(crate) fn word_scores(goal: &str, texts: &[String]) -> Vec<f32> {
         .collect()
 }
 
+/// Whether each text holds a word of the goal (plurals folded), however many others hold it too.
+pub(crate) fn word_matches(goal: &str, texts: &[String]) -> Vec<bool> {
+    let terms: HashSet<String> = lexical::goal_terms(goal)
+        .iter()
+        .map(|t| fold(t).to_owned())
+        .collect();
+    texts
+        .iter()
+        .map(|t| lexical::words(t).iter().any(|w| terms.contains(fold(w))))
+        .collect()
+}
+
 /// Reciprocal rank fusion of `words[i]` (BM25, 0.0 = no match) and `similarity[i]` (`None` = not a hit).
 /// Tied items share the mean of their ranks: thirty records matching one common word are not thirty best matches.
 pub(crate) fn fuse(words: &[f32], similarity: &[Option<f32>]) -> Vec<f32> {
@@ -181,6 +193,17 @@ mod tests {
         assert!(s[0] > 0.0, "{s:?}");
         assert_eq!(s[1], 0.0);
         assert_eq!(word_scores("", &texts(&["anything"])), vec![0.0]);
+    }
+
+    #[test]
+    fn a_text_matches_by_any_word_of_the_goal() {
+        assert_eq!(
+            word_matches(
+                "Make hello louder",
+                &texts(&["hello again", "Greetings, louder ones", "nothing here"])
+            ),
+            vec![true, true, false]
+        );
     }
 
     #[test]

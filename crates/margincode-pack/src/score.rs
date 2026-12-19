@@ -51,6 +51,15 @@ pub const GOAL_LEADS: usize = 2;
 /// about 1.42 and may sort below an unchanged record anchored on a seed symbol (1.58 to 2.0 for
 /// a note, decision or attempt just written). See `assemble::lead_goal_matches`.
 pub const GOAL_LEAD_SCORE: f32 = 1.0 + SEED_BONUS;
+/// Another task's record that is anchored away from the task's code, or on nothing, stays in
+/// History only when it shares a word with the goal (`relevance::word_matches`) or is
+/// one of this many such records most similar to it. The rest are left out of the pack, not
+/// ranked down: an agent uses little of the memory it is handed, and a weak record costs a
+/// line in the footer at least. See `assemble::leave_out_weak_records`.
+pub const FAR_RECORD_HITS: usize = SEMANTIC_LIMIT;
+/// A pack of fewer tokens has no `Nothing known here` line: it is a look at code, and the line
+/// cost it a symbol (`margincode-bench`'s retrieval gate at 300 and 450 tokens).
+pub const NOTHING_KNOWN_MIN_BUDGET: u32 = 600;
 pub const SEMANTIC_TIMEOUT: Duration = Duration::from_millis(150);
 /// Hop distance assigned to anything not connected to the seeds.
 pub const FAR_HOPS: u8 = 3;

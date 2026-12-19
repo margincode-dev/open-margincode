@@ -184,6 +184,9 @@ struct RecordFacts {
     /// Its `record_factor`, applied to a lead's score too.
     factor: f32,
     foreign: bool,
+    /// Anchored on the task's files or near its code, or the task's own: never left out by
+    /// `leave_out_weak_records`.
+    near: bool,
 }
 
 impl RecordFacts {
@@ -195,6 +198,7 @@ impl RecordFacts {
         changed: bool,
         origin: Option<Standing>,
         draft: bool,
+        near: bool,
     ) -> Self {
         let foreign_intent = rec.kind == RecordKind::Intent && rec.task_id != task.id;
         RecordFacts {
@@ -202,6 +206,7 @@ impl RecordFacts {
             may_lead: !history::is_mined(&rec.author_agent) && !foreign_intent && !draft,
             factor: record_factor(rec, task, changed, origin, draft),
             foreign: is_claim(rec, reader),
+            near,
         }
     }
 }
@@ -748,6 +753,10 @@ pub(crate) async fn gather(
         expand_best_hits(d, task, limit, &mut parts).await?;
     }
     lead_goal_matches(query.as_deref(), &mut parts);
+    leave_out_weak_records(query.as_deref(), &mut parts);
+    if budget >= score::NOTHING_KNOWN_MIN_BUDGET {
+        say_when_nothing_is_known(&mut parts.gathered.items);
+    }
     favour_named_files(&lexical::named_files(&task.goal), &mut parts.gathered.items);
     mark_off_disk(&parts.off_disk, &mut parts.gathered.items);
     parts.gathered.foreign.extend(
@@ -846,6 +855,75 @@ fn lead_goal_matches(query: Option<&str>, parts: &mut Structural) {
         let item = &mut parts.gathered.items[at[k]];
         item.score = (score::GOAL_LEAD_SCORE + fused) * factor;
         item.reason = "goal-lead";
+    }
+}
+
+/// The relevance floor (`score::FAR_RECORD_HITS`): another task's record anchored away from the
+/// task's code, or on nothing, is left out unless it shares a word with the query or is
+/// one of the most similar such records. A goal lead is never left out. With no query there is
+/// nothing to measure against, and nothing is left out.
+fn leave_out_weak_records(query: Option<&str>, parts: &mut Structural) {
+    let Some(query) = query.map(str::trim).filter(|q| !q.is_empty()) else {
+        return;
+    };
+    let ids: Vec<String> = parts
+        .gathered
+        .items
+        .iter()
+        .filter(|i| i.section == Section::History && parts.records.contains_key(&i.id))
+        .map(|i| i.id.clone())
+        .collect();
+    let texts: Vec<String> = ids
+        .iter()
+        .map(|id| parts.records[id].text.clone())
+        .collect();
+    let words = crate::relevance::word_matches(query, &texts);
+    let mut far: Vec<(String, f32)> = ids
+        .into_iter()
+        .zip(words)
+        .filter(|(id, matches)| !matches && !parts.records[id].near)
+        .map(|(id, _)| {
+            let sim = parts.similarity.get(&id).copied().unwrap_or(0.0);
+            (id, sim)
+        })
+        .collect();
+    far.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let out: HashSet<String> = far
+        .into_iter()
+        .enumerate()
+        .filter(|(n, (_, sim))| *n >= score::FAR_RECORD_HITS || *sim <= 0.0)
+        .map(|(_, (id, _))| id)
+        .collect();
+    parts
+        .gathered
+        .items
+        .retain(|i| i.reason == "goal-lead" || !out.contains(&i.id));
+    let shown: HashSet<&str> = parts.gathered.items.iter().map(|i| i.id.as_str()).collect();
+    parts.records.retain(|id, _| shown.contains(id.as_str()));
+}
+
+pub(crate) const NOTHING_KNOWN: &str =
+    "- Nothing known here: no recorded decision or dead end fits this task.";
+
+/// When no record is left for History or Conflicts, the pack says so in one line rather than
+/// leaving an agent to wonder whether memory was searched.
+fn say_when_nothing_is_known(items: &mut Vec<Item>) {
+    let any = items.iter().any(|i| {
+        i.section == Section::History
+            || (i.section == Section::Conflicts && i.id.starts_with("rec:"))
+    });
+    if !any {
+        let line = NOTHING_KNOWN.to_owned();
+        items.push(
+            item(
+                "nothing-known".into(),
+                Section::History,
+                0.0,
+                [line.clone(), line.clone(), line],
+            )
+            .because("nothing-known")
+            .required_if(true),
+        );
     }
 }
 
@@ -1376,7 +1454,7 @@ async fn gather_structural(
             };
             facts.insert(
                 id.clone(),
-                RecordFacts::of(rec, task, reader, changed, origin, draft),
+                RecordFacts::of(rec, task, reader, changed, origin, draft, true),
             );
             items.push(
                 rec_item(
@@ -1927,7 +2005,15 @@ async fn include_record(
         let age_days = (Utc::now() - rec.created_at).num_seconds() as f64 / 86_400.0;
         parts.records.insert(
             id.clone(),
-            RecordFacts::of(rec, task, parts.reader, changed, origin, draft),
+            RecordFacts::of(
+                rec,
+                task,
+                parts.reader,
+                changed,
+                origin,
+                draft,
+                hops < score::FAR_HOPS,
+            ),
         );
         parts.gathered.items.push(
             rec_item(
@@ -2517,8 +2603,8 @@ mod tests {
         };
         let factor = super::record_factor(&draft, &task, false, None, true);
         assert_eq!(factor, crate::score::DRAFT_FACTOR);
-        assert!(!super::RecordFacts::of(&draft, &task, task.id, false, None, true).may_lead);
-        assert!(super::RecordFacts::of(&draft, &task, task.id, false, None, false).may_lead);
+        assert!(!super::RecordFacts::of(&draft, &task, task.id, false, None, true, true).may_lead);
+        assert!(super::RecordFacts::of(&draft, &task, task.id, false, None, false, true).may_lead);
         let whence = super::Whence {
             draft: true,
             ..super::Whence::default()

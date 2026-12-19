@@ -1793,7 +1793,7 @@ async fn pack_returns_receipt_and_manifest_lists_every_chosen_item() {
         assert!(
             pack.markdown.contains(iid)
                 // the task header and map entries render without their ids
-                || ["task:", "map:", "file:"].iter().any(|p| iid.starts_with(p)),
+                || ["task:", "map:", "file:", "nothing-known"].iter().any(|p| iid.starts_with(p)),
             "receipt item {iid} not in the pack:\n{}",
             pack.markdown
         );
@@ -2690,13 +2690,15 @@ async fn own_intent_then_cabbage_notes(fx: &Fx, n: usize) -> Vec<SemanticHit> {
         .await
         .unwrap();
     let mut hits = vec![record_hit(&own, 0.99)];
+    // the notes share `louder` with the goal, so the relevance floor keeps every one: these
+    // tests are about the cap
     for i in 0..n {
         let rec = fx
             .store
             .add_record(record(
                 other.id,
                 RecordKind::Note,
-                &format!("Cabbage note {i:02} about the cellar"),
+                &format!("Cabbage note {i:02}: louder in the cellar"),
                 "",
                 vec![],
             ))
@@ -4361,5 +4363,84 @@ async fn records_at_shows_changed_and_stale_flags_matching_the_pack() {
     assert!(
         !fresh_line.contains("(changed since recorded)") && !fresh_line.contains("(anchor_stale)"),
         "{fresh_line}"
+    );
+}
+
+/// `score::FAR_RECORD_HITS`.
+const FAR_RECORD_HITS: usize = 8;
+
+#[tokio::test]
+async fn far_records_that_neither_share_a_goal_word_nor_rank_among_the_most_similar_are_left_out() {
+    let fx = fixture().await;
+    let other = fx.store.create_task(new_task("Cellar work")).await.unwrap();
+    let mut hits = vec![];
+    let n = FAR_RECORD_HITS + 4;
+    for i in 0..n {
+        let rec = fx
+            .store
+            .add_record(record(
+                other.id,
+                RecordKind::Note,
+                &format!("Cellar note {i:02} about turnips"),
+                "",
+                vec![],
+            ))
+            .await
+            .unwrap();
+        hits.push(record_hit(&rec, 0.9 - i as f32 * 0.01));
+    }
+    // the least similar of all, but it says what the goal says
+    let louder = fx
+        .store
+        .add_record(record(
+            other.id,
+            RecordKind::Note,
+            "A louder greeting ends in one exclamation mark",
+            "",
+            vec![],
+        ))
+        .await
+        .unwrap();
+    hits.push(record_hit(&louder, 0.1));
+    let sem = Arc::new(FakeSemantic {
+        hits,
+        fail: false,
+        delay: Duration::ZERO,
+        calls: AtomicUsize::new(0),
+    });
+    let pack = packer_with(&fx, sem)
+        .build(req(&fx.task, 6000, "floor"))
+        .await
+        .unwrap();
+    let md = &pack.markdown;
+    for i in 0..FAR_RECORD_HITS {
+        assert!(
+            md.contains(&format!("Cellar note {i:02}")),
+            "{i} kept:\n{md}"
+        );
+    }
+    for i in FAR_RECORD_HITS..n {
+        assert!(
+            !md.contains(&format!("Cellar note {i:02}")),
+            "{i} is neither near, nor shares a goal word, nor among the most similar:\n{md}"
+        );
+    }
+    assert!(md.contains(&louder.summary), "a goal word keeps it:\n{md}");
+    assert!(!md.contains("Nothing known here"), "{md}");
+}
+
+#[tokio::test]
+async fn a_pack_with_no_record_for_its_task_says_nothing_is_known_here() {
+    let fx = fixture().await;
+    let pack = fx.packer.build(req(&fx.task, 2000, "none")).await.unwrap();
+    let md = &pack.markdown;
+    let history = section(md, "## Decisions & dead ends");
+    assert!(history.contains("Nothing known here"), "{md}");
+    // a pack under 600 tokens is a look at code: the line would cost it a symbol
+    let pack = fx.packer.build(req(&fx.task, 450, "small")).await.unwrap();
+    assert!(
+        !pack.markdown.contains("Nothing known here"),
+        "{}",
+        pack.markdown
     );
 }

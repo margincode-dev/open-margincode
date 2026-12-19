@@ -50,7 +50,7 @@ no install script, and no network calls besides those two downloads.
 |---|---|
 | `--for AGENT` | Connect an agent (repeatable): `claude`, `codex`, `gemini`, `cursor`, `grok`, `antigravity`, `opencode` |
 | `--dir PATH` | Install directory (or `MARGINCODE_INSTALL_DIR`) |
-| `--version TAG` | A specific release, such as `release/0.0.11` (or `MARGINCODE_VERSION`) |
+| `--version TAG` | A specific release, such as `release/0.0.12` (or `MARGINCODE_VERSION`) |
 | `--no-init` | Install the binaries only |
 
 **Platforms:** Linux x86_64 and arm64 (glibc 2.39+), macOS on Apple silicon, Windows x86_64 (CLI

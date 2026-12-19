@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.0.12 (2026-12-19)
+
+A documentation release: the README and the npm package's page are rewritten to say plainly what
+Margincode does, with a two-line quick start, the demo, and the benchmarks and comparison as short
+tables. The npm package gets a clearer description and search keywords. No code changed.
+
 ## 0.0.11 (2026-12-17)
 
 - **`av export --no-held`: an export without the records held for a person.** `av export

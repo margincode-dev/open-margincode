@@ -1,6 +1,6 @@
 {
   "name": "margincode",
-  "version": "0.0.11",
+  "version": "0.0.12",
   "description": "Shared memory for every coding agent (Claude Code, Codex, Gemini CLI, Cursor): one-line install of Margincode (av)",
   "license": "MIT",
   "keywords": [

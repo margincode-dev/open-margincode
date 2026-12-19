@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Packs send less weak memory, and say when nothing is known.** A record of another task that
+  is anchored away from the task's code, or on nothing, now reaches a pack only when it shares a
+  word with the goal or is one of the 8 such records most similar to it; the rest are
+  left out, not listed in the footer. A pack of 600 tokens or more with no record for History or
+  Conflicts says `Nothing known here: no recorded decision or dead end fits this task.` instead of
+  leaving the section out. Packer version 24.
+
 ## 0.0.12 (2026-12-19)
 
 A documentation release: the README and the npm package's page are rewritten to say plainly what

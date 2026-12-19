@@ -24,6 +24,9 @@ Changed (1): app/greeter.py
   app/ (3 files)
     unrelated.py
 
+## Decisions & dead ends
+- Nothing known here: no recorded decision or dead end fits this task.
+
 ## Code
 - sym:3 Greeter.hello (app/greeter.py:4-5)
 ```python

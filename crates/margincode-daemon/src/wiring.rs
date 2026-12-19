@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use margincode_core::{AvError, Result};
 use margincode_index::PgIndex;
-use margincode_semantic::{Embedder, OllamaEmbedder, QdrantIndex, TeiEmbedder};
+use margincode_semantic::{Embedder, OllamaEmbedder, OpenAiEmbedder, QdrantIndex, TeiEmbedder};
 use margincode_store::PgStore;
 use margincode_vcs::{ExecBit, JjVcs};
 
@@ -99,7 +99,8 @@ impl Config {
     /// Embedding: an `ollama` CLI with an `embeddinggemma-2` (else `qwen3-embedding`) model is used
     /// by default; `AV_OLLAMA_EMBED_MODEL` names the one model to use instead.
     /// With no CLI, `AV_EMBED_URL` plus an optional `AV_EMBED_API_KEY` is used.
-    /// `AV_EMBED_PROVIDER=api` forces the API path. `AV_OLLAMA_URL` defaults to `http://127.0.0.1:11434`.
+    /// `AV_EMBED_PROVIDER=api` forces the API path. `AV_EMBED_PROVIDER=openai` sends
+    /// `AV_EMBED_MODEL` to an OpenAI-compatible `AV_EMBED_URL` (`POST {url}/embeddings`). `AV_OLLAMA_URL` defaults to `http://127.0.0.1:11434`.
     /// `AV_EMBED_PROVIDER=ollama` with no CLI uses the Ollama server at `AV_OLLAMA_URL` (another
     /// container or host) with `AV_OLLAMA_EMBED_MODEL`, which it then requires.
     pub fn from_env() -> Result<Config> {
@@ -115,6 +116,7 @@ impl Config {
         };
         let embed_url = get("AV_EMBED_URL");
         let provider = get("AV_EMBED_PROVIDER");
+        let embed_model = get("AV_EMBED_MODEL");
         let (cli_installed, models) = detect_ollama();
         let embed = choose_embedder(&EmbedDetect {
             cli_installed,
@@ -125,6 +127,7 @@ impl Config {
             embed_url: embed_url.as_deref(),
             api_key: embed_api_key.as_deref(),
             provider: provider.as_deref(),
+            embed_model: embed_model.as_deref(),
         })?;
         let listen = get("AV_LISTEN").unwrap_or_else(|| DEFAULT_LISTEN.into());
         let token = normalize_secret(get("AV_TOKEN"));
@@ -539,6 +542,11 @@ pub async fn build_state(cfg: &Config, database_url: &str) -> Result<AppState> {
                 EmbedChoice::Api { base_url, api_key } => {
                     Arc::new(TeiEmbedder::with_api_key(base_url.clone(), api_key.clone()))
                 }
+                EmbedChoice::OpenAi {
+                    base_url,
+                    model,
+                    api_key,
+                } => Arc::new(OpenAiEmbedder::new(base_url, model, api_key.clone())),
             };
             state.with_index_backend(embedder, Arc::new(QdrantIndex::new(qdrant.clone())))
         }

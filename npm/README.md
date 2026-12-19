@@ -11,7 +11,7 @@ Margincode pins their decisions and dead ends to the code, and hands the next ag
 
 Claude Code · Codex · Gemini CLI · Cursor · Grok Build · Antigravity · OpenCode · any MCP client
 
-[GitHub](https://github.com/margincode-dev/open-margincode) · [Live demo](https://open.margincode.dev/memory-demo) · [Docs](https://github.com/margincode-dev/open-margincode/blob/main/docs/reference.md)
+[GitHub](https://github.com/margincode-dev/open-margincode) · [Demo replay](https://open.margincode.dev/memory-demo) · [Docs](https://github.com/margincode-dev/open-margincode/blob/main/docs/reference.md)
 
 </div>
 
@@ -22,7 +22,7 @@ Claude Code · Codex · Gemini CLI · Cursor · Grok Build · Antigravity · Ope
 ```bash
 cd your-repo
 npx margincode@latest install                    # installs av and connects Claude Code
-npx margincode@latest install --for codex --for cursor   # connect other agents too
+npx margincode@latest install --for claude --for codex --for cursor   # connect several agents
 ```
 
 Restart your agent. Free, open source (MIT), no account, no Docker, no telemetry.
@@ -37,7 +37,7 @@ Restart your agent. Free, open source (MIT), no account, no Docker, no telemetry
   `av init` seeds day one from `CLAUDE.md`, `AGENTS.md`, Cursor rules and git history.
 
 In our benchmark, passing one agent's lessons to the next got **30 of 30 runs accepted instead of
-18** ([all results, losses included](https://github.com/margincode-dev/open-margincode#does-it-help)).
+18** on DeepSeek Flash; a hand-kept `NOTES.md` did as well ([every run, losses included](https://github.com/margincode-dev/open-margincode/blob/main/docs/trusted-memory-benchmark.md)).
 
 ## What this package does
 

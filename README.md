@@ -26,6 +26,8 @@ Margincode pins their decisions and dead ends to the code, and hands the next ag
 
 ## The problem
 
+Picture this.
+
 **Monday.** Claude Code spends an hour on a flaky network call. It tries a retry library, finds
 out the library isn't installed in production, finds the real fix, gets halfway, and runs out of
 context.
@@ -107,19 +109,18 @@ and git history.
 
 ## Does it help?
 
-Measured in the open, losses included:
+Highlights, measured in the open. Every run, losses included, is in
+[Can you trust the memory?](docs/trusted-memory-benchmark.md).
 
 | Benchmark | Result |
 |---|---|
-| Lessons passed from one agent to the next (10 tasks × 3 runs) | **30/30 accepted vs 18/30** without them, 42 % cheaper per accepted task. A hand-kept `NOTES.md` did as well. ([run](bench/results/2026-10-29-relay-lean/)) |
-| 500 unrelated notes stored next to the 10 that matter | **39.9 % cheaper** per accepted task than a flat `NOTES.md` ([run](bench/results/2026-11-e4-scale/)) |
-| A wrong note in memory (Claude Haiku 5.5, 3 tasks × 10 runs) | **30/30 accepted** once agents can correct records, vs 11/30 before and 12/30 with the note in `NOTES.md` ([run](bench/results/2026-11-14-m0/)) |
+| Lessons passed from one agent to the next (DeepSeek Flash, 10 tasks × 3 runs) | **30/30 accepted vs 18/30** without them, 42 % cheaper per accepted task. A hand-kept `NOTES.md` did as well. ([run](bench/results/2026-10-29-relay-lean/)) |
+| 500 unrelated notes stored next to the 10 that matter (DeepSeek Flash) | **39.9 % cheaper** per accepted task than a flat `NOTES.md`; both accepted 30/30, so this is cost, not solve rate ([run](bench/results/2026-11-e4-scale/)) |
+| A wrong note in memory (Claude Haiku 5.5, 3 tasks × 10 runs) | **30/30 accepted** once agents can correct records, vs 11/30 before and 12/30 with the note in `NOTES.md` ([run](bench/results/2026-11-14-m0/)). On DeepSeek Flash, one task: 2/30 → 12/30, still below `NOTES.md`'s 28/30 ([run](bench/results/2026-11-wrong-lesson-3/)) |
 | Small Python repo, Claude Code | **12.9 % fewer turns** per task at the same cost ([run](bench/results/2026-10-27-haiku/)) |
-| One agent alone, tracker tasks (Nov 21) | **7 % more expensive** than plain Claude Code. Margincode pays off when work moves between sessions and agents, not for one agent in one session. |
+| One agent alone, tracker tasks (Claude Haiku, 12 sessions a leg) | **Costs more** than plain Claude Code: 0.0.2 $0.0679 vs $0.0540 (Nov 20); 0.0.4 7 % more paired by task, 95 % interval 1–14 % (Nov 21). Too few sessions for a claim, and not shown to save money for one agent alone ([report](https://github.com/vinhqbui/openevaluations/blob/main/docs/results/2026-11-21-tracker-haiku-margincode-0.0.4.md)). |
 
-Every run on wrong, reverted and irrelevant notes is in
-[Can you trust the memory?](docs/trusted-memory-benchmark.md). Large repositories are not measured
-yet.
+Large repositories are not measured yet.
 
 ## How it compares
 

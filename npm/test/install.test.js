@@ -21,14 +21,15 @@ const ownTarget = targetFor(process.platform, process.arch);
 // The release job sets the package version to the tag's before it runs these tests.
 const TAG = `release/${JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version}`;
 
-test("targets are the four release.yml builds", () => {
+test("targets are the five release.yml builds", () => {
   assert.deepEqual(targetFor("linux", "x64"), { triple: "x86_64-unknown-linux-gnu", windows: false });
   assert.deepEqual(targetFor("linux", "arm64"), { triple: "aarch64-unknown-linux-gnu", windows: false });
   assert.deepEqual(targetFor("darwin", "arm64"), { triple: "aarch64-apple-darwin", windows: false });
   assert.deepEqual(targetFor("win32", "x64"), { triple: "x86_64-pc-windows-msvc", windows: true });
-  assert.equal(targetFor("darwin", "x64"), null);
+  assert.deepEqual(targetFor("darwin", "x64"), { triple: "x86_64-apple-darwin", windows: false });
+  assert.deepEqual(targetFor("win32", "arm64"), { triple: "x86_64-pc-windows-msvc", windows: true });
   assert.equal(targetFor("freebsd", "x64"), null);
-  assert.equal(targetFor("win32", "arm64"), null);
+  assert.equal(targetFor("linux", "ia32"), null);
 });
 
 test("the tag comes from --version, then MARGINCODE_VERSION, then the package version", () => {
@@ -216,7 +217,7 @@ test("an archive without one of the binaries installs nothing", async (t) => {
 
 test("an unsupported platform fails with the build-from-source line", async (t) => {
   const s = await setup(t, null);
-  const ctx = { ...s.ctx(s.repo), platform: "darwin", arch: "x64" };
+  const ctx = { ...s.ctx(s.repo), platform: "freebsd", arch: "x64" };
   assert.equal(await main(["install"], ctx), 1);
   assert.ok(s.stderr.some((l) => l.includes("cargo build --release -p margincode-cli")));
   assert.deepEqual(s.server.requests, []);

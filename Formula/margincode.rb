@@ -5,7 +5,7 @@ class Margincode < Formula
   license "MIT"
 
   # Release assets as .github/workflows/release.yml names them. The tag is release/<version>.
-  # No Intel macOS build is published.
+  # Intel macOS builds start with the release after 0.0.12: add its on_intel block then.
   base = "https://github.com/margincode-dev/open-margincode/releases/download/release/#{version}"
 
   on_macos do

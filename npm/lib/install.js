@@ -28,7 +28,10 @@ export function targetFor(platform, arch) {
     "linux-x64": "x86_64-unknown-linux-gnu",
     "linux-arm64": "aarch64-unknown-linux-gnu",
     "darwin-arm64": "aarch64-apple-darwin",
+    "darwin-x64": "x86_64-apple-darwin",
     "win32-x64": "x86_64-pc-windows-msvc",
+    // Windows on Arm runs the x64 build emulated.
+    "win32-arm64": "x86_64-pc-windows-msvc",
   };
   const triple = triples[`${platform}-${arch}`];
   return triple ? { triple, windows: platform === "win32" } : null;

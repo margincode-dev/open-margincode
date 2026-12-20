@@ -53,7 +53,7 @@ claude plugin install margincode@margincode
 Then tell Claude: *"set up Margincode for this repo"*. It installs `av`, starts the daemon and
 checks that everything works.
 
-**Anywhere else** (Linux, macOS on Apple silicon, Windows through WSL), pick one:
+**Anywhere else** (Linux, macOS, Windows through WSL), pick one:
 
 ```bash
 curl -fsSL https://open.margincode.dev/install.sh | sh     # one line, no Node or Rust needed
@@ -72,8 +72,15 @@ av init --for codex --for gemini --for cursor  # connect more agents (also grok,
 ```
 
 Restart your agent. That's it: free, open source, no account, no Docker. The daemon brings its
-own Postgres and runs on your machine. Windows has no native build yet: use WSL. Versions,
-install folder and uninstalling are in [docs/install.md](docs/install.md).
+own Postgres and runs on your machine.
+
+**Windows** (PowerShell) gets the CLI; the daemon runs in WSL, Docker Desktop or Margincode Cloud:
+
+```powershell
+irm https://open.margincode.dev/install.ps1 | iex     # or: scoop bucket add margincode https://github.com/margincode-dev/open-margincode; scoop install margincode/margincode
+```
+
+Versions, install folder, Windows and uninstalling are in [docs/install.md](docs/install.md).
 
 **Try it with no model and no API key:** [`examples/relay`](examples/relay) hands a task from one
 agent to another, and [`examples/wrong-note`](examples/wrong-note) shows a wrong note being

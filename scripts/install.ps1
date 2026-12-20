@@ -72,7 +72,7 @@ function Install-Margincode {
     $dir = $env:MARGINCODE_INSTALL_DIR
     if (-not $dir) { $dir = Join-Path $env:LOCALAPPDATA 'margincode\bin' }
     # Resolved against PowerShell's location, which `cd` changes and [IO.Path]::GetFullPath ignores.
-    $dir = Get-PathEntry $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($dir)
+    $dir = Get-PathEntry $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Get-PathEntry $dir))
 
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("margincode-" + [guid]::NewGuid())
     New-Item -ItemType Directory -Path $tmp | Out-Null

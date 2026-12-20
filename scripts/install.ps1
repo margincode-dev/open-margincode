@@ -19,6 +19,14 @@ function Install-Margincode {
     $repo = 'margincode-dev/open-margincode'
     function Say([string]$msg) { Write-Host "margincode install: $msg" }
 
+    # One PATH entry as it compares: no quotes or spaces around it, %VAR% expanded, backslashes,
+    # no trailing backslash except on a drive root (C:\).
+    function Get-PathEntry([string]$entry) {
+        $e = [Environment]::ExpandEnvironmentVariables($entry.Trim().Trim('"')).Replace('/', '\')
+        if ($e.Length -gt 3) { $e = $e.TrimEnd('\') }
+        $e
+    }
+
     # A download from GitHub can stall with no bytes; without a timeout Invoke-WebRequest waits
     # forever. PowerShell 7.4+ can also time out a stalled read (OperationTimeoutSeconds).
     function Get-Web([string]$url, [string]$out) {
@@ -28,8 +36,13 @@ function Install-Margincode {
         for ($try = 1; ; $try++) {
             try { return Invoke-WebRequest @p }
             catch {
-                # An HTTP answer (404 for a missing release) will not change on a retry.
-                if ($try -ge 3 -or $_.Exception.Response) { throw }
+                # A 4xx answer (404 for a missing release) will not change on a retry; 408, 429,
+                # 5xx and network errors may. PSObject.Properties keeps this safe under StrictMode.
+                $status = 0
+                $resp = $_.Exception.PSObject.Properties['Response']
+                if ($resp -and $resp.Value) { $status = [int]$resp.Value.StatusCode }
+                $permanent = $status -ge 400 -and $status -lt 500 -and $status -ne 408 -and $status -ne 429
+                if ($try -ge 3 -or $permanent) { throw }
                 Say "retrying $url ($($_.Exception.Message))"
             }
         }
@@ -58,7 +71,8 @@ function Install-Margincode {
 
     $dir = $env:MARGINCODE_INSTALL_DIR
     if (-not $dir) { $dir = Join-Path $env:LOCALAPPDATA 'margincode\bin' }
-    $dir = [IO.Path]::GetFullPath($dir).TrimEnd('\')
+    # Resolved against PowerShell's location, which `cd` changes and [IO.Path]::GetFullPath ignores.
+    $dir = Get-PathEntry $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($dir)
 
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("margincode-" + [guid]::NewGuid())
     New-Item -ItemType Directory -Path $tmp | Out-Null
@@ -91,26 +105,33 @@ function Install-Margincode {
 
     # Read and write HKCU\Environment directly: [Environment]::SetEnvironmentVariable would expand
     # %VAR% entries and store the user PATH as REG_SZ.
-    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
-    $userPath = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-    $onUserPath = @($userPath -split ';' | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_.Trim('"')).TrimEnd('\') }) -contains $dir
-    if ($env:MARGINCODE_NO_MODIFY_PATH -eq '1') {
-        if (-not $onUserPath) { Say "$dir is not on your user PATH; add it to run av from a new terminal" }
-    } else {
-        if (-not $onUserPath) {
-            $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
-            if ($key.GetValueNames() -contains 'Path') { $kind = $key.GetValueKind('Path') }
-            $key.SetValue('Path', ((@($userPath -split ';' | Where-Object { $_ }) + $dir) -join ';'), $kind)
-            # Tell Explorer the environment changed (setting any variable broadcasts it).
-            [Environment]::SetEnvironmentVariable('MARGINCODE_INSTALL_BROADCAST', '1', 'User')
-            [Environment]::SetEnvironmentVariable('MARGINCODE_INSTALL_BROADCAST', $null, 'User')
-            Say "added $dir to your user PATH (new terminals see it)"
+    $noModify = $env:MARGINCODE_NO_MODIFY_PATH -eq '1'
+    $hkcu = [Microsoft.Win32.Registry]::CurrentUser
+    if ($noModify) { $key = $hkcu.OpenSubKey('Environment') } else { $key = $hkcu.CreateSubKey('Environment') }
+    try {
+        $userPath = ''
+        if ($key) { $userPath = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
+        $entries = @($userPath -split ';' | Where-Object { $_.Trim() })
+        $onUserPath = @($entries | ForEach-Object { Get-PathEntry $_ }) -contains $dir
+        if ($noModify) {
+            if (-not $onUserPath) { Say "$dir is not on your user PATH; add it to run av from a new terminal" }
+        } else {
+            if (-not $onUserPath) {
+                $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+                if ($key.GetValueNames() -contains 'Path') { $kind = $key.GetValueKind('Path') }
+                $key.SetValue('Path', (($entries + $dir) -join ';'), $kind)
+                # Tell Explorer the environment changed (setting any variable broadcasts it).
+                [Environment]::SetEnvironmentVariable('MARGINCODE_INSTALL_BROADCAST', '1', 'User')
+                [Environment]::SetEnvironmentVariable('MARGINCODE_INSTALL_BROADCAST', $null, 'User')
+                Say "added $dir to your user PATH (new terminals see it)"
+            }
+            if (@($env:Path -split ';' | Where-Object { $_.Trim() } | ForEach-Object { Get-PathEntry $_ }) -notcontains $dir) {
+                $env:Path = (@($env:Path -split ';' | Where-Object { $_ }) + $dir) -join ';'
+            }
         }
-        if (@($env:Path -split ';' | ForEach-Object { $_.Trim('"').TrimEnd('\') }) -notcontains $dir) {
-            $env:Path = (@($env:Path -split ';' | Where-Object { $_ }) + $dir) -join ';'
-        }
+    } finally {
+        if ($key) { $key.Close() }
     }
-    $key.Close()
 
     Say "Windows gets the CLI only; the daemon runs elsewhere. Pick one:"
     Say "  Margincode Cloud:  av login https://ADDRESS   (the address in your invitation)"

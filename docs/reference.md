@@ -104,7 +104,7 @@ starts the daemon, adds the repository and registers the `av` MCP server, and wr
 **Try it by hand** (no Docker: the daemon runs its own Postgres; Linux and macOS):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/margincode-dev/open-margincode/main/scripts/install.sh | sh
+curl -fsSL https://open.margincode.dev/install.sh | sh
 cd your-repo && av init                          # daemon up, this repo added, Claude Code wired
 av init --for codex --for gemini --for grok --for cursor   # the same MCP server for other agents
 ```

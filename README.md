@@ -53,29 +53,27 @@ claude plugin install margincode@margincode
 Then tell Claude: *"set up Margincode for this repo"*. It installs `av`, starts the daemon and
 checks that everything works.
 
-**Anywhere else** (Linux, macOS on Apple silicon, Windows through WSL):
+**Anywhere else** (Linux, macOS on Apple silicon, Windows through WSL), pick one:
 
 ```bash
-cd your-repo
-npx margincode@latest install                  # or: curl -fsSL https://raw.githubusercontent.com/margincode-dev/open-margincode/main/scripts/install.sh | sh && av init
+curl -fsSL https://open.margincode.dev/install.sh | sh     # one line, no Node or Rust needed
+npx margincode@latest install                              # Node: installs and runs av init
+brew tap margincode-dev/open-margincode https://github.com/margincode-dev/open-margincode && brew install margincode
+cargo binstall --git https://github.com/margincode-dev/open-margincode margincode-cli margincode-daemon
+cargo install --git https://github.com/margincode-dev/open-margincode margincode-cli margincode-daemon  # from source
+docker run -d -p 127.0.0.1:7420:7420 -e AV_LISTEN_OPEN=1 -v margincode:/data ghcr.io/margincode-dev/open-margincode
+```
+
+Then, in your repository:
+
+```bash
+av init                                        # starts the daemon, connects Claude Code
 av init --for codex --for gemini --for cursor  # connect more agents (also grok, antigravity, opencode)
 ```
 
 Restart your agent. That's it: free, open source, no account, no Docker. The daemon brings its
-own Postgres and runs on your machine.
-
-<details>
-<summary>Other ways to install: Homebrew, cargo-binstall, Docker</summary>
-
-```bash
-brew tap margincode-dev/open-margincode https://github.com/margincode-dev/open-margincode && brew install margincode
-cargo binstall --git https://github.com/margincode-dev/open-margincode margincode-cli
-docker run -d -p 127.0.0.1:7420:7420 -e AV_LISTEN_OPEN=1 -v margincode:/data ghcr.io/margincode-dev/open-margincode
-```
-
-Details, platforms and uninstalling are in [docs/install.md](docs/install.md).
-
-</details>
+own Postgres and runs on your machine. Windows has no native build yet: use WSL. Versions,
+install folder and uninstalling are in [docs/install.md](docs/install.md).
 
 **Try it with no model and no API key:** [`examples/relay`](examples/relay) hands a task from one
 agent to another, and [`examples/wrong-note`](examples/wrong-note) shows a wrong note being

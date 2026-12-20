@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the prebuilt `margincode` CLI, its alias `av` and `margincode-daemon` from a GitHub release:
 #
-#   curl -fsSL https://raw.githubusercontent.com/margincode-dev/open-margincode/main/scripts/install.sh | sh
+#   curl -fsSL https://open.margincode.dev/install.sh | sh
 #
 # MARGINCODE_VERSION   a release tag (`release/0.0.12`, `v0.1.0`); default: the newest release,
 #                    pre-releases included

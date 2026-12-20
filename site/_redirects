@@ -1,0 +1,3 @@
+# The one-line install: curl -fsSL https://open.margincode.dev/install.sh | sh
+/install.sh https://raw.githubusercontent.com/margincode-dev/open-margincode/main/scripts/install.sh 302
+/install https://raw.githubusercontent.com/margincode-dev/open-margincode/main/scripts/install.sh 302

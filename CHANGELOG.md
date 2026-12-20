@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A short one-line install.** `curl -fsSL https://open.margincode.dev/install.sh | sh` (the
+  site redirects to `scripts/install.sh` on `main`); the README lists every install route in one place.
 - **Embeddings from any OpenAI-compatible endpoint.** `AV_EMBED_PROVIDER=openai` with
   `AV_EMBED_URL` (for example `https://api.openai.com/v1`) and `AV_EMBED_MODEL` embeds through
   `POST {url}/embeddings`, with `AV_EMBED_API_KEY` as a bearer token when set. Run

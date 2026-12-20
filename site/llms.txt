@@ -40,7 +40,7 @@ claude plugin install margincode@margincode
 By hand:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/margincode-dev/open-margincode/main/scripts/install.sh | sh
+curl -fsSL https://open.margincode.dev/install.sh | sh
 cd your-repo && av init      # daemon with its own Postgres on 127.0.0.1:7420, this repo added, Claude Code wired
 av init --for codex --for cursor --for grok --for gemini   # the same MCP server for other agent CLIs
 ```

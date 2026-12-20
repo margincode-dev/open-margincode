@@ -20,8 +20,9 @@
         "av.exe"
     ],
     "checkver": {
-        "github": "https://github.com/margincode-dev/open-margincode",
-        "regex": "releases/tag/release/([\\d.]+)"
+        "url": "https://api.github.com/repos/margincode-dev/open-margincode/releases?per_page=1",
+        "jsonpath": "$[0].tag_name",
+        "regex": "release/([\\d.]+)"
     },
     "autoupdate": {
         "architecture": {

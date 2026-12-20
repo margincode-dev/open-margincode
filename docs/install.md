@@ -41,7 +41,7 @@ scoop install margincode/margincode
 
 Then point `av` at a daemon. One of:
 
-- **Margincode Cloud:** `av login`.
+- **Margincode Cloud:** `av login https://ADDRESS`, with the address in your invitation.
 - **Docker Desktop:** the [Docker](#docker) command below, then `av init` in your repository; see
   "Native av.exe on Windows" in the [reference](reference.md) for the mounts a Windows checkout
   needs.
@@ -76,10 +76,10 @@ after an install can be Margincode's own CLI rather than this package.
 - Then, when the current directory is inside a git repository, it runs the installed `av init`
   there, with each `--for AGENT` given; `--no-init` skips that. Outside a repository it prints
   the next step.
-- Windows x86_64 gets the CLI only (`margincode.exe`, `av.exe` into
-  `%LOCALAPPDATA%\margincode\bin`) and no `av init`: run the daemon in Docker or WSL, set
-  `AV_URL`, then run `av init`. Other platforms (Intel macOS included) get the build-from-source
-  line.
+- Windows gets the CLI only (`margincode.exe`, `av.exe` into
+  `%LOCALAPPDATA%\margincode\bin`; Windows on Arm the x64 build, emulated) and no `av init`: run
+  the daemon in Docker or WSL, set `AV_URL`, then run `av init`. Intel macOS gets its build from
+  the release after 0.0.12. Other platforms get the build-from-source line.
 - `MARGINCODE_RELEASE_BASE` replaces the download address; it exists for the package's own tests
   (`node --test` in `npm/`), not for installs.
 

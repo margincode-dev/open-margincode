@@ -8,6 +8,46 @@ The Linux binaries are built on Ubuntu 24.04 and need glibc 2.39 or newer. On an
 (Ubuntu 22.04 has 2.35) they install and then stop with ``version `GLIBC_2.39' not found``;
 build from source there (`cargo build --release -p margincode-cli -p margincode-daemon`).
 
+macOS has builds for Apple silicon and, from the release after 0.0.12, Intel
+(`x86_64-apple-darwin`); every route below picks the right one. The binaries are not signed or
+notarized: `curl`, npm, Homebrew and cargo-binstall do not mark a download as quarantined, so
+Gatekeeper lets them run. An archive downloaded with a browser is quarantined; run
+`xattr -d com.apple.quarantine margincode av margincode-daemon` after unpacking it.
+
+## Windows
+
+Windows gets the CLI (`margincode.exe` and `av.exe`); `margincode-daemon` has no Windows build.
+In PowerShell (5.1 or 7):
+
+```powershell
+irm https://open.margincode.dev/install.ps1 | iex
+```
+
+`scripts/install.ps1` downloads the newest release's zip and its `.sha256` from GitHub Releases,
+checks the SHA-256 (nothing is installed on a mismatch), copies the two programs into
+`%LOCALAPPDATA%\margincode\bin` and adds that folder to your user `PATH`. `MARGINCODE_VERSION`
+picks a release tag, `MARGINCODE_INSTALL_DIR` another folder, and `MARGINCODE_NO_MODIFY_PATH=1`
+leaves `PATH` alone. Windows on Arm installs the x64 build, which runs emulated.
+
+With Scoop, from this repository's `bucket/margincode.json` (updated for each release like the
+Homebrew formula):
+
+```powershell
+scoop bucket add margincode https://github.com/margincode-dev/open-margincode
+scoop install margincode/margincode
+```
+
+`npx margincode@latest install` works on Windows too, and installs the same two programs.
+
+Then point `av` at a daemon. One of:
+
+- **Margincode Cloud:** `av login https://ADDRESS`, with the address in your invitation.
+- **Docker Desktop:** the [Docker](#docker) command below, then `av init` in your repository; see
+  "Native av.exe on Windows" in the [reference](reference.md) for the mounts a Windows checkout
+  needs.
+- **WSL:** run everything in Linux instead: `curl -fsSL https://open.margincode.dev/install.sh | sh`
+  inside your WSL distribution (Ubuntu 24.04 or newer, for glibc 2.39), then `av init` there.
+
 ## npm (`npx margincode@latest install`)
 
 ```bash
@@ -36,10 +76,10 @@ after an install can be Margincode's own CLI rather than this package.
 - Then, when the current directory is inside a git repository, it runs the installed `av init`
   there, with each `--for AGENT` given; `--no-init` skips that. Outside a repository it prints
   the next step.
-- Windows x86_64 gets the CLI only (`margincode.exe`, `av.exe` into
-  `%LOCALAPPDATA%\margincode\bin`) and no `av init`: run the daemon in Docker or WSL, set
-  `AV_URL`, then run `av init`. Other platforms (Intel macOS included) get the build-from-source
-  line.
+- Windows gets the CLI only (`margincode.exe`, `av.exe` into
+  `%LOCALAPPDATA%\margincode\bin`; Windows on Arm the x64 build, emulated) and no `av init`: run
+  the daemon in Docker or WSL, set `AV_URL`, then run `av init`. Intel macOS gets its build from
+  the release after 0.0.12. Other platforms get the build-from-source line.
 - `MARGINCODE_RELEASE_BASE` replaces the download address; it exists for the package's own tests
   (`node --test` in `npm/`), not for installs.
 
@@ -62,7 +102,7 @@ fails before uploading anything.
 
 ## Homebrew
 
-macOS on Apple silicon, and Linux (x86_64 and arm64):
+macOS (Apple silicon; Intel from the release after 0.0.12), and Linux (x86_64 and arm64):
 
 ```bash
 brew tap margincode-dev/open-margincode https://github.com/margincode-dev/open-margincode
@@ -71,7 +111,8 @@ brew install margincode
 
 The tap is this repository: Homebrew reads `Formula/margincode.rb` from it. The formula pins the
 version and the SHA-256 of each archive, so it is updated by hand for every release (the sums are
-in the release's `.sha256` files). There is no Intel macOS build.
+in the release's `.sha256` files). `bucket/margincode.json`, the Scoop manifest, is updated the
+same way.
 
 ## cargo-binstall
 
@@ -113,6 +154,9 @@ its own Postgres under `/data/pg` (lite mode); keep `/data` on a volume. The das
 3. Remove the binaries the way they were installed:
    - the install script or `npx margincode@latest install`: delete `margincode`, `av` and
      `margincode-daemon` from `~/.local/bin` (or `MARGINCODE_INSTALL_DIR`, or the `--dir` given);
+   - Windows, `install.ps1` or npm: delete `%LOCALAPPDATA%\margincode\bin` (or
+     `MARGINCODE_INSTALL_DIR`) and take it out of your user `PATH`;
+   - Scoop: `scoop uninstall margincode`, then `scoop bucket rm margincode`;
    - Homebrew: `brew uninstall margincode`, then `brew untap margincode-dev/open-margincode`;
    - cargo-binstall: `cargo uninstall margincode-cli margincode-daemon`;
    - the Claude Code plugin (its hooks go with it): `claude plugin uninstall

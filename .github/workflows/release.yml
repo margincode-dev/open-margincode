@@ -1,7 +1,7 @@
 name: release
 
 # Push a tag like v0.1.0 (or release/0.1.0) to build the CLI (`margincode` and its alias `av`) and
-# `margincode-daemon` for Linux and macOS and publish them, with SHA-256 sums, as a GitHub release.
+# `margincode-daemon` for Linux and macOS (Apple silicon and Intel) and publish them, with SHA-256 sums, as a GitHub release.
 # Windows gets the CLI only (`margincode.exe`, `av.exe` in a zip), to talk to a daemon elsewhere
 # (Docker, WSL, another machine): the daemon stays Linux and macOS.
 # The daemon carries its own Postgres (lite mode, `av up`); deploy/docker-compose.yml still works.
@@ -51,6 +51,8 @@ jobs:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
           - { os: macos-latest, target: aarch64-apple-darwin }
+          # GitHub keeps Intel macOS runners until the macOS 15 image retires (fall 2027).
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, cli_only: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60

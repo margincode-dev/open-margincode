@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Windows install in one line.** `irm https://open.margincode.dev/install.ps1 | iex` installs
+  `margincode.exe` and `av.exe` (SHA-256 checked) into `%LOCALAPPDATA%\margincode\bin` and adds it
+  to the user `PATH`; Scoop works too (`scoop bucket add margincode
+  https://github.com/margincode-dev/open-margincode`, then `scoop install margincode/margincode`).
+  `npx margincode@latest install` now also installs on Windows on Arm (the x64 build, emulated).
+- **Intel macOS builds.** Releases now include `x86_64-apple-darwin` (CLI and daemon);
+  `install.sh`, npm and cargo-binstall pick it up, and the Homebrew formula with the release that
+  first has it.
 - **A short one-line install.** `curl -fsSL https://open.margincode.dev/install.sh | sh` (the
   site redirects to `scripts/install.sh` on `main`); the README lists every install route in one place.
 - **Embeddings from any OpenAI-compatible endpoint.** `AV_EMBED_PROVIDER=openai` with

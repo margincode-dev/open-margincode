@@ -41,7 +41,7 @@ permissions:
   issues: write
 
 env:
-  MARGINCODE_PACKAGE_VERSION: "0.0.10"
+  MARGINCODE_PACKAGE_VERSION: "0.0.12"
 
 jobs:
   memory:

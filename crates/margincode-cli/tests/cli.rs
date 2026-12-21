@@ -3433,6 +3433,54 @@ fn hook_session_start_outside_a_task_prints_the_repos_memory() {
     assert_eq!(out(&down), "");
 }
 
+/// A linked worktree of `repo` on a new branch, in a directory named unlike the repository.
+fn linked_worktree(repo: &Path) -> (TempDir, PathBuf) {
+    let dir = TempDir::new().unwrap();
+    let wt = dir.path().join("wt-feature");
+    let at = wt.to_str().unwrap();
+    git(repo, &["worktree", "add", "-q", "-b", "feature", at]);
+    (dir, wt)
+}
+
+#[test]
+fn a_linked_worktree_has_the_memory_of_its_main_checkout() {
+    let (d, _scratch) = memory_only();
+    let (_dir, wt) = linked_worktree(&d.src);
+    let summary = "caching greetings went stale";
+    let recorded = ok(av(
+        &d,
+        &wt.join("app"),
+        &[
+            "record",
+            "--kind",
+            "attempt",
+            "--summary",
+            summary,
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+    assert!(recorded.contains("demo/memory"), "{recorded}");
+
+    let session = format!("wt-{}", uuid::Uuid::new_v4().simple());
+    let start =
+        serde_json::json!({"session_id": session, "source": "startup", "cwd": wt}).to_string();
+    let printed = ok(av_stdin(&d, &wt, &["hook", "session-start"], &start));
+    assert!(printed.contains(summary), "{printed}");
+
+    let read = serde_json::json!({"session_id": format!("{session}-read"), "cwd": wt,
+                                  "hook_event_name": "PreToolUse", "tool_name": "Read",
+                                  "tool_input": {"file_path": wt.join("app/greeter.py")}})
+    .to_string();
+    let shown = ok(av_stdin(&d, &wt, &["hook", "pre-read"], &read));
+    assert!(shown.contains(summary), "{shown}");
+
+    std::fs::write(wt.join("app/greeter.py"), "print('hello')\n").unwrap();
+    let stop = serde_json::json!({"session_id": session, "cwd": wt}).to_string();
+    let asked = ok(av_stdin(&d, &wt, &["hook", "stop"], &stop));
+    assert!(asked.contains("av record"), "{asked}");
+}
+
 #[test]
 fn hook_pre_read_outside_a_task_shows_the_memory_once_per_conversation() {
     let (d, _scratch) = memory_only();
@@ -12984,6 +13032,23 @@ fn git_repo() -> TempDir {
     git(dir.path(), &["add", "-A"]);
     git(dir.path(), &["commit", "-q", "-m", "init"]);
     dir
+}
+
+#[test]
+fn a_linked_worktree_uses_the_login_of_its_main_checkout() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let s = login_server(vec![granted(&d.url)]);
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+    let login = ["login", s.url.as_str(), "--no-claude"];
+    ok(av_signed(home.path(), repo.path(), &[], &login));
+    let (_dir, wt) = linked_worktree(repo.path());
+
+    let record = ["record", "--kind", "note", "--summary", "from a worktree"];
+    let recorded = ok(av_signed(home.path(), &wt, &[], &record));
+    assert!(recorded.starts_with("recorded rec:"), "{recorded}");
+    let pack = ok(av_signed(home.path(), repo.path(), &[], &["context"]));
+    assert!(pack.contains("from a worktree"), "{pack}");
 }
 
 #[test]

@@ -294,20 +294,56 @@ pub(crate) fn known_repo(client: &Client, dir: &Path) -> Result<Option<(PathBuf,
     Ok(repo_in(&repos, root).map(|name| (root.to_path_buf(), name)))
 }
 
-/// The name of the repository of `repos` (`GET /v1/repos`) that is the git root `root`: the one
-/// imported from it (`git_source`), else the one named as `repo_name` names it.
+/// `p` canonical, without the `\\?\` Windows puts before a drive letter there.
+pub(crate) fn real(p: &Path) -> Option<PathBuf> {
+    let p = std::fs::canonicalize(p).ok()?;
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => Some(PathBuf::from(rest)),
+        _ => Some(p),
+    }
+}
+
+/// The main checkout of the linked git worktree whose root is `root`; `None` for any other
+/// directory, or when the repository does not link back to `root` (a `.git` file that came with
+/// downloaded files must not reach another repository's login and memory).
+pub(crate) fn main_checkout(root: &Path) -> Option<PathBuf> {
+    let dot_git = root.join(".git");
+    let link = std::fs::read_to_string(&dot_git).ok()?;
+    let git_dir = root.join(link.strip_prefix("gitdir:")?.trim());
+    let linked = |file: &str| {
+        let to = std::fs::read_to_string(git_dir.join(file)).ok()?;
+        real(&git_dir.join(to.trim()))
+    };
+    if linked("gitdir")? != real(&dot_git)? {
+        return None;
+    }
+    let common = linked("commondir")?;
+    (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf))?
+}
+
+/// The name of the repository of `repos` (`GET /v1/repos`) that is the git root `root` or, for a
+/// linked worktree, its main checkout: the one imported from it (`git_source`), else the one
+/// named as `repo_name` names it.
 pub(crate) fn repo_in(repos: &Value, root: &Path) -> Option<String> {
     let repos = repos.as_array()?;
-    let source = root.to_string_lossy();
-    let name = repo_name(root);
-    let found = repos
-        .iter()
-        .find(|r| r["git_source"].as_str() == Some(source.as_ref()))
-        .or_else(|| {
-            repos
-                .iter()
-                .find(|r| r["name"].as_str() == Some(name.as_str()))
-        })?;
+    let main = main_checkout(root);
+    let imported = |root: &Path| {
+        let source = root.to_string_lossy();
+        repos
+            .iter()
+            .find(|r| r["git_source"].as_str() == Some(source.as_ref()))
+    };
+    let named = |root: &Path| {
+        let name = repo_name(root);
+        repos
+            .iter()
+            .find(|r| r["name"].as_str() == Some(name.as_str()))
+    };
+    let found = imported(root)
+        .or_else(|| main.as_deref().and_then(imported))
+        .or_else(|| main.as_deref().and_then(named))
+        .or_else(|| named(root))?;
     found["name"].as_str().map(str::to_owned)
 }
 
@@ -1604,6 +1640,64 @@ mod tests {
             repo_in(&repos, Path::new("/elsewhere/app")).as_deref(),
             Some("app")
         );
+    }
+
+    /// `main/.git/worktrees/wt` and `wt/.git`, linked with `to` and `back` as git writes them.
+    fn link(dir: &Path, to: &str, back: &str) -> (PathBuf, PathBuf) {
+        let (main, wt) = (dir.join("main"), dir.join("wt"));
+        let meta = main.join(".git/worktrees/wt");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {to}\n")).unwrap();
+        std::fs::write(meta.join("commondir"), "../..\n").unwrap();
+        std::fs::write(meta.join("gitdir"), format!("{back}\n")).unwrap();
+        (main, wt)
+    }
+
+    #[test]
+    fn main_checkout_follows_the_absolute_and_relative_links_git_writes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // git writes forward slashes on Windows too
+        let base = dir.path().to_string_lossy().replace('\\', "/");
+        for (to, back) in [
+            (
+                format!("{base}/main/.git/worktrees/wt"),
+                format!("{base}/wt/.git"),
+            ),
+            (
+                "../main/.git/worktrees/wt".to_owned(),
+                "../../../../wt/.git".to_owned(),
+            ),
+        ] {
+            let (main, wt) = link(dir.path(), &to, &back);
+            assert_eq!(main_checkout(&wt), real(&main), "{to}");
+            assert_eq!(main_checkout(&main), None);
+        }
+    }
+
+    #[test]
+    fn main_checkout_refuses_a_git_file_the_repository_does_not_link_back_to() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (_, wt) = link(
+            dir.path(),
+            "../main/.git/worktrees/wt",
+            "../../../../other/.git",
+        );
+        assert_eq!(main_checkout(&wt), None);
+    }
+
+    #[test]
+    fn repo_in_takes_a_worktrees_main_checkout_over_a_repo_named_like_the_worktree() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (_, wt) = link(
+            dir.path(),
+            "../main/.git/worktrees/wt",
+            "../../../../wt/.git",
+        );
+        let repos = serde_json::json!([{"name": "wt"}, {"name": "main"}]);
+        assert_eq!(repo_in(&repos, &wt).as_deref(), Some("main"));
+        let repos = serde_json::json!([{"name": "main"}, {"name": "own", "git_source": wt}]);
+        assert_eq!(repo_in(&repos, &wt).as_deref(), Some("own"));
     }
 
     #[test]

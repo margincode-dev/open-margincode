@@ -8,7 +8,7 @@ use serde_json::json;
 
 use crate::agents::Agent;
 use crate::client::{CliError, Client, Result};
-use crate::local;
+use crate::local::{self, real};
 
 pub const DEFAULT_URL: &str = "http://127.0.0.1:7420";
 
@@ -158,17 +158,8 @@ fn save(path: &Path, creds: &Credentials) -> Result<()> {
         .map_err(failed)
 }
 
-/// `p` canonical, without the `\\?\` Windows puts before a drive letter there.
-fn real(p: &Path) -> Option<PathBuf> {
-    let p = std::fs::canonicalize(p).ok()?;
-    let s = p.to_string_lossy();
-    match s.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => Some(PathBuf::from(rest)),
-        _ => Some(p),
-    }
-}
-
-/// The entry of `roots` for `dir` or its nearest ancestor that has one.
+/// The entry of `roots` for `dir` or its nearest ancestor that has one, else the one for the main
+/// checkout of the linked worktree `dir` is in.
 fn nearest<'a>(
     roots: &'a BTreeMap<String, String>,
     dir: &Path,
@@ -177,8 +168,11 @@ fn nearest<'a>(
         return None;
     }
     let dir = real(dir)?;
-    dir.ancestors()
-        .find_map(|p| roots.get_key_value(p.to_string_lossy().as_ref()))
+    let entry = |p: &Path| roots.get_key_value(p.to_string_lossy().as_ref());
+    dir.ancestors().find_map(entry).or_else(|| {
+        let root = dir.ancestors().find(|d| d.join(".git").exists())?;
+        local::main_checkout(root)?.ancestors().find_map(entry)
+    })
 }
 
 /// The address bound to `dir` or its nearest ancestor that has one.

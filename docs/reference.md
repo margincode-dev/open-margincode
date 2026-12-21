@@ -660,10 +660,15 @@ has repositories but none named like this directory, it lists them and says to p
 Outside a repository it stores the login and
 says to run it again in one. When exactly one stored login of the same address still works (an
 authorised `GET /v1/repos` on its address), `av login` reuses it and opens no browser: a second
-repository or a worktree is bound in a second. A denied or expired code stops it with a message,
+repository is bound in a second. A denied or expired code stops it with a message,
 and nothing is stored. An address without sign-in (a Community daemon answers `404`, or `401`
 when it was started with a token; a server can also have sign-in switched off) gets a message
 saying so, and that a daemon started with a token takes it in `AV_TOKEN`.
+
+A linked git worktree (`git worktree add`) needs no login of its own: with none bound to it, `av`
+and its hooks use the main checkout's login and its repository's memory. The worktree is found
+through the links git keeps in both directories, so after moving one by hand run
+`git worktree repair`. The worktrees of a bare repository have no main checkout: bind each one.
 
 `av logout URL` asks the address to revoke the token (best effort: a failure is printed, the
 login is forgotten anyway), then removes the login and every repository bound to it. `URL` is

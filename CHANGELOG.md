@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Git worktrees share the main checkout's memory.** In a linked worktree (`git worktree add`),
+  the hooks, `av record`, `av context` and the other commands run outside a task now use the login
+  bound to the main checkout and its repository's memory. Before, a worktree with another name got
+  no memory and the hooks said nothing. A worktree with its own `av login` keeps it.
 - **Windows install in one line.** `irm https://open.margincode.dev/install.ps1 | iex` installs
   `margincode.exe` and `av.exe` (SHA-256 checked) into `%LOCALAPPDATA%\margincode\bin` and adds it
   to the user `PATH`; Scoop works too (`scoop bucket add margincode

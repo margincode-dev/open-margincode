@@ -2637,9 +2637,10 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 *claude_plugin,
                 *cursor_project,
             )?;
-            if let Some(repo) = repo {
-                local::seed_memory_or_warn(&client, &repo, !*no_seed, *mine_history);
+            if let Some(repo) = &repo {
+                local::seed_memory_or_warn(&client, repo, !*no_seed, *mine_history);
             }
+            local::print_next(&client, &url, repo.as_deref());
         }
         Cmd::Uninstall {
             agents,

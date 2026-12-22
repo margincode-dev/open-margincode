@@ -2058,9 +2058,9 @@ checks them); 187 from git commit messages`. Only the rule-file notes are drafts
 from git are not, and dreams leave them out (they say what a commit did, not what the code does
 now); packs rank them below what agents wrote. `--no-seed` skips the rule files. A failure
 prints a warning and never fails `av init`. `av repo seed [NAME] [--mine N]` (default: the repo
-of this checkout, no mining) runs it again later. With the daemon on this machine, its `Next:`
-says memory already works in this checkout (sessions get it, `av record` saves) and that tasks
-are optional, then shows how to start one.
+of this checkout, no mining) runs it again later. `av init` ends with one `Next:` step. When agent
+sessions in this checkout get the repo's memory, it is to restart the agent here and ask what it
+remembers about the project, with tasks below as optional; otherwise it shows how to start a task.
 
 - **What is read.** On main, never the working copy: `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
   `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`, `.cursor/rules/**/*.mdc`

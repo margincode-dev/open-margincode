@@ -506,8 +506,8 @@ pub fn login(args: LoginArgs) -> Result<()> {
         false,
         false,
     )?;
-    if let Some(repo) = repo {
-        local::seed_memory_or_warn(&client, &repo, args.seed, args.mine_history);
+    if let Some(repo) = &repo {
+        local::seed_memory_or_warn(&client, repo, args.seed, args.mine_history);
     }
     let from_env: Vec<&str> = args
         .agents
@@ -524,6 +524,7 @@ pub fn login(args: LoginArgs) -> Result<()> {
             file.display()
         );
     }
+    local::print_next(&client, &url, repo.as_deref());
     Ok(())
 }
 

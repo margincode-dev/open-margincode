@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **`av init` ends with one next step.** The last lines of `av init` and `av login` now say to
+  restart the agent and ask it what it remembers about the project; tasks come below, as optional.
+  Outside a git repository, the error says how to fix it: go to the project's folder, or run
+  `git init` there and commit first. A repository with no commit yet gets a plain message too,
+  instead of a failed import.
 - **Git worktrees share the main checkout's memory.** In a linked worktree (`git worktree add`),
   the hooks, `av record`, `av context` and the other commands run outside a task now use the login
   bound to the main checkout and its repository's memory. Before, a worktree with another name got

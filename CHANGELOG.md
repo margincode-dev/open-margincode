@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Antigravity's and Cursor's hooks find the login of the workspace.** Both can run a user hook
+  outside the repository, where `av` found no `av login` and asked the local daemon instead, so a
+  session started without memory and was not recorded. The hooks now use the login bound to the
+  workspace their input names.
 - **Git worktrees share the main checkout's memory.** In a linked worktree (`git worktree add`),
   the hooks, `av record`, `av context` and the other commands run outside a task now use the login
   bound to the main checkout and its repository's memory. Before, a worktree with another name got

@@ -180,6 +180,11 @@ fn bound<'a>(creds: &'a Credentials, dir: &Path) -> Option<&'a String> {
     nearest(&creds.repos, dir).map(|(_, url)| url)
 }
 
+/// Whether a login is bound to `dir`. `false` for a file that cannot be read: `resolve` says so.
+pub fn is_bound(dir: &Path) -> bool {
+    matches!(load(&path()), Ok(Some(creds)) if bound(&creds, dir).is_some())
+}
+
 /// Where this run goes: `url` (flag or `AV_URL`) or the address bound to `cwd`, else
 /// [`DEFAULT_URL`]; `token` (flag or `AV_TOKEN`) or the one stored for exactly that address.
 /// The file is read only when one of the two is missing. The first run in a repository unbound

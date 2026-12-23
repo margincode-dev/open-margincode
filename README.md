@@ -178,8 +178,9 @@ Margincode is independent and **not affiliated with or endorsed by Anthropic**.
 *σχόλιον: a note written in the margin of a manuscript.*
 
 This repository is the free Community edition ([MIT](LICENSE)), with no seat limit. A hosted
-edition, **Margincode Cloud**, opens by invitation on 1 January 2027 at
-[cloud.margincode.dev](https://cloud.margincode.dev).
+edition, **[Margincode Cloud](https://cloud.margincode.dev)**, is open by invitation. Your agents stay
+on your machine, on your own plan or key; the Cloud hosts the memory they share, a board for your
+team and review before anything merges.
 
 <div align="center">
 

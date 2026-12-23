@@ -23,6 +23,7 @@ mod private;
 mod provenance;
 mod questions;
 mod remote;
+mod repo_rules;
 mod routing;
 mod secrets;
 mod seed;

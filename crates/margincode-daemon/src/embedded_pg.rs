@@ -151,6 +151,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_database_keeps_its_name() {
+        assert_eq!(DATABASE, "scholion", "existing installs would open empty");
+    }
+
+    #[test]
     fn the_root_hint_is_given_only_to_root() {
         let dir = Path::new("/home/me/.margincode/pg");
         let as_root = failure("set up", dir, "initdb failed", true);

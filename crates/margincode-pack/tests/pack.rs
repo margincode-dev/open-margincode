@@ -1478,10 +1478,9 @@ async fn other_tasks_intents_rank_below_anchored_decisions() {
 }
 
 #[tokio::test]
-async fn semantic_failure_reports_semantic_and_uses_fts() {
+async fn semantic_failure_reports_semantic_and_uses_the_goals_words() {
     let fx = fixture().await;
     let other = fx.store.create_task(new_task("Side quest")).await.unwrap();
-    // Goal is "Make hello louder"; plainto_tsquery ANDs those lexemes.
     fx.store
         .add_record(record(
             other.id,
@@ -1505,6 +1504,68 @@ async fn semantic_failure_reports_semantic_and_uses_fts() {
     assert_eq!(pack.degraded, vec!["semantic".to_string()]);
     assert!(
         pack.markdown.contains("unanchored make hello louder note"),
+        "{}",
+        pack.markdown
+    );
+}
+
+fn down(delay: Duration) -> Arc<FakeSemantic> {
+    Arc::new(FakeSemantic {
+        hits: vec![],
+        fail: delay.is_zero(),
+        delay,
+        calls: AtomicUsize::new(0),
+    })
+}
+
+#[tokio::test]
+async fn when_semantic_search_is_late_or_fails_a_record_sharing_some_goal_words_is_in_the_pack() {
+    let fx = fixture().await;
+    let other = fx.store.create_task(new_task("Side quest")).await.unwrap();
+    fx.store
+        .add_record(record(
+            other.id,
+            RecordKind::Decision,
+            "Invoice totals are rounded per line",
+            "",
+            vec![],
+        ))
+        .await
+        .unwrap();
+    let mut spec = new_task("Totals");
+    spec.goal = "Show the customer invoice with correct totals after a partial refund".into();
+    let task = fx.store.create_task(spec).await.unwrap();
+    for (why, delay) in [
+        ("fails", Duration::ZERO),
+        ("late", Duration::from_secs(3600)),
+    ] {
+        let pack = tokio::time::timeout(
+            HANG,
+            packer_with(&fx, down(delay)).build(req(&task, 2000, why)),
+        )
+        .await
+        .expect("hung: the build waited for the semantic layer")
+        .unwrap();
+        let md = &pack.markdown;
+        assert_eq!(pack.degraded, vec!["semantic".to_string()], "{why}");
+        assert!(
+            md.contains("Invoice totals are rounded per line"),
+            "{why}: {md}"
+        );
+        assert!(!md.contains("Nothing known here"), "{why}: {md}");
+    }
+}
+
+#[tokio::test]
+async fn a_pack_whose_semantic_search_failed_does_not_say_that_nothing_is_known() {
+    let fx = fixture().await;
+    let pack = packer_with(&fx, down(Duration::ZERO))
+        .build(req(&fx.task, 2000, "unknown"))
+        .await
+        .unwrap();
+    assert_eq!(pack.degraded, vec!["semantic".to_string()]);
+    assert!(
+        !pack.markdown.contains("Nothing known here"),
         "{}",
         pack.markdown
     );

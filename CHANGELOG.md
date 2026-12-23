@@ -95,6 +95,10 @@ Cursor once you have updated.
   left out, not listed in the footer. A pack of 600 tokens or more with no record for History or
   Conflicts says `Nothing known here: no recorded decision or dead end fits this task.` instead of
   leaving the section out. Packer version 24.
+- **A task's pack keeps its memory when semantic search is late or down.** The pack then takes in
+  the records that share any word with the goal, as it does with no semantic layer; before, a
+  record needed every word of the goal, so the pack mostly had none and said `Nothing known here`.
+  It no longer says that when semantic search did not answer.
 - **Agents are asked to say where a fact lives and how to check it.** The session-start line's
   example record now has a body (`where: src/app.py:changed_fn; check: pytest -k changed_fn`),
   and the Stop hook's requests, the MCP `record` tool's description and `av record --body`'s help

@@ -766,7 +766,8 @@ outbox drained every second, and context packs then also rank by semantic simila
 `qwen3-embedding` one (the default when running the daemon on the host; `ollama pull
 embeddinggemma-2`), otherwise `AV_EMBED_URL` (TEI in compose). The
 container has no `ollama` CLI, so in compose it uses TEI. If Qdrant or the embedder is unreachable,
-packs still return and carry the note `semantic`: they used Postgres full-text instead. After
+packs still return and carry the note `semantic`: they used Postgres full-text instead, as a
+daemon with no semantic layer does (a pack waits 150 ms for the semantic search). After
 changing the embedding model, run `margincode reindex` with no `--repo` (it recreates the collections at
 the new dimension); `margincode reindex --repo NAME` rebuilds one repo. Reindex also brings `main`'s
 code index up to date (unchanged files are skipped by content hash); after upgrading past migration

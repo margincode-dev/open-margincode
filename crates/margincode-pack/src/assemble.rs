@@ -717,25 +717,17 @@ pub(crate) async fn gather(
         .into_iter()
         .take(lexical::MAX_TERMS)
         .collect();
-    // With no semantic layer, this is the only way a record anchored away from the task's code
-    // comes in (bench/results/2026-12-no-embeddings). As many as the semantic search would give:
-    // `ts_rank` has no document frequency, so a template note repeating a common goal word ties
-    // with the note that matters; `lead_goal_matches` tells them apart.
-    let record_words = async {
-        if d.semantic.is_some() {
-            return None;
-        }
-        Some(
-            d.store
-                .search_records_any_word(
-                    &task.repo,
-                    task.id,
-                    &terms,
-                    score::record_hit_limit(limit),
-                )
-                .await,
-        )
-    };
+    // Without a semantic answer (no layer, or late, or failed), this is the only way a record
+    // anchored away from the task's code comes in (bench/results/2026-12-no-embeddings). Run
+    // beside the semantic search, which is known to have failed only when its time is up. As many
+    // as that search would give: `ts_rank` has no document frequency, so a template note repeating
+    // a common goal word ties with the note that matters; `lead_goal_matches` tells them apart.
+    let record_words = d.store.search_records_any_word(
+        &task.repo,
+        task.id,
+        &terms,
+        score::record_hit_limit(limit),
+    );
     let view = ScopeView::new(&task.repo, &task.slug);
     let (search_out, lexical_out, record_words_out, structural) = tokio::join!(
         tokio::time::timeout(score::SEMANTIC_TIMEOUT, search),
@@ -745,16 +737,22 @@ pub(crate) async fn gather(
     );
     let mut parts = structural?;
     apply_lexical(d, task, lexical_out, limit, &mut parts).await?;
-    apply_semantic(d, task, query.as_deref(), search_out, limit, &mut parts).await?;
-    if let Some(found) = record_words_out {
-        apply_record_words(d, task, found, &mut parts).await?;
+    if let Ok(Some(Ok(hits))) = search_out {
+        merge_hits(d, task, hits, limit, &mut parts).await?;
+    } else {
+        if !matches!(search_out, Ok(None)) {
+            parts.gathered.degraded.push("semantic".to_owned());
+        }
+        apply_record_words(d, task, record_words_out, &mut parts).await?;
     }
     if parts.seed_set.is_empty() {
         expand_best_hits(d, task, limit, &mut parts).await?;
     }
     lead_goal_matches(query.as_deref(), &mut parts);
     leave_out_weak_records(query.as_deref(), &mut parts);
-    if budget >= score::NOTHING_KNOWN_MIN_BUDGET {
+    // a failed search is no answer: something may be known
+    let searched = !parts.gathered.degraded.iter().any(|d| d == "semantic");
+    if searched && budget >= score::NOTHING_KNOWN_MIN_BUDGET {
         say_when_nothing_is_known(&mut parts.gathered.items);
     }
     favour_named_files(&lexical::named_files(&task.goal), &mut parts.gathered.items);
@@ -1700,40 +1698,8 @@ fn hit_id(hit: &SemanticHit) -> String {
     }
 }
 
-async fn apply_semantic(
-    d: &Deps<'_>,
-    task: &Task,
-    query: Option<&str>,
-    search_out: std::result::Result<Option<Result<Vec<SemanticHit>>>, tokio::time::error::Elapsed>,
-    limit: usize,
-    parts: &mut Structural,
-) -> Result<()> {
-    match search_out {
-        Ok(None) => Ok(()),
-        Ok(Some(Ok(hits))) => merge_hits(d, task, hits, limit, parts).await,
-        Ok(Some(Err(_))) | Err(_) => {
-            parts.gathered.degraded.push("semantic".to_owned());
-            if let Some(q) = query
-                && let Ok(recs) = d
-                    .store
-                    .search_records_fts(&task.repo, q, score::SEMANTIC_LIMIT)
-                    .await
-            {
-                parts
-                    .origins
-                    .extend(d.store, recs.iter().map(|r| r.id).collect())
-                    .await?;
-                for rec in recs {
-                    include_record(d, task, parts, &rec, 0.0, "fts").await?;
-                }
-            }
-            Ok(())
-        }
-    }
-}
-
-/// Records that share a word with the query, when there is no semantic layer. They come in with
-/// no similarity, as the degraded fallback's do; `lead_goal_matches` ranks them by their words.
+/// Records that share a word with the query, when there is no semantic answer. They come in with
+/// no similarity; `lead_goal_matches` ranks them by their words.
 async fn apply_record_words(
     d: &Deps<'_>,
     task: &Task,

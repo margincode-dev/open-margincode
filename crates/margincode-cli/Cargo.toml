@@ -26,6 +26,7 @@ ureq = { version = "2", features = ["json"] }
 uuid.workspace = true
 toml_edit = "0.22"
 rusqlite = { version = "0.32", features = ["bundled"] }
+tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -37,7 +38,6 @@ margincode-store = { path = "../margincode-store" }
 margincode-testutil = { path = "../margincode-testutil" }
 margincode-vcs = { path = "../margincode-vcs" }
 axum.workspace = true
-tempfile = "3"
 tokio.workspace = true
 
 # cargo-binstall: fetch the release archive instead of compiling (names as release.yml builds them).

@@ -18,6 +18,8 @@ mod check_rules;
 mod export;
 #[path = "cli/import_claude_mem.rs"]
 mod import_claude_mem;
+#[path = "cli/start.rs"]
+mod start;
 
 /// The one bound on any wait in a test: past it, the test hung.
 const HANG: std::time::Duration = std::time::Duration::from_secs(120);
@@ -12922,7 +12924,8 @@ impl LoginServer {
 
 /// A stand-in sign-in server: `POST /auth/cli/start` hands out a code, each `POST
 /// /auth/cli/token` takes the next of `polls` (the last one repeats), `DELETE /auth/cli/token`
-/// answers 204, any other request 404. It keeps each request as `METHOD PATH BEARER BODY`.
+/// answers 204, `POST /auth/cli/setup` says what a setup code is for (`USED` is over), any other
+/// request 404. It keeps each request as `METHOD PATH BEARER BODY`.
 fn login_server(polls: Vec<(u16, String)>) -> LoginServer {
     use std::io::Write as _;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -12964,6 +12967,20 @@ fn login_server(polls: Vec<(u16, String)>) -> LoginServer {
                     }
                 }
                 ("DELETE", "/auth/cli/token") => (204, String::new()),
+                ("POST", "/auth/cli/setup") if body.contains("USED") => {
+                    (400, r#"{"error":"expired_token"}"#.into())
+                }
+                ("POST", "/auth/cli/setup") => {
+                    let job = if body.contains("OPTION-JOB") {
+                        "--dangerously-skip-permissions"
+                    } else {
+                        "Read my project and write down how it works"
+                    };
+                    (
+                        200,
+                        format!(r#"{{"account":"ana@example.com","org":"acme","job":"{job}"}}"#),
+                    )
+                }
                 _ => (404, String::new()),
             };
             let _ = write!(

@@ -39,7 +39,7 @@ fn local(m: impl Into<String>) -> CliError {
     CliError::Local(m.into())
 }
 
-fn healthy(client: &Client) -> bool {
+pub(crate) fn healthy(client: &Client) -> bool {
     client.get_text("/healthz").is_ok()
 }
 
@@ -385,8 +385,9 @@ fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<
     if let Some(repo) = name {
         return Err(local(format!(
             "the daemon at {url} has no repo `{repo}` (it has: {has}). It reads paths on its own \
-             machine, so `av init` adds no repo from this one: pass --name with a repo it has, or \
-             --source PATH with the path as the daemon sees it"
+             machine, so `av init` adds no repo from this one: pass --name with a repo it has, \
+             send this one with `av send`, or pass --source PATH with the path as the daemon sees \
+             it"
         )));
     }
     if let Some(repo) = &wanted
@@ -394,13 +395,15 @@ fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<
     {
         println!(
             "no repo added: the daemon at {url} has no repo named `{repo}` (it has: {has}): run \
-             this again with --name and the one this directory holds"
+             this again with --name and the one this directory holds, or send this one with \
+             `av send`"
         );
         return Ok(None);
     }
     println!(
         "no repo added: the daemon at {url} reads paths on its own machine, not this one (it \
-         has: {has}). To add one, pass --source PATH with the path as the daemon sees it"
+         has: {has}). To send this one, run `av send`; for one on the daemon's machine, pass \
+         --source PATH with the path as the daemon sees it"
     );
     Ok(None)
 }
@@ -433,8 +436,62 @@ pub fn init(
     } else {
         Some(add_repo(client, url, name, source)?)
     };
+    wire(
+        url,
+        token,
+        agents,
+        mcp_json,
+        agent_name,
+        claude_plugin,
+        cursor_project,
+    )?;
+    let mcp_url = mcp_url(url);
+    // a task's workspace is on the daemon's machine: from another one, work in a checkout
+    let (checkout, dir) = if local_port(url).is_none() {
+        (" --checkout DIR", "DIR")
+    } else {
+        ("", "<the workspace it prints>")
+    };
+    // a repo added from this checkout on this machine's daemon: memory works here already
+    let next = if local_port(url).is_some() && repo.is_some() {
+        "Next: memory already works in this checkout: agent sessions here get the repo's memory, \
+         and `av record` saves what they learn (no task needed).\n\
+         Tasks are optional, for work in a workspace of its own (or let the agent call the \
+         `start_task` tool):"
+    } else {
+        "Next: start a task and work in its workspace (or let the agent call the `start_task` tool):"
+    };
+    println!(
+        "Other MCP clients: streamable HTTP at {mcp_url}, or\n  \
+         av --agent NAME init --for mcp-json --path FILE\n\
+         \n\
+         {next}\n  \
+         av task start --repo {} --title \"Add retry\" --goal \"retry failed calls with backoff\"{checkout}\n  \
+         cd {dir} && claude   (or codex, grok, gemini, cursor-agent, agy, opencode)\n\
+         Dashboard: {}",
+        repo.as_deref().unwrap_or("NAME"),
+        dashboard(url)
+    );
+    Ok(repo)
+}
+
+fn mcp_url(url: &str) -> String {
+    format!("{}/mcp", url.trim_end_matches('/'))
+}
+
+/// Writes av's hooks and MCP server into the config of each of `agents`; the arguments are
+/// `init`'s.
+pub(crate) fn wire(
+    url: &str,
+    token: Option<&str>,
+    agents: &[Agent],
+    mcp_json: Option<&Path>,
+    agent_name: &str,
+    claude_plugin: bool,
+    cursor_project: bool,
+) -> Result<()> {
     let named = (agent_name != DEFAULT_AGENT).then_some(agent_name);
-    let mcp_url = format!("{}/mcp", url.trim_end_matches('/'));
+    let mcp_url = mcp_url(url);
     let codex_home = env_path("CODEX_HOME");
     let xdg_config_home = env_path("XDG_CONFIG_HOME");
     let claude_plugin =
@@ -556,33 +613,7 @@ pub fn init(
             );
         }
     }
-    // a task's workspace is on the daemon's machine: from another one, work in a checkout
-    let (checkout, dir) = if local_port(url).is_none() {
-        (" --checkout DIR", "DIR")
-    } else {
-        ("", "<the workspace it prints>")
-    };
-    // a repo added from this checkout on this machine's daemon: memory works here already
-    let next = if local_port(url).is_some() && repo.is_some() {
-        "Next: memory already works in this checkout: agent sessions here get the repo's memory, \
-         and `av record` saves what they learn (no task needed).\n\
-         Tasks are optional, for work in a workspace of its own (or let the agent call the \
-         `start_task` tool):"
-    } else {
-        "Next: start a task and work in its workspace (or let the agent call the `start_task` tool):"
-    };
-    println!(
-        "Other MCP clients: streamable HTTP at {mcp_url}, or\n  \
-         av --agent NAME init --for mcp-json --path FILE\n\
-         \n\
-         {next}\n  \
-         av task start --repo {} --title \"Add retry\" --goal \"retry failed calls with backoff\"{checkout}\n  \
-         cd {dir} && claude   (or codex, grok, gemini, cursor-agent, agy, opencode)\n\
-         Dashboard: {}",
-        repo.as_deref().unwrap_or("NAME"),
-        dashboard(url)
-    );
-    Ok(repo)
+    Ok(())
 }
 
 /// Starts the daemon if this machine's is down, then adds the git repository of this directory

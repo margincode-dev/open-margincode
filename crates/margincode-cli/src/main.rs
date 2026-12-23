@@ -17,6 +17,8 @@ mod pr_check;
 mod remote;
 mod rule_check;
 mod runner;
+mod send;
+mod start;
 mod target_dir;
 mod taskfile;
 mod trust;
@@ -159,6 +161,40 @@ enum Cmd {
         /// As for `av init`.
         #[arg(long)]
         no_seed: bool,
+    },
+    /// One line from the board: signs in with the one-time CODE in it, sends this project,
+    /// connects the agent and starts it with its first job. Shows all of that first and asks once.
+    Start {
+        /// The board's address.
+        #[arg(value_name = "URL")]
+        address: String,
+        /// The one-time code the board made.
+        code: String,
+        /// The agent CLI to connect and start.
+        #[arg(long = "for", value_enum, default_value = "claude")]
+        tool: agents::Agent,
+        /// The project's name there (default: this directory's).
+        #[arg(long)]
+        name: Option<String>,
+        /// Keep the code on this machine: only the notes agents write are kept there.
+        #[arg(long)]
+        notes_only: bool,
+        /// Do not ask.
+        #[arg(long, short)]
+        yes: bool,
+        /// Set everything up, but do not start the agent.
+        #[arg(long)]
+        no_launch: bool,
+    },
+    /// Send this project to a server on another machine: the commits of its default branch, never
+    /// a file git ignores or that is not committed. Does nothing when the server has it.
+    Send {
+        /// The project's name there (default: this directory's).
+        #[arg(long)]
+        name: Option<String>,
+        /// Send none of the code: only the notes agents write are kept there.
+        #[arg(long)]
+        notes_only: bool,
     },
     /// Revoke the stored token, then forget the login and the repositories bound to it. Does not
     /// undo `av init` (`av uninstall` does).
@@ -2152,7 +2188,7 @@ fn write_taskfile(workspace: &std::path::Path, tf: &TaskFile) {
 }
 
 /// What `av init` and `av login` mine from git history by default.
-const DEFAULT_MINE_AT_INIT: usize = 200;
+pub(crate) const DEFAULT_MINE_AT_INIT: usize = 200;
 
 /// `POST /v1/repos/{repo}/history`, printed.
 fn mine_history_of(client: &Client, repo: &str, limit: usize) -> Result<()> {
@@ -2584,6 +2620,26 @@ fn run(cli: Cli, url_given: bool) -> Result<()> {
                 mine_history: *mine_history,
             });
         }
+        Cmd::Start {
+            address,
+            code,
+            tool,
+            name,
+            notes_only,
+            yes,
+            no_launch,
+        } => {
+            return start::start(start::StartArgs {
+                address,
+                code,
+                agent: *tool,
+                name: name.as_deref(),
+                notes_only: *notes_only,
+                yes: *yes,
+                launch: !*no_launch,
+                agent_name: &cli.agent,
+            });
+        }
         Cmd::Logout { address } => {
             return login::logout(address.as_deref(), std::env::current_dir().ok().as_deref());
         }
@@ -2603,8 +2659,12 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
     match &cli.cmd {
         Cmd::Up => local::up(&client, &url)?,
         Cmd::Down => local::down(&client, &url)?,
-        Cmd::Login { .. } | Cmd::Logout { .. } | Cmd::CheckRules { .. } => {
+        Cmd::Login { .. } | Cmd::Start { .. } | Cmd::Logout { .. } | Cmd::CheckRules { .. } => {
             unreachable!("handled in run")
+        }
+        Cmd::Send { name, notes_only } => {
+            let project = send::Project::here(name.as_deref(), *notes_only)?;
+            println!("{}", send::send(&client, &project, *notes_only)?);
         }
         Cmd::Init {
             name,

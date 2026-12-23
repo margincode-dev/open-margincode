@@ -1,0 +1,300 @@
+//! `av start` and `av send`: a project on this machine and a server that is not on it.
+
+use super::*;
+
+const JOB: &str = "Read my project and write down how it works";
+const CODE: &str = "BCDF-GHJK-LMNP-QRST";
+
+/// A sign-in server whose setup code is good for `d`'s token.
+fn setup_server(d: &Daemon) -> LoginServer {
+    login_server(vec![granted(&d.url)])
+}
+
+/// `dir/claude`: a stand-in that has no `av` server yet and writes its arguments, `AV_TOKEN` and
+/// where `av` is on its `PATH` when it is started with a job.
+#[cfg(unix)]
+fn fake_claude(dir: &Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let log = dir.join("claude.log");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = mcp ] && {{ [ \"$2\" = add ]; exit $?; }}\n\
+         printf '%s|' \"$#\" \"$1\" \"$AV_TOKEN\" \"$PWD\" > {log}\ncommand -v av >> {log}\n",
+        log = log.display()
+    );
+    let bin = dir.join("claude");
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:/usr/bin:/bin", dir.display())
+}
+
+fn objects(repo: &Path) -> String {
+    let count = Command::new("git")
+        .current_dir(repo)
+        .args(["count-objects", "-v"])
+        .output();
+    out(&count.unwrap())
+}
+
+fn repo_names(d: &Daemon, home: &Path, cwd: &Path) -> String {
+    ok(av_signed(
+        home,
+        cwd,
+        &[("AV_URL", &d.url), ("AV_TOKEN", FAKE_LOGIN_TOKEN)],
+        &["repo", "list"],
+    ))
+}
+
+fn name_of(repo: &TempDir) -> String {
+    repo.path()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .trim_start_matches('.')
+        .to_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn start_signs_in_sends_the_project_and_starts_the_tool_with_the_job() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let s = setup_server(&d);
+    let (home, bin, repo) = (TempDir::new().unwrap(), TempDir::new().unwrap(), git_repo());
+    std::fs::write(repo.path().join("secret.env"), "KEY=1\n").unwrap();
+    let path = fake_claude(bin.path());
+
+    let o = av_signed(
+        home.path(),
+        repo.path(),
+        &[("PATH", &path)],
+        &["start", &s.url, CODE, "--for", "claude", "--yes"],
+    );
+    let (stdout, stderr) = (out(&o), err(&o));
+    assert!(o.status.success(), "{stdout}\n{stderr}");
+    for part in ["ana@example.com", "acme", &name_of(&repo), "1 file", JOB] {
+        assert!(stdout.contains(part), "{part} in {stdout}");
+    }
+    for secret in [FAKE_LOGIN_TOKEN, CODE] {
+        assert!(!stdout.contains(secret) && !stderr.contains(secret));
+    }
+
+    let redeemed = s.seen("POST /auth/cli/token");
+    assert_eq!(redeemed.len(), 1, "{redeemed:?}");
+    assert!(redeemed[0].contains(CODE), "{redeemed:?}");
+    assert!(repo_names(&d, home.path(), repo.path()).contains(&name_of(&repo)));
+    let show = |path: &str| {
+        let name = name_of(&repo);
+        av_signed(
+            home.path(),
+            repo.path(),
+            &[],
+            &["show", path, "--repo", &name],
+        )
+    };
+    assert_eq!(ok(show("README.md")), "# login\n");
+    assert!(!show("secret.env").status.success(), "never committed");
+
+    let log = std::fs::read_to_string(bin.path().join("claude.log")).unwrap();
+    let root = repo.path().canonicalize().unwrap();
+    assert!(
+        log.starts_with(&format!("1|{JOB}|{FAKE_LOGIN_TOKEN}|{}|", root.display())),
+        "{log}"
+    );
+    let av_dir = Path::new(env!("CARGO_BIN_EXE_av")).parent().unwrap();
+    assert!(log.contains(av_dir.to_str().unwrap()), "av is found: {log}");
+    let settings = std::fs::read_to_string(home.path().join(".claude/settings.json")).unwrap();
+    assert!(settings.contains("av hook session-start"), "{settings}");
+}
+
+#[test]
+fn start_without_a_terminal_or_yes_uses_nothing_up() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let s = setup_server(&d);
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    let o = av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &["start", &s.url, CODE, "--no-launch"],
+    );
+    assert!(!o.status.success());
+    assert!(err(&o).contains("--yes"), "{}", err(&o));
+    assert!(s.seen("POST /auth/cli/token").is_empty(), "code still good");
+    assert!(credentials(home.path()).is_none());
+}
+
+#[test]
+fn start_checks_this_machine_before_it_asks_the_server_anything() {
+    let s = login_server(vec![pending()]);
+    let home = TempDir::new().unwrap();
+    let plain = TempDir::new().unwrap();
+    let unborn = TempDir::new().unwrap();
+    git(unborn.path(), &["init", "-q", "-b", "main"]);
+    let repo = git_repo();
+    let empty_path = TempDir::new().unwrap();
+    let git_only = std::env::var("PATH").unwrap();
+    for (dir, path, says) in [
+        (plain.path(), git_only.as_str(), "git repository"),
+        (unborn.path(), git_only.as_str(), "no commit"),
+    ] {
+        let o = av_signed(
+            home.path(),
+            dir,
+            &[("PATH", path)],
+            &["start", &s.url, CODE, "--yes", "--no-launch"],
+        );
+        assert!(!o.status.success() && err(&o).contains(says), "{}", err(&o));
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("/usr/bin/git", empty_path.path().join("git")).unwrap();
+        let o = av_signed(
+            home.path(),
+            repo.path(),
+            &[("PATH", empty_path.path().to_str().unwrap())],
+            &["start", &s.url, CODE, "--yes", "--for", "codex"],
+        );
+        assert!(!o.status.success());
+        assert!(err(&o).contains("Codex is not installed"), "{}", err(&o));
+    }
+    let _ = (&repo, &empty_path);
+    assert!(s.seen.lock().unwrap().is_empty(), "nothing was sent");
+}
+
+#[test]
+fn start_says_a_used_code_needs_a_new_line() {
+    let s = login_server(vec![pending()]);
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    let o = av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &["start", &s.url, "USED", "--yes", "--no-launch"],
+    );
+    assert!(!o.status.success());
+    let said = err(&o);
+    assert!(said.contains("used or has expired"), "{said}");
+    assert!(s.seen("POST /auth/cli/token").is_empty());
+}
+
+#[test]
+fn start_with_notes_only_keeps_the_code_on_this_machine() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let s = setup_server(&d);
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    let before = objects(repo.path());
+    let said = ok(av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &[
+            "start",
+            &s.url,
+            CODE,
+            "--yes",
+            "--no-launch",
+            "--notes-only",
+        ],
+    ));
+    assert!(said.contains("your code stays on this machine"), "{said}");
+    assert_eq!(objects(repo.path()), before);
+    let name = name_of(&repo);
+    let o = av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &["show", "README.md", "--repo", &name],
+    );
+    assert!(!o.status.success(), "no code there: {}", out(&o));
+    let record = ["record", "--kind", "note", "--summary", "kept without code"];
+    ok(av_signed(home.path(), repo.path(), &[], &record));
+    let pack = ok(av_signed(home.path(), repo.path(), &[], &["context"]));
+    assert!(pack.contains("kept without code"), "{pack}");
+}
+
+#[test]
+fn start_refuses_a_job_that_a_tool_could_read_as_an_option() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let s = setup_server(&d);
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    let o = av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &["start", &s.url, "OPTION-JOB", "--yes", "--no-launch"],
+    );
+    assert!(!o.status.success());
+    assert!(err(&o).contains("the job"), "{}", err(&o));
+    assert!(s.seen("POST /auth/cli/token").is_empty());
+}
+
+/// Signed in to `d` in `repo`, with no agent wired and no project sent.
+fn signed_in(d: &Daemon, home: &Path, repo: &Path) {
+    let canonical = repo.canonicalize().unwrap();
+    let creds = serde_json::json!({
+        "logins": {d.url.as_str(): {"issuer": d.url, "token": FAKE_LOGIN_TOKEN}},
+        "repos": {canonical.to_str().unwrap(): d.url},
+    });
+    std::fs::create_dir_all(home.join("av")).unwrap();
+    std::fs::write(home.join("av/credentials.json"), creds.to_string()).unwrap();
+}
+
+#[test]
+fn send_takes_the_default_branch_and_not_the_one_checked_out() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    git(repo.path(), &["checkout", "-q", "-b", "half-done"]);
+    std::fs::write(repo.path().join("wip.txt"), "wip\n").unwrap();
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-q", "-m", "wip"]);
+    signed_in(&d, home.path(), repo.path());
+
+    let sent = ok(av_signed(home.path(), repo.path(), &[], &["send"]));
+    assert!(sent.contains("1 file and 1 commit of main"), "{sent}");
+    let name = name_of(&repo);
+    let show = |p: &str| av_signed(home.path(), repo.path(), &[], &["show", p, "--repo", &name]);
+    ok(show("README.md"));
+    assert!(!show("wip.txt").status.success());
+
+    let again = ok(av_signed(home.path(), repo.path(), &[], &["send"]));
+    assert!(again.contains("already there"), "{again}");
+}
+
+#[test]
+fn send_does_not_mix_two_projects_of_one_name() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    signed_in(&d, home.path(), repo.path());
+    ok(av_signed(home.path(), repo.path(), &[], &["send"]));
+
+    let elsewhere = TempDir::new().unwrap();
+    let other = elsewhere.path().join(name_of(&repo));
+    std::fs::create_dir(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    git(
+        &other,
+        &["commit", "-q", "--allow-empty", "-m", "another project"],
+    );
+    signed_in(&d, home.path(), &other);
+    let o = av_signed(home.path(), &other, &[], &["send"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("another project"), "{}", err(&o));
+}
+
+#[test]
+fn send_refuses_a_shallow_clone_with_the_command_that_mends_it() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    git(
+        repo.path(),
+        &["commit", "-q", "--allow-empty", "-m", "second"],
+    );
+    let clones = TempDir::new().unwrap();
+    let url = format!("file://{}", repo.path().display());
+    git(clones.path(), &["clone", "-q", "--depth", "1", &url, "c"]);
+    let shallow = clones.path().join("c");
+    signed_in(&d, home.path(), &shallow);
+    let o = av_signed(home.path(), &shallow, &[], &["send"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("git fetch --unshallow"), "{}", err(&o));
+}

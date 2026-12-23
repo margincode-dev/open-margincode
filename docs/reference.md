@@ -589,7 +589,8 @@ daemon on another machine (any host but `localhost`, `127.0.0.1` or `[::1]`), `a
 any directory and sends no path of this machine: it wires the agent CLIs, and its repo is
 `--name`, else the one named after this directory's git root when the daemon has it. With
 neither it says `no repo added` and lists the daemon's repos; a `--name` the daemon does not have
-is an error that lists them; `--source PATH` still adds PATH as the daemon sees it.
+is an error that lists them; `--source PATH` still adds PATH as the daemon sees it. To add this
+machine's repository to such a daemon, [send it](#sending-a-project-av-send).
 `--claude-plugin` leaves Claude Code's hooks to the margincode plugin: it writes none into
 `~/.claude/settings.json` and takes out av's that are there (keeping `settings.json.bak`), so
 no hook runs twice; the MCP server is still added. It is the default when
@@ -729,6 +730,61 @@ device authorization grant, RFC 8628). All bodies are JSON; `{base}` is the addr
   `expired_token` (both end the login).
 - `DELETE {base}/auth/cli/token` with `Authorization: Bearer <token>` revokes that token; `av
   logout` expects `204` (any `2xx` counts).
+- For `av start`: `POST {base}/auth/cli/setup` with `{"code": "..."}` says what a one-time code is
+  for and leaves it good: `200` with `account`, `org` and `job` (strings; `job` may be empty), or
+  `400` for a code that was used or has expired. `POST {base}/auth/cli/token` then takes that code
+  as the `device_code` (with the machine's `name` beside it) and answers at once, as the person
+  approved it by making it.
+
+### Starting from one line (`av start`)
+
+A board that offers it gives a signed-in person one line to paste in their project's directory:
+
+```bash
+npx margincode@latest start https://board.example.com CODE --for claude
+```
+
+`npx` installs the binaries as `margincode install` does, then runs `av start` with the same
+arguments (with `av` installed already, `av start URL CODE` alone does the rest):
+
+1. It checks this machine first and sends nothing until that passes: the address is `https://` (or
+   this machine's own), the directory is in a git repository with a commit that is not a shallow
+   clone, and the agent CLI (`--for`, default Claude Code) is installed.
+2. It asks the address what the code is for, prints the account, the project, what is sent, which
+   agent is connected and its first job, and asks once. `--yes` does not ask; without a terminal
+   it is needed. Until then the code is not used.
+3. It signs in with the code and stores the login as `av login` does, waits up to 2 minutes for a
+   workspace that is still being made, sends the project (as `av send`, below), connects the
+   agent as `av init` does, and loads the rule files and git history into the memory.
+4. It starts the agent in the project with the first job, for Claude Code, Codex, Gemini CLI and
+   Grok Build. `av` is on that agent's `PATH` and `AV_TOKEN` is set for it. For the others it
+   prints the job to paste. `--no-launch` stops before this step.
+
+A job that starts with anything but a letter or a digit is refused, so it cannot reach the agent
+CLI as an option or a command. A code works once; after a failure past the question, copy a new
+line from the board.
+
+### Sending a project (`av send`)
+
+A daemon on another machine cannot read this one's directories. `av send [--name NAME]
+[--notes-only]` sends it the project of the current directory:
+
+- **What goes:** the commits of the default branch (`origin`'s, else `main`, else `master`, else
+  the one checked out), with their whole history, as a git bundle. Of a local branch that is only
+  behind `origin`'s, the newer one goes. Files git ignores, uncommitted changes and other
+  branches stay.
+- **`--notes-only`** sends one empty commit instead: records, search and the board work, with no
+  code on the daemon, so nothing there can say whether the code under a record changed.
+- The repository is named after the directory (a linked worktree's main checkout), or `--name`.
+  When the daemon has one of that name with a commit this one has too, nothing is sent; when that
+  one is another project, `av send` stops, because the two would share a memory.
+- At most 512 MiB. A shallow clone is refused with the command that completes it.
+
+The route is `POST /v1/repos/{name}/import/bundle?branch=B&mine_history=N`, with the bundle (one
+ref, no missing commits) as the body. It answers `202` with the import job of
+`GET /v1/repos/{name}/import`, `409` when the name is taken and `400` for a body that is no such
+bundle or is over the limit. The daemon keeps no path to the sender's machine, so later commits do
+not follow by themselves.
 
 ### Full stack (Docker)
 

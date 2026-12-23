@@ -197,6 +197,24 @@ test("--no-init installs without running av init", async (t) => {
   assert.equal(avRuns(s.log), "");
 });
 
+test("start installs, then hands every other argument to av start in this directory", async (t) => {
+  if (!ownTarget || ownTarget.windows) return t.skip("no fake release for this platform");
+  const s = await setup(t);
+  const line = ["start", "https://board.example", "BCDF-GHJK", "--for", "codex", "--notes-only"];
+  assert.equal(await main(line, s.ctx(s.repo)), 0, s.stderr.join("\n"));
+  assert.equal(avRuns(s.log), "start https://board.example BCDF-GHJK --for codex --notes-only\n");
+  assert.ok(fs.existsSync(path.join(s.bin, "margincode-daemon")));
+});
+
+test("start without an address and a code prints the usage and installs nothing", async (t) => {
+  const s = await setup(t, null);
+  for (const line of [["start"], ["start", "https://board.example"], ["start", "--help"]]) {
+    assert.equal(await main(line, s.ctx(s.repo)), line.includes("--help") ? 0 : 1);
+  }
+  assert.ok(s.stderr.join("\n").includes("npx margincode@latest start URL CODE"));
+  assert.deepEqual(s.server.requests, []);
+});
+
 test("a checksum mismatch installs nothing", async (t) => {
   if (!ownTarget || ownTarget.windows) return t.skip("no fake release for this platform");
   const s = await setup(t, { badSum: true });

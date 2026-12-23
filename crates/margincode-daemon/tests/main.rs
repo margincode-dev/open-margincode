@@ -13,6 +13,7 @@ mod embedded_pg;
 mod export;
 mod history;
 mod hosts;
+mod import_bundle;
 mod import_notes;
 mod mcp;
 mod memory;

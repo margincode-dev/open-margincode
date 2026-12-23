@@ -53,6 +53,10 @@ no install script, and no network calls besides those two downloads.
 | `--version TAG` | A specific release, such as `release/0.0.12` (or `MARGINCODE_VERSION`) |
 | `--no-init` | Install the binaries only |
 
+`npx margincode@latest start URL CODE`, the line a Margincode board gives you, installs the same
+way and then signs in, sends the project you are in (it shows what, and asks first), connects your
+agent and starts it. Its options are those of `av start`.
+
 **Platforms:** Linux x86_64 and arm64 (glibc 2.39+), macOS on Apple silicon and (from the release
 after 0.0.12) Intel, Windows x64 and Arm (CLI only, into `%LOCALAPPDATA%\margincode\bin`; run the
 daemon in Docker or WSL). Needs Node 18.17+

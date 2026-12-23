@@ -399,6 +399,108 @@ fn working_login(creds: &Credentials, issuer: &str) -> Option<(String, Login)> {
         .map(|_| (url.clone(), login.clone()))
 }
 
+/// Checks what a sign-in at `base` answered and adds it to `creds`: the address `av` uses and
+/// its login.
+fn keep(creds: &mut Credentials, base: &str, granted: Granted) -> Result<(String, Login)> {
+    let url = same_address(&granted.url).to_owned();
+    if !token_may_go_to(&url) {
+        return Err(local(format!(
+            "refused: the server answered with an address that is not https ({url}); nothing was \
+             stored"
+        )));
+    }
+    let login = Login {
+        issuer: base.to_owned(),
+        token: crate::client::stored_token(&granted.token, "the token returned by the sign-in")?,
+        expires_at: granted.expires_at,
+        account: granted.account,
+        org: granted.org,
+    };
+    creds.logins.insert(url.clone(), login.clone());
+    Ok((url, login))
+}
+
+fn bind(creds: &mut Credentials, root: &Path, url: &str) {
+    let root = root.to_string_lossy().into_owned();
+    creds.signed_out.remove(&root);
+    creds.repos.insert(root, url.to_owned());
+}
+
+/// What a setup code, made on the signed-in board, is good for.
+#[derive(Deserialize)]
+pub struct Setup {
+    #[serde(default)]
+    pub account: String,
+    #[serde(default)]
+    pub org: String,
+    /// The first job for the agent.
+    #[serde(default)]
+    pub job: String,
+}
+
+/// The address of `av start`, checked before anything is sent to it.
+pub fn start_address(address: &str) -> Result<String> {
+    let base = same_address(address).to_owned();
+    if token_may_go_to(&base) {
+        Ok(base)
+    } else {
+        Err(local(format!(
+            "refused: {base} is not an https address: copy the whole line from the board again"
+        )))
+    }
+}
+
+/// Asks `base` what `code` is for. The code stays good.
+pub fn setup(base: &str, code: &str) -> Result<Setup> {
+    let answer = Client::new(base, None, None).post("/auth/cli/setup", &json!({ "code": code }));
+    match answer {
+        Ok(v) => serde_json::from_value(v)
+            .map_err(|e| local(format!("{base} answered the code badly: {e}"))),
+        Err(CliError::Api { status: 400, .. }) => Err(used_up()),
+        Err(CliError::Api {
+            status: 401 | 404 | 405,
+            ..
+        }) => Err(local(format!(
+            "{base} has no one-line start: sign in with `av login {base}` instead"
+        ))),
+        Err(e) => Err(e),
+    }
+}
+
+fn used_up() -> CliError {
+    local(
+        "this line was used or has expired (it works once, for 30 minutes): copy a new one from \
+         the board",
+    )
+}
+
+/// Signs in with `code`, which ends it, and binds the git root `root` to the login: the address
+/// `av` uses and the login.
+pub fn redeem(base: &str, code: &str, root: &Path) -> Result<(String, Login)> {
+    let file = path();
+    let mut creds = load(&file)?.unwrap_or_default();
+    let body = json!({ "device_code": code, "name": machine_name() });
+    let granted = match Client::new(base, None, None).post("/auth/cli/token", &body) {
+        Ok(v) => serde_json::from_value(v)
+            .map_err(|e| local(format!("the sign-in answered badly: {e}")))?,
+        Err(CliError::Api {
+            status: 400, body, ..
+        }) => {
+            return Err(match body["error_description"].as_str() {
+                Some(why) if body["error"] == "access_denied" => {
+                    local(format!("the sign-in was refused: {why}"))
+                }
+                _ => used_up(),
+            });
+        }
+        Err(e) => return Err(e),
+    };
+    let (url, login) = keep(&mut creds, base, granted)?;
+    bind(&mut creds, &real(root).unwrap_or_else(|| root.into()), &url);
+    save(&file, &creds)?;
+    Ok((url, login))
+}
+
 pub struct LoginArgs<'a> {
     pub address: &'a str,
     pub repo_name: Option<&'a str>,
@@ -445,25 +547,7 @@ pub fn login(args: LoginArgs) -> Result<()> {
                 open_browser(open);
             }
             println!("Approve it only if you started this login. Waiting...");
-            let granted = wait_for_token(&issuer, &start)?;
-            let url = same_address(&granted.url).to_owned();
-            if !token_may_go_to(&url) {
-                return Err(local(format!(
-                    "refused: the server answered with an address that is not https ({url}); \
-                     nothing was stored"
-                )));
-            }
-            let token =
-                crate::client::stored_token(&granted.token, "the token returned by av login")?;
-            let login = Login {
-                issuer: base.clone(),
-                token,
-                expires_at: granted.expires_at,
-                account: granted.account,
-                org: granted.org,
-            };
-            creds.logins.insert(url.clone(), login.clone());
-            (url, login)
+            keep(&mut creds, &base, wait_for_token(&issuer, &start)?)?
         }
     };
     println!(
@@ -476,9 +560,7 @@ pub fn login(args: LoginArgs) -> Result<()> {
         println!("Run `av login {base}` in a git repository to use this login there.");
         return Ok(());
     };
-    let root_key = root.to_string_lossy().into_owned();
-    creds.signed_out.remove(&root_key);
-    creds.repos.insert(root_key, url.clone());
+    bind(&mut creds, &root, &url);
     save(&file, &creds)?;
     println!("{} now uses {url}", root.display());
     let client = Client::new(

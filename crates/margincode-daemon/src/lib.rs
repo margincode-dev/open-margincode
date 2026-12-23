@@ -19,6 +19,7 @@ mod ext;
 mod flow;
 mod held;
 mod history;
+mod import_bundle;
 mod import_notes;
 mod indexing;
 mod mcp;

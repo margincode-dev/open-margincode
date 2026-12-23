@@ -35,6 +35,7 @@ serde_json.workspace = true
 similar = "2"
 sha2 = "0.10"
 subtle = "2.6"
+tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 sqlx = { workspace = true, features = ["migrate"] }
 tokio.workspace = true
@@ -50,7 +51,6 @@ libc = "0.2"
 [dev-dependencies]
 chrono.workspace = true
 margincode-testutil = { path = "../margincode-testutil" }
-tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 
 [[test]]

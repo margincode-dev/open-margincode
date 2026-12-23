@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **From a board to a working agent in one line.** `npx margincode@latest start URL CODE`, copied
+  from a board that offers it, installs `av`, signs in with the one-time code, sends the project,
+  connects the agent (`--for`, default Claude Code) and starts it with its first job. It shows all
+  of that first and asks once. With `av` installed, `av start URL CODE` does the same.
+- **Send a project to a daemon on another machine.** `av send` sends the default branch with its
+  history, never a file git ignores or that is not committed; `--notes-only` keeps the code here
+  and only the notes there. Until now such a daemon could only add a path or a mount of its own.
 - **Git worktrees share the main checkout's memory.** In a linked worktree (`git worktree add`),
   the hooks, `av record`, `av context` and the other commands run outside a task now use the login
   bound to the main checkout and its repository's memory. Before, a worktree with another name got

@@ -26,6 +26,9 @@ Cursor once you have updated.
   workspace has time to wake up, and such a session is still asked for its records at the end. Run
   `av login` or `av init` again to get the longer hook limit too; Codex then asks to trust the hooks
   again.
+- **OpenCode sessions get the project's memory.** Outside an `av` task the plugin threw the
+  session-start pack away and left the notes on a file out when it was read; both now reach the
+  model. Run `av login --for opencode` or `av init --for opencode` again to get the new plugin.
 - **Hooks find `av` when the agent's `PATH` lacks it.** An agent opened from the desktop, or a
   terminal without the installer's `export PATH=…` line, ran none of av's hooks and said nothing.
   On macOS and Linux the hooks that `av login` and `av init` write for Claude Code, Codex, Grok

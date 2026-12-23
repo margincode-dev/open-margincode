@@ -3742,8 +3742,8 @@ opens with a warning naming the culprit merge.
   OpenCode server picks up the change by itself. It also writes the plugin `plugins/av.js` beside
   that file (and prints `OpenCode plugin: <path>`), which runs the four hooks: on a session's first
   prompt (and the first after a compaction) `session-start` puts the pack as the session's
-  instruction entry `av-pack`; after `read` OpenCode hands the model other tasks' records with the
-  file (`pre-read`); after `edit`, `write` and `patch` it checkpoints (`post-edit`); when the session
+  instruction entry `av-pack` (outside a task, the repository's memory); after `read` OpenCode hands
+  the model the records about the file with it (`pre-read`); after `edit`, `write` and `patch` it checkpoints (`post-edit`); when the session
   goes idle, `stop` asks once for records and offers queued work as a message that continues the
   session. The idle hook holds the next prompt while it runs, so the wait for work is 1 s unless
   the OpenCode server's environment sets `AV_HOOK_WAIT_SECS`; an interrupt ends it with nothing sent.

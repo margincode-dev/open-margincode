@@ -7459,17 +7459,15 @@ fn opencode_plugin_asks_once_for_records_then_offers_queued_work() {
 
 #[cfg(unix)]
 #[test]
-fn opencode_plugin_is_silent_outside_a_task_and_does_not_wait_for_the_pack() {
-    let Some(node) =
-        node_or_skip("opencode_plugin_is_silent_outside_a_task_and_does_not_wait_for_the_pack")
-    else {
+fn opencode_plugin_is_silent_in_a_folder_av_does_not_know() {
+    let Some(node) = node_or_skip("opencode_plugin_is_silent_in_a_folder_av_does_not_know") else {
         return;
     };
     let (d, _ws, scratch) = started();
     post_item(&d, scratch.path(), "Fix the README typos");
     let outside = TempDir::new().unwrap();
     std::fs::write(outside.path().join("x.py"), "X = 1\n").unwrap();
-    let (bin, _log) = logging_av(scratch.path());
+    let (bin, log) = logging_av(scratch.path());
     let config = opencode_config(Some(&d.url), &bin);
     let v = play(
         &node,
@@ -7491,30 +7489,54 @@ fn opencode_plugin_is_silent_outside_a_task_and_does_not_wait_for_the_pack() {
     );
     assert_eq!(oc_added(&v, 1), Vec::<String>::new());
     assert_eq!(oc_added(&v, 2), Vec::<String>::new());
-
-    // an hour-long `session-start`: the prompt goes on, and the hook still started it
-    let pid = scratch.path().join("pid");
-    let slow = scratch.path().join("slow-av");
-    write_script(
-        &slow,
-        &format!(
-            "#!/bin/sh\necho $$ > '{}'\nexec /bin/sleep 3600\n",
-            pid.display()
-        ),
+    assert_eq!(
+        logged(&log, "session-start").len(),
+        1,
+        "the footprint snapshot is taken there too"
     );
-    let config = opencode_config(Some(&d.url), &slow);
+}
+
+#[cfg(unix)]
+#[test]
+fn opencode_plugin_gives_the_projects_memory_outside_a_task() {
+    let Some(node) = node_or_skip("opencode_plugin_gives_the_projects_memory_outside_a_task")
+    else {
+        return;
+    };
+    let (d, scratch) = memory_only();
+    let summary = "caching greetings went stale";
+    let record = ["record", "--kind", "attempt", "--summary", summary];
+    let anchor = ["--anchor", "app/greeter.py"];
+    ok(av(&d, &d.src, &[&record[..], &anchor[..]].concat()));
+    let (bin, _log) = logging_av(scratch.path());
+    let config = opencode_config(Some(&d.url), &bin);
+    // a second session that has not seen the record in its pack
+    let sessions =
+        serde_json::json!({"oc-start": {"directory": d.src}, "oc-read": {"directory": d.src}});
     let v = play(
         &node,
         config.path(),
         &[],
         serde_json::json!({
-            "sessions": {"s1": {"directory": outside.path()}},
-            "steps": [oc_prompt("s1"), {"untilFile": pid}],
+            "sessions": sessions,
+            "steps": [
+                oc_prompt("oc-start"),
+                oc_compaction("oc-start"),
+                oc_prompt("oc-start"),
+                oc_tool("oc-read", "read", serde_json::json!({"path": "app/greeter.py"})),
+                oc_tool("oc-read", "read", serde_json::json!({"path": "app/greeter.py"})),
+            ],
         }),
     );
-    let pid = std::fs::read_to_string(&pid).unwrap();
-    let _ = Command::new("kill").arg(pid.trim()).status();
-    assert_eq!(v["puts"], serde_json::json!([]));
+    let puts = v["puts"].as_array().unwrap();
+    assert_eq!(puts.len(), 2, "at the start and after a compaction: {v}");
+    for put in puts {
+        assert_eq!(put["key"], "av-pack", "{put}");
+        assert!(put["value"].as_str().unwrap().contains(summary), "{put}");
+    }
+    let shown = oc_added(&v, 3);
+    assert!(shown.len() == 1 && shown[0].contains(summary), "{shown:?}");
+    assert_eq!(oc_added(&v, 4), Vec::<String>::new(), "once per session");
 }
 
 #[cfg(unix)]

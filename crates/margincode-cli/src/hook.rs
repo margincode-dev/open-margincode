@@ -3,6 +3,7 @@
 
 use std::io::{IsTerminal, Read, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use margincode_core::{MAX_SUMMARY_CHARS, fit_summary};
@@ -93,13 +94,39 @@ fn mark_unreachable(base: &str) {
     }
 }
 
+/// The hook's payload. Stdin gives it once, and both the login (`payload_dir`) and the hook need it.
 fn hook_input() -> Value {
-    let stdin = std::io::stdin();
-    let mut text = String::new();
-    if stdin.is_terminal() || stdin.lock().read_to_string(&mut text).is_err() {
-        return Value::Null;
-    }
-    serde_json::from_str(&text).unwrap_or(Value::Null)
+    static INPUT: OnceLock<Value> = OnceLock::new();
+    INPUT
+        .get_or_init(|| {
+            let stdin = std::io::stdin();
+            let mut text = String::new();
+            if stdin.is_terminal() || stdin.lock().read_to_string(&mut text).is_err() {
+                return Value::Null;
+            }
+            serde_json::from_str(&text).unwrap_or(Value::Null)
+        })
+        .clone()
+}
+
+/// The directory the agent works in, as this hook's payload names it.
+pub fn payload_dir() -> Option<PathBuf> {
+    workspace_of(&hook_input())
+}
+
+/// `cwd` (Antigravity's is empty without a workspace), else the first workspace.
+fn workspace_of(input: &Value) -> Option<PathBuf> {
+    input["cwd"]
+        .as_str()
+        .filter(|cwd| !cwd.is_empty())
+        .or_else(|| {
+            input["workspacePaths"]
+                .as_array()
+                .or_else(|| input["workspace_roots"].as_array())?
+                .first()?
+                .as_str()
+        })
+        .map(PathBuf::from)
 }
 
 fn is_antigravity(input: &Value) -> bool {
@@ -357,19 +384,8 @@ fn start_dir(input: &Value) -> Option<PathBuf> {
     if let Some(dir) = tool_file.and_then(|f| f.parent().map(PathBuf::from)) {
         return Some(dir);
     }
-    if let Some(cwd) = input["cwd"].as_str() {
-        return Some(PathBuf::from(cwd));
-    }
     // Cursor runs a user hook in ~/.cursor and sends no `cwd` at session start or stop
-    if let Some(ws) = input["workspacePaths"]
-        .as_array()
-        .or_else(|| input["workspace_roots"].as_array())
-        .and_then(|a| a.first())
-        .and_then(Value::as_str)
-    {
-        return Some(PathBuf::from(ws));
-    }
-    std::env::current_dir().ok()
+    workspace_of(input).or_else(|| std::env::current_dir().ok())
 }
 
 fn now_ms() -> u64 {

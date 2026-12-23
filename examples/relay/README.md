@@ -16,7 +16,7 @@ No model runs and nothing costs money: the script plays each agent by naming it 
 examples/relay/run.sh
 ```
 
-It needs `av` on your PATH ([the install script](../../README.md#try-it)), `git`, `python3` and
+It needs `av` on your PATH ([the install script](../../README.md#quick-start)), `git`, `python3` and
 `curl`. It uses the daemon at `AV_URL` (default `http://127.0.0.1:7420`) when one answers there;
 otherwise it runs `av up` to start one whose data and workspaces live in a new temp directory. It
 makes its own repo in that temp directory, registers it under a new name (`relay-<date>-<time>`)

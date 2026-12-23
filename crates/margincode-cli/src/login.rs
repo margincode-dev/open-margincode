@@ -110,7 +110,7 @@ fn web_page(url: &str) -> bool {
 fn reads_av_token(agent: Agent) -> bool {
     matches!(
         agent,
-        Agent::Codex | Agent::Grok | Agent::Gemini | Agent::Cursor | Agent::McpJson
+        Agent::Codex | Agent::Grok | Agent::Gemini | Agent::McpJson
     )
 }
 
@@ -178,6 +178,11 @@ fn nearest<'a>(
 /// The address bound to `dir` or its nearest ancestor that has one.
 fn bound<'a>(creds: &'a Credentials, dir: &Path) -> Option<&'a String> {
     nearest(&creds.repos, dir).map(|(_, url)| url)
+}
+
+/// Whether a login is bound to `dir`. `false` for a file that cannot be read: `resolve` says so.
+pub fn is_bound(dir: &Path) -> bool {
+    matches!(load(&path()), Ok(Some(creds)) if bound(&creds, dir).is_some())
 }
 
 /// Where this run goes: `url` (flag or `AV_URL`) or the address bound to `cwd`, else
@@ -506,8 +511,8 @@ pub fn login(args: LoginArgs) -> Result<()> {
         false,
         false,
     )?;
-    if let Some(repo) = repo {
-        local::seed_memory_or_warn(&client, &repo, args.seed, args.mine_history);
+    if let Some(repo) = &repo {
+        local::seed_memory_or_warn(&client, repo, args.seed, args.mine_history);
     }
     let from_env: Vec<&str> = args
         .agents
@@ -523,6 +528,11 @@ pub fn login(args: LoginArgs) -> Result<()> {
             from_env.join(", "),
             file.display()
         );
+    }
+    if repo.is_some() {
+        local::print_next(&client, &url, repo.as_deref());
+    } else {
+        println!("\nNext: add this project at {url}, then start your agent again in this folder.");
     }
     Ok(())
 }

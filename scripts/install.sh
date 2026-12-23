@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://open.margincode.dev/install.sh | sh
 #
-# MARGINCODE_VERSION   a release tag (`release/0.0.12`, `v0.1.0`); default: the newest release,
+# MARGINCODE_VERSION   a release tag (`release/0.0.13`, `v0.1.0`); default: the newest release,
 #                    pre-releases included
 # MARGINCODE_INSTALL_DIR  where the binaries go; default: ~/.local/bin
 #
@@ -73,6 +73,12 @@ for bin in margincode av margincode-daemon; do
     [ -z "$old" ] || [ "$bin" = av ] || src=$old${bin#margincode}
     cp "$tmp/$name/$src" "$dir/$bin.tmp"
     chmod 0755 "$dir/$bin.tmp"
+    # Catches a system whose C library is older than the one the binaries need.
+    if [ "$bin" = margincode ] && ! why=$("$dir/$bin.tmp" --version 2>&1); then
+        rm -f "$dir/$bin.tmp"
+        die "the prebuilt binaries do not run on this system: $why
+Docker and building from source: https://github.com/$repo/blob/main/docs/install.md"
+    fi
     mv "$dir/$bin.tmp" "$dir/$bin"
 done
 say "installed margincode, av and margincode-daemon into $dir"
@@ -81,6 +87,6 @@ case ":$PATH:" in
     *":$dir:"*) ;;
     *) say "$dir is not on PATH; add it, e.g.: export PATH=\"$dir:\$PATH\"" ;;
 esac
-say "next: cd into a git repository and run: av init"
+say "next: if a page gave you this line, go back to it. Otherwise, in your project's folder, run: av init"
 say "or, in Claude Code: claude plugin marketplace add margincode-dev/open-margincode && claude plugin install margincode@margincode, then ask Claude to set up Margincode"
 say "if Margincode helps, a star helps others find it: https://github.com/margincode-dev/open-margincode"

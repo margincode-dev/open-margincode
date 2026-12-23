@@ -38,6 +38,9 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const PARSE_ERROR: i64 = -32700;
 const INTERNAL_ERROR: i64 = -32603;
+/// The code the MCP SDKs give for an unknown session; clients look for it (and for the words
+/// "Session not found") before they initialize again by themselves.
+const SESSION_NOT_FOUND: i64 = -32001;
 
 #[derive(Clone)]
 pub(crate) struct McpSession {
@@ -1862,8 +1865,8 @@ pub(crate) async fn post(State(st): State<AppState>, headers: HeaderMap, body: B
             reply(
                 &id.unwrap_or(Value::Null),
                 Err(RpcError {
-                    code: INVALID_REQUEST,
-                    message: "unknown or expired session: initialize again".into(),
+                    code: SESSION_NOT_FOUND,
+                    message: "Session not found: initialize again".into(),
                 }),
             ),
         );

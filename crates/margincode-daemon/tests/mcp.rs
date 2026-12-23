@@ -759,10 +759,14 @@ async fn requests_need_the_session_from_initialize() {
         send(&e, None, list.clone()).await.status,
         StatusCode::BAD_REQUEST
     );
-    assert_eq!(
-        send(&e, Some("no-such-session"), list.clone()).await.status,
-        StatusCode::NOT_FOUND
-    );
+    // after a restart the daemon knows no session: clients look for this 404, code and wording
+    // before they connect again by themselves
+    let gone = send(&e, Some("no-such-session"), list.clone()).await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+    assert_eq!(gone.body["error"]["code"], -32001, "{}", gone.body);
+    let message = gone.body["error"]["message"].as_str().unwrap();
+    assert!(message.starts_with("Session not found"), "{message}");
+    assert!(message.contains("initialize again"), "{message}");
     let s = connect(&e, "x").await;
     let ping = send(
         &e,

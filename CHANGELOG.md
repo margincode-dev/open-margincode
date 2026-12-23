@@ -44,6 +44,9 @@ Cursor once you have updated.
 - **No version warning about a server you cannot update.** `av` warned on every command when a
   server elsewhere ran another version. It now warns only for a daemon on this machine; a command
   that a server is too old for still says so.
+- **MCP connects again by itself after a restart of the daemon.** A session the daemon no longer
+  knows is now refused as MCP clients expect it (`404`, code `-32001`, `Session not found`), so an
+  agent such as Claude Code opens a new one instead of failing every tool until it is restarted.
 - **`av init` ends with one next step.** The last lines of `av init` and `av login` now say to
   restart the agent and ask it what it remembers about the project; tasks come below, as optional.
   Outside a git repository, the error says how to fix it: go to the project's folder, or run

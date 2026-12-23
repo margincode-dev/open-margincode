@@ -7,6 +7,19 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-23: new commits of a partial clone may not be sent
+
+- **Where.** `av send` in a clone made with `--filter=blob:none`, when the newer commits are only
+  in `origin/main` (fetched, not checked out); `newer_bundle` in `crates/margincode-cli/src/send.rs`,
+  pull request 241. Seen with the same git commands by hand, git's own files as the remote.
+- **Seen.** `fatal: unable to read <blob>`, `error: pack-objects died`. Nothing is sent; the next
+  session is told why.
+- **Cause.** The bundle is made in a temporary repository that borrows the clone's objects, and that
+  one has no promisor remote to fetch the missing files from. In the clone itself the same bundle is
+  made.
+- **Way round.** `git checkout main && git pull`, which fetches those files.
+- **Status.** Open.
+
 ## 2026-12-17: a verdict on one record can quote another record's held words
 
 - **Where.** The verdict routes (`GET /v1/repos/{repo}/verdicts`, `GET /v1/verdicts/{id}`,

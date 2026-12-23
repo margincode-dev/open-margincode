@@ -41,6 +41,9 @@ Cursor once you have updated.
 - **In a folder that is not connected, `av` names the login to run.** With a login stored and no
   daemon on this machine, `av record`, `av context` and the other commands said only to start one
   with `av up`; they now add the `av login …` that connects the folder.
+- **No version warning about a server you cannot update.** `av` warned on every command when a
+  server elsewhere ran another version. It now warns only for a daemon on this machine; a command
+  that a server is too old for still says so.
 - **`av init` ends with one next step.** The last lines of `av init` and `av login` now say to
   restart the agent and ask it what it remembers about the project; tasks come below, as optional.
   Outside a git repository, the error says how to fix it: go to the project's folder, or run

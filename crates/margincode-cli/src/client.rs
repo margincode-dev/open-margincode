@@ -502,9 +502,11 @@ impl Client {
         })
     }
 
+    /// Only for a daemon on this machine: a server elsewhere is not the user's to update.
     fn check_version(&self, resp: &ureq::Response) {
         if let Some(v) = resp.header("x-av-version")
             && v != VERSION
+            && crate::local::local_port(&self.base).is_some()
             && !self.warned.replace(true)
         {
             eprintln!(

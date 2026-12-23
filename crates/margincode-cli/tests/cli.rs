@@ -8891,8 +8891,17 @@ fn gc_dry_run_says_what_it_would_remove() {
 }
 
 fn canned_daemon(status_line: &'static str, body: &'static str, version: &'static str) -> String {
+    canned_daemon_on("127.0.0.1", status_line, body, version)
+}
+
+fn canned_daemon_on(
+    ip: &str,
+    status_line: &'static str,
+    body: &'static str,
+    version: &'static str,
+) -> String {
     use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = std::net::TcpListener::bind((ip, 0)).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         for stream in listener.incoming() {
@@ -8919,6 +8928,25 @@ fn a_daemon_of_another_version_is_warned_about_once() {
     assert_eq!(e.matches("warning: the daemon").count(), 1, "{e}");
     assert!(
         e.contains("0.0.1") && e.contains(env!("CARGO_PKG_VERSION")),
+        "{e}"
+    );
+}
+
+// macOS has no 127.0.0.2 without an alias (see `init_against_a_daemon_on_another_host_...`).
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_server_elsewhere_of_another_version_is_named_only_when_a_command_fails_for_it() {
+    let dir = TempDir::new().unwrap();
+    let url = canned_daemon_on("127.0.0.2", "200 OK", "[]", "0.0.1");
+    let o = av_with(&url, dir.path(), &["repo", "list"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(err(&o), "", "the user cannot update that server");
+
+    let url = canned_daemon_on("127.0.0.2", "404 Not Found", "", "0.0.1");
+    let e = err(&av_with(&url, dir.path(), &["repo", "list"]));
+    assert!(!e.contains("warning: the daemon"), "{e}");
+    assert!(
+        e.contains("probably older than this av (daemon version 0.0.1"),
         "{e}"
     );
 }

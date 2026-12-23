@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Margincode · version control for coding agents</title>
-<meta name="description" content="Margincode is open-source, context-first version control for coding agents: decisions and dead ends kept next to the code, isolated tasks, and a deterministic context pack that gives any agent what it needs without blowing up its context window or token budget.">
+<title>Margincode · shared memory for coding agents</title>
+<meta name="description" content="Margincode is open-source shared memory for Claude Code, Codex, Cursor, Gemini CLI and any MCP client: decisions and dead ends pinned to the code, and a short brief that lets the next agent start where the last one stopped.">
 <link rel="canonical" href="https://open.margincode.dev/">
 <meta name="theme-color" content="#0c0d10" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#f6f3ec" media="(prefers-color-scheme: light)">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://open.margincode.dev/">
 <meta property="og:title" content="Margincode: one memory for all the coding agents you pay for, and it stays right as it grows.">
-<meta property="og:description" content="Open-source version control for coding agents: the right context, anchored to code, always within the token budget.">
+<meta property="og:description" content="Open-source shared memory for coding agents: decisions and dead ends pinned to the code, in a brief that fits the token budget.">
 <meta property="og:image" content="https://open.margincode.dev/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -617,7 +617,7 @@ h1 .why { position: relative; display: inline-block; }
 <!-- ================= HERO ================= -->
 <header class="hero">
   <div class="wrap">
-    <span class="eyebrow"><b>open source · MIT</b> Version control for the age of coding agents</span>
+    <span class="eyebrow"><b>open source · MIT</b> Shared memory for every coding agent you use</span>
     <h1>One memory for all the coding agents you pay for, and it <em class="why">stays right<svg class="scribble" viewBox="0 0 220 20" preserveAspectRatio="none" aria-hidden="true"><path d="M3 13 C 45 5, 90 4, 128 9 S 190 17, 217 6"/></svg></em> as it grows.</h1>
     <p class="lede">Git remembers what changed. Margincode also remembers <strong>why, and what didn't work</strong>. Instead of re-reading the repo and retrying what already failed, each session starts from <strong>the context that matters</strong>: decisions and dead ends pinned to the code, its own isolated workspace, and a deterministic context pack that <strong>never outgrows the token budget</strong>.</p>
     <div class="stats reveal" style="margin-top:32px">
@@ -915,9 +915,9 @@ claude plugin install margincode@margincode</code></pre><button class="copy" ari
     </div>
     <p class="sec-intro" style="margin-top:32px">By hand: install, then run <code>av init</code> in your repository. It starts the daemon with its own Postgres on <code>127.0.0.1:7420</code>, adds the repository and wires Claude Code. No Docker needed; <code>deploy/docker-compose.yml</code> adds semantic search. Then connect your other agents one of three ways. Where an agent has hooks, use them: no tool schemas sit in its context, and it closes a task in one <code>av submit --record …</code> call.</p>
     <div class="ints">
-      <div class="int reveal"><span class="pill">Claude Code · what the plugin sets up</span><h3>Hooks + CLI</h3><p><code>SessionStart</code> prints an 800-token pack; opening a file adds what other tasks recorded about it; edits are checkpointed; <code>Stop</code> asks once to record changes no record explains. Silent outside a task, never fails the agent.</p>
+      <div class="int reveal"><span class="pill">Claude Code · what the plugin sets up</span><h3>Hooks + CLI</h3><p><code>SessionStart</code> prints an 800-token pack; opening a file adds what other tasks recorded about it; edits are checkpointed; <code>Stop</code> asks once to record changes no record explains. Works in your own checkout, with or without a task, and never fails the agent.</p>
         <div class="copy-block"><pre><code>integrations/claude-code/install.sh</code></pre><button class="copy" aria-label="Copy command"></button></div></div>
-      <div class="int reveal"><span class="pill">any MCP client</span><h3>MCP server</h3><p>For clients without hooks: twenty-four tools over streamable HTTP at <code>localhost:7420/mcp</code>. <code>av init --for</code> writes the config for Codex, Gemini CLI, Cursor and Antigravity (MCP only), and for Grok Build and OpenCode, which also get hooks (OpenCode through a plugin). Each connection is its own ledger session and remembers its tasks and their claim generations.</p>
+      <div class="int reveal"><span class="pill">any MCP client</span><h3>MCP server</h3><p>For clients without hooks: twenty-four tools over streamable HTTP at <code>localhost:7420/mcp</code>. <code>av init --for</code> writes the config for Gemini CLI (MCP only), and for Codex, Grok Build, Cursor, Antigravity and OpenCode, which also get hooks (OpenCode through a plugin). Each connection is its own ledger session and remembers its tasks and their claim generations.</p>
         <div class="copy-block"><pre><code>av init --for codex --for cursor \
   --for grok --for gemini</code></pre><button class="copy" aria-label="Copy command"></button></div></div>
       <div class="int reveal"><span class="pill">anything else</span><h3>Generic wrapper</h3><p>Writes the pack to <code>$AV_CONTEXT_FILE</code>, runs your agent command, checkpoints afterwards.</p>
@@ -932,13 +932,12 @@ claude plugin install margincode@margincode</code></pre><button class="copy" ari
 curl -fsSL https://open.margincode.dev/install.sh | sh
 cd api &amp;&amp; av init
 
-<span class="dim"># 2. a task by hand: its own workspace and a pack</span>
-av task start --repo api --title "Add retry" \
-  --goal "retry embedder calls with backoff"
-cd ~/ws/api/add-retry
+<span class="dim"># 2. restart your agent and work as usual;</span>
+<span class="dim">#    each session starts from the notes of the last</span>
+av init --for codex                     <span class="dim"># share them</span>
 av context                              <span class="dim"># 800 tokens</span>
 
-<span class="dim"># 3. or post it; the agent that fits takes it</span>
+<span class="dim"># 3. optional: post a task; the agent that fits takes it</span>
 av post --repo api --title "Add retry" --goal "…" --needs code
 <span class="dim"># watch at http://localhost:7420/ui</span></pre>
       </div>
@@ -1051,13 +1050,13 @@ av post --repo api --title "Add retry" --goal "…" --needs code
           <table>
             <thead><tr><th></th><th>Margincode</th><th>Claude Code memory</th><th>claude-mem</th><th>Beads</th><th>Entire</th><th>NOTES.md by hand</th></tr></thead>
             <tbody>
-              <tr><td>Agents from other vendors share it</td><td>yes: an MCP server for any client; hooks for Claude Code and Grok Build, a hooks plugin for OpenCode; MCP only for Codex, Gemini CLI, Cursor and Antigravity</td><td><code>CLAUDE.md</code> can be an <code>AGENTS.md</code> other agents read; auto memory is Claude Code's and machine-local</td><td>yes: Claude Code, Codex, Cursor, OpenCode and more</td><td>yes: <code>bd setup</code> for Codex, Claude, Cursor and more</td><td>records Claude Code, Codex, Cursor and more; resuming in another agent not stated</td><td>yes, if each agent is told to read it</td></tr>
+              <tr><td>Agents from other vendors share it</td><td>yes: an MCP server for any client; hooks for Claude Code, Codex, Grok Build, Cursor and Antigravity, a hooks plugin for OpenCode; MCP only for Gemini CLI</td><td><code>CLAUDE.md</code> can be an <code>AGENTS.md</code> other agents read; auto memory is Claude Code's and machine-local</td><td>yes: Claude Code, Codex, Cursor, OpenCode and more</td><td>yes: <code>bd setup</code> for Codex, Claude, Cursor and more</td><td>records Claude Code, Codex, Cursor and more; resuming in another agent not stated</td><td>yes, if each agent is told to read it</td></tr>
               <tr><td>Notes anchored to code</td><td>yes: a path or <code>path:Symbol</code>, marked when that code changes</td><td>rules scoped by path glob; auto memory not stated</td><td>not stated</td><td>not stated</td><td>to commits, by a trailer</td><td>no</td></tr>
               <tr><td>A wrong note is corrected or retired</td><td>yes: <code>av record --supersedes</code></td><td>you or Claude edit or delete the files</td><td>not stated</td><td><code>bd close</code>, <code>bd update</code>, a <code>supersedes</code> link</td><td>not stated</td><td>edit the file</td></tr>
               <tr><td>Brief cut to a token budget, no model call</td><td>yes: 800 tokens by default, deterministic</td><td>first 200 lines or 25 KB of <code>MEMORY.md</code>; Claude writes auto memory</td><td>a second agent writes observations and summaries; a count limit, no token budget stated</td><td><code>bd prime</code>; no token budget stated</td><td>not stated</td><td>no: the agent reads the whole file</td></tr>
               <tr><td>Works with no daemon or server</td><td><b>no</b>: a daemon with its own Postgres</td><td>yes: plain files, built in</td><td>no: a local HTTP worker and SQLite</td><td>yes: Dolt runs in-process (a server mode exists)</td><td>hooks and git; no daemon mentioned</td><td>yes</td></tr>
               <tr><td>Setup</td><td>install script, Homebrew or cargo-binstall, then <code>av init</code> per repo (or Docker for the daemon)</td><td>none, built in</td><td><code>npx claude-mem install</code></td><td><code>brew install beads</code>, then <code>bd init</code></td><td><code>brew install --cask entireio/tap/entire</code>, then <code>entire enable</code></td><td>none</td></tr>
-              <tr><td>Changes how you use git</td><td><b>yes</b>: each job is an av task in its own workspace, and a merge moves Margincode's <code>main</code>, not your checkout</td><td><code>CLAUDE.md</code> is a file in the repo, shared through source control; auto memory lives outside it</td><td>not stated</td><td><code>bd init</code> writes <code>AGENTS.md</code>; <code>--stealth</code> turns off its git hooks; syncs over <code>refs/dolt/data</code> on your remote</td><td>git hooks, a commit trailer, checkpoint refs pushed with your code; no commits on your branch</td><td>a file in the repo</td></tr>
+              <tr><td>Changes how you use git</td><td>no for memory, which works in your own checkout; <b>yes</b> if you use tasks: each has its own workspace, and a merge moves Margincode's <code>main</code>, not your checkout</td><td><code>CLAUDE.md</code> is a file in the repo, shared through source control; auto memory lives outside it</td><td>not stated</td><td><code>bd init</code> writes <code>AGENTS.md</code>; <code>--stealth</code> turns off its git hooks; syncs over <code>refs/dolt/data</code> on your remote</td><td>git hooks, a commit trailer, checkpoint refs pushed with your code; no commits on your branch</td><td>a file in the repo</td></tr>
               <tr><td>One agent alone costs less</td><td><b>not shown</b>: 7% more in the tracker run of 2026-11-21 (End-to-end agents, above)</td><td>not measured here</td><td>not measured here</td><td>not measured here</td><td>not measured here</td><td>not measured here</td></tr>
             </tbody>
           </table>

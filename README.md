@@ -151,6 +151,9 @@ Large repositories are not measured yet.
 <a href="https://github.com/gastownhall/beads">Beads</a>). The full table, with Entire, is in the
 <a href="docs/reference.md#how-it-compares-full-table">reference</a>.</sub>
 
+Looking at projectmem, krimto, claude-mem or GitHub Copilot Memory? [This page](docs/compare.md) says
+where each one is the better choice.
+
 ## Run a team of agents
 
 Ask one agent session to lead: *"take the av backlog: start a subagent per task, monitor them,
@@ -164,7 +167,7 @@ Sharing a daemon with your team? `av login https://ADDRESS` signs you in from th
 
 - **[Reference](docs/reference.md)**: every command and setting, design, architecture and measurements
 - [Install](docs/install.md) · [Agent integrations](integrations/README.md) · [Record format](docs/record-format.md)
-- [Changelog](CHANGELOG.md)
+- [Compared with other agent memory](docs/compare.md) · [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Benchmarks](bench/README.md)
 
 The CLI is `margincode`, with the short alias `av`.

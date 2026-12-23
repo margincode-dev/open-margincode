@@ -1605,7 +1605,7 @@ async fn the_tool_list_stays_small() {
     // code rather than trusted.
     assert!(
         bytes <= 12_250,
-        "tools/list is {bytes} bytes; it was 12,211 after `record` asked for a check"
+        "tools/list is {bytes} bytes; it was 12,233 after `repo` said which task it means"
     );
     let record = community.iter().find(|t| t["name"] == "record").unwrap();
     assert_eq!(
@@ -2922,6 +2922,75 @@ async fn mcp_record_submit_and_post_review_fit_overlong_summaries() {
         .find(|r| r.summary == exp_f_h)
         .unwrap_or_else(|| panic!("fitted review finding not found: {recs:?}"));
     assert_eq!(f_row.body, exp_f_b);
+}
+
+/// The summaries `repo`'s memory holds.
+async fn remembered(e: &Env, repo: &str) -> Vec<String> {
+    use margincode_core::IntentStore;
+    let Ok(memory) = e.store.task_by_slug(repo, "memory").await else {
+        return Vec::new();
+    };
+    let records = e.store.task_records(memory.id).await.unwrap();
+    records.into_iter().map(|r| r.summary).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_repo_is_never_answered_from_a_task_in_another_repo() {
+    let e = env().await;
+    let (status, out) = call(
+        &e.app,
+        "POST",
+        "/v1/repos",
+        Some(json!({"name": "other", "git_source": e.src_path})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    let t = start_task(&e, "Improve greeting").await;
+    let note =
+        |summary: &str, repo: &str| json!({"kind": "note", "summary": summary, "repo": repo});
+
+    // the task the agent has open elsewhere, and one this session started itself
+    let checkout = named(&e, "claude").await;
+    let starter = connect(&e, "codex").await;
+    let own = json!({"repo": "demo", "title": "Quieter farewell", "goal": "g"});
+    text(&tool(&e, &starter, "start_task", own).await);
+    for (s, summary) in [
+        (&checkout, "ports start at 9000"),
+        (&starter, "logs go to stderr"),
+    ] {
+        let said = text(&tool(&e, s, "record", note(summary, "other")).await);
+        assert!(said.starts_with("recorded rec:"), "{said}");
+        assert!(said.contains("in the memory of other"), "{said}");
+        assert!(remembered(&e, "other").await.contains(&summary.to_owned()));
+        let pack = text(&tool(&e, s, "get_context", json!({"repo": "other"})).await);
+        assert!(pack.contains("Workspace: your own checkout"), "{pack}");
+        assert!(!pack.contains("Improve greeting"), "{pack}");
+        assert!(!pack.contains("Quieter farewell"), "{pack}");
+    }
+    assert_eq!(recorded(&e, &t, "ports start at 9000").await, 0);
+
+    // the task's own repo named: the task, as without `repo`
+    let said = text(&tool(&e, &checkout, "record", note("hello is loud", "demo")).await);
+    assert!(!said.contains("memory of"), "{said}");
+    assert_eq!(recorded(&e, &t, "hello is loud").await, 1);
+    let pack = text(&tool(&e, &checkout, "get_context", json!({"repo": "demo"})).await);
+    assert!(pack.contains("Improve greeting"), "{pack}");
+    assert_eq!(remembered(&e, "demo").await, Vec::<String>::new());
+
+    // an open task in each: the one in the named repo
+    let (status, u) = call(
+        &e.app,
+        "POST",
+        "/v1/tasks",
+        Some(
+            json!({"repo": "other", "title": "Faster start", "goal": "g",
+                    "agent": "claude", "session": "s-2"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{u}");
+    text(&tool(&e, &checkout, "record", note("start is lazy", "other")).await);
+    assert_eq!(recorded(&e, &u, "start is lazy").await, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -2032,8 +2032,9 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   twice, never when the daemon is down or git does not answer, never on a stop another Stop hook
   blocked (`stop_hook_active`), off with `AV_HOOK_MEMORY_NUDGE=0`. `post-edit` does
   nothing outside a task.
-- MCP: `record` and `get_context` take `repo` when the session has no task (with no `task_id`,
-  and the agent owning no open task); `expand` of a `rec:` id needs no task.
+- MCP: `record` and `get_context` take `repo` when no task of that repository is open (with no
+  `task_id`): a task the agent has open in another repository is left alone, and `record` answers
+  `… in the memory of demo`. `expand` of a `rec:` id needs no task.
 
 The repository is found from the nearest git root: the one imported from it (`git_source`), else
 the one with the name `av init` gives it; in a directory the daemon lacks, everything behaves as
@@ -3536,7 +3537,8 @@ opens with a warning naming the culprit merge.
   remembers the task it started or claimed (and the claim generation its writes carry). A session that holds
   no task (the task was started by the CLI, as in a checkout made by `av checkout` or `av next --checkout`)
   and was opened with an `X-Av-Agent` header uses the one open task that agent owns, as if `task_id` named
-  it; when the agent owns several, the refusal names them, and it never uses a task another name owns. The agent name is the
+  it; when the agent owns several, the refusal names them, and it never uses a task another name owns.
+  `record` and `get_context` given `repo` look only at tasks of that repository. The agent name is the
   client's name, or an `X-Av-Agent` header. Checked with Claude Code 2.1.308: `claude mcp list` shows `av`
   connected against a locally started daemon.
   Each tool in `tools/list` has a `title` and MCP `annotations` (`readOnlyHint`, `openWorldHint`,

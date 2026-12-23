@@ -47,6 +47,11 @@ Cursor once you have updated.
 - **MCP connects again by itself after a restart of the daemon.** A session the daemon no longer
   knows is now refused as MCP clients expect it (`404`, code `-32001`, `Session not found`), so an
   agent such as Claude Code opens a new one instead of failing every tool until it is restarted.
+- **A note for one project never lands in another's task.** The MCP tools `record` and
+  `get_context` given `repo` used the agent's one open task even when it was in another project.
+  They now use a task of the named project, else that project's memory, and `record` answers which
+  memory kept the note. A `repo` the daemon does not have is now refused there, also with a task
+  open.
 - **`av init` ends with one next step.** The last lines of `av init` and `av login` now say to
   restart the agent and ask it what it remembers about the project; tasks come below, as optional.
   Outside a git repository, the error says how to fix it: go to the project's folder, or run

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures::future::join_all;
 use margincode_core::standing::{
     DRAFT_MARK, EffectiveVerdict, OUTSIDE_MARK, Origin, OriginFacts, Overruling, Standing,
@@ -181,6 +181,9 @@ struct RecordFacts {
     /// Mined records, unchecked drafts and other tasks' intents never lead (see
     /// `lead_goal_matches`).
     may_lead: bool,
+    /// When it was written, for a record that may be one of the newest that lead a session start
+    /// (`lead_newest`).
+    newest: Option<DateTime<Utc>>,
     /// Its `record_factor`, applied to a lead's score too.
     factor: f32,
     foreign: bool,
@@ -201,9 +204,14 @@ impl RecordFacts {
         near: bool,
     ) -> Self {
         let foreign_intent = rec.kind == RecordKind::Intent && rec.task_id != task.id;
+        let may_lead = !history::is_mined(&rec.author_agent) && !foreign_intent && !draft;
+        // seeds and imports are stored as drafts, and stay ones here when a dream confirmed them;
+        // a lowered standing is a disputed claim or one of work that failed
+        let doubted = rec.draft || origin.is_some_and(|o| o.factor < 1.0);
         RecordFacts {
             text: format!("{} {}", rec.summary, rec.body),
-            may_lead: !history::is_mined(&rec.author_agent) && !foreign_intent && !draft,
+            may_lead,
+            newest: (may_lead && !doubted).then_some(rec.created_at),
             factor: record_factor(rec, task, changed, origin, draft),
             foreign: is_claim(rec, reader),
             near,
@@ -749,6 +757,9 @@ pub(crate) async fn gather(
         expand_best_hits(d, task, limit, &mut parts).await?;
     }
     lead_goal_matches(query.as_deref(), &mut parts);
+    if own_checkout && focus.is_none() {
+        lead_newest(&mut parts);
+    }
     leave_out_weak_records(query.as_deref(), &mut parts);
     // a failed search is no answer: something may be known
     let searched = !parts.gathered.degraded.iter().any(|d| d == "semantic");
@@ -853,6 +864,27 @@ fn lead_goal_matches(query: Option<&str>, parts: &mut Structural) {
         let item = &mut parts.gathered.items[at[k]];
         item.score = (score::GOAL_LEAD_SCORE + fused) * factor;
         item.reason = "goal-lead";
+    }
+}
+
+/// The `score::NEWEST_LEADS` newest records an agent or a person wrote lead History, newest
+/// first, whatever their kind; one whose anchored code changed since sorts below the others, as
+/// a goal lead does.
+fn lead_newest(parts: &mut Structural) {
+    let mut newest: Vec<(DateTime<Utc>, &mut Item, f32)> = parts
+        .gathered
+        .items
+        .iter_mut()
+        .filter_map(|i| {
+            let facts = parts.records.get(&i.id)?;
+            Some((facts.newest?, i, facts.factor))
+        })
+        .collect();
+    newest.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+    for (_, item, factor) in newest.into_iter().take(score::NEWEST_LEADS) {
+        // equal scores put the newer record first (`rec_item`)
+        item.score = score::GOAL_LEAD_SCORE * factor;
+        item.reason = "newest";
     }
 }
 

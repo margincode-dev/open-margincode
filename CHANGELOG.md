@@ -99,6 +99,11 @@ Cursor once you have updated.
   the records that share any word with the goal, as it does with no semantic layer; before, a
   record needed every word of the goal, so the pack mostly had none and said `Nothing known here`.
   It no longer says that when semantic search did not answer.
+- **The newest notes come first at session start.** A session with no task now opens with the 3
+  newest records an agent or a person wrote, whatever their kind, then the ranking as before.
+  Before, a note written today was missing once a project had about 30 records, because decisions
+  and dead ends rank above notes. When the pack cannot list everything it left out, its last line
+  now names `av search`. Packer version 25.
 - **Agents are asked to say where a fact lives and how to check it.** The session-start line's
   example record now has a body (`where: src/app.py:changed_fn; check: pytest -k changed_fn`),
   and the Stop hook's requests, the MCP `record` tool's description and `av record --body`'s help

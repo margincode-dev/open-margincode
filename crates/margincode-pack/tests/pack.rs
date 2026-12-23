@@ -4505,3 +4505,125 @@ async fn a_pack_with_no_record_for_its_task_says_nothing_is_known_here() {
         pack.markdown
     );
 }
+
+/// A repo's memory task holding `n` decisions and dead ends a week old.
+async fn week_old_memory(fx: &Fx, n: usize) -> Task {
+    let memory = fx.store.create_task(new_task("Memory")).await.unwrap();
+    fx.store
+        .set_status(memory.id, TaskStatus::Merged)
+        .await
+        .unwrap();
+    for i in 0..n {
+        let kind = [RecordKind::Decision, RecordKind::Attempt][i % 2];
+        let summary = format!("Item {i:02}: the export job keeps the simple version");
+        fx.store
+            .add_record(record(memory.id, kind, &summary, "", vec![]))
+            .await
+            .unwrap();
+    }
+    aged(fx, 7).await;
+    memory
+}
+
+/// Every record written so far becomes `days` older.
+async fn aged(fx: &Fx, days: i32) {
+    sqlx::query("UPDATE records SET created_at = created_at - make_interval(days => $1)")
+        .bind(days)
+        .execute(fx.store.pool())
+        .await
+        .unwrap();
+}
+
+/// The pack of a session with no task and no focus.
+async fn session_start(fx: &Fx, memory: &Task, budget: u32, session: &str) -> String {
+    let mut r = req(memory, budget, session);
+    r.own_checkout = true;
+    fx.packer.build(r).await.unwrap().markdown
+}
+
+/// The records a pack's History shows, in order.
+fn history_lines(md: &str) -> Vec<&str> {
+    section_or_empty(md, "## Decisions & dead ends")
+        .lines()
+        .filter(|l| l.starts_with("- rec:"))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_three_newest_records_lead_the_pack_of_a_session_with_no_task() {
+    let fx = fixture().await;
+    let memory = week_old_memory(&fx, 40).await;
+    let note = |summary: &'static str| record(memory.id, RecordKind::Note, summary, "", vec![]);
+    fx.store
+        .add_record(note(
+            "The migration is half done, continue with the orders table",
+        ))
+        .await
+        .unwrap();
+    let md = session_start(&fx, &memory, 800, "one").await;
+    let shown = history_lines(&md);
+    assert!(shown[0].contains("The migration is half done"), "{md}");
+    assert!(shown.len() > 1 && shown[1].contains("Item"), "{md}");
+
+    for summary in ["second note", "third note", "fourth note"] {
+        fx.store.add_record(note(summary)).await.unwrap();
+    }
+    let md = session_start(&fx, &memory, 800, "three").await;
+    let shown = history_lines(&md);
+    for (line, summary) in shown.iter().zip(["fourth", "third", "second", "Item"]) {
+        assert!(line.contains(summary), "{summary}: {md}");
+    }
+}
+
+#[tokio::test]
+async fn mined_seeded_drafted_and_failed_records_do_not_take_the_lead_of_a_session_start() {
+    let fx = fixture().await;
+    let memory = week_old_memory(&fx, 40).await;
+    let real = "The migration is half done, continue with the orders table";
+    fx.store
+        .add_record(record(memory.id, RecordKind::Note, real, "", vec![]))
+        .await
+        .unwrap();
+    aged(&fx, 1).await;
+    let abandoned = fx.store.create_task(new_task("Given up")).await.unwrap();
+    fx.store
+        .set_status(abandoned.id, TaskStatus::Abandoned)
+        .await
+        .unwrap();
+    for (task, author, draft, summary) in [
+        (memory.id, history::MINED_AUTHOR, false, "mined commit"),
+        (memory.id, "rules", true, "seeded rule section"),
+        (memory.id, "claude", true, "closing words av drafted"),
+        (abandoned.id, "claude", false, "note of abandoned work"),
+    ] {
+        let mut r = record(task, RecordKind::Note, summary, "", vec![]);
+        r.author_agent = author.into();
+        r.draft = draft;
+        fx.store.add_record(r).await.unwrap();
+    }
+    let md = session_start(&fx, &memory, 800, "lead").await;
+    let shown = history_lines(&md);
+    assert!(shown[0].contains(real), "{md}");
+    assert!(
+        shown[1].contains("Item") && shown[2].contains("Item"),
+        "{md}"
+    );
+}
+
+#[tokio::test]
+async fn a_session_start_that_leaves_records_out_says_how_to_search_them() {
+    let fx = fixture().await;
+    let memory = week_old_memory(&fx, 60).await;
+    let hint = "`av search WORDS`";
+    let md = session_start(&fx, &memory, 800, "cut").await;
+    let more = md.lines().find(|l| l.starts_with("- … and ")).expect(&md);
+    assert!(more.contains(hint), "{more}");
+    let md = session_start(&fx, &memory, 8000, "whole").await;
+    assert!(!md.contains(hint), "nothing is left out: {md}");
+    let md = fx.packer.build(req(&memory, 800, "task")).await.unwrap();
+    let md = md.markdown;
+    assert!(
+        md.contains("- … and ") && !md.contains(hint),
+        "a task's pack: {md}"
+    );
+}

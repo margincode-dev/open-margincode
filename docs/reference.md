@@ -2018,8 +2018,11 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   ranks it, its Workspace line `your own checkout`. Without `--focus` its candidates are the
   repo's newest decisions, dead ends and notes from anywhere (this memory, merged and open tasks,
   notes mined from git history, imported drafts marked unchecked; as many as a pack's word lookup
-  takes), superseded ones left out and hidden or disputed ones as in a task's pack; `--focus`
-  steers it like a task's. `--fresh` starts a new session, `--session`/`AV_SESSION` or not.
+  takes), superseded ones left out and hidden or disputed ones as in a task's pack. The 3 newest
+  an agent or a person wrote come first, whatever their kind (not mined notes, imports, rule-file
+  notes or drafts, nor a disputed record or one of abandoned or reverted work), and when the list
+  of what did not fit is cut, its last line names `av search`. `--focus` steers the pack like a
+  task's. `--fresh` starts a new session, `--session`/`AV_SESSION` or not.
 - `av expand <id>` shows a `rec:` or `sym:` id the memory pack or the `pre-read` hook named.
 - `av search` searches the repo's records. Each line ends with the record's home: `(memory)`,
   `(git history)`, `(rule file)` or `(claude-mem import)` for those merged holding tasks (the

@@ -381,11 +381,41 @@ fn send_leaves_a_main_that_went_another_way_alone() {
     commit(repo.path(), "other.txt");
     let said = ok(av_signed(home.path(), repo.path(), &[], &["send"]));
     assert!(said.contains("nothing was sent"), "{said}");
+    assert!(!said.contains("when a session starts"), "{said}");
     assert!(has(home.path(), repo.path(), &name, "one.txt"));
+
+    // no one reads what a session's start sends: the next session is told
+    let newer = || av_signed(home.path(), repo.path(), &[], &["send", "--newer"]);
+    let o = newer();
+    assert!(!o.status.success(), "{}", out(&o));
+    let told = session_starts(home.path(), repo.path());
+    assert!(
+        told.contains("with commits that main here does not have"),
+        "{told}"
+    );
+    log_says(home.path(), "nothing was sent");
+    git(repo.path(), &["reset", "-q", "--hard", "kept"]);
+    ok(newer());
+    let told = session_starts(home.path(), repo.path());
+    assert!(!told.contains("does not have"), "{told}");
 }
 
-/// Runs the hook a Claude Code session starts with, in `dir`.
-fn session_starts(home: &Path, dir: &Path) {
+/// Waits until the `av send` that a session's start runs has said `text`.
+fn log_says(home: &Path, text: &str) {
+    let log = home.join("av/send.log");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let said = std::fs::read_to_string(&log).unwrap_or_default();
+        if said.contains(text) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "{said}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Runs the hook a Claude Code session starts with, in `dir`; what it tells the agent.
+fn session_starts(home: &Path, dir: &Path) -> String {
     let input = serde_json::json!({
         "hook_event_name": "SessionStart", "source": "startup", "cwd": dir,
         "session_id": uuid::Uuid::new_v4().to_string(),
@@ -399,7 +429,7 @@ fn session_starts(home: &Path, dir: &Path) {
     let mut stdin = child.stdin.take().unwrap();
     std::io::Write::write_all(&mut stdin, input.to_string().as_bytes()).unwrap();
     drop(stdin);
-    ok(child.wait_with_output().unwrap());
+    ok(child.wait_with_output().unwrap())
 }
 
 #[test]

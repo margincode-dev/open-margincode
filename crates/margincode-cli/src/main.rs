@@ -2682,15 +2682,14 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             newer,
             ..
         } => {
-            let known = login::sent_from(&url, &cwd()?).map(|(_, name)| name);
+            let known = login::sent_from(&url, &cwd()?).map(|(_, sent)| sent.name);
             let name = name.as_deref().or(known.as_deref());
             let project = send::Project::here(name, *notes_only)?;
-            let what = match (notes_only, newer) {
-                (true, _) => send::What::NotesOnly,
-                (_, true) => send::What::Newer,
-                _ => send::What::All,
+            let said = match newer {
+                true => send::send_newer(&client, &project)?,
+                false => send::send(&client, &project, *notes_only)?,
             };
-            println!("{}", send::send(&client, &project, what)?);
+            println!("{said}");
         }
         Cmd::Init {
             name,

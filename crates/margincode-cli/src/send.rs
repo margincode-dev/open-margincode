@@ -180,61 +180,98 @@ fn newer_bundle(p: &Project, dir: &Path, base: &str, tip: &str, to: &str) -> Res
     run_git(&newer, &["bundle", "create", "--quiet", to, &range]).map(|_| ())
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum What {
-    /// The project, or what is new of it when the server has it.
-    All,
-    /// None of the code.
-    NotesOnly,
-    /// Only what is new.
-    Newer,
-}
-
-/// Sends `p`, waits for the server to have it and returns the line to print. From then on a
-/// session sends its new commits, unless none of its code is there.
-pub fn send(client: &Client, p: &Project, what: What) -> Result<String> {
+/// Sends `p`, or what is new of it when the server has it, waits for the server to have it and
+/// returns the line to print. From then on a session sends its new commits ([`follow`]), unless
+/// none of its code is there. `notes_only`: sends none of the code.
+pub fn send(client: &Client, p: &Project, notes_only: bool) -> Result<String> {
     let name = &p.name;
     let there = there(client, p)?;
-    let line = match (&there, what) {
-        (There::No, What::Newer) => {
-            return Err(fail(format!(
-                "{name} is not there any more: `av send` sends it whole again"
-            )));
-        }
-        (There::No, _) => send_whole(client, p, what == What::NotesOnly)?,
-        (There::NotesOnly, _) => format!("{name} is already there, for notes only"),
-        (There::Imported, _) => format!("{name} is already there"),
-        (There::Sent { .. }, What::NotesOnly) => format!(
+    let mut stuck = None;
+    let line = match &there {
+        There::No => send_whole(client, p, notes_only)?,
+        There::NotesOnly => format!("{name} is already there, for notes only"),
+        There::Imported => format!("{name} is already there"),
+        There::Sent { .. } if notes_only => format!(
             "{name} is already there with its code, which stays; no new commit is sent from here"
         ),
-        (There::Sent { head }, _) => send_newer(client, p, head)?,
+        There::Sent { head } => match newer(client, p, head)? {
+            Some(line) => line,
+            None => stuck.insert(another_way(p)).clone(),
+        },
     };
-    if what == What::Newer {
-        return Ok(line);
-    }
-    let follows = what == What::All && matches!(there, There::No | There::Sent { .. });
-    crate::login::set_sent(&p.root, client.base(), follows.then_some(name.as_str()))?;
-    Ok(if follows {
-        format!(
+    let follows = !notes_only && matches!(there, There::No | There::Sent { .. });
+    let line = match &stuck {
+        None if follows => format!(
             "{line}\nNew commits of {} are sent when a session starts here (`av send --stop` ends \
              that)",
             p.branch
-        )
-    } else {
-        line
-    })
+        ),
+        _ => line,
+    };
+    remember(client, p, follows.then_some(stuck))?;
+    Ok(line)
+}
+
+/// `av send --newer`, which a session's start runs ([`follow`]): what is new, never a whole
+/// project. Nobody reads what it says, so [`stuck`] tells the next session why it failed, unless
+/// the server was only away.
+pub fn send_newer(client: &Client, p: &Project) -> Result<String> {
+    let said = there(client, p).and_then(|there| match there {
+        There::Sent { head } => newer(client, p, &head)?.ok_or_else(|| fail(another_way(p))),
+        There::No => Err(fail(format!(
+            "{} is not there any more: `av send` sends it whole again",
+            p.name
+        ))),
+        There::NotesOnly | There::Imported => {
+            Err(fail(format!("{} takes no commit from here", p.name)))
+        }
+    });
+    let away = matches!(
+        said,
+        Err(CliError::Unreachable { .. }
+            | CliError::Api {
+                status: 429 | 500..,
+                ..
+            })
+    );
+    // `av send --stop` may have come first
+    if !away && crate::login::sent_from(client.base(), &p.root).is_some() {
+        let stuck = said.as_ref().err().map(ToString::to_string);
+        remember(client, p, Some(stuck))?;
+    }
+    said
+}
+
+/// `follows`: a session sends the new commits of `p`, and why the last ones did not go.
+fn remember(client: &Client, p: &Project, follows: Option<Option<String>>) -> Result<()> {
+    let sent = follows.map(|stuck| crate::login::Sent {
+        url: client.base().to_owned(),
+        name: p.name.clone(),
+        stuck,
+    });
+    crate::login::set_sent(&p.root, sent)
+}
+
+/// What to tell a session in `dir` when new commits of its project do not reach `url` any more.
+pub fn stuck(url: &str, dir: &Path) -> Option<String> {
+    let why = crate::login::sent_from(url, dir)?.1.stuck?;
+    Some(format!(
+        "av: new commits of this project no longer reach its server, so notes there are checked \
+         against older code: {why}. Tell the user once (`av send` tries again, `av send --stop` \
+         ends it)."
+    ))
 }
 
 /// `av send --stop`.
 pub fn stop(client: &Client) -> Result<String> {
     let root = local::git_root()?;
-    let Some((_, name)) = crate::login::sent_from(client.base(), &root) else {
+    let Some((_, sent)) = crate::login::sent_from(client.base(), &root) else {
         return Ok("no new commit is sent from here".into());
     };
-    crate::login::set_sent(&root, client.base(), None)?;
+    crate::login::set_sent(&root, None)?;
     Ok(format!(
-        "new commits of {name} stay on this machine; what was sent stays at {}",
-        client.base()
+        "new commits of {} stay on this machine; what was sent stays at {}",
+        sent.name, sent.url
     ))
 }
 
@@ -305,22 +342,25 @@ fn post(client: &Client, p: &Project, route: &str, branch: &str, file: &Path) ->
     )
 }
 
-/// Sends what the default branch gained since `head`, the server's newest commit.
-fn send_newer(client: &Client, p: &Project, head: &str) -> Result<String> {
+fn another_way(p: &Project) -> String {
+    format!(
+        "{} is there, with commits that {} here does not have: nothing was sent, and nothing \
+         there was changed",
+        p.name, p.branch
+    )
+}
+
+/// Sends what the default branch gained since `head`, the server's newest commit; `None` when the
+/// server has commits that the branch does not.
+fn newer(client: &Client, p: &Project, head: &str) -> Result<Option<String>> {
     let (name, branch) = (&p.name, &p.branch);
     let follows = |a: &str, b: &str| git(&p.root, &["merge-base", "--is-ancestor", a, b]).is_some();
     let tip = run_git(&p.root, &["rev-parse", &p.from])?;
     if follows(&tip, head) {
-        return Ok(format!("{name} is there and up to date"));
+        return Ok(Some(format!("{name} is there and up to date")));
     }
-    let another_way = || {
-        format!(
-            "{name} is there, with commits that {branch} here does not have: nothing was sent, \
-             and nothing there was changed"
-        )
-    };
     if !follows(head, &tip) {
-        return Ok(another_way());
+        return Ok(None);
     }
     let dir = tempfile::tempdir().map_err(|e| fail(format!("no temporary directory: {e}")))?;
     let file = dir.path().join("newer.bundle");
@@ -328,13 +368,15 @@ fn send_newer(client: &Client, p: &Project, head: &str) -> Result<String> {
     match post(client, p, "trunk/bundle", branch, &file) {
         Ok(_) => {}
         // it moved since `head` was read
-        Err(CliError::Api { status: 409, .. }) => return Ok(another_way()),
+        Err(CliError::Api { status: 409, .. }) => return Ok(None),
         Err(e) => return Err(e),
     }
     let range = format!("{head}..{tip}");
     let n = run_git(&p.root, &["rev-list", "--count", &range])?;
     let s = if n == "1" { "" } else { "s" };
-    Ok(format!("{n} new commit{s} of {branch} sent to {name}"))
+    Ok(Some(format!(
+        "{n} new commit{s} of {branch} sent to {name}"
+    )))
 }
 
 /// What the server has under the project's name.

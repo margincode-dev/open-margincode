@@ -800,7 +800,8 @@ project kept with `--notes-only`.
   projects are sent is in `$AV_HOME/credentials.json`; what the last session's sending said is in
   `$AV_HOME/send.log`.
 - Main only moves forward. When the daemon's main has commits this branch lacks (a task merged
-  there, a rewritten history here), nothing is sent and nothing changes on either side.
+  there, a rewritten history here), nothing is sent and nothing changes on either side. The next
+  sessions start with a line that says so, until a sending works again.
 - A repository the daemon imported from a path or an address of its own follows that, and takes
   nothing from here.
 

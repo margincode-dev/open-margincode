@@ -505,6 +505,12 @@ fn session_start_in(
     {
         lines.push(line);
     }
+    if let Some(line) = dir
+        .as_deref()
+        .and_then(|d| crate::send::stuck(client.base(), d))
+    {
+        lines.push(line);
+    }
     match host {
         Host::Claude => {
             for line in lines {

@@ -34,6 +34,9 @@ pub struct Credentials {
 pub struct Sent {
     pub url: String,
     pub name: String,
+    /// Why its new commits do not go there any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -194,22 +197,22 @@ pub fn is_bound(dir: &Path) -> bool {
     matches!(load(&path()), Ok(Some(creds)) if bound(&creds, dir).is_some())
 }
 
-/// The project `dir` is in, when it was sent to `url`: its main checkout and its name there.
-pub fn sent_from(url: &str, dir: &Path) -> Option<(PathBuf, String)> {
+/// The project `dir` is in, when it was sent to `url`, and its main checkout.
+pub fn sent_from(url: &str, dir: &Path) -> Option<(PathBuf, Sent)> {
     let creds = load(&path()).ok().flatten()?;
     let (root, sent) = nearest(&creds.sent, dir)?;
-    (sent.url == same_address(url)).then(|| (root.into(), sent.name.clone()))
+    (sent.url == same_address(url)).then(|| (root.into(), sent.clone()))
 }
 
-/// Remembers that the project at `root` was sent to `url` as `name`; with no name, forgets it.
-pub fn set_sent(root: &Path, url: &str, name: Option<&str>) -> Result<()> {
+/// Remembers where the project at `root` was sent; with `None`, forgets it.
+pub fn set_sent(root: &Path, sent: Option<Sent>) -> Result<()> {
     let file = path();
     let mut creds = load(&file)?.unwrap_or_default();
     let root = local::main_checkout(root).unwrap_or_else(|| root.into());
     let root = real(&root).unwrap_or(root).to_string_lossy().into_owned();
-    let sent = name.map(|name| Sent {
-        url: same_address(url).to_owned(),
-        name: name.to_owned(),
+    let sent = sent.map(|sent| Sent {
+        url: same_address(&sent.url).to_owned(),
+        ..sent
     });
     if creds.sent.get(&root) == sent.as_ref() {
         return Ok(());

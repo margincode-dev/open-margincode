@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.0.13 (2026-12-24)
+
+`av` installs on more machines, and Cursor and Antigravity remember. The install works on older Linux,
+on Windows in one line and on Intel Macs. After `av login`, sessions in Cursor and Antigravity start
+with the project's memory; in 0.0.12 they started without it and said nothing. Run `av login` again for
+Cursor once you have updated.
+
 - **`av init` ends with one next step.** The last lines of `av init` and `av login` now say to
   restart the agent and ask it what it remembers about the project; tasks come below, as optional.
   Outside a git repository, the error says how to fix it: go to the project's folder, or run

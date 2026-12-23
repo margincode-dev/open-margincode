@@ -12,7 +12,7 @@ they install and then stop with ``version `GLIBC_2.39' not found``. Where the bi
 all (Alpine, say), use Docker or build from source
 (`cargo build --release -p margincode-cli -p margincode-daemon`).
 
-macOS has builds for Apple silicon and, from the release after 0.0.12, Intel
+macOS has builds for Apple silicon and, from 0.0.13, Intel
 (`x86_64-apple-darwin`); every route below picks the right one. The binaries are not signed or
 notarized: `curl`, npm, Homebrew and cargo-binstall do not mark a download as quarantined, so
 Gatekeeper lets them run. An archive downloaded with a browser is quarantined; run
@@ -83,7 +83,7 @@ after an install can be Margincode's own CLI rather than this package.
 - Windows gets the CLI only (`margincode.exe`, `av.exe` into
   `%LOCALAPPDATA%\margincode\bin`; Windows on Arm the x64 build, emulated) and no `av init`: run
   the daemon in Docker or WSL, set `AV_URL`, then run `av init`. Intel macOS gets its build from
-  the release after 0.0.12. Other platforms get the build-from-source line.
+  0.0.13. Other platforms get the build-from-source line.
 - `MARGINCODE_RELEASE_BASE` replaces the download address; it exists for the package's own tests
   (`node --test` in `npm/`), not for installs.
 
@@ -106,7 +106,7 @@ fails before uploading anything.
 
 ## Homebrew
 
-macOS (Apple silicon; Intel from the release after 0.0.12), and Linux (x86_64 and arm64):
+macOS (Apple silicon; Intel from 0.0.13), and Linux (x86_64 and arm64):
 
 ```bash
 brew tap margincode-dev/open-margincode https://github.com/margincode-dev/open-margincode
@@ -143,7 +143,7 @@ to start. Publish the port wider only with a token.
 The image holds `margincode-daemon`, `margincode` and `av`. With no `AV_DATABASE_URL` the daemon runs
 its own Postgres under `/data/pg` (lite mode); keep `/data` on a volume. The dashboard is at
 `http://localhost:7420/ui`. To use Compose with a separate Postgres and Qdrant, see
-`deploy/docker-compose.yml`. Tags: the release version (e.g. `0.0.12`) and `latest`.
+`deploy/docker-compose.yml`. Tags: the release version (e.g. `0.0.13`) and `latest`.
 
 ## Uninstall
 

@@ -27,7 +27,9 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.12:** documentation only: the README and the npm page are rewritten. **In 0.0.11:** each record's `source` and `outside` (migration 0042) and the Claude Code
+**New in 0.0.13:** the installers cover older Linux, Windows in one line and Intel macOS; Cursor and
+Antigravity get their memory from `av login`; git worktrees share the main checkout's memory.
+**In 0.0.12:** documentation only: the README and the npm page are rewritten. **In 0.0.11:** each record's `source` and `outside` (migration 0042) and the Claude Code
 outside hook (`av hook outside`, `POST /v1/tasks/{id}/outside`), the dream's `suspect` verdict
 (migration 0043, `AV_DREAM_SUSPECT_MAX`) and its tool limits (`--no-tool-limits`,
 `AV_DREAM_TOOL_LIMITS`), held titles, goals and verdict words shown as held on the task and

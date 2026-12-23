@@ -907,7 +907,7 @@ the suspected cause, marked as a guess; the status.
 - **Seen again 2026-12-23** with 0.0.12 on Ubuntu 22.04, Debian 12 and Amazon Linux 2023. Past
   that error, lite mode's Postgres stopped on Ubuntu 22.04 and Amazon Linux 2023 too: the bundle's
   own `lib/libstdc++.so.6` needs `GLIBC_2.36`. With that one file renamed it runs with the system's.
-- **Status.** Fixed in #PRNUM: the release builds in a manylinux_2_28 container, both installers run
+- **Status.** Fixed in #242: the release builds in a manylinux_2_28 container, both installers run
   `margincode --version` before they replace anything, and the daemon sets the bundled
   `libstdc++.so.6` aside when Postgres cannot run with it. Still open: on AlmaLinux 9 the system's
   `libstdc++` is too old for the bundle's ICU (`GLIBCXX_3.4.30`), so lite mode needs

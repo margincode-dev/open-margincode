@@ -1,18 +1,12 @@
 # Changelog
 
-## Unreleased
-
-- **Plugin for Claude Code: ready for memory without tasks.** After installing, the setup skill says to
-  keep working as usual and offers a task as an option, and the plugin has its own README, icon and
-  privacy link. On Claude Code 2.1.275 or later it installs in one line:
-  `claude plugin install margincode --marketplace margincode-dev/open-margincode`.
-
 ## 0.0.13 (2026-12-24)
 
-`av` installs on more machines, and Cursor and Antigravity remember. The install works on older Linux,
-on Windows in one line and on Intel Macs. After `av login`, sessions in Cursor and Antigravity start
-with the project's memory; in 0.0.12 they started without it and said nothing. Run `av login` again for
-Cursor once you have updated.
+`av` keeps what agents write, and installs on more machines. A power cut no longer loses the last notes,
+and a session that has to start without memory says so. Cursor, Antigravity and OpenCode sessions start
+with the project's memory; in 0.0.12 they started without it and said nothing. The install works on older
+Linux, on Windows in one line and on Intel Macs. After the update, stop and start your daemon (`av down`,
+then `av up`) and run `av login`, or `av init`, once more: that puts the new hooks in place.
 
 - **Lite mode's own Postgres writes safely.** It ran with `fsync` off, so a power cut or a system
   crash could lose the last notes, or leave a database that did not start. It now syncs each write
@@ -83,6 +77,10 @@ Cursor once you have updated.
 - **Intel macOS builds.** Releases now include `x86_64-apple-darwin` (CLI and daemon);
   `install.sh`, npm and cargo-binstall pick it up, and the Homebrew formula with the release that
   first has it.
+- **Plugin for Claude Code: ready for memory without tasks.** After installing, the setup skill says to
+  keep working as usual and offers a task as an option, and the plugin has its own README, icon and
+  privacy link. On Claude Code 2.1.275 or later it installs in one line:
+  `claude plugin install margincode --marketplace margincode-dev/open-margincode`.
 - **A short one-line install.** `curl -fsSL https://open.margincode.dev/install.sh | sh` (the
   site redirects to `scripts/install.sh` on `main`); the README lists every install route in one place.
 - **Embeddings from any OpenAI-compatible endpoint.** `AV_EMBED_PROVIDER=openai` with

@@ -390,7 +390,7 @@ fn send_leaves_a_main_that_went_another_way_alone() {
     assert!(!o.status.success(), "{}", out(&o));
     let told = session_starts(home.path(), repo.path());
     assert!(
-        told.contains("with commits that main here does not have"),
+        told.contains("has commits that main here does not have"),
         "{told}"
     );
     log_says(home.path(), "nothing was sent");
@@ -490,4 +490,79 @@ fn what_a_session_sends_never_makes_a_project_that_was_removed_there() {
     assert!(!o.status.success());
     assert!(err(&o).contains("is not there"), "{}", err(&o));
     assert!(!repo_names(&d, home.path(), repo.path()).contains(&name_of(&repo)));
+}
+
+/// A clone of `repo` on another machine (`home`), signed in to `d` and named as `repo` is.
+fn elsewhere(d: &Daemon, home: &Path, repo: &TempDir) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    let to = dir.path().join(name_of(repo));
+    let from = repo.path().to_str().unwrap();
+    git(
+        dir.path(),
+        &["clone", "-q", "--no-local", from, to.to_str().unwrap()],
+    );
+    signed_in(d, home, &to);
+    dir
+}
+
+#[test]
+fn pull_brings_what_main_gained_on_the_server() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    signed_in(&d, home.path(), repo.path());
+    let av = |args: &[&str]| av_signed(home.path(), repo.path(), &[], args);
+    let o = av(&["pull"]);
+    assert!(err(&o).contains("av send"), "nothing is there: {}", err(&o));
+    ok(av(&["send"]));
+    assert!(ok(av(&["pull"])).contains("nothing new"));
+
+    let there = TempDir::new().unwrap();
+    let other = elsewhere(&d, there.path(), &repo);
+    let other = other.path().join(name_of(&repo));
+    let gains = |file: &str| {
+        commit(&other, file);
+        ok(av_signed(there.path(), &other, &[], &["send"]));
+    };
+    gains("one.txt");
+    let said = ok(av(&["send"]));
+    assert!(said.contains("av pull"), "{said}");
+    let said = ok(av(&["pull"]));
+    assert!(said.contains("1 new commit"), "{said}");
+    assert!(repo.path().join("one.txt").exists());
+    let told = session_starts(home.path(), repo.path());
+    assert!(!told.contains("av pull"), "{told}");
+
+    // main is not checked out, and what is being worked on stays
+    git(repo.path(), &["checkout", "-q", "-b", "topic"]);
+    std::fs::write(repo.path().join("wip.txt"), "wip").unwrap();
+    gains("two.txt");
+    ok(av(&["pull"]));
+    assert!(!repo.path().join("two.txt").exists());
+    git(repo.path(), &["cat-file", "-e", "main:two.txt"]);
+
+    // main here has work of its own: it is left alone
+    git(repo.path(), &["checkout", "-q", "main"]);
+    commit(repo.path(), "mine.txt");
+    gains("three.txt");
+    let said = ok(av(&["pull"]));
+    assert!(said.contains("git merge margincode/main"), "{said}");
+    assert!(!repo.path().join("three.txt").exists());
+    git(repo.path(), &["merge", "-q", "margincode/main"]);
+    assert!(repo.path().join("three.txt").exists());
+    let said = ok(av(&["send"]));
+    assert!(said.contains("2 new commits"), "{said}");
+
+    // a file here is in the way
+    gains_after_pull(there.path(), &other, "four.txt");
+    std::fs::write(repo.path().join("four.txt"), "mine").unwrap();
+    let said = ok(av(&["pull"]));
+    assert!(said.contains("margincode/main"), "{said}");
+    let kept = std::fs::read_to_string(repo.path().join("four.txt")).unwrap();
+    assert_eq!(kept, "mine");
+}
+
+fn gains_after_pull(home: &Path, repo: &Path, file: &str) {
+    ok(av_signed(home, repo, &[], &["pull"]));
+    commit(repo, file);
+    ok(av_signed(home, repo, &[], &["send"]));
 }

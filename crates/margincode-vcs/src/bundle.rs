@@ -28,11 +28,7 @@ pub fn unbundle(bundle: &Path, branch: &str, into: &Path) -> Result<()> {
     check_backup_branch(branch)?;
     let from = bundle_ref(bundle)?;
     let file = bundle.to_string_lossy();
-    let parent = into.parent().unwrap_or(into);
-    git_cmd(
-        parent,
-        &["init", "--bare", "--quiet", "--", &into.to_string_lossy()],
-    )?;
+    init_bare(into)?;
     let to = branch_ref(into, branch)?;
     git_cmd_timeout(
         into,
@@ -56,4 +52,28 @@ pub fn unbundle(bundle: &Path, branch: &str, into: &Path) -> Result<()> {
     })?;
     git_cmd(into, &["symbolic-ref", "HEAD", &to])?;
     Ok(())
+}
+
+pub fn init_bare(into: &Path) -> Result<()> {
+    let parent = into.parent().unwrap_or(into);
+    let into = into.to_string_lossy();
+    git_cmd(parent, &["init", "--bare", "--quiet", "--", &into]).map(|_| ())
+}
+
+/// Writes to `bundle` (absolute) the commits `branch` of the bare repository `from` gained since
+/// the commit `since`, as a git bundle of that branch.
+pub fn bundle_since(from: &Path, branch: &str, since: &str, bundle: &Path) -> Result<()> {
+    if since.len() < 40 || !since.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AvError::Invalid(format!("{since:?} is not a commit id")));
+    }
+    let branch = branch_ref(from, branch)?;
+    git_cmd(from, &["merge-base", "--is-ancestor", since, &branch])
+        .map_err(|_| AvError::Invalid(format!("this project's main has no commit {since}")))?;
+    let range = format!("{since}..{branch}");
+    if git_cmd(from, &["rev-list", "--count", &range])? == "0" {
+        return Err(AvError::Invalid(format!("main has nothing after {since}")));
+    }
+    let to = bundle.to_string_lossy();
+    let args = ["bundle", "create", "--quiet", &to, &range];
+    git_cmd_timeout(from, &args, TIMEOUT).map(|_| ())
 }

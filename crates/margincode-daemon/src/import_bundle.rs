@@ -7,6 +7,9 @@
 //! `POST /v1/repos/{name}/trunk/bundle?branch=B`: what that branch gained since. The body is a
 //! bundle of `refs/heads/B` from a commit of trunk on; trunk is fast-forwarded to it. Answers as
 //! `POST /v1/repos/{name}/trunk/advance`.
+//!
+//! `GET /v1/repos/{name}/trunk/bundle?branch=B&since=COMMIT` is the way back (`av pull`): the
+//! commits trunk has after that one, as such a bundle.
 
 use std::path::{Path as FsPath, PathBuf};
 
@@ -14,11 +17,11 @@ use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::Response;
-use futures::{Stream, StreamExt};
+use axum::response::{IntoResponse, Response};
+use futures::{Stream, StreamExt, stream};
 use margincode_core::{Advance, AvError, Result, check_backup_branch};
 use serde::Deserialize;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::api::{ImportJob, start_import};
 use crate::backup::{advance_trunk, advanced, guard};
@@ -123,6 +126,50 @@ pub(crate) async fn post_newer(
         crate::memory::follow_after_advance(&st, &name).await?;
     }
     Ok(advanced(&st, &name, &q.branch, outcome))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SinceQuery {
+    branch: String,
+    since: String,
+}
+
+pub(crate) async fn get_newer(
+    State(st): State<AppState>,
+    Path(name): Path<String>,
+    Query(q): Query<SinceQuery>,
+) -> std::result::Result<Response, ApiError> {
+    check_backup_branch(&q.branch)?;
+    if !st.store.list_repos().await?.iter().any(|r| r.name == name) {
+        return Err(AvError::NotFound(format!("repo {name}")).into());
+    }
+    crate::disk::ensure_room(&st).await?;
+    let staging = staging_dir(&st)?;
+    let (repo, bundle) = (staging.path().join("repo"), staging.path().join("b"));
+    // through the engine's own push, whichever engine keeps the repository
+    margincode_vcs::init_bare(&repo)?;
+    st.vcs
+        .push_backup(&name, &repo.to_string_lossy(), Some(&q.branch))
+        .await?;
+    let to = bundle.clone();
+    tokio::task::spawn_blocking(move || {
+        margincode_vcs::bundle_since(&repo, &q.branch, &q.since, &to)
+    })
+    .await
+    .map_err(|e| AvError::Vcs(format!("making the bundle stopped: {e}")))??;
+    let file = tokio::fs::File::open(&bundle).await.map_err(io)?;
+    let size = file.metadata().await.map_err(io)?.len();
+    let body = stream::try_unfold((file, staging), async |(mut file, staging)| {
+        let mut chunk = vec![0; 64 << 10];
+        let n = file.read(&mut chunk).await?;
+        chunk.truncate(n);
+        Ok::<_, std::io::Error>((n > 0).then_some((chunk, (file, staging))))
+    });
+    let headers = [
+        (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+        (header::CONTENT_LENGTH, size.to_string()),
+    ];
+    Ok((headers, Body::from_stream(body)).into_response())
 }
 
 /// The request's body as a file in a staging directory, which goes with the first value.

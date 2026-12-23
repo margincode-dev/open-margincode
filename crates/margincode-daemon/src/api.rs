@@ -208,7 +208,7 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route(
             "/v1/repos/{name}/trunk/bundle",
-            post(crate::import_bundle::post_newer),
+            get(crate::import_bundle::get_newer).post(crate::import_bundle::post_newer),
         )
         .route("/v1/maintenance/prune", post(prune))
         .route("/v1/repos/{name}/outbox", get(outbox))

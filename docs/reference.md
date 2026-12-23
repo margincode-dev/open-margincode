@@ -801,7 +801,7 @@ project kept with `--notes-only`.
   `$AV_HOME/send.log`.
 - Main only moves forward. When the daemon's main has commits this branch lacks (a task merged
   there, a rewritten history here), nothing is sent and nothing changes on either side. The next
-  sessions start with a line that says so, until a sending works again.
+  sessions start with a line that says so, until a sending works again: `av pull` first.
 - A repository the daemon imported from a path or an address of its own follows that, and takes
   nothing from here.
 
@@ -809,6 +809,16 @@ The route is `POST /v1/repos/{name}/trunk/bundle?branch=B`, with a bundle of `re
 commit of main on. It answers as `POST /v1/repos/{name}/trunk/advance` (the event's `remote` is
 `a checkout (av send)`), `400` when the bundle starts from a commit the daemon lacks, and `409`
 also for a repository that was not sent.
+
+**What was merged there (`av pull`).** Brings the commits the daemon's main gained into this
+checkout, also from a repository the daemon imported by itself. They go to `margincode/<branch>`
+(a remote-tracking branch, with no remote behind it). The default branch then moves to them if it
+has no commits of its own, checked out or not; files you are working on stay, and when one is in
+the way the branch does not move. If it has commits of its own, nothing moves and `av pull` names
+the merge to make: `git merge margincode/main`. After that `av send` sends the result.
+
+The route is `GET /v1/repos/{name}/trunk/bundle?branch=B&since=COMMIT`: a bundle of `refs/heads/B`
+with what main has after `COMMIT`; `400` when main has no such commit or nothing after it.
 
 ### Full stack (Docker)
 

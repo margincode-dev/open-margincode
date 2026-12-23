@@ -335,3 +335,58 @@ async fn a_guard_can_refuse_new_commits() {
         [r#"sent: Sent { branch: "main" }"#]
     );
 }
+
+/// What `GET .../trunk/bundle` answers, and its body as text when it is an error.
+async fn since(e: &Env, name: &str, commit: &str) -> (StatusCode, Vec<u8>) {
+    let uri = format!("/v1/repos/{name}/trunk/bundle?branch=main&since={commit}");
+    let resp = e
+        .app
+        .clone()
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await;
+    (status, body.unwrap().to_vec())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checkout_gets_the_commits_main_gained_since_one_it_has() {
+    let staging = TempDir::new().unwrap();
+    let e = env_in(&staging).await;
+    let old = sent(&e).await;
+    let checkout = TempDir::new().unwrap();
+    let mine = checkout.path().join("mine");
+    let from = e.src_path.to_str().unwrap();
+    git(
+        checkout.path(),
+        &["clone", "-q", from, mine.to_str().unwrap()],
+    );
+    let new = commit(&e.src_path, "later.txt", "later\n");
+    let newer = bundle(&e.src_path, &format!("{old}..main"));
+    assert_eq!(send(&e, NEWER, newer).await.0, StatusCode::OK);
+
+    let (status, body) = since(&e, "sent", &old).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert!(is_empty(&staging), "the staging directory is gone");
+    let file = checkout.path().join("newer.bundle");
+    std::fs::write(&file, body).unwrap();
+    let heads = git_out(&mine, &["bundle", "list-heads", file.to_str().unwrap()]);
+    assert_eq!(heads, format!("{new} refs/heads/main"));
+    git(&mine, &["fetch", "-q", file.to_str().unwrap(), "main"]);
+    git(&mine, &["merge", "-q", "--ff-only", &new]);
+    assert!(mine.join("later.txt").exists());
+
+    for (name, commit, status) in [
+        ("sent", new.as_str(), StatusCode::BAD_REQUEST),
+        ("sent", &"0".repeat(40), StatusCode::BAD_REQUEST),
+        ("sent", "--all", StatusCode::BAD_REQUEST),
+        ("nope", old.as_str(), StatusCode::NOT_FOUND),
+    ] {
+        let (got, body) = since(&e, name, commit).await;
+        let said = String::from_utf8_lossy(&body);
+        assert_eq!(got, status, "{name} {commit}: {said}");
+        assert!(!said.contains(".incoming"), "{said}");
+    }
+    assert!(is_empty(&staging));
+}

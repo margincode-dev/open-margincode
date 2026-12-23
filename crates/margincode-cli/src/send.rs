@@ -15,7 +15,7 @@ const MAX_BUNDLE_BYTES: u64 = 512 << 20;
 /// The branch and the message of the one empty commit `--notes-only` sends.
 const NOTES_ONLY: (&str, &str) = ("main", "Notes only: the code stays on its own machine");
 
-fn fail(m: impl Into<String>) -> CliError {
+pub(crate) fn fail(m: impl Into<String>) -> CliError {
     CliError::Local(m.into())
 }
 
@@ -85,13 +85,18 @@ impl Project {
         )
     }
 
-    fn has_commit(&self, id: &str) -> bool {
+    pub(crate) fn has_commit(&self, id: &str) -> bool {
         git(&self.root, &["cat-file", "-e", &format!("{id}^{{commit}}")]).is_some()
+    }
+
+    /// Whether `b` has everything `a` has. Both are commits or refs here.
+    pub(crate) fn follows(&self, a: &str, b: &str) -> bool {
+        git(&self.root, &["merge-base", "--is-ancestor", a, b]).is_some()
     }
 }
 
 /// The trimmed output of `git args` in `dir`, when it succeeds.
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .current_dir(dir)
         .args(args)
@@ -129,7 +134,7 @@ fn default_branch(git: &impl Fn(&[&str]) -> Option<String>) -> Option<(String, S
     Some((name, from))
 }
 
-fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git")
         .current_dir(dir)
         .args(["-c", "user.name=av", "-c", "user.email=av@localhost"])
@@ -190,16 +195,17 @@ pub fn send(client: &Client, p: &Project, notes_only: bool) -> Result<String> {
     let line = match &there {
         There::No => send_whole(client, p, notes_only)?,
         There::NotesOnly => format!("{name} is already there, for notes only"),
-        There::Imported => format!("{name} is already there"),
-        There::Sent { .. } if notes_only => format!(
+        There::Code { imported: true, .. } => format!("{name} is already there"),
+        There::Code { .. } if notes_only => format!(
             "{name} is already there with its code, which stays; no new commit is sent from here"
         ),
-        There::Sent { head } => match newer(client, p, head)? {
+        There::Code { head, .. } => match newer(client, p, head)? {
             Some(line) => line,
             None => stuck.insert(another_way(p)).clone(),
         },
     };
-    let follows = !notes_only && matches!(there, There::No | There::Sent { .. });
+    let kept_out = matches!(there, There::NotesOnly | There::Code { imported: true, .. });
+    let follows = !notes_only && !kept_out;
     let line = match &stuck {
         None if follows => format!(
             "{line}\nNew commits of {} are sent when a session starts here (`av send --stop` ends \
@@ -217,12 +223,16 @@ pub fn send(client: &Client, p: &Project, notes_only: bool) -> Result<String> {
 /// the server was only away.
 pub fn send_newer(client: &Client, p: &Project) -> Result<String> {
     let said = there(client, p).and_then(|there| match there {
-        There::Sent { head } => newer(client, p, &head)?.ok_or_else(|| fail(another_way(p))),
+        There::Code {
+            head,
+            imported: false,
+            ..
+        } => newer(client, p, &head)?.ok_or_else(|| fail(another_way(p))),
         There::No => Err(fail(format!(
             "{} is not there any more: `av send` sends it whole again",
             p.name
         ))),
-        There::NotesOnly | There::Imported => {
+        There::NotesOnly | There::Code { .. } => {
             Err(fail(format!("{} takes no commit from here", p.name)))
         }
     });
@@ -256,9 +266,8 @@ fn remember(client: &Client, p: &Project, follows: Option<Option<String>>) -> Re
 pub fn stuck(url: &str, dir: &Path) -> Option<String> {
     let why = crate::login::sent_from(url, dir)?.1.stuck?;
     Some(format!(
-        "av: new commits of this project no longer reach its server, so notes there are checked \
-         against older code: {why}. Tell the user once (`av send` tries again, `av send --stop` \
-         ends it)."
+        "av: the last try to send this project's new commits to its server failed: {why}. Tell \
+         the user once; `av send` tries again."
     ))
 }
 
@@ -344,8 +353,8 @@ fn post(client: &Client, p: &Project, route: &str, branch: &str, file: &Path) ->
 
 fn another_way(p: &Project) -> String {
     format!(
-        "{} is there, with commits that {} here does not have: nothing was sent, and nothing \
-         there was changed",
+        "{} there has commits that {} here does not have, so nothing was sent: `av pull` brings \
+         them here",
         p.name, p.branch
     )
 }
@@ -354,12 +363,11 @@ fn another_way(p: &Project) -> String {
 /// server has commits that the branch does not.
 fn newer(client: &Client, p: &Project, head: &str) -> Result<Option<String>> {
     let (name, branch) = (&p.name, &p.branch);
-    let follows = |a: &str, b: &str| git(&p.root, &["merge-base", "--is-ancestor", a, b]).is_some();
     let tip = run_git(&p.root, &["rev-parse", &p.from])?;
-    if follows(&tip, head) {
+    if p.follows(&tip, head) {
         return Ok(Some(format!("{name} is there and up to date")));
     }
-    if !follows(head, &tip) {
+    if !p.follows(head, &tip) {
         return Ok(None);
     }
     let dir = tempfile::tempdir().map_err(|e| fail(format!("no temporary directory: {e}")))?;
@@ -380,19 +388,22 @@ fn newer(client: &Client, p: &Project, head: &str) -> Result<Option<String>> {
 }
 
 /// What the server has under the project's name.
-enum There {
+pub(crate) enum There {
     No,
     NotesOnly,
-    /// This project, which the server took from a path or an address of its own and follows there.
-    Imported,
-    /// This project, sent from a checkout. `head` is its newest commit there.
-    Sent {
+    /// This project.
+    Code {
+        /// Its newest commit there.
         head: String,
+        /// The newest one that is here too.
+        shared: String,
+        /// The server took it from a path or an address of its own, and follows that.
+        imported: bool,
     },
 }
 
 /// An error when the server has another project of this name: the two would share one memory.
-fn there(client: &Client, p: &Project) -> Result<There> {
+pub(crate) fn there(client: &Client, p: &Project) -> Result<There> {
     let name = &p.name;
     let repos = client.get("/v1/repos", &[])?;
     let listed = |r: &&Value| r["name"].as_str() == Some(name);
@@ -412,17 +423,15 @@ fn there(client: &Client, p: &Project) -> Result<There> {
         .iter()
         .filter_map(|c| c["change"].as_str())
         .collect();
-    if !ids.iter().any(|id| p.has_commit(id)) {
+    let Some(shared) = ids.iter().find(|id| p.has_commit(id)) else {
         return Err(fail(format!(
             "the server already has another project called {name}, and nothing was sent: pass \
              --name with another name for this one"
         )));
-    }
-    Ok(if repo["git_source"].is_null() {
-        There::Sent {
-            head: ids[0].to_owned(),
-        }
-    } else {
-        There::Imported
+    };
+    Ok(There::Code {
+        head: ids[0].to_owned(),
+        shared: (*shared).to_owned(),
+        imported: !repo["git_source"].is_null(),
     })
 }

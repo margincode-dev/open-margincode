@@ -14,6 +14,7 @@ mod login;
 mod notes;
 mod outcomes;
 mod pr_check;
+mod pull;
 mod remote;
 mod rule_check;
 mod runner;
@@ -203,6 +204,9 @@ enum Cmd {
         #[arg(long, hide = true, conflicts_with_all = ["notes_only", "stop"])]
         newer: bool,
     },
+    /// Bring what this project's main gained on its server (tasks merged there) into this
+    /// checkout. main moves only when it has no commits of its own; else says what to merge.
+    Pull,
     /// Revoke the stored token, then forget the login and the repositories bound to it. Does not
     /// undo `av init` (`av uninstall` does).
     Logout {
@@ -2667,6 +2671,11 @@ fn run(cli: Cli, url_given: bool) -> Result<()> {
     run_cmd(cli, url, token).map_err(|e| target.explain(e))
 }
 
+/// The name at `url` of the project of this directory, when it was sent there.
+fn sent_name(url: &str) -> Result<Option<String>> {
+    Ok(login::sent_from(url, &cwd()?).map(|(_, sent)| sent.name))
+}
+
 fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
     let client = Client::new(&url, token.clone(), client::caller_from_env()?);
     match &cli.cmd {
@@ -2682,7 +2691,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             newer,
             ..
         } => {
-            let known = login::sent_from(&url, &cwd()?).map(|(_, sent)| sent.name);
+            let known = sent_name(&url)?;
             let name = name.as_deref().or(known.as_deref());
             let project = send::Project::here(name, *notes_only)?;
             let said = match newer {
@@ -2690,6 +2699,10 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 false => send::send(&client, &project, *notes_only)?,
             };
             println!("{said}");
+        }
+        Cmd::Pull => {
+            let project = send::Project::here(sent_name(&url)?.as_deref(), true)?;
+            println!("{}", pull::pull(&client, &project)?);
         }
         Cmd::Init {
             name,

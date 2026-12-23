@@ -110,6 +110,14 @@ Cursor once you have updated.
 - **New notes are searchable by meaning during an import.** The embedding queue now takes records
   and conventions before code, so a note written while a repository is being imported no longer
   waits for all of its code.
+- **A push no longer marks the notes written with its code as changed.** An agent records while it
+  writes the code, before `main` has it. The first change that following a checkout or a remote
+  brings to a note's file within a day is now taken as the code the note is about; the next one
+  marks it `(changed since recorded)`. A note about a file `main` did not have yet is marked too
+  once that file changes again; before, it never was.
+- **An advance of `main` that was cut off is finished by the next one.** When the daemon stopped
+  after `main` moved and before its code index did, the index stayed behind for good, deleted
+  files included. The next advance now indexes what is missing.
 - **Agents are asked to say where a fact lives and how to check it.** The session-start line's
   example record now has a body (`where: src/app.py:changed_fn; check: pytest -k changed_fn`),
   and the Stop hook's requests, the MCP `record` tool's description and `av record --body`'s help

@@ -12,11 +12,12 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use margincode_core::{Advance, AvError, BackupState, Result, without_credentials};
+use margincode_core::{Advance, AvError, BackupState, ChangeId, Result, without_credentials};
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::error::{ApiError, ApiResult};
+use crate::indexing::{BATCH_FILES, index_changed};
 use crate::{AppState, BackupAction, Guarded};
 
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
@@ -181,7 +182,9 @@ pub const ADVANCE_BRANCH: &str = "main";
 
 /// Advances `repo`'s trunk from `branch` of `remote` (`Vcs::advance_trunk`) under the merge
 /// lock. After a fast-forward it does for main what a merge does: a `trunk:advanced` event, and
-/// main's index and the lean-build config brought to the new trunk.
+/// main's index and the lean-build config brought to the new trunk. A daemon that stopped in
+/// between left the index at another commit than main: whatever the outcome, that is finished
+/// here (one query when there is nothing to finish).
 pub(crate) async fn advance_trunk(
     st: &AppState,
     repo: &str,
@@ -197,13 +200,46 @@ pub(crate) async fn advance_trunk(
         st.store
             .add_event(repo, "trunk:advanced", None, payload)
             .await?;
-        let changed = st.vcs.changed_paths(repo, from, to).await?;
-        for w in crate::indexing::reindex_changed(st, repo, "main", to, &changed).await? {
-            tracing::warn!(%repo, "advance: {w}");
-        }
+    }
+    let (Advance::FastForwarded { to: main, .. }
+    | Advance::UpToDate { head: main }
+    | Advance::Ahead { trunk: main, .. }
+    | Advance::Diverged { trunk: main, .. }) = &outcome;
+    let indexed = st.index.scope_change(repo, "main").await?;
+    if indexed.as_ref() != Some(main) {
+        catch_up(st, repo, indexed.as_ref(), main).await?;
         crate::build_cache::ensure_logged(st, repo).await;
     }
     Ok(outcome)
+}
+
+/// Brings main's index from the commit it holds (`from`) to `main`, and the memory records whose
+/// code that brings in. The index names its new commit last, so all of it is done again when it
+/// is cut off.
+async fn catch_up(
+    st: &AppState,
+    repo: &str,
+    from: Option<&ChangeId>,
+    main: &ChangeId,
+) -> Result<()> {
+    let changed = match from {
+        Some(from) => st.vcs.changed_paths(repo, from, main).await?,
+        // cut off while it was indexing: any path may be the old one
+        None => {
+            let mut all = st.vcs.list_files(repo, main).await?;
+            all.extend(st.index.overlay_paths(repo, "main").await?);
+            all.sort();
+            all.dedup();
+            all
+        }
+    };
+    for batch in changed.chunks(BATCH_FILES) {
+        for w in index_changed(st, repo, "main", main, batch).await? {
+            tracing::warn!(%repo, "advance: {w}");
+        }
+    }
+    crate::memory::settle(st, repo, from, main, &changed).await?;
+    st.index.set_scope_change(repo, "main", main).await
 }
 
 #[derive(Deserialize, Default)]

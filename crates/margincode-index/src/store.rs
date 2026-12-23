@@ -118,7 +118,7 @@ pub trait CodeIndex: Send + Sync {
     async fn ensure_overlay(&self, repo: &str, scope: &str, main_at: &ChangeId) -> Result<()>;
     async fn overlay_main_at(&self, repo: &str, scope: &str) -> Result<Option<ChangeId>>;
     async fn set_overlay_main_at(&self, repo: &str, scope: &str, main_at: &ChangeId) -> Result<()>;
-    /// Paths currently in the overlay (including tombstones).
+    /// Paths currently in the overlay (including tombstones), or all of `main`'s.
     async fn overlay_paths(&self, repo: &str, scope: &str) -> Result<Vec<String>>;
     /// Indexes `files` into the overlay: no embedding, no stored edges, clears any tombstone.
     async fn upsert_overlay_paths(

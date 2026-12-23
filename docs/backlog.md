@@ -7,6 +7,21 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-23: the daemon guesses which code a note without a task is about
+
+- **Where.** `memory::settle` (`crates/margincode-daemon/src/memory.rs`), called when an advance
+  moves main.
+- **Seen.** A record is hashed at main, not at the code in the agent's checkout, which the daemon
+  never sees. `settle` takes the first change main brings to the file within a day as that code. By
+  reading: a record about code that main already had, which someone else changes within the day, is
+  not marked by that change (the next one marks it); one whose own push comes after somebody
+  else's change to the same file, or more than a day later, is still marked by its own push. And a
+  record written in the seconds between main moving and its index following can be hashed over the
+  wrong lines, as before.
+- **Guess.** `av record` runs in the checkout: if it sent the hash of the anchored code there, the
+  daemon could compare instead of guessing. MCP callers have no such place to read from.
+- **Status.** Open.
+
 ## 2026-12-17: a verdict on one record can quote another record's held words
 
 - **Where.** The verdict routes (`GET /v1/repos/{repo}/verdicts`, `GET /v1/verdicts/{id}`,

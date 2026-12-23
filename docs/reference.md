@@ -531,7 +531,8 @@ Several agents work against one daemon at once:
   branch; 120 s timeout, no credential prompts) and, when it descends from main, fast-forwards
   main to it: main's index, the lean-build config and the backup follow, as after a merge, and the
   feed gets a `trunk:advanced` event (`{from, to, remote, branch}`, the remote without any
-  credentials in its URL). Answers: `200` `{outcome: "fast_forwarded", from, to}`, `{outcome:
+  credentials in its URL). When the daemon stopped after main moved and before its index did, the
+  next advance indexes what is missing, whatever its answer. Answers: `200` `{outcome: "fast_forwarded", from, to}`, `{outcome:
   "up_to_date", head}` or `{outcome: "ahead", trunk, remote}` (the remote is behind main: nothing
   to take); `409` `{outcome: "diverged", trunk, remote, error}` when neither contains the other
   (main is unchanged; a squash merge on the remote does this); `400` with no remote to use. `av
@@ -2048,8 +2049,10 @@ The repository is found from the nearest git root: the one imported from it (`gi
 the one with the name `av init` gives it; in a directory the daemon lacks, everything behaves as
 before (`av record` fails with "no task", the hooks say nothing). The records live on one task
 per repo, `<repo>/memory`, owned by `memory`, merged from the start, no workspace (it shows in task lists, like `git-history`). They
-are anchored, hashed and read at main, so a record is flagged `changed since recorded` once main
-changes its code, and they reach tasks' packs and the pre-read hook in a task like any record. A
+are anchored, hashed and read at main. An agent records while it writes the code, before main has
+it, so the first change an advance of main brings to an anchor's file within a day of the record
+is taken as the code the record is about; the change after it, or a first one later than that,
+flags the record `changed since recorded`. They reach tasks' packs and the pre-read hook in a task like any record. A
 dream's verdict acts on them as on another task's record (a disputed one is marked, a disputed
 draft hidden). Main follows your checkout: each memory pack starts, at most once a minute per
 repo, a fast-forward of main from the branch the repo was imported from (the source's `HEAD`

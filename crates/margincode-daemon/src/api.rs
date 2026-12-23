@@ -932,7 +932,7 @@ pub(crate) struct RecordBody {
     body: Option<String>,
     anchors: Option<Vec<Anchor>>,
     pub(crate) agent: String,
-    change_id: Option<ChangeId>,
+    pub(crate) change_id: Option<ChangeId>,
     /// The record this one corrects: the `rec:<hex>` handle a pack prints, a prefix of the id
     /// (6 or more hex characters, hyphens optional) or the full id.
     pub(crate) supersedes: Option<String>,

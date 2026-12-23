@@ -26,6 +26,11 @@ Cursor once you have updated.
   workspace has time to wake up, and such a session is still asked for its records at the end. Run
   `av login` or `av init` again to get the longer hook limit too; Codex then asks to trust the hooks
   again.
+- **Hooks find `av` when the agent's `PATH` lacks it.** An agent opened from the desktop, or a
+  terminal without the installer's `export PATH=…` line, ran none of av's hooks and said nothing.
+  On macOS and Linux the hooks that `av login` and `av init` write for Claude Code, Codex, Grok
+  Build, Cursor and Antigravity now carry the directory of `av`. Run either again to replace the
+  old ones.
 - **`av login --name NAME` works in a folder of another name.** The name is now kept with the
   folder's login, so the hooks, `av record` and `av context` use that project there and in its git
   worktrees. Before, it changed nothing: they went by the folder's name, and found no project or,

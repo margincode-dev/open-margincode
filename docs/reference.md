@@ -608,6 +608,11 @@ the first time `av init` changes it, and never written over, however often `av i
 A file av made from nothing gets no `.bak`, nor does a hooks file git tracks (the repository's
 `.cursor/hooks.json` once committed): git holds its earlier version.
 
+On macOS and Linux the hook commands `av init` writes put the directory of this `av` at the end of
+`PATH` first (`export PATH="$PATH":'<directory>'; command -v av …`), so they also run for an agent
+started without it, for example from the desktop. The repository's `.cursor/hooks.json` gets no
+such path, and on Windows the installer sets the user's `PATH`.
+
 `av uninstall [--for AGENT]... [--cursor-project] [--path FILE] [--dry-run]` undoes the agent wiring of `av init`
 (and of `integrations/claude-code/install.sh`), entry by entry, with no daemon: the hook entries
 whose command is av's (another command in the same entry stays), the MCP server named `av`

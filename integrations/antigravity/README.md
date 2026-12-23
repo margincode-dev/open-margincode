@@ -51,7 +51,8 @@ workspace without `.git`. The file in the workspace's own root is found either w
 write tools), and `Stop` under top-level `"av"` in `~/.gemini/config/hooks.json` (Antigravity's
 global configuration directory, beside `mcp_config.json`), keeping any other named hooks and a
 `*.bak`. On Windows it writes a `cmd /c`-compatible `where av >nul 2>&1 && av hook … || echo {}`
-command; on Unix it writes `command -v av >/dev/null 2>&1 && av hook … || echo '{}'`.
+command; on Unix it writes `command -v av >/dev/null 2>&1 && av hook … || echo '{}'`, after an
+`export PATH="$PATH":'<directory of av>';` for an Antigravity started without it.
 
 `av hook` detects Antigravity's camelCase stdin payload (`conversationId` / `hookEventName`) and
 emits Antigravity's JSON contract:

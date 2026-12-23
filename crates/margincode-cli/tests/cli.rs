@@ -5690,6 +5690,102 @@ fn uninstall_at(home: &Path, bin: &Path, args: &[&str]) -> Output {
     )
 }
 
+/// Every hook command under `v`, whatever the host's shape.
+fn hook_commands(v: &serde_json::Value) -> Vec<String> {
+    match v {
+        serde_json::Value::Object(o) => o
+            .iter()
+            .flat_map(|(k, v)| match v.as_str() {
+                Some(c) if k == "command" => vec![c.to_owned()],
+                _ => hook_commands(v),
+            })
+            .collect(),
+        serde_json::Value::Array(a) => a.iter().flat_map(hook_commands).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// An agent opened from the desktop, or a shell without the installer's line, has no `av` on its
+/// `PATH`: the written commands know where it is.
+#[cfg(unix)]
+#[test]
+fn hooks_find_av_when_the_agents_path_lacks_it() {
+    let dir = TempDir::new().unwrap();
+    let bin = dir.path().join("it's my \"bin\"");
+    std::fs::create_dir(&bin).unwrap();
+    let av = bin.join("av");
+    if std::fs::hard_link(env!("CARGO_BIN_EXE_av"), &av).is_err() {
+        std::fs::copy(env!("CARGO_BIN_EXE_av"), &av).unwrap();
+    }
+    let (home, env) = init_home();
+    let files = [
+        ".claude/settings.json",
+        ".codex/hooks.json",
+        ".cursor/hooks.json",
+        ".gemini/config/hooks.json",
+    ];
+    // as 0.0.12 wrote it
+    let old = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command",
+        "command":"command -v av >/dev/null 2>&1 && av hook stop; exit 0"}]}]}}"#;
+    for file in &files[..2] {
+        std::fs::create_dir_all(home.path().join(file).parent().unwrap()).unwrap();
+        std::fs::write(home.path().join(file), old).unwrap();
+    }
+    let d = start_daemon();
+    let (_dir, repo) = git_repo_named("demo");
+    let init = || {
+        let mut cmd = Command::new(&av);
+        let agents = ["claude", "codex", "cursor", "antigravity"];
+        cmd.args(["init", "--no-seed", "--cursor-project"])
+            .args(agents.iter().flat_map(|a| ["--for", a]))
+            .current_dir(&repo)
+            .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
+            .env("PATH", "/usr/bin:/bin")
+            .env("AV_URL", &d.url)
+            .env("AV_HOME", home.path().join("av"))
+            .env_remove("AV_TOKEN");
+        ok(cmd.output().unwrap())
+    };
+    init();
+    let read = |file: &Path| {
+        let text = std::fs::read_to_string(file).unwrap();
+        hook_commands(&serde_json::from_str(&text).unwrap())
+    };
+    let first: Vec<Vec<String>> = files.iter().map(|f| read(&home.path().join(f))).collect();
+    init();
+    let commands: Vec<Vec<String>> = files.iter().map(|f| read(&home.path().join(f))).collect();
+    assert_eq!(first, commands, "a second install changes nothing");
+    assert_eq!(
+        commands.iter().map(Vec::len).collect::<Vec<_>>(),
+        [6, 4, 3, 3],
+        "0.0.12's entries are replaced: {commands:?}"
+    );
+    let shared = read(&repo.join(".cursor/hooks.json"));
+    assert!(
+        shared.iter().all(|c| c.starts_with("command -v av ")),
+        "no path of this machine in the repository: {shared:?}"
+    );
+
+    std::fs::remove_file(&av).unwrap();
+    write_script(&av, "#!/bin/sh\necho \"ran $1 $2\"\n");
+    for command in commands.iter().flatten() {
+        let o = Command::new("/bin/sh")
+            .args(["-c", command])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{command}: {}", err(&o));
+        assert!(out(&o).starts_with("ran hook "), "{command}: {}", out(&o));
+    }
+
+    ok(uninstall_at(home.path(), &bin, &[]));
+    for file in files {
+        let left = std::fs::read_to_string(home.path().join(file)).unwrap_or_default();
+        assert!(!left.contains("av hook"), "{file}: {left}");
+    }
+}
+
 /// A `claude` that logs its arguments; `get` succeeds when `has_av`, `remove` exits `remove_exit`.
 fn fake_claude(bin: &Path, log: &Path, has_av: bool, remove_exit: u8) {
     write_script(

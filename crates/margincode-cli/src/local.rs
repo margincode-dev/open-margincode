@@ -527,10 +527,10 @@ pub fn init(
             Agent::Cursor => {
                 let name = named.unwrap_or("cursor");
                 let dir = path.parent().expect("the config file is in a directory");
-                let hooks_path = install_cursor_hooks(dir, name)?;
+                let hooks_path = install_cursor_hooks(dir, name, false)?;
                 println!("Cursor hooks: {}", hooks_path.display());
                 if cursor_project {
-                    let project = install_cursor_hooks(&git_root()?.join(".cursor"), name)?;
+                    let project = install_cursor_hooks(&git_root()?.join(".cursor"), name, true)?;
                     println!(
                         "Cursor project hooks: {} (once committed, they reach everyone who \
                          clones the repository)",
@@ -718,6 +718,35 @@ fn ours(entry: &Value) -> bool {
         .is_some_and(|hooks| hooks.iter().any(our_command))
 }
 
+/// The directory to find this `av` in later: the one on `PATH` that leads to it (a package
+/// manager's link outlives the versioned directory it points to), else the program's own.
+fn av_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let this = real(&exe)?;
+    let on_path = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path).find(|dir| {
+            dir.is_absolute()
+                && real(&dir.join(exe.file_name().unwrap_or_default())) == Some(this.clone())
+        })
+    });
+    on_path.or_else(|| exe.parent().map(Path::to_path_buf))
+}
+
+/// The hook command `command`, run with the directory of this `av` at the end of `PATH`: an agent
+/// opened from the desktop, or a shell without the installer's line, does not have it there.
+/// `export`, since Codex runs it in the user's shell and fish refuses a bare `PATH=…`. As it is on
+/// Windows, whose installer sets the user's `PATH`, and for a directory `PATH` cannot hold.
+fn finding_av(command: String) -> String {
+    let dir = av_dir().map(|d| d.to_string_lossy().into_owned());
+    match dir {
+        Some(dir) if !cfg!(windows) && !dir.contains(':') => format!(
+            "export PATH=\"$PATH\":{}; {command}",
+            crate::hook::sh_quote(&dir)
+        ),
+        _ => command,
+    }
+}
+
 /// Hook commands never fail the agent and do nothing where `av` is not installed. Each has a
 /// timeout (`hook::timeout_secs`): the Stop hook's exceeds its wait for work, since Claude Code
 /// discards the output of a hook it cancels.
@@ -726,7 +755,7 @@ fn hook(sub: &str) -> Value {
     let name = sub.split(' ').next().unwrap_or(sub);
     json!({
         "type": "command",
-        "command": format!("command -v av >/dev/null 2>&1 && av hook {sub}; exit 0"),
+        "command": finding_av(format!("command -v av >/dev/null 2>&1 && av hook {sub}; exit 0")),
         "timeout": crate::hook::timeout_secs(name),
     })
 }
@@ -864,7 +893,9 @@ fn antigravity_hook_cmd(sub: &str, windows: bool) -> String {
     if windows {
         format!("where av >nul 2>&1 && av hook {sub} || echo {{}}")
     } else {
-        format!("command -v av >/dev/null 2>&1 && av hook {sub} || echo '{{}}'")
+        finding_av(format!(
+            "command -v av >/dev/null 2>&1 && av hook {sub} || echo '{{}}'"
+        ))
     }
 }
 
@@ -952,15 +983,16 @@ pub fn install_codex_hooks(codex_dir: &Path) -> Result<PathBuf> {
 /// has `version: 1`, and it runs a user hook in `~/.cursor`, so the hook finds its task from the
 /// payload's `cwd` or `workspace_roots`. `AV_AGENT` gives the hook the name the MCP entry gives
 /// the session. There is no pre-read: no Cursor event both names the file read and passes text
-/// to the agent.
-pub fn install_cursor_hooks(cursor_dir: &Path, agent: &str) -> Result<PathBuf> {
+/// to the agent. `shared`: the repository's file, which gets no path of this machine.
+pub fn install_cursor_hooks(cursor_dir: &Path, agent: &str, shared: bool) -> Result<PathBuf> {
     let path = cursor_dir.join("hooks.json");
     let entry = |sub: &str| {
+        let command = format!(
+            "command -v av >/dev/null 2>&1 && AV_AGENT={} av hook {sub}; exit 0",
+            crate::hook::sh_quote(agent)
+        );
         json!({
-            "command": format!(
-                "command -v av >/dev/null 2>&1 && AV_AGENT={} av hook {sub}; exit 0",
-                crate::hook::sh_quote(agent)
-            ),
+            "command": if shared { command } else { finding_av(command) },
             "timeout": crate::hook::timeout_secs(sub),
         })
     };
@@ -2197,7 +2229,7 @@ mod tests {
             Agent::Gemini => agents::install_gemini(&path, URL, "gemini", true).unwrap(),
             Agent::Cursor => {
                 agents::install_url_server(&path, URL, "cursor", Some("t0k3n")).unwrap();
-                install_cursor_hooks(path.parent().unwrap(), "cursor").unwrap();
+                install_cursor_hooks(path.parent().unwrap(), "cursor", false).unwrap();
             }
             Agent::Antigravity => {
                 install_antigravity_hooks(home).unwrap();
@@ -2747,7 +2779,10 @@ mod tests {
         assert!(v["av"]["Stop"][0]["timeout"].is_u64(), "{v}");
         assert!(v["av"].get("PreToolUse").is_none(), "{v}");
 
-        assert!(antigravity_hook_cmd("stop", false).starts_with("command -v av"));
+        assert!(
+            antigravity_hook_cmd("stop", false)
+                .contains("command -v av >/dev/null 2>&1 && av hook stop")
+        );
         assert!(antigravity_hook_cmd("stop", true).starts_with("where av >nul"));
 
         assert_eq!(uninstall_in(home.path(), &[Agent::Antigravity], false), 1);
@@ -2802,7 +2837,7 @@ mod tests {
             assert_eq!(h["type"], "command");
             let unix = h["command"].as_str().unwrap();
             assert!(
-                unix.starts_with("command -v av >/dev/null 2>&1 && av hook "),
+                unix.contains("command -v av >/dev/null 2>&1 && av hook "),
                 "{unix}"
             );
             assert!(unix.contains(&format!("av hook {sub};")), "{unix}");
@@ -2866,9 +2901,9 @@ mod tests {
         );
         // no file before av: there is nothing to keep, then or on any later write
         let cursor = dir.path().join(".cursor");
-        install_cursor_hooks(&cursor, "cursor").unwrap();
-        install_cursor_hooks(&cursor, "cursor").unwrap();
-        install_cursor_hooks(&cursor, "cur sor").unwrap();
+        install_cursor_hooks(&cursor, "cursor", false).unwrap();
+        install_cursor_hooks(&cursor, "cursor", false).unwrap();
+        install_cursor_hooks(&cursor, "cur sor", false).unwrap();
         assert!(!cursor.join("hooks.json.bak").exists());
         let settings = dir.path().join("fresh/.claude/settings.json");
         install_claude_hooks(&settings).unwrap();
@@ -2889,13 +2924,13 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let project = repo.path().join(".cursor/hooks.json");
         write(&project, OTHER_CURSOR_HOOKS);
-        let user = install_cursor_hooks(&home.path().join(".cursor"), "cursor").unwrap();
+        let user = install_cursor_hooks(&home.path().join(".cursor"), "cursor", false).unwrap();
         assert_eq!(
-            install_cursor_hooks(&repo.path().join(".cursor"), "cursor").unwrap(),
+            install_cursor_hooks(&repo.path().join(".cursor"), "cursor", true).unwrap(),
             project
         );
         let first = std::fs::read_to_string(&project).unwrap();
-        install_cursor_hooks(&repo.path().join(".cursor"), "cursor").unwrap();
+        install_cursor_hooks(&repo.path().join(".cursor"), "cursor", true).unwrap();
         assert_eq!(std::fs::read_to_string(&project).unwrap(), first);
         assert_eq!(
             std::fs::read_to_string(repo.path().join(".cursor/hooks.json.bak")).unwrap(),
@@ -2912,8 +2947,12 @@ mod tests {
                     .cloned()
                     .collect::<Vec<_>>()
             };
-            assert_eq!(ours(&u), ours(&p), "{event}");
-            assert_eq!(ours(&p).len(), 1, "{event}");
+            let mut shared = ours(&p);
+            assert_eq!(shared.len(), 1, "{event}");
+            let command = shared[0]["command"].as_str().unwrap().to_owned();
+            assert!(command.starts_with("command -v av "), "{command}");
+            shared[0]["command"] = json!(finding_av(command));
+            assert_eq!(ours(&u), shared, "{event}");
         }
         let mut steps = plan_uninstall(home.path(), None, None, &[Agent::Cursor], None);
         steps.push(cursor_project_step(repo.path()));
@@ -2946,7 +2985,7 @@ mod tests {
         };
         git(&["init", "-q"]);
         git(&["add", ".cursor/hooks.json"]);
-        install_cursor_hooks(&repo.path().join(".cursor"), "cursor").unwrap();
+        install_cursor_hooks(&repo.path().join(".cursor"), "cursor", true).unwrap();
         assert!(read_json(&project)["hooks"]["stop"].is_array());
         assert!(!repo.path().join(".cursor/hooks.json.bak").exists());
     }
@@ -2959,9 +2998,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hooks.json");
         write(&path, OTHER_CURSOR_HOOKS);
-        assert_eq!(install_cursor_hooks(dir.path(), "cursor").unwrap(), path);
+        assert_eq!(
+            install_cursor_hooks(dir.path(), "cursor", false).unwrap(),
+            path
+        );
         let first = std::fs::read_to_string(&path).unwrap();
-        install_cursor_hooks(dir.path(), "cursor").unwrap();
+        install_cursor_hooks(dir.path(), "cursor", false).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("hooks.json.bak")).unwrap(),
@@ -2988,9 +3030,9 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     command,
-                    format!(
+                    finding_av(format!(
                         "command -v av >/dev/null 2>&1 && AV_AGENT='cursor' av hook {sub}; exit 0"
-                    )
+                    ))
                 );
                 assert_eq!(
                     h["timeout"],
@@ -3018,7 +3060,7 @@ mod tests {
         assert_eq!(v["hooks"]["stop"][0]["command"], "./audit.sh");
 
         // a name given at init names the hooks too; an old entry of av's is replaced
-        install_cursor_hooks(dir.path(), "cur sor").unwrap();
+        install_cursor_hooks(dir.path(), "cur sor", false).unwrap();
         let v = read_json(&path);
         let stops = v["hooks"]["stop"].as_array().unwrap();
         assert_eq!(stops.len(), 2, "{v}");
@@ -3044,7 +3086,7 @@ mod tests {
 
         // a file av made from nothing is removed whole
         let alone = tempfile::tempdir().unwrap();
-        let made = install_cursor_hooks(alone.path(), "cursor").unwrap();
+        let made = install_cursor_hooks(alone.path(), "cursor", false).unwrap();
         assert_eq!(
             cursor_hooks_without_ours(&made).unwrap(),
             agents::Undo::Delete

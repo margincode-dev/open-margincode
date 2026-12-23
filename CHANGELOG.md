@@ -14,6 +14,9 @@ on Windows in one line and on Intel Macs. After `av login`, sessions in Cursor a
 with the project's memory; in 0.0.12 they started without it and said nothing. Run `av login` again for
 Cursor once you have updated.
 
+- **Lite mode's own Postgres writes safely.** It ran with `fsync` off, so a power cut or a system
+  crash could lose the last notes, or leave a database that did not start. It now syncs each write
+  to the disk. An existing database gets this at the daemon's next start (`av down`, then `av up`).
 - **`av init` ends with one next step.** The last lines of `av init` and `av login` now say to
   restart the agent and ask it what it remembers about the project; tasks come below, as optional.
   Outside a git repository, the error says how to fix it: go to the project's folder, or run

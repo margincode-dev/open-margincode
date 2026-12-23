@@ -40,6 +40,9 @@ impl EmbeddedPg {
         settings
             .configuration
             .insert("unix_socket_directories".into(), "''".into());
+        // postgresql_embedded starts the server with `-F` (fsync off), and a power cut then loses
+        // records already answered as stored; this `-c` comes after it, and the last one wins.
+        settings.configuration.insert("fsync".into(), "on".into());
         let given_install = install_dir.is_some();
         match install_dir {
             Some(path) => {

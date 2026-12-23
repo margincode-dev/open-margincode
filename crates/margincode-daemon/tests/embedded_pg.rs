@@ -89,3 +89,22 @@ async fn embedded_postgres_starts_after_a_crash_left_its_pid_file() {
     conn.close().await.unwrap();
     pg.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn embedded_postgres_syncs_what_it_answers_as_stored_to_the_disk() {
+    let Some(install) = install_dir() else {
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let pg = EmbeddedPg::start(&home.path().join("pg"), Some(install.into()))
+        .await
+        .unwrap();
+    let mut conn = PgConnection::connect(pg.url()).await.unwrap();
+    let (fsync,): (String,) = sqlx::query_as("SHOW fsync")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(fsync, "on");
+    conn.close().await.unwrap();
+    pg.stop().await.unwrap();
+}

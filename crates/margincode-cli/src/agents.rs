@@ -132,20 +132,13 @@ pub fn install_gemini(path: &Path, mcp_url: &str, agent: &str, token: bool) -> R
     put_mcp_server(path, server)
 }
 
-/// Cursor Agent: `mcpServers.av.url` (streamable HTTP) in `~/.cursor/mcp.json`; Cursor expands
-/// `${env:AV_TOKEN}` in headers (cursor.com/docs/mcp, checked 2026-10-31 for CLI 2026.10.22).
-pub fn install_cursor(path: &Path, mcp_url: &str, agent: &str, token: bool) -> Result<()> {
-    let mut server = json!({ "url": mcp_url, "headers": { "X-Av-Agent": agent } });
-    if token {
-        server["headers"]["Authorization"] = json!("Bearer ${env:AV_TOKEN}");
-    }
-    put_mcp_server(path, server)
-}
-
-/// Antigravity: `mcpServers.av.url` (streamable HTTP) with `headers` (`agy mcp add --header`, its
-/// `migrate-agent-settings` skill). Its docs give no environment-variable expansion there, so the
-/// token is the literal, as `claude mcp add --header` writes it, and the file is then owner-only.
-pub fn install_antigravity(
+/// Cursor and Antigravity: `mcpServers.av.url` (streamable HTTP) with `headers`, in
+/// `~/.cursor/mcp.json` or Antigravity's file (`agy mcp add --header`, its
+/// `migrate-agent-settings` skill). The token is the literal, as `claude mcp add --header` writes
+/// it, and the file is then owner-only: Antigravity's docs give no environment-variable expansion
+/// there, and Cursor expands `${env:…}` (cursor.com/docs/mcp) but, opened from the desktop, does
+/// not see a shell's `AV_TOKEN`.
+pub fn install_url_server(
     path: &Path,
     mcp_url: &str,
     agent: &str,
@@ -643,7 +636,7 @@ mod tests {
             r#"{"mcpServers":{"other":{"command":"x"},"av":{"url":"http://old/mcp"}}}"#,
         )
         .unwrap();
-        install_cursor(&path, URL, "cursor", false).unwrap();
+        install_url_server(&path, URL, "cursor", None).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         assert_eq!(v["mcpServers"]["other"]["command"], "x");
         assert_eq!(
@@ -653,17 +646,22 @@ mod tests {
         assert!(dir.path().join("mcp.json.bak").exists());
     }
 
-    /// Cursor interpolates `${env:NAME}` in headers (cursor.com/docs/mcp), so the file never holds
-    /// the token.
+    /// Cursor opened from the desktop has no `AV_TOKEN` to read.
     #[test]
-    fn cursor_reads_the_token_from_the_environment() {
+    fn cursor_gets_the_token_itself_in_a_file_only_its_owner_reads() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mcp.json");
-        install_cursor(&path, URL, "cursor", true).unwrap();
+        install_url_server(&path, URL, "cursor", Some("t0k3n")).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         let headers = &v["mcpServers"]["av"]["headers"];
-        assert_eq!(headers["Authorization"], "Bearer ${env:AV_TOKEN}");
+        assert_eq!(headers["Authorization"], "Bearer t0k3n");
         assert_eq!(headers["X-Av-Agent"], "cursor");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[test]
@@ -675,7 +673,7 @@ mod tests {
             r#"{"mcpServers":{"other":{"command":"x"},"av":{"serverUrl":"http://old/mcp"}}}"#,
         )
         .unwrap();
-        install_antigravity(&path, URL, "antigravity", None).unwrap();
+        install_url_server(&path, URL, "antigravity", None).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         assert_eq!(v["mcpServers"]["other"]["command"], "x");
         assert_eq!(
@@ -693,7 +691,7 @@ mod tests {
         let path = dir.path().join("mcp_config.json");
         // a file from before av, so there is a `.bak`
         std::fs::write(&path, "{}").unwrap();
-        install_antigravity(&path, URL, "antigravity", Some("t0k3n")).unwrap();
+        install_url_server(&path, URL, "antigravity", Some("t0k3n")).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         assert_eq!(
             v["mcpServers"]["av"]["headers"],
@@ -704,13 +702,13 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             // as if something else had rewritten it: the `.bak` copies this mode
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-            install_antigravity(&path, URL, "antigravity", Some("t0k3n")).unwrap();
+            install_url_server(&path, URL, "antigravity", Some("t0k3n")).unwrap();
             for p in [path.clone(), dir.path().join("mcp_config.json.bak")] {
                 let mode = std::fs::metadata(&p).unwrap().permissions().mode();
                 assert_eq!(mode & 0o777, 0o600, "{}", p.display());
             }
         }
-        install_antigravity(&path, URL, "antigravity", None).unwrap();
+        install_url_server(&path, URL, "antigravity", None).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         assert!(
             v["mcpServers"]["av"]["headers"]
@@ -912,8 +910,8 @@ mod tests {
         let json = dir.path().join("settings.json");
         std::fs::write(&json, "{ nope").unwrap();
         assert!(install_gemini(&json, URL, "gemini", false).is_err());
-        assert!(install_cursor(&json, URL, "cursor", false).is_err());
-        assert!(install_antigravity(&json, URL, "antigravity", None).is_err());
+        assert!(install_url_server(&json, URL, "cursor", None).is_err());
+        assert!(install_url_server(&json, URL, "antigravity", None).is_err());
         assert!(install_opencode(&json, URL, "opencode", None).is_err());
         assert!(install_mcp_json(&json, URL, "muse", false).is_err());
         assert_eq!(read(&json), "{ nope");
@@ -956,16 +954,16 @@ mod tests {
         let mine = dir.path().join("mine/mcp.json");
         std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
         std::fs::write(&mine, r#"{"mcpServers":{"other":{"url":"x"}}}"#).unwrap();
-        install_cursor(&mine, URL, "cursor", false).unwrap();
-        install_cursor(&mine, URL, "cur sor", false).unwrap();
+        install_url_server(&mine, URL, "cursor", None).unwrap();
+        install_url_server(&mine, URL, "cur sor", None).unwrap();
         assert_eq!(
             read(&dir.path().join("mine/mcp.json.bak")),
             r#"{"mcpServers":{"other":{"url":"x"}}}"#
         );
         // av made it from nothing: no .bak on the first write or any later one
         let fresh = dir.path().join("fresh/mcp.json");
-        install_cursor(&fresh, URL, "cursor", false).unwrap();
-        install_cursor(&fresh, URL, "cursor", true).unwrap();
+        install_url_server(&fresh, URL, "cursor", None).unwrap();
+        install_url_server(&fresh, URL, "cursor", Some("t0k3n")).unwrap();
         assert!(!dir.path().join("fresh/mcp.json.bak").exists());
         let toml = dir.path().join("fresh/config.toml");
         install_codex(&toml, URL, "codex", false).unwrap();
@@ -975,7 +973,7 @@ mod tests {
         let mut v: Value = serde_json::from_str(&read(&fresh)).unwrap();
         v["mcpServers"]["mine"] = json!({"url": "y"});
         std::fs::write(&fresh, v.to_string()).unwrap();
-        install_cursor(&fresh, URL, "cursor", false).unwrap();
+        install_url_server(&fresh, URL, "cursor", None).unwrap();
         assert!(!dir.path().join("fresh/mcp.json.bak").exists());
     }
 

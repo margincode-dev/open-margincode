@@ -73,6 +73,12 @@ for bin in margincode av margincode-daemon; do
     [ -z "$old" ] || [ "$bin" = av ] || src=$old${bin#margincode}
     cp "$tmp/$name/$src" "$dir/$bin.tmp"
     chmod 0755 "$dir/$bin.tmp"
+    # Catches a system whose C library is older than the one the binaries need.
+    if [ "$bin" = margincode ] && ! why=$("$dir/$bin.tmp" --version 2>&1); then
+        rm -f "$dir/$bin.tmp"
+        die "the prebuilt binaries do not run on this system: $why
+Docker and building from source: https://github.com/$repo/blob/main/docs/install.md"
+    fi
     mv "$dir/$bin.tmp" "$dir/$bin"
 done
 say "installed margincode, av and margincode-daemon into $dir"

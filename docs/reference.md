@@ -716,7 +716,9 @@ environment. An agent CLI that reads its MCP server's token from `AV_TOKEN` (Cod
 Gemini, the `mcp-json` file) still needs that variable, and `av login` says so when it
 wires one; Claude Code, Cursor, Antigravity and OpenCode get
 the token written into their own configuration, as with `av init`. When a stored token is refused
-(`401`), the message says to run `av login` with the address it was signed in at.
+(`401`), the message says to run `av login` with the address it was signed in at. In a git repository
+no login is bound to, `av` goes to the daemon of this machine; when none answers there and a login
+is stored, the error adds the `av login` that connects this folder.
 
 The sign-in protocol, for a server that wants to offer it (the field names are those of the OAuth
 device authorization grant, RFC 8628). All bodies are JSON; `{base}` is the address given to

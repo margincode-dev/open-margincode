@@ -44,10 +44,14 @@ pub struct Target {
     pub url: String,
     pub token: Option<String>,
     pub stored: Option<Login>,
+    /// In a git repository no login is bound to and with no address given: the addresses to give
+    /// `av login` for the logins there are.
+    pub not_connected: Vec<String>,
 }
 
 impl Target {
-    /// A 401 to a stored token says how to get a new one.
+    /// A 401 to a stored token says how to get a new one; no answer in a folder that is not
+    /// connected says how to connect it.
     pub fn explain(&self, e: CliError) -> CliError {
         match (&e, &self.stored) {
             (CliError::Api { status: 401, .. }, Some(login)) => CliError::Local(format!(
@@ -55,6 +59,18 @@ impl Target {
                  `av login {}`",
                 self.url, login.issuer
             )),
+            (CliError::Unreachable { .. }, _) if !self.not_connected.is_empty() => {
+                let logins: Vec<String> = self
+                    .not_connected
+                    .iter()
+                    .map(|issuer| format!("`av login {issuer}`"))
+                    .collect();
+                CliError::Local(format!(
+                    "{e}\nThis folder is not connected to the workspace you are signed in to. If \
+                     its project is there, run {} here.",
+                    logins.join(" or ")
+                ))
+            }
             _ => e,
         }
     }
@@ -239,6 +255,7 @@ pub fn resolve(url: Option<&str>, token: Option<String>, cwd: Option<&Path>) -> 
             url: url.to_owned(),
             token,
             stored: None,
+            not_connected: Vec::new(),
         });
     }
     let file = path();
@@ -273,22 +290,25 @@ fn pick(
     token: Option<String>,
     cwd: Option<&Path>,
 ) -> Target {
-    let url = url
+    let named = url
         .map(str::to_owned)
-        .or_else(|| cwd.and_then(|d| bound(creds, d)).cloned())
-        .unwrap_or_else(|| DEFAULT_URL.to_owned());
-    if token.is_some() {
-        return Target {
-            url,
-            token,
-            stored: None,
-        };
+        .or_else(|| cwd.and_then(|d| bound(creds, d)).cloned());
+    let mut not_connected = Vec::new();
+    if named.is_none() && cwd.is_some_and(|d| local::checkout_root(d).is_some()) {
+        not_connected.extend(creds.logins.values().map(|l| l.issuer.clone()));
+        not_connected.sort();
+        not_connected.dedup();
     }
-    let stored = creds.logins.get(same_address(&url)).cloned();
+    let url = named.unwrap_or_else(|| DEFAULT_URL.to_owned());
+    let stored = match token {
+        Some(_) => None,
+        None => creds.logins.get(same_address(&url)).cloned(),
+    };
     Target {
         url,
-        token: stored.as_ref().map(|l| l.token.clone()),
+        token: token.or_else(|| stored.as_ref().map(|l| l.token.clone())),
         stored,
+        not_connected,
     }
 }
 

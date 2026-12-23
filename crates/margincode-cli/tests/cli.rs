@@ -13331,6 +13331,47 @@ fn session_start_in_a_folder_that_is_not_connected_names_the_workspace_that_has_
     assert!((3.0..6.0).contains(&took), "{took}");
 }
 
+#[test]
+fn a_command_in_a_folder_that_is_not_connected_names_the_login_to_run() {
+    if std::net::TcpStream::connect("127.0.0.1:7420").is_ok() {
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "SKIPPED a_command_in_a_folder_that_is_not_connected: a daemon runs here"
+        );
+        return;
+    }
+    let (_dir, repo) = git_repo_named("demo");
+    let home = TempDir::new().unwrap();
+    let cure = "run `av login https://cloud.example.com` here";
+    let failed = |cwd: &Path, env: &[(&str, &str)], args: &[&str]| {
+        let o = av_signed(home.path(), cwd, env, args);
+        assert!(!o.status.success(), "{}", out(&o));
+        err(&o)
+    };
+    let record = ["record", "--kind", "note", "--summary", "x"];
+    let said = failed(&repo, &[], &record);
+    assert!(!said.contains("av login"), "no login stored: {said}");
+
+    signed_in(home.path(), &refused_url(), &[]);
+    for args in [
+        &record[..],
+        &["context"],
+        &["search", "x", "--repo", "demo"],
+    ] {
+        let said = failed(&repo, &[], args);
+        assert!(
+            said.contains("cannot reach") && said.contains(cure),
+            "{args:?}: {said}"
+        );
+    }
+    let given = refused_url();
+    let said = failed(&repo, &[("AV_URL", given.as_str())], &record);
+    assert!(!said.contains("av login"), "an address was given: {said}");
+    let said = failed(home.path(), &[], &["repo", "list"]);
+    assert!(!said.contains("av login"), "no repository here: {said}");
+}
+
 /// The daemon of `av up` is down: its store on disk says which folders are its projects.
 #[test]
 fn session_start_says_the_local_daemon_is_down_only_in_a_folder_it_holds() {

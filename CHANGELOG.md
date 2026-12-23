@@ -6,6 +6,11 @@
   outside the repository, where `av` found no `av login` and asked the local daemon instead, so a
   session started without memory and was not recorded. The hooks now use the login bound to the
   workspace their input names.
+- **Runs on older Linux.** The one-line install now works on Ubuntu 22.04, Debian 12 and Amazon
+  Linux 2023: the Linux binaries need glibc 2.28 instead of 2.39, and lite mode's own Postgres
+  runs there too. Where a binary still cannot run, `install.sh` and
+  `npx margincode@latest install` now stop with the reason and replace nothing; before, they said
+  "installed" and the first command failed.
 - **Git worktrees share the main checkout's memory.** In a linked worktree (`git worktree add`),
   the hooks, `av record`, `av context` and the other commands run outside a task now use the login
   bound to the main checkout and its repository's memory. Before, a worktree with another name got

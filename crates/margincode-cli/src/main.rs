@@ -3881,6 +3881,9 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             if hits.is_empty() {
                 println!("no records match {query:?} in {repo}");
             }
+            if r["some_words"] == true {
+                println!("no record in {repo} has all of these words; these have some:");
+            }
             for h in hits {
                 let home = match h["home"].as_str() {
                     Some(home) => home.to_owned(),

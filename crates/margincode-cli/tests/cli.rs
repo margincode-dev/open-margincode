@@ -2104,6 +2104,13 @@ fn search_log_and_abandon() {
         &["search", "--repo", "demo", "giraffe"],
     ));
     assert!(none.contains("no records match"), "{none}");
+    let some = ok(av(&d, &ws, &["search", "zebra crossing"]));
+    let (first, rest) = some.split_once('\n').expect(&some);
+    assert_eq!(
+        first,
+        "no record in demo has all of these words; these have some:"
+    );
+    assert!(rest.contains("note: zebra stripes matter (task "), "{some}");
     let log = ok(av(&d, &ws, &["log"]));
     assert_eq!(log.lines().count(), 1, "only the imported commit: {log}");
     assert_eq!(ok(av(&d, &ws, &["abandon"])).trim(), "abandoned");

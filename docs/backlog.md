@@ -164,7 +164,13 @@ the suspected cause, marked as a guess; the status.
   `av search capped` and `av search retry` do find it.
 - **Ruled out.** Nothing; the cause was not checked.
 - **Guess.** Full-text tokenising keeps `retry.backoff` as one token.
-- **Status.** Open.
+- **2026-12-23.** The guess is right: `backoff` and `retry.backoff` are different lexemes, and so are
+  `billing.py` and `src/billing.py`. When no record has every word, a search now answers records
+  with some of the words, so `av search "why is the retry backoff capped"` finds it (44 of 52
+  queries over 20 notes, 30 before); `av search backoff` still does not. Splitting the records'
+  text at `.`, `/`, `_` and `-` as well finds 48 of the 52: a second `tsvector` column (a
+  migration), or computed in that second search only (about 0.06 s per 1,000 records).
+- **Status.** Open for a single word that a record has only inside a dotted name or a path.
 
 ## 2026-12-12: a handoff record appears in the pack as raw JSON, empty fields included
 

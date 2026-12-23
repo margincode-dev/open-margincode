@@ -1151,6 +1151,55 @@ async fn a_vcs_that_cannot_name_trunks_branch_is_logged_once_per_repo() {
     assert!(warned[0].contains("demo"), "{text}");
 }
 
+async fn search(e: &Env, query: &str) -> (Vec<String>, bool) {
+    let path = format!("/v1/repos/demo/search?q={}", query.replace(' ', "%20"));
+    let (status, body) = call(&e.app, "GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let found = body["records"].as_array().unwrap().iter();
+    let summary = |r: &Value| r["summary"].as_str().unwrap().to_owned();
+    (
+        found.map(summary).collect(),
+        body["some_words"].as_bool().unwrap(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_no_record_answers_in_full_finds_those_with_some_of_its_words() {
+    let e = env().await;
+    let capped = "retry.backoff is capped at 30 seconds";
+    let flags = "Feature flags are read at start-up only";
+    for summary in [capped, flags, "pytest needs Redis"] {
+        let (status, r) = remember(&e, decision(summary)).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+    }
+    let some = |s: &str| (vec![s.to_owned()], true);
+    assert_eq!(
+        search(&e, "why is the retry backoff capped").await,
+        some(capped)
+    );
+    // a path or an identifier also counts by its parts
+    assert_eq!(search(&e, "config/flags.yaml").await, some(flags));
+    assert_eq!(search(&e, "parse_flags").await, some(flags));
+    // every word matches: that record alone, as before
+    assert_eq!(
+        search(&e, "backoff retry.backoff capped").await,
+        some(capped)
+    );
+    assert_eq!(
+        search(&e, "capped seconds").await,
+        (vec![capped.to_owned()], false)
+    );
+    for none in ["giraffe", "%20", "the"] {
+        assert_eq!(search(&e, none).await, (vec![], false), "{none}");
+    }
+    // the tail of such an answer is noise: only the best few
+    for i in 0..9 {
+        remember(&e, decision(&format!("migration step {i} is done"))).await;
+    }
+    let (found, some_words) = search(&e, "undo the migration").await;
+    assert_eq!((found.len(), some_words), (5, true), "{found:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn search_names_a_memory_records_home() {
     let e = env().await;

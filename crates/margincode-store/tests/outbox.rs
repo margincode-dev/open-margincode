@@ -271,6 +271,18 @@ async fn records_with_any_word_match_one_term_rank_more_terms_first_and_skip_own
         vec![both.id],
         "the limit cuts the one with fewer words"
     );
+    // a long text that repeats a word is not better than a short one about it
+    let long = "the embedder of the embedder, then a hundred other words ".repeat(20);
+    let long = s
+        .add_record(record(demo.id, "long", &long, None))
+        .await
+        .unwrap();
+    let hits = s
+        .search_records_any_word("demo", own.id, &terms(&["embedder", "backoff"]), 10)
+        .await
+        .unwrap();
+    let ids: Vec<_> = hits.iter().map(|r| r.id).collect();
+    assert_eq!(ids, vec![both.id, one.id, long.id]);
 
     for none in [terms(&[]), terms(&["the"]), terms(&["zebra"])] {
         assert!(

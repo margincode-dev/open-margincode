@@ -104,6 +104,9 @@ Cursor once you have updated.
   Before, a note written today was missing once a project had about 30 records, because decisions
   and dead ends rank above notes. When the pack cannot list everything it left out, its last line
   now names `av search`. Packer version 25.
+- **`av search` finds notes when not every word matches.** When no record has every word of the
+  query, `av search` and MCP `search_history` say so and show the best 5 that have some of them;
+  before, they said that nothing matches. The route's answer has a new field, `some_words`.
 - **Agents are asked to say where a fact lives and how to check it.** The session-start line's
   example record now has a body (`where: src/app.py:changed_fn; check: pytest -k changed_fn`),
   and the Stop hook's requests, the MCP `record` tool's description and `av record --body`'s help

@@ -1026,7 +1026,8 @@ async fn run_tool(
                     if hits.is_empty() {
                         return "no matching records".to_owned();
                     }
-                    hits.iter()
+                    let mut lines: Vec<String> = hits
+                        .iter()
                         .map(|h| {
                             format!(
                                 "- rec:{} {}: {}{}",
@@ -1036,8 +1037,12 @@ async fn run_tool(
                                 margincode_core::standing::verdict_mark_from_json(h),
                             )
                         })
-                        .collect::<Vec<_>>()
-                        .join("\n")
+                        .collect();
+                    if r["some_words"] == true {
+                        let note = "no record has all of these words; these have some:";
+                        lines.insert(0, note.to_owned());
+                    }
+                    lines.join("\n")
                 },
             )
         }

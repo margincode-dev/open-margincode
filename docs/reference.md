@@ -2024,7 +2024,10 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   of what did not fit is cut, its last line names `av search`. `--focus` steers the pack like a
   task's. `--fresh` starts a new session, `--session`/`AV_SESSION` or not.
 - `av expand <id>` shows a `rec:` or `sym:` id the memory pack or the `pre-read` hook named.
-- `av search` searches the repo's records. Each line ends with the record's home: `(memory)`,
+- `av search` searches the repo's records for every word of the query. When no record has them
+  all, it says so and shows the (at most 5) best of those with some of the words, where a word like
+  `config/flags.yaml` also counts by its parts; the route (`GET /v1/repos/{name}/search`) then
+  answers `"some_words": true`, and MCP `search_history` says it too. Each line ends with the record's home: `(memory)`,
   `(git history)`, `(rule file)` or `(claude-mem import)` for those merged holding tasks (the
   route's `home` field), else `(task <id>)`.
 - The `session-start` hook prints that pack and one line asking the agent to record what the next

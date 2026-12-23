@@ -2580,6 +2580,39 @@ async fn ask_from_a_client_named_session_on_an_unnamed_task_takes_the_owners_lev
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn search_history_says_when_records_have_only_some_of_the_words() {
+    let e = env().await;
+    let (status, r) = call(
+        &e.app,
+        "POST",
+        "/v1/repos/demo/records",
+        Some(json!({"kind": "note", "agent": "claude",
+                    "summary": "retry.backoff is capped at 30 seconds"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let s = connect(&e, "claude-code").await;
+    let ask = async |query: &str| {
+        text(
+            &tool(
+                &e,
+                &s,
+                "search_history",
+                json!({"repo": "demo", "query": query}),
+            )
+            .await,
+        )
+    };
+    let some = ask("why is the retry backoff capped").await;
+    let (first, rest) = some.split_once('\n').expect(&some);
+    assert_eq!(first, "no record has all of these words; these have some:");
+    assert!(rest.contains("retry.backoff is capped"), "{some}");
+    let all = ask("capped seconds").await;
+    assert!(all.starts_with("- rec:"), "{all}");
+    assert_eq!(ask("giraffe").await, "no matching records");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn search_history_and_why_mark_disputed_and_overruled_records() {
     let e = env().await;
     let t = start_task(&e, "Search verdicts").await;

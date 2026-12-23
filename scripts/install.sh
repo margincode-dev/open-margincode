@@ -81,6 +81,6 @@ case ":$PATH:" in
     *":$dir:"*) ;;
     *) say "$dir is not on PATH; add it, e.g.: export PATH=\"$dir:\$PATH\"" ;;
 esac
-say "next: cd into a git repository and run: av init"
+say "next: if a page gave you this line, go back to it. Otherwise, in your project's folder, run: av init"
 say "or, in Claude Code: claude plugin marketplace add margincode-dev/open-margincode && claude plugin install margincode@margincode, then ask Claude to set up Margincode"
 say "if Margincode helps, a star helps others find it: https://github.com/margincode-dev/open-margincode"

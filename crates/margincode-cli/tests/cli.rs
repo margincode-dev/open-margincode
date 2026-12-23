@@ -6412,10 +6412,7 @@ fn up_refuses_a_remote_daemon_url() {
 }
 
 fn mcp_endpoint(agent: &str, home: &Path, token: &str) -> (String, Vec<(String, String)>) {
-    let expand = |v: &str| {
-        v.replace("${AV_TOKEN}", token)
-            .replace("${env:AV_TOKEN}", token)
-    };
+    let expand = |v: &str| v.replace("${AV_TOKEN}", token);
     match agent {
         "codex" | "grok" => {
             let dir = if agent == "codex" { ".codex" } else { ".grok" };
@@ -13019,6 +13016,10 @@ fn pending() -> (u16, String) {
 
 /// `av` with its own home (`$AV_HOME` is `home/av`) and no `AV_URL`, `AV_TOKEN` or browser.
 fn av_signed(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
+    av_signed_command(home, cwd, env, args).output().unwrap()
+}
+
+fn av_signed_command(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Command {
     let at = |sub: &str| home.join(sub);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_av"));
     cmd.current_dir(cwd)
@@ -13044,7 +13045,8 @@ fn av_signed(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Ou
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.args(args).output().unwrap()
+    cmd.args(args);
+    cmd
 }
 
 fn credentials(home: &Path) -> Option<serde_json::Value> {
@@ -13077,6 +13079,45 @@ fn a_linked_worktree_uses_the_login_of_its_main_checkout() {
     assert!(recorded.starts_with("recorded rec:"), "{recorded}");
     let pack = ok(av_signed(home.path(), repo.path(), &[], &["context"]));
     assert!(pack.contains("from a worktree"), "{pack}");
+}
+
+/// Antigravity and Cursor run a user hook outside the workspace and name it in the payload.
+#[test]
+fn a_hook_run_outside_the_repository_uses_the_login_of_the_payloads_workspace() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let s = login_server(vec![granted(&d.url)]);
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+    let login = ["login", s.url.as_str(), "--no-claude"];
+    ok(av_signed(home.path(), repo.path(), &[], &login));
+    let record = ["record", "--kind", "note", "--summary", "known to hooks"];
+    ok(av_signed(home.path(), repo.path(), &[], &record));
+
+    let ws = repo.path();
+    let payloads = [
+        serde_json::json!({"hookEventName": "SessionStart", "conversationId": "c-1", "cwd": ws,
+                           "workspacePaths": [ws]}),
+        serde_json::json!({"hookEventName": "SessionStart", "conversationId": "c-2", "cwd": "",
+                           "workspacePaths": [ws]}),
+        serde_json::json!({"hook_event_name": "sessionStart", "cursor_version": "2.4.0",
+                           "conversation_id": "c-3", "workspace_roots": [ws]}),
+    ];
+    for payload in payloads {
+        let file = home.path().join("payload.json");
+        std::fs::write(&file, payload.to_string()).unwrap();
+        let mut cmd = av_signed_command(home.path(), home.path(), &[], &["hook", "session-start"]);
+        cmd.envs(ROOMY_BUDGETS)
+            .env_remove("CLAUDE_PROJECT_DIR")
+            .env_remove("AV_HOOK_TOOL")
+            .stdin(std::fs::File::open(&file).unwrap());
+        let o = cmd.output().unwrap();
+        assert!(
+            out(&o).contains("known to hooks"),
+            "{payload}\n{}\n{}",
+            out(&o),
+            err(&o)
+        );
+    }
 }
 
 #[test]
@@ -13427,6 +13468,22 @@ fn login_names_the_agents_that_read_the_token_from_av_token() {
         "the token warning comes before the next step: {codex}"
     );
     assert!(!codex.contains(FAKE_LOGIN_TOKEN), "{codex}");
+
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+    let cursor = ok(av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &["login", &s.url, "--no-claude", "--for", "cursor"],
+    ));
+    assert!(
+        !cursor.contains("AV_TOKEN"),
+        "nothing left to set: {cursor}"
+    );
+    assert!(!cursor.contains(FAKE_LOGIN_TOKEN), "{cursor}");
+    let entry = std::fs::read_to_string(home.path().join(".cursor/mcp.json")).unwrap();
+    assert!(entry.contains(FAKE_LOGIN_TOKEN), "signed in: {entry}");
 
     let home = TempDir::new().unwrap();
     let bin = TempDir::new().unwrap();
@@ -13905,13 +13962,12 @@ fn init_for_every_agent_prints_no_token_and_env_configs_hold_none() {
         args.extend(["--for", cli]);
     }
     args.extend(["--path", mcp_json.to_str().unwrap()]);
-    // Antigravity and OpenCode cannot expand an environment variable in their files, so those
-    // hold the literal token by design (owner-only); they are left out here.
+    // Antigravity, OpenCode and Cursor get no shell's environment variable, so their files hold
+    // the literal token by design (owner-only); they are left out here.
     let env_configs = [
         home.path().join(".codex/config.toml"),
         home.path().join(".grok/config.toml"),
         home.path().join(".gemini/settings.json"),
-        home.path().join(".cursor/mcp.json"),
         mcp_json.clone(),
     ];
 

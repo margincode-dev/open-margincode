@@ -393,14 +393,16 @@ fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<
         && some
     {
         println!(
-            "no repo added: the daemon at {url} has no repo named `{repo}` (it has: {has}): run \
-             this again with --name and the one this directory holds"
+            "no repo added: {url} has no repo named `{repo}` (it has: {has}). Add this project \
+             there under that name, or run this again with --name and the one this folder holds"
         );
         return Ok(None);
     }
+    let named = wanted.map_or_else(String::new, |repo| format!(" under the name `{repo}`"));
     println!(
-        "no repo added: the daemon at {url} reads paths on its own machine, not this one (it \
-         has: {has}). To add one, pass --source PATH with the path as the daemon sees it"
+        "no repo added: {url} does not have this project yet (it has: {has}), so nothing is \
+         remembered for it. Add it there{named}, then start your agent again. (If that machine \
+         can read the project at a path of its own: --source PATH)"
     );
     Ok(None)
 }
@@ -514,12 +516,12 @@ pub fn init(
                          them into this repository's .cursor/hooks.json"
                     );
                 }
-                agents::install_cursor(&path, &mcp_url, name, token_set)?
+                agents::install_url_server(&path, &mcp_url, name, token)?
             }
             Agent::Antigravity => {
                 let hooks_path = install_antigravity_hooks(&home())?;
                 println!("Antigravity hooks: {}", hooks_path.display());
-                agents::install_antigravity(&path, &mcp_url, named.unwrap_or("antigravity"), token)?
+                agents::install_url_server(&path, &mcp_url, named.unwrap_or("antigravity"), token)?
             }
             Agent::Opencode => {
                 // first, so a config av cannot edit (the entry then added by hand) has the hooks
@@ -535,7 +537,7 @@ pub fn init(
         if agent != Agent::Claude {
             let note = match (agent, token_set) {
                 (_, false) => "",
-                (Agent::Antigravity | Agent::Opencode, true) => {
+                (Agent::Cursor | Agent::Antigravity | Agent::Opencode, true) => {
                     " (the token is written into the file: run `av init` again when it changes)"
                 }
                 (_, true) => " (reads the token from AV_TOKEN when it starts)",
@@ -2166,12 +2168,12 @@ mod tests {
             }
             Agent::Gemini => agents::install_gemini(&path, URL, "gemini", true).unwrap(),
             Agent::Cursor => {
-                agents::install_cursor(&path, URL, "cursor", true).unwrap();
+                agents::install_url_server(&path, URL, "cursor", Some("t0k3n")).unwrap();
                 install_cursor_hooks(path.parent().unwrap(), "cursor").unwrap();
             }
             Agent::Antigravity => {
                 install_antigravity_hooks(home).unwrap();
-                agents::install_antigravity(&path, URL, "antigravity", Some("t0k3n")).unwrap();
+                agents::install_url_server(&path, URL, "antigravity", Some("t0k3n")).unwrap();
             }
             Agent::Opencode => {
                 agents::install_opencode_plugin(path.parent().unwrap(), Path::new("/opt/av"))
@@ -2364,7 +2366,7 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
         }
         for _ in 0..2 {
-            agents::install_antigravity(&path, URL, "antigravity", None).unwrap();
+            agents::install_url_server(&path, URL, "antigravity", None).unwrap();
             assert!(
                 std::fs::read_to_string(&path)
                     .unwrap()
@@ -2499,7 +2501,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let path = config(home.path(), Agent::Antigravity);
         write(&path, "");
-        agents::install_antigravity(&path, URL, "antigravity", None).unwrap();
+        agents::install_url_server(&path, URL, "antigravity", None).unwrap();
         let spelled = home
             .path()
             .join(".gemini/config/../config/./mcp_config.json");

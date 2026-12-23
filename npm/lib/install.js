@@ -177,11 +177,11 @@ async function install(opts, ctx) {
   if (target.windows) {
     say("Windows gets the CLI only: run the daemon elsewhere (Docker or WSL), set AV_URL, then run: av init");
   } else if (opts["no-init"]) {
-    say("next: cd into a git repository and run: av init");
+    say("next: if a page gave you this line, go back to it. Otherwise, in your project's folder, run: av init");
   } else {
     const repo = gitRoot(ctx.cwd);
     if (!repo) {
-      say("next: cd into a git repository and run: av init");
+      say("next: if a page gave you this line, go back to it. Otherwise, in your project's folder, run: av init");
     } else {
       const args = ["init", ...(opts.for || []).flatMap((a) => ["--for", a])];
       say(`running av ${args.join(" ")} in ${repo}`);

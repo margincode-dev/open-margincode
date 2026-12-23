@@ -704,11 +704,14 @@ How every `av` run picks its address and token:
    address (a trailing `/` aside). A stored token is never sent to any other address.
 3. When both are given the file is not read; when it does not exist nothing is read.
 
+A hook looks first from the workspace its payload names (`cwd`, else `workspacePaths` or
+`workspace_roots`): Cursor and Antigravity run a user hook outside the repository.
+
 So a login changes nothing outside the repositories bound to it, and the hooks (`av hook …`, run
 by the agent in the repository) reach the daemon with no `AV_URL` or `AV_TOKEN` in the agent's
 environment. An agent CLI that reads its MCP server's token from `AV_TOKEN` (Codex, Grok,
-Gemini, Cursor, the `mcp-json` file) still needs that variable, and `av login` says so when it
-wires one; Claude Code, Antigravity and OpenCode get
+Gemini, the `mcp-json` file) still needs that variable, and `av login` says so when it
+wires one; Claude Code, Cursor, Antigravity and OpenCode get
 the token written into their own configuration, as with `av init`. When a stored token is refused
 (`401`), the message says to run `av login` with the address it was signed in at.
 
@@ -3670,9 +3673,10 @@ opens with a warning naming the culprit merge.
 - **Codex, Grok Build, Gemini CLI, Cursor Agent**: `av init --for codex|grok|gemini|cursor` merges the
   MCP server into `$CODEX_HOME/config.toml` (default `~/.codex`), `~/.grok/config.toml`,
   `~/.gemini/settings.json` or `~/.cursor/mcp.json`, keeps everything else in the file and the
-  file as it was before av as `*.bak`. With `AV_TOKEN` set, the file only names the variable (Codex
-  `bearer_token_env_var`, Grok and Gemini `${AV_TOKEN}`, Cursor `${env:AV_TOKEN}` in a header),
-  never the token. All four also get an `X-Av-Agent` header: the `--agent` (or `AV_AGENT`) name, else `codex`, `grok`, `gemini` or `cursor`.
+  file as it was before av as `*.bak`. With a token, the file only names `AV_TOKEN` (Codex
+  `bearer_token_env_var`, Grok and Gemini `${AV_TOKEN}` in a header), never the token; Cursor's
+  holds the token itself and is then readable by its owner only, since Cursor opened from the
+  desktop does not see a shell's variables. All four also get an `X-Av-Agent` header: the `--agent` (or `AV_AGENT`) name, else `codex`, `grok`, `gemini` or `cursor`.
   An empty or blank config file is read as `{}`. Gemini gets no hooks: it calls `start_task`/`claim_task` and
   `get_context` itself. Cursor gets `sessionStart` (the pack as `additional_context`),
   `postToolUse` on `Write|Delete` (a checkpoint; notices as `additional_context`) and `stop` (the

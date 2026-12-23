@@ -6,7 +6,16 @@
   restart the agent and ask it what it remembers about the project; tasks come below, as optional.
   Outside a git repository, the error says how to fix it: go to the project's folder, or run
   `git init` there and commit first. A repository with no commit yet gets a plain message too,
-  instead of a failed import.
+  instead of a failed import. When the server does not have the project yet, both say to add it
+  there under the folder's name, not how the daemon reads paths.
+- **Cursor connects with nothing left to set.** `av login --for cursor` and `av init` write the
+  token into `~/.cursor/mcp.json`, which is then readable by its owner only, as for Claude Code,
+  Antigravity and OpenCode. Before, the entry read `AV_TOKEN`, which Cursor opened from the desktop
+  never sees, so its tools were refused.
+- **Antigravity's and Cursor's hooks find the login of the workspace.** Both can run a user hook
+  outside the repository, where `av` found no `av login` and asked the local daemon instead, so a
+  session started without memory and was not recorded. The hooks now use the login bound to the
+  workspace their input names.
 - **Git worktrees share the main checkout's memory.** In a linked worktree (`git worktree add`),
   the hooks, `av record`, `av context` and the other commands run outside a task now use the login
   bound to the main checkout and its repository's memory. Before, a worktree with another name got

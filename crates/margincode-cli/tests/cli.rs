@@ -13399,15 +13399,15 @@ fn login_names_the_agents_that_read_the_token_from_av_token() {
 
     let home = TempDir::new().unwrap();
     let repo = git_repo();
-    let codex = ok(av_signed(
+    let cursor = ok(av_signed(
         home.path(),
         repo.path(),
         &[],
-        &["login", &s.url, "--no-claude", "--for", "codex"],
+        &["login", &s.url, "--no-claude", "--for", "cursor"],
     ));
-    assert!(codex.contains(READS_AV_TOKEN), "{codex}");
-    assert!(codex.contains("Codex"), "{codex}");
-    assert!(!codex.contains(FAKE_LOGIN_TOKEN), "{codex}");
+    assert!(cursor.contains(READS_AV_TOKEN), "{cursor}");
+    assert!(cursor.contains("Cursor"), "{cursor}");
+    assert!(!cursor.contains(FAKE_LOGIN_TOKEN), "{cursor}");
 
     let home = TempDir::new().unwrap();
     let bin = TempDir::new().unwrap();
@@ -13433,6 +13433,34 @@ fn login_names_the_agents_that_read_the_token_from_av_token() {
     ));
     assert!(claude.contains("MCP server `av`: added"), "{claude}");
     assert!(!claude.contains(READS_AV_TOKEN), "{claude}");
+}
+
+/// Codex, Grok and Gemini read `AV_TOKEN` when they start, which a login does not set: the next
+/// session would be refused.
+#[test]
+fn a_login_leaves_codex_grok_and_gemini_nothing_to_set() {
+    let (daemon, _) = header_log("[]");
+    let s = login_server(vec![granted(&daemon)]);
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+    let agents = ["--for", "codex", "--for", "grok", "--for", "gemini"];
+    let out = ok(av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &[&["login", &s.url, "--no-claude"][..], &agents].concat(),
+    ));
+    assert!(!out.contains(READS_AV_TOKEN), "{out}");
+    assert!(!out.contains(FAKE_LOGIN_TOKEN), "{out}");
+    for file in [
+        ".codex/config.toml",
+        ".grok/config.toml",
+        ".gemini/settings.json",
+    ] {
+        let now = std::fs::read_to_string(home.path().join(file)).unwrap();
+        let header = format!("Bearer {FAKE_LOGIN_TOKEN}");
+        assert!(now.contains(&header), "{file}: {now}");
+    }
 }
 
 #[test]

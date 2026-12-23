@@ -9,6 +9,10 @@
 - **Send a project to a daemon on another machine.** `av send` sends the default branch with its
   history, never a file git ignores or that is not committed; `--notes-only` keeps the code here
   and only the notes there. Until now such a daemon could only add a path or a mount of its own.
+- **Codex, Grok Build and Gemini CLI stay connected after a login.** `av login` and `av start` write
+  the login's token into their configuration, which is then readable by its owner only. Before, the
+  entry read `AV_TOKEN`, which a login does not set, so Margincode's tools were refused in every
+  session started by hand. A token given in `AV_TOKEN` or `--token` is still only named there.
 - **Git worktrees share the main checkout's memory.** In a linked worktree (`git worktree add`),
   the hooks, `av record`, `av context` and the other commands run outside a task now use the login
   bound to the main checkout and its repository's memory. Before, a worktree with another name got

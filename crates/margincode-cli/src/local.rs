@@ -495,6 +495,7 @@ pub(crate) fn wire(
     claude_plugin: bool,
     cursor_project: bool,
 ) -> Result<()> {
+    const READS_ENV: &str = " (reads the token from AV_TOKEN when it starts)";
     let named = (agent_name != DEFAULT_AGENT).then_some(agent_name);
     let mcp_url = mcp_url(url);
     let codex_home = env_path("CODEX_HOME");
@@ -511,6 +512,12 @@ pub(crate) fn wire(
                 .expect("every agent but mcp-json has a home config"),
         };
         let token_set = token.is_some();
+        // a login's token is in no agent's environment, so the entry holds it; one given with
+        // --token or AV_TOKEN is only named
+        let entry_token = token.map(|t| match crate::login::stored(url, t) {
+            true => t,
+            false => agents::ENV_TOKEN,
+        });
         match agent {
             Agent::Claude => {
                 if !claude_plugin {
@@ -535,10 +542,10 @@ pub(crate) fn wire(
                     "Codex hooks: {} (Codex runs them once you trust them: type /hooks in codex)",
                     hooks_path.display()
                 );
-                agents::install_codex(&path, &mcp_url, named.unwrap_or("codex"), token_set)?
+                agents::install_codex(&path, &mcp_url, named.unwrap_or("codex"), entry_token)?
             }
             Agent::Grok => {
-                agents::install_grok(&path, &mcp_url, named.unwrap_or("grok"), token_set)?;
+                agents::install_grok(&path, &mcp_url, named.unwrap_or("grok"), entry_token)?;
                 let home_dir = home();
                 let hooks_path = home_dir.join(".grok/hooks/av.json");
                 let claude_hooks = agents.contains(&Agent::Claude).then_some(!claude_plugin);
@@ -552,7 +559,7 @@ pub(crate) fn wire(
                 }
             }
             Agent::Gemini => {
-                agents::install_gemini(&path, &mcp_url, named.unwrap_or("gemini"), token_set)?
+                agents::install_gemini(&path, &mcp_url, named.unwrap_or("gemini"), entry_token)?
             }
             Agent::Cursor => {
                 let name = named.unwrap_or("cursor");
@@ -594,10 +601,15 @@ pub(crate) fn wire(
         if agent != Agent::Claude {
             let note = match (agent, token_set) {
                 (_, false) => "",
-                (Agent::Antigravity | Agent::Opencode, true) => {
+                (Agent::Codex | Agent::Grok | Agent::Gemini, true)
+                    if entry_token == Some(agents::ENV_TOKEN) =>
+                {
+                    READS_ENV
+                }
+                (Agent::Cursor | Agent::McpJson, true) => READS_ENV,
+                (_, true) => {
                     " (the token is written into the file: run `av init` again when it changes)"
                 }
-                (_, true) => " (reads the token from AV_TOKEN when it starts)",
             };
             println!(
                 "{} MCP server `{}`: {}{note}",
@@ -2158,15 +2170,15 @@ mod tests {
         match agent {
             Agent::Claude => install_claude_hooks(&path).unwrap(),
             Agent::Codex => {
-                agents::install_codex(&path, URL, "codex", true).unwrap();
+                agents::install_codex(&path, URL, "codex", Some("t0k3n")).unwrap();
                 install_codex_hooks(path.parent().unwrap()).unwrap();
             }
             Agent::Grok => {
-                agents::install_grok(&path, URL, "grok", true).unwrap();
+                agents::install_grok(&path, URL, "grok", Some("t0k3n")).unwrap();
                 // false, and no hooks file, when Claude's settings already load av's hooks
                 install_grok_hooks(home, None).unwrap();
             }
-            Agent::Gemini => agents::install_gemini(&path, URL, "gemini", true).unwrap(),
+            Agent::Gemini => agents::install_gemini(&path, URL, "gemini", Some("t0k3n")).unwrap(),
             Agent::Cursor => {
                 agents::install_cursor(&path, URL, "cursor", true).unwrap();
                 install_cursor_hooks(path.parent().unwrap(), "cursor").unwrap();

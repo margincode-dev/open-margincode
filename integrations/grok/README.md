@@ -9,7 +9,7 @@ url = "http://localhost:7420/mcp"
 headers = { Authorization = "Bearer ${AV_TOKEN}" }   # only when the daemon has a token
 ```
 
-MCP over HTTP (`url`); Grok expands `${VAR}` in headers when it starts. `grok mcp doctor av` checks the connection. Without a token the header line is left out.
+MCP over HTTP (`url`); Grok expands `${VAR}` in headers when it starts. After `av login` or `av start` the header holds the login's token itself, and only you can read the file. `grok mcp doctor av` checks the connection. Without a token the header line is left out.
 
 The daemon's MCP server instructions (how to work a task, take the next job and review) reach the
 model with no setup: Grok Build 1.0.70 puts them in the system prompt verbatim under the server's

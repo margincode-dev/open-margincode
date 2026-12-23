@@ -12,7 +12,8 @@ bearer_token_env_var = "AV_TOKEN"   # only when the daemon has a token
 ```
 
 MCP over streamable HTTP; the token comes from the environment variable `bearer_token_env_var`
-names, so the file never holds it. Codex introduces itself as `codex-mcp-client`, so the
+names. After `av login` or `av start` no such variable is set, so `http_headers` then holds
+`Authorization = "Bearer <the login's token>"` in its place and only you can read the file. Codex introduces itself as `codex-mcp-client`, so the
 `X-Av-Agent` header is what makes it route, own tasks and review as `codex`.
 
 Put the instructions from [`../agents-instructions.md`](../agents-instructions.md) into

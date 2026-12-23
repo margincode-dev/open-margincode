@@ -108,10 +108,7 @@ fn web_page(url: &str) -> bool {
 /// Agents whose MCP entry, as `av init` writes it, takes the token from `AV_TOKEN` instead of
 /// holding it.
 fn reads_av_token(agent: Agent) -> bool {
-    matches!(
-        agent,
-        Agent::Codex | Agent::Grok | Agent::Gemini | Agent::Cursor | Agent::McpJson
-    )
+    matches!(agent, Agent::Cursor | Agent::McpJson)
 }
 
 fn load(path: &Path) -> Result<Option<Credentials>> {
@@ -126,6 +123,13 @@ fn load(path: &Path) -> Result<Option<Credentials>> {
             path.display()
         ))
     })
+}
+
+/// Whether `token` is the one a login stored for `url`.
+pub fn stored(url: &str, token: &str) -> bool {
+    let creds = load(&path()).ok().flatten().unwrap_or_default();
+    let login = creds.logins.get(same_address(url));
+    login.is_some_and(|l| l.token == token)
 }
 
 /// Written whole beside the file, then renamed over it; on Unix readable by the owner alone.

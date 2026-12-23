@@ -210,7 +210,7 @@ fn on_path(program: &str) -> bool {
 }
 
 /// Runs the agent in the project until it ends. `av` is on its `PATH`, for the hooks, even when
-/// this terminal does not have it yet; `AV_TOKEN` is what some agents' MCP entries read.
+/// this terminal does not have it yet; `AV_TOKEN` is this login's, whatever the terminal had.
 fn launch(agent: Agent, program: &str, job: &str, root: &Path, token: &str) -> Result<()> {
     let mut path = std::env::var_os("PATH").unwrap_or_default();
     if let Some(dir) = std::env::current_exe()

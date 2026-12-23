@@ -707,10 +707,9 @@ How every `av` run picks its address and token:
 
 So a login changes nothing outside the repositories bound to it, and the hooks (`av hook …`, run
 by the agent in the repository) reach the daemon with no `AV_URL` or `AV_TOKEN` in the agent's
-environment. An agent CLI that reads its MCP server's token from `AV_TOKEN` (Codex, Grok,
-Gemini, Cursor, the `mcp-json` file) still needs that variable, and `av login` says so when it
-wires one; Claude Code, Antigravity and OpenCode get
-the token written into their own configuration, as with `av init`. When a stored token is refused
+environment. Cursor and the `mcp-json` file read their MCP server's token from `AV_TOKEN` and
+still need that variable, and `av login` says so when it wires one; every other agent gets the
+login's token written into its own configuration, which is then readable by its owner only. When a stored token is refused
 (`401`), the message says to run `av login` with the address it was signed in at.
 
 The sign-in protocol, for a server that wants to offer it (the field names are those of the OAuth
@@ -3728,7 +3727,8 @@ opens with a warning naming the culprit merge.
   `~/.gemini/settings.json` or `~/.cursor/mcp.json`, keeps everything else in the file and the
   file as it was before av as `*.bak`. With `AV_TOKEN` set, the file only names the variable (Codex
   `bearer_token_env_var`, Grok and Gemini `${AV_TOKEN}`, Cursor `${env:AV_TOKEN}` in a header),
-  never the token. All four also get an `X-Av-Agent` header: the `--agent` (or `AV_AGENT`) name, else `codex`, `grok`, `gemini` or `cursor`.
+  never the token. After `av login` or `av start` that variable is not set, so Codex, Grok and
+  Gemini get the login's token itself and their file is then readable by its owner only. All four also get an `X-Av-Agent` header: the `--agent` (or `AV_AGENT`) name, else `codex`, `grok`, `gemini` or `cursor`.
   An empty or blank config file is read as `{}`. Gemini gets no hooks: it calls `start_task`/`claim_task` and
   `get_context` itself. Cursor gets `sessionStart` (the pack as `additional_context`),
   `postToolUse` on `Write|Delete` (a checkpoint; notices as `additional_context`) and `stop` (the

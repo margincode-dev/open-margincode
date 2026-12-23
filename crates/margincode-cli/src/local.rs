@@ -394,16 +394,15 @@ fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<
         && some
     {
         println!(
-            "no repo added: the daemon at {url} has no repo named `{repo}` (it has: {has}): run \
-             this again with --name and the one this directory holds, or send this one with \
-             `av send`"
+            "no repo added: {url} has no repo named `{repo}` (it has: {has}). Send this project \
+             there with `av send`, or run this again with --name and the one this folder holds"
         );
         return Ok(None);
     }
     println!(
-        "no repo added: the daemon at {url} reads paths on its own machine, not this one (it \
-         has: {has}). To send this one, run `av send`; for one on the daemon's machine, pass \
-         --source PATH with the path as the daemon sees it"
+        "no repo added: {url} does not have this project yet (it has: {has}), so nothing is \
+         remembered for it. Send it there with `av send`, then start your agent again. (If that \
+         machine can read the project at a path of its own: --source PATH)"
     );
     Ok(None)
 }
@@ -450,32 +449,10 @@ pub fn init(
             "A one-shot run (claude -p) waits at its end for more work: run it with AV_HOOK_WAIT_SECS=0"
         );
     }
-    let mcp_url = mcp_url(url);
-    // a task's workspace is on the daemon's machine: from another one, work in a checkout
-    let (checkout, dir) = if local_port(url).is_none() {
-        (" --checkout DIR", "DIR")
-    } else {
-        ("", "<the workspace it prints>")
-    };
-    // a repo added from this checkout on this machine's daemon: memory works here already
-    let next = if local_port(url).is_some() && repo.is_some() {
-        "Next: memory already works in this checkout: agent sessions here get the repo's memory, \
-         and `av record` saves what they learn (no task needed).\n\
-         Tasks are optional, for work in a workspace of its own (or let the agent call the \
-         `start_task` tool):"
-    } else {
-        "Next: start a task and work in its workspace (or let the agent call the `start_task` tool):"
-    };
     println!(
-        "Other MCP clients: streamable HTTP at {mcp_url}, or\n  \
-         av --agent NAME init --for mcp-json --path FILE\n\
-         \n\
-         {next}\n  \
-         av task start --repo {} --title \"Add retry\" --goal \"retry failed calls with backoff\"{checkout}\n  \
-         cd {dir} && claude   (or codex, grok, gemini, cursor-agent, agy, opencode)\n\
-         Dashboard: {}",
-        repo.as_deref().unwrap_or("NAME"),
-        dashboard(url)
+        "Other MCP clients: streamable HTTP at {}, or\n  \
+         av --agent NAME init --for mcp-json --path FILE",
+        mcp_url(url)
     );
     Ok(repo)
 }
@@ -580,12 +557,12 @@ pub(crate) fn wire(
                          them into this repository's .cursor/hooks.json"
                     );
                 }
-                agents::install_cursor(&path, &mcp_url, name, token_set)?
+                agents::install_url_server(&path, &mcp_url, name, token)?
             }
             Agent::Antigravity => {
                 let hooks_path = install_antigravity_hooks(&home())?;
                 println!("Antigravity hooks: {}", hooks_path.display());
-                agents::install_antigravity(&path, &mcp_url, named.unwrap_or("antigravity"), token)?
+                agents::install_url_server(&path, &mcp_url, named.unwrap_or("antigravity"), token)?
             }
             Agent::Opencode => {
                 // first, so a config av cannot edit (the entry then added by hand) has the hooks
@@ -606,7 +583,7 @@ pub(crate) fn wire(
                 {
                     READS_ENV
                 }
-                (Agent::Cursor | Agent::McpJson, true) => READS_ENV,
+                (Agent::McpJson, true) => READS_ENV,
                 (_, true) => {
                     " (the token is written into the file: run `av init` again when it changes)"
                 }
@@ -630,6 +607,38 @@ pub(crate) fn wire(
     Ok(())
 }
 
+/// The end of `av init` and `av login`: what to do next, after everything they set up. `repo` is
+/// what [`init`] returned.
+pub fn print_next(client: &Client, url: &str, repo: Option<&str>) {
+    // a task's workspace is on the daemon's machine: from another one, work in a checkout
+    let (checkout, dir) = if local_port(url).is_none() {
+        (" --checkout DIR", "DIR")
+    } else {
+        ("", "<the workspace it prints>")
+    };
+    // the lookup the hooks do: only then do agent sessions in this checkout get its memory
+    let memory_here = repo.is_some()
+        && std::env::current_dir()
+            .ok()
+            .and_then(|dir| known_repo(client, &dir).ok().flatten())
+            .is_some_and(|(_, known)| Some(known.as_str()) == repo);
+    let next = if memory_here {
+        "Next: restart your agent in this folder and ask it: what do you remember about this project?\n\
+         It answers from this repo's memory, and `av record` adds to it. Tasks are optional, for \
+         work in a workspace of its own (or let the agent call the `start_task` tool):"
+    } else {
+        "Next: start a task and work in its workspace (or let the agent call the `start_task` tool):"
+    };
+    println!(
+        "\n{next}\n  \
+         av task start --repo {} --title \"Add retry\" --goal \"retry failed calls with backoff\"{checkout}\n  \
+         cd {dir} && claude   (or codex, grok, gemini, cursor-agent, agy, opencode)\n\
+         Dashboard: {}",
+        repo.unwrap_or("NAME"),
+        dashboard(url)
+    );
+}
+
 /// Starts the daemon if this machine's is down, then adds the git repository of this directory
 /// (or `source`) unless the daemon has one of that name.
 fn add_repo(
@@ -639,6 +648,7 @@ fn add_repo(
     source: Option<&str>,
 ) -> Result<String> {
     let root = git_root()?;
+    let from_here = source.is_none();
     let source = source.map_or_else(|| root.to_string_lossy().into_owned(), str::to_owned);
     if !healthy(client) {
         if local_port(url).is_none() {
@@ -656,6 +666,13 @@ fn add_repo(
     if exists {
         println!("repo {name} already added");
     } else {
+        if from_here && !has_commit(&root) {
+            return Err(local(
+                "this git repository has no commit yet, and av reads the committed files. Commit \
+                 your project (`git add .`, then `git commit -m \"First commit\"`) and run this \
+                 again",
+            ));
+        }
         client
             .post(
                 "/v1/repos",
@@ -683,11 +700,24 @@ pub fn git_root() -> Result<PathBuf> {
         .output()
         .map_err(|e| local(format!("cannot run git: {e}")))?;
     if !out.status.success() {
-        return Err(local("av init runs inside a git repository"));
+        return Err(local(
+            "this folder is not inside a git repository. Go to your project's folder (cd) and run \
+             this again. If the project is not in git yet, run `git init` there and commit its files \
+             first",
+        ));
     }
     Ok(PathBuf::from(
         String::from_utf8_lossy(&out.stdout).trim().to_owned(),
     ))
+}
+
+fn has_commit(root: &Path) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .output()
+        .is_ok_and(|o| o.status.success())
 }
 
 /// Our hook command (`av hook …`), or one `integrations/claude-code/install.sh` installed.
@@ -2180,12 +2210,12 @@ mod tests {
             }
             Agent::Gemini => agents::install_gemini(&path, URL, "gemini", Some("t0k3n")).unwrap(),
             Agent::Cursor => {
-                agents::install_cursor(&path, URL, "cursor", true).unwrap();
+                agents::install_url_server(&path, URL, "cursor", Some("t0k3n")).unwrap();
                 install_cursor_hooks(path.parent().unwrap(), "cursor").unwrap();
             }
             Agent::Antigravity => {
                 install_antigravity_hooks(home).unwrap();
-                agents::install_antigravity(&path, URL, "antigravity", Some("t0k3n")).unwrap();
+                agents::install_url_server(&path, URL, "antigravity", Some("t0k3n")).unwrap();
             }
             Agent::Opencode => {
                 agents::install_opencode_plugin(path.parent().unwrap(), Path::new("/opt/av"))
@@ -2378,7 +2408,7 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
         }
         for _ in 0..2 {
-            agents::install_antigravity(&path, URL, "antigravity", None).unwrap();
+            agents::install_url_server(&path, URL, "antigravity", None).unwrap();
             assert!(
                 std::fs::read_to_string(&path)
                     .unwrap()
@@ -2513,7 +2543,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let path = config(home.path(), Agent::Antigravity);
         write(&path, "");
-        agents::install_antigravity(&path, URL, "antigravity", None).unwrap();
+        agents::install_url_server(&path, URL, "antigravity", None).unwrap();
         let spelled = home
             .path()
             .join(".gemini/config/../config/./mcp_config.json");

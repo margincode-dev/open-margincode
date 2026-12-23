@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -84,7 +84,7 @@ test("PATH is matched case-insensitively on Windows, with or without a trailing 
 
 // A fake release: a tar.gz holding shell scripts named like the binaries. The fake `av` appends
 // its arguments to $AV_LOG.
-function fakeRelease(root, { omit = [], badSum = false } = {}) {
+function fakeRelease(root, { omit = [], badSum = false, broken = false } = {}) {
   const tag = TAG;
   const name = archiveName(tag, ownTarget);
   const stem = name.replace(/\.tar\.gz$/, "");
@@ -92,7 +92,8 @@ function fakeRelease(root, { omit = [], badSum = false } = {}) {
   fs.mkdirSync(path.join(build, stem), { recursive: true });
   for (const bin of ["margincode", "av", "margincode-daemon"]) {
     if (omit.includes(bin)) continue;
-    const body = bin === "av" ? '#!/bin/sh\necho "$@" >> "$AV_LOG"\n' : "#!/bin/sh\nexit 0\n";
+    let body = bin === "av" ? '#!/bin/sh\necho "$@" >> "$AV_LOG"\n' : "#!/bin/sh\nexit 0\n";
+    if (broken) body = `#!/bin/sh\necho "${bin}: version 'GLIBC_2.99' not found" >&2\nexit 1\n`;
     fs.writeFileSync(path.join(build, stem, bin), body, { mode: 0o644 });
   }
   fs.writeFileSync(path.join(build, stem, "README.md"), "readme\n");
@@ -231,6 +232,46 @@ test("an archive without one of the binaries installs nothing", async (t) => {
   assert.ok(!fs.existsSync(s.bin));
   assert.ok(s.stderr.some((l) => l.includes("margincode-daemon")));
   assert.deepEqual(fs.readdirSync(s.tmp), []);
+});
+
+test("binaries that do not run on this system replace nothing, and the error says why", async (t) => {
+  if (!ownTarget || ownTarget.windows) return t.skip("no fake release for this platform");
+  const s = await setup(t, { broken: true });
+  fs.mkdirSync(s.bin, { recursive: true });
+  fs.writeFileSync(path.join(s.bin, "margincode"), "the old one");
+  assert.equal(await main(["install"], s.ctx(s.repo)), 1);
+  assert.deepEqual(fs.readdirSync(s.bin), ["margincode"]);
+  assert.equal(fs.readFileSync(path.join(s.bin, "margincode"), "utf8"), "the old one");
+  assert.ok(s.stderr.some((l) => l.includes("GLIBC_2.99") && l.includes("docs/install.md")), s.stderr.join("\n"));
+});
+
+// scripts/install.sh with a `curl` that copies from the fake release.
+function installSh(s) {
+  const fake = path.join(s.root, "fake-bin");
+  fs.mkdirSync(fake);
+  const curl = `#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; url=$1; shift; done\ncp "${s.root}/served/\${url##*/}" "$out"\n`;
+  fs.writeFileSync(path.join(fake, "curl"), curl, { mode: 0o755 });
+  const script = new URL("../../scripts/install.sh", import.meta.url).pathname;
+  const env = { PATH: `${fake}:${process.env.PATH}`, HOME: s.home, TMPDIR: s.tmp, MARGINCODE_VERSION: TAG };
+  return spawnSync("sh", [script], { env, encoding: "utf8" });
+}
+
+test("install.sh installs the three binaries", async (t) => {
+  if (!ownTarget || ownTarget.windows) return t.skip("no fake release for this platform");
+  const s = await setup(t);
+  const { status, stderr } = installSh(s);
+  assert.equal(status, 0, stderr);
+  assert.deepEqual(fs.readdirSync(s.bin).sort(), ["av", "margincode", "margincode-daemon"]);
+});
+
+test("install.sh leaves nothing behind when the binaries do not run on this system", async (t) => {
+  if (!ownTarget || ownTarget.windows) return t.skip("no fake release for this platform");
+  const s = await setup(t, { broken: true });
+  const { status, stderr } = installSh(s);
+  assert.equal(status, 1, stderr);
+  assert.deepEqual(fs.readdirSync(s.bin), []);
+  assert.match(stderr, /GLIBC_2\.99[^]*docs\/install\.md/);
+  assert.doesNotMatch(stderr, /installed margincode/);
 });
 
 test("an unsupported platform fails with the build-from-source line", async (t) => {

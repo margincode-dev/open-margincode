@@ -247,7 +247,7 @@ def record_story(shop, home, env):
     step("human", "Day one. av init starts the daemon, imports the checkout and wires Claude Code and Codex.",
          "cd shop && av init --for claude --for codex", out,
          expect=("Memory: 3 draft notes from CLAUDE.md (a dream checks them)", "from git commit messages",
-                 "memory already works in this checkout"),
+                 "what do you remember about this project?"),
          note="No task, no records written by hand: the memory already holds each section of CLAUDE.md, "
               "as drafts a dream checks against the code, and the commits whose messages explain them.")
 

@@ -105,12 +105,6 @@ fn web_page(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
 
-/// Agents whose MCP entry, as `av init` writes it, takes the token from `AV_TOKEN` instead of
-/// holding it.
-fn reads_av_token(agent: Agent) -> bool {
-    matches!(agent, Agent::Cursor | Agent::McpJson)
-}
-
 fn load(path: &Path) -> Result<Option<Credentials>> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
@@ -182,6 +176,11 @@ fn nearest<'a>(
 /// The address bound to `dir` or its nearest ancestor that has one.
 fn bound<'a>(creds: &'a Credentials, dir: &Path) -> Option<&'a String> {
     nearest(&creds.repos, dir).map(|(_, url)| url)
+}
+
+/// Whether a login is bound to `dir`. `false` for a file that cannot be read: `resolve` says so.
+pub fn is_bound(dir: &Path) -> bool {
+    matches!(load(&path()), Ok(Some(creds)) if bound(&creds, dir).is_some())
 }
 
 /// Where this run goes: `url` (flag or `AV_URL`) or the address bound to `cwd`, else
@@ -592,22 +591,14 @@ pub fn login(args: LoginArgs) -> Result<()> {
         false,
         false,
     )?;
-    if let Some(repo) = repo {
-        local::seed_memory_or_warn(&client, &repo, args.seed, args.mine_history);
+    if let Some(repo) = &repo {
+        local::seed_memory_or_warn(&client, repo, args.seed, args.mine_history);
     }
-    let from_env: Vec<&str> = args
-        .agents
-        .iter()
-        .filter(|a| reads_av_token(**a))
-        .map(|a| a.name())
-        .collect();
-    if !from_env.is_empty() {
+    if repo.is_some() {
+        local::print_next(&client, &url, repo.as_deref());
+    } else {
         println!(
-            "{}: av's MCP entry for these agents reads the token from AV_TOKEN in their own \
-             environment, which av login does not set, so they are refused until AV_TOKEN holds \
-             the token stored for {url} in {}.",
-            from_env.join(", "),
-            file.display()
+            "\nNext: run `av send` here to add this project, then start your agent in this folder."
         );
     }
     Ok(())

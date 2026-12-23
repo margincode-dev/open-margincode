@@ -2645,10 +2645,16 @@ fn run(cli: Cli, url_given: bool) -> Result<()> {
         }
         _ => {}
     }
+    let here = std::env::current_dir().ok();
+    // Cursor and Antigravity run a user hook outside the workspace and name it in the payload
+    let workspace = match &cli.cmd {
+        Cmd::Hook { .. } => hook::payload_dir().filter(|d| login::is_bound(d)),
+        _ => None,
+    };
     let target = login::resolve(
         url_given.then_some(cli.url.as_str()),
         env_token,
-        std::env::current_dir().ok().as_deref(),
+        workspace.or(here).as_deref(),
     )?;
     let (url, token) = (target.url.clone(), target.token.clone());
     run_cmd(cli, url, token).map_err(|e| target.explain(e))
@@ -2697,9 +2703,10 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 *claude_plugin,
                 *cursor_project,
             )?;
-            if let Some(repo) = repo {
-                local::seed_memory_or_warn(&client, &repo, !*no_seed, *mine_history);
+            if let Some(repo) = &repo {
+                local::seed_memory_or_warn(&client, repo, !*no_seed, *mine_history);
             }
+            local::print_next(&client, &url, repo.as_deref());
         }
         Cmd::Uninstall {
             agents,

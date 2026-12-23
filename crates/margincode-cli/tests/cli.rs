@@ -5371,12 +5371,15 @@ fn init_adds_the_repo_and_wires_claude_code() {
         .unwrap_or_else(|| panic!("{first}"))
         .1;
     assert!(
-        next.starts_with("memory already works in this checkout"),
+        next.starts_with("restart your agent in this folder and ask it: what do you remember"),
         "{first}"
     );
     assert!(next.contains("`av record`"), "{first}");
-    let tasks = next.lines().nth(1).unwrap_or_default();
-    assert!(tasks.starts_with("Tasks are optional"), "{first}");
+    assert!(next.contains("Tasks are optional"), "{first}");
+    assert!(
+        !next.contains("\nMemory: "),
+        "the next step comes last: {first}"
+    );
     assert!(next.contains("av task start --repo demo"), "{first}");
     let calls = std::fs::read_to_string(&log).unwrap();
     assert!(
@@ -6226,7 +6229,32 @@ fn init_outside_a_git_repository_says_so() {
         &["init", "--no-claude"],
     );
     assert!(!o.status.success());
-    assert!(err(&o).contains("inside a git repository"), "{}", err(&o));
+    let said = err(&o);
+    assert!(said.contains("not inside a git repository"), "{said}");
+    assert!(said.contains("cd") && said.contains("`git init`"), "{said}");
+}
+
+#[test]
+fn init_in_a_repository_without_a_commit_asks_for_one() {
+    let d = start_daemon();
+    let (home, new) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    git(new.path(), &["init", "-q", "-b", "main"]);
+    let env = [("HOME", home.path().to_str().unwrap())];
+    let init = ["init", "--no-claude", "--name", "fresh"];
+
+    let o = av_env(&d.url, new.path(), &env, &init);
+    assert!(!o.status.success());
+    let said = err(&o);
+    assert!(
+        said.contains("no commit yet") && said.contains("`git add .`"),
+        "{said}"
+    );
+
+    std::fs::write(new.path().join("README.md"), "# fresh\n").unwrap();
+    git(new.path(), &["add", "."]);
+    git(new.path(), &["commit", "-q", "-m", "First commit"]);
+    let first = ok(av_env(&d.url, new.path(), &env, &init));
+    assert!(first.contains("repo fresh added from"), "{first}");
 }
 
 /// Run in git repo A, `--source` imports B: the path the daemon reads, as with a daemon in Docker.
@@ -6386,10 +6414,7 @@ fn up_refuses_a_remote_daemon_url() {
 }
 
 fn mcp_endpoint(agent: &str, home: &Path, token: &str) -> (String, Vec<(String, String)>) {
-    let expand = |v: &str| {
-        v.replace("${AV_TOKEN}", token)
-            .replace("${env:AV_TOKEN}", token)
-    };
+    let expand = |v: &str| v.replace("${AV_TOKEN}", token);
     match agent {
         "codex" | "grok" => {
             let dir = if agent == "codex" { ".codex" } else { ".grok" };
@@ -13008,6 +13033,10 @@ fn pending() -> (u16, String) {
 
 /// `av` with its own home (`$AV_HOME` is `home/av`) and no `AV_URL`, `AV_TOKEN` or browser.
 fn av_signed(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
+    av_signed_command(home, cwd, env, args).output().unwrap()
+}
+
+fn av_signed_command(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Command {
     let at = |sub: &str| home.join(sub);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_av"));
     cmd.current_dir(cwd)
@@ -13033,7 +13062,8 @@ fn av_signed(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Ou
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.args(args).output().unwrap()
+    cmd.args(args);
+    cmd
 }
 
 fn credentials(home: &Path) -> Option<serde_json::Value> {
@@ -13068,6 +13098,45 @@ fn a_linked_worktree_uses_the_login_of_its_main_checkout() {
     assert!(pack.contains("from a worktree"), "{pack}");
 }
 
+/// Antigravity and Cursor run a user hook outside the workspace and name it in the payload.
+#[test]
+fn a_hook_run_outside_the_repository_uses_the_login_of_the_payloads_workspace() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let s = login_server(vec![granted(&d.url)]);
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+    let login = ["login", s.url.as_str(), "--no-claude"];
+    ok(av_signed(home.path(), repo.path(), &[], &login));
+    let record = ["record", "--kind", "note", "--summary", "known to hooks"];
+    ok(av_signed(home.path(), repo.path(), &[], &record));
+
+    let ws = repo.path();
+    let payloads = [
+        serde_json::json!({"hookEventName": "SessionStart", "conversationId": "c-1", "cwd": ws,
+                           "workspacePaths": [ws]}),
+        serde_json::json!({"hookEventName": "SessionStart", "conversationId": "c-2", "cwd": "",
+                           "workspacePaths": [ws]}),
+        serde_json::json!({"hook_event_name": "sessionStart", "cursor_version": "2.4.0",
+                           "conversation_id": "c-3", "workspace_roots": [ws]}),
+    ];
+    for payload in payloads {
+        let file = home.path().join("payload.json");
+        std::fs::write(&file, payload.to_string()).unwrap();
+        let mut cmd = av_signed_command(home.path(), home.path(), &[], &["hook", "session-start"]);
+        cmd.envs(ROOMY_BUDGETS)
+            .env_remove("CLAUDE_PROJECT_DIR")
+            .env_remove("AV_HOOK_TOOL")
+            .stdin(std::fs::File::open(&file).unwrap());
+        let o = cmd.output().unwrap();
+        assert!(
+            out(&o).contains("known to hooks"),
+            "{payload}\n{}\n{}",
+            out(&o),
+            err(&o)
+        );
+    }
+}
+
 #[test]
 fn login_waits_for_the_approval_stores_the_token_unprinted_and_sets_up_the_repo() {
     let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
@@ -13099,6 +13168,10 @@ fn login_waits_for_the_approval_stores_the_token_unprinted_and_sets_up_the_repo(
     );
     assert!(stdout.contains(&d.url), "{stdout}");
     assert!(stdout.contains("added from"), "av init ran: {stdout}");
+    assert!(
+        stdout.contains("\nNext: restart your agent in this folder"),
+        "{stdout}"
+    );
 
     let starts = s.seen("POST /auth/cli/start");
     assert_eq!(starts.len(), 1, "{starts:?}");
@@ -13390,72 +13463,30 @@ fn login_stores_no_token_for_a_plain_http_address_elsewhere() {
     assert!(credentials(home.path()).is_none());
 }
 
-const READS_AV_TOKEN: &str = "reads the token from AV_TOKEN in their own environment";
-
+/// Codex, Grok, Gemini and Cursor could read `AV_TOKEN` when they start, which a login does not set:
+/// the next session would be refused.
 #[test]
-fn login_names_the_agents_that_read_the_token_from_av_token() {
-    let (daemon, _) = header_log("[]");
-    let s = login_server(vec![granted(&daemon)]);
-
-    let home = TempDir::new().unwrap();
-    let repo = git_repo();
-    let cursor = ok(av_signed(
-        home.path(),
-        repo.path(),
-        &[],
-        &["login", &s.url, "--no-claude", "--for", "cursor"],
-    ));
-    assert!(cursor.contains(READS_AV_TOKEN), "{cursor}");
-    assert!(cursor.contains("Cursor"), "{cursor}");
-    assert!(!cursor.contains(FAKE_LOGIN_TOKEN), "{cursor}");
-
-    let home = TempDir::new().unwrap();
-    let bin = TempDir::new().unwrap();
-    let added = home.path().join("added");
-    write_script(
-        &bin.path().join("claude"),
-        &format!(
-            "#!/bin/sh\ncase \"$2\" in\n  get) [ -f {added} ] ;;\n  add) touch {added} ;;\nesac\n",
-            added = added.display()
-        ),
-    );
-    let path = format!(
-        "{}:{}",
-        bin.path().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let repo = git_repo();
-    let claude = ok(av_signed(
-        home.path(),
-        repo.path(),
-        &[("PATH", path.as_str())],
-        &["login", &s.url],
-    ));
-    assert!(claude.contains("MCP server `av`: added"), "{claude}");
-    assert!(!claude.contains(READS_AV_TOKEN), "{claude}");
-}
-
-/// Codex, Grok and Gemini read `AV_TOKEN` when they start, which a login does not set: the next
-/// session would be refused.
-#[test]
-fn a_login_leaves_codex_grok_and_gemini_nothing_to_set() {
+fn a_login_leaves_no_agent_anything_to_set() {
     let (daemon, _) = header_log("[]");
     let s = login_server(vec![granted(&daemon)]);
     let home = TempDir::new().unwrap();
     let repo = git_repo();
-    let agents = ["--for", "codex", "--for", "grok", "--for", "gemini"];
+    let agents = [
+        "--for", "codex", "--for", "grok", "--for", "gemini", "--for", "cursor",
+    ];
     let out = ok(av_signed(
         home.path(),
         repo.path(),
         &[],
         &[&["login", &s.url, "--no-claude"][..], &agents].concat(),
     ));
-    assert!(!out.contains(READS_AV_TOKEN), "{out}");
+    assert!(!out.contains("AV_TOKEN"), "{out}");
     assert!(!out.contains(FAKE_LOGIN_TOKEN), "{out}");
     for file in [
         ".codex/config.toml",
         ".grok/config.toml",
         ".gemini/settings.json",
+        ".cursor/mcp.json",
     ] {
         let now = std::fs::read_to_string(home.path().join(file)).unwrap();
         let header = format!("Bearer {FAKE_LOGIN_TOKEN}");
@@ -13914,13 +13945,12 @@ fn init_for_every_agent_prints_no_token_and_env_configs_hold_none() {
         args.extend(["--for", cli]);
     }
     args.extend(["--path", mcp_json.to_str().unwrap()]);
-    // Antigravity and OpenCode cannot expand an environment variable in their files, so those
-    // hold the literal token by design (owner-only); they are left out here.
+    // Antigravity, OpenCode and Cursor get no shell's environment variable, so their files hold
+    // the literal token by design (owner-only); they are left out here.
     let env_configs = [
         home.path().join(".codex/config.toml"),
         home.path().join(".grok/config.toml"),
         home.path().join(".gemini/settings.json"),
-        home.path().join(".cursor/mcp.json"),
         mcp_json.clone(),
     ];
 

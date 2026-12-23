@@ -8,6 +8,7 @@ import { parseArgs } from "node:util";
 const REPO = "margincode-dev/open-margincode";
 const RELEASES = `https://github.com/${REPO}/releases/download`;
 const BUILD_FROM_SOURCE = "cargo build --release -p margincode-cli -p margincode-daemon";
+const OTHER_ROUTES = `Docker and building from source: https://github.com/${REPO}/blob/main/docs/install.md`;
 
 export const USAGE = `usage: npx margincode@latest install [--for AGENT]... [--dir PATH] [--version TAG] [--no-init]
        npx margincode@latest start URL CODE [--for AGENT] [--notes-only] [--yes]
@@ -21,7 +22,7 @@ start (the line a Margincode board gives you) installs them the same way, then r
 
   --dir PATH      where the binaries go (else MARGINCODE_INSTALL_DIR, else ~/.local/bin;
                   on Windows %LOCALAPPDATA%\\margincode\\bin)
-  --version TAG   a release tag such as release/0.0.12 (else MARGINCODE_VERSION, else the
+  --version TAG   a release tag such as release/0.0.13 (else MARGINCODE_VERSION, else the
                   release of this package's version)`;
 
 class InstallError extends Error {}
@@ -102,6 +103,17 @@ function extract(tar, archive, dest) {
   });
 }
 
+// Catches a system whose C library is older than the one the binaries need.
+function checkRuns(file) {
+  return new Promise((resolve, reject) => {
+    execFile(file, ["--version"], (err, _stdout, stderr) => {
+      if (!err) return resolve();
+      const why = String(stderr).trim() || err.message;
+      reject(new InstallError(`the prebuilt binaries do not run on this system: ${why}\n${OTHER_ROUTES}`));
+    });
+  });
+}
+
 function run(file, args, cwd, env) {
   return new Promise((resolve, reject) => {
     const child = spawn(file, args, { cwd, env, stdio: "inherit" });
@@ -162,11 +174,16 @@ async function fetchBinaries(opts, ctx) {
       if (!st?.isFile()) throw new InstallError(`the archive has no ${bin}`);
     }
     fs.mkdirSync(dir, { recursive: true });
+    const staged = (bin) => path.join(dir, `${bin}.tmp`);
     for (const bin of bins) {
-      const dest = path.join(dir, bin);
-      fs.copyFileSync(path.join(unpacked, bin), `${dest}.tmp`);
-      fs.chmodSync(`${dest}.tmp`, 0o755);
-      fs.renameSync(`${dest}.tmp`, dest);
+      fs.copyFileSync(path.join(unpacked, bin), staged(bin));
+      fs.chmodSync(staged(bin), 0o755);
+    }
+    try {
+      if (!target.windows) await checkRuns(staged("margincode"));
+      for (const bin of bins) fs.renameSync(staged(bin), path.join(dir, bin));
+    } finally {
+      for (const bin of bins) fs.rmSync(staged(bin), { force: true });
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -197,11 +214,11 @@ async function install(opts, ctx) {
   if (windows) {
     say("Windows gets the CLI only: run the daemon elsewhere (Docker or WSL), set AV_URL, then run: av init");
   } else if (opts["no-init"]) {
-    say("next: cd into a git repository and run: av init");
+    say("next: if a page gave you this line, go back to it. Otherwise, in your project's folder, run: av init");
   } else {
     const repo = gitRoot(ctx.cwd);
     if (!repo) {
-      say("next: cd into a git repository and run: av init");
+      say("next: if a page gave you this line, go back to it. Otherwise, in your project's folder, run: av init");
     } else {
       const args = ["init", ...(opts.for || []).flatMap((a) => ["--for", a])];
       say(`running av ${args.join(" ")} in ${repo}`);

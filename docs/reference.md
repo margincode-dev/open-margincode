@@ -27,7 +27,9 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.12:** documentation only: the README and the npm page are rewritten. **In 0.0.11:** each record's `source` and `outside` (migration 0042) and the Claude Code
+**New in 0.0.13:** the installers cover older Linux, Windows in one line and Intel macOS; Cursor and
+Antigravity get their memory from `av login`; git worktrees share the main checkout's memory.
+**In 0.0.12:** documentation only: the README and the npm page are rewritten. **In 0.0.11:** each record's `source` and `outside` (migration 0042) and the Claude Code
 outside hook (`av hook outside`, `POST /v1/tasks/{id}/outside`), the dream's `suspect` verdict
 (migration 0043, `AV_DREAM_SUSPECT_MAX`) and its tool limits (`--no-tool-limits`,
 `AV_DREAM_TOOL_LIMITS`), held titles, goals and verdict words shown as held on the task and
@@ -131,7 +133,7 @@ av repo add myrepo /import/myrepo                              # path inside the
 | Brief cut to a token budget, no model call | yes: 800 tokens by default, deterministic | first 200 lines or 25 KB of `MEMORY.md`; Claude writes auto memory | a second agent writes observations and summaries; a count limit, no token budget stated | `bd prime`; no token budget stated | not stated | no: the agent reads the whole file |
 | Works with no daemon or server | **no**: a daemon with its own Postgres | yes: plain files, built in | no: a local HTTP worker and SQLite | yes: Dolt runs in-process (a server mode exists) | hooks and git; no daemon mentioned | yes |
 | Setup | install script, `npx margincode@latest install`, Homebrew or cargo-binstall, then `av init` per repo (or Docker for the daemon) | none, built in | `npx claude-mem install` | `brew install beads`, then `bd init` | `brew install --cask entireio/tap/entire`, then `entire enable` | none |
-| Changes how you use git | **yes**: each job is an av task in its own workspace, and a merge moves Margincode's `main`, not your checkout | `CLAUDE.md` is a file in the repo, shared through source control; auto memory lives outside it | not stated | `bd init` writes `AGENTS.md`; `--stealth` turns off its git hooks; syncs over `refs/dolt/data` on your remote | git hooks, a commit trailer, checkpoint refs pushed with your code; no commits on your branch | a file in the repo |
+| Changes how you use git | no for memory, which works in your own checkout; **yes** if you use tasks: each has its own workspace, and a merge moves Margincode's `main`, not your checkout | `CLAUDE.md` is a file in the repo, shared through source control; auto memory lives outside it | not stated | `bd init` writes `AGENTS.md`; `--stealth` turns off its git hooks; syncs over `refs/dolt/data` on your remote | git hooks, a commit trailer, checkpoint refs pushed with your code; no commits on your branch | a file in the repo |
 | One agent alone costs less | **not shown**: 7 % more in the tracker run of 2026-11-21 ([Does it help?](../README.md#does-it-help)) | not measured here | not measured here | not measured here | not measured here | not measured here |
 
 From each project's own page, read on 2026-11-28:
@@ -705,11 +707,13 @@ How every `av` run picks its address and token:
    address (a trailing `/` aside). A stored token is never sent to any other address.
 3. When both are given the file is not read; when it does not exist nothing is read.
 
+A hook looks first from the workspace its payload names (`cwd`, else `workspacePaths` or
+`workspace_roots`): Cursor and Antigravity run a user hook outside the repository.
+
 So a login changes nothing outside the repositories bound to it, and the hooks (`av hook …`, run
 by the agent in the repository) reach the daemon with no `AV_URL` or `AV_TOKEN` in the agent's
-environment. Cursor and the `mcp-json` file read their MCP server's token from `AV_TOKEN` and
-still need that variable, and `av login` says so when it wires one; every other agent gets the
-login's token written into its own configuration, which is then readable by its owner only. When a stored token is refused
+environment. Every agent it wires gets the login's token written into its own configuration, which
+is then readable by its owner only, so there is nothing to set. When a stored token is refused
 (`401`), the message says to run `av login` with the address it was signed in at.
 
 The sign-in protocol, for a server that wants to offer it (the field names are those of the OAuth
@@ -2114,9 +2118,9 @@ checks them); 187 from git commit messages`. Only the rule-file notes are drafts
 from git are not, and dreams leave them out (they say what a commit did, not what the code does
 now); packs rank them below what agents wrote. `--no-seed` skips the rule files. A failure
 prints a warning and never fails `av init`. `av repo seed [NAME] [--mine N]` (default: the repo
-of this checkout, no mining) runs it again later. With the daemon on this machine, its `Next:`
-says memory already works in this checkout (sessions get it, `av record` saves) and that tasks
-are optional, then shows how to start one.
+of this checkout, no mining) runs it again later. `av init` ends with one `Next:` step. When agent
+sessions in this checkout get the repo's memory, it is to restart the agent here and ask what it
+remembers about the project, with tasks below as optional; otherwise it shows how to start a task.
 
 - **What is read.** On main, never the working copy: `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
   `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`, `.cursor/rules/**/*.mdc`
@@ -3726,10 +3730,11 @@ opens with a warning naming the culprit merge.
 - **Codex, Grok Build, Gemini CLI, Cursor Agent**: `av init --for codex|grok|gemini|cursor` merges the
   MCP server into `$CODEX_HOME/config.toml` (default `~/.codex`), `~/.grok/config.toml`,
   `~/.gemini/settings.json` or `~/.cursor/mcp.json`, keeps everything else in the file and the
-  file as it was before av as `*.bak`. With `AV_TOKEN` set, the file only names the variable (Codex
-  `bearer_token_env_var`, Grok and Gemini `${AV_TOKEN}`, Cursor `${env:AV_TOKEN}` in a header),
-  never the token. After `av login` or `av start` that variable is not set, so Codex, Grok and
-  Gemini get the login's token itself and their file is then readable by its owner only. All four also get an `X-Av-Agent` header: the `--agent` (or `AV_AGENT`) name, else `codex`, `grok`, `gemini` or `cursor`.
+  file as it was before av as `*.bak`. With `AV_TOKEN` or `--token` given, the file only names the
+  variable (Codex `bearer_token_env_var`, Grok and Gemini `${AV_TOKEN}` in a header), never the
+  token. After `av login` or `av start` that variable is not set, so they get the login's token
+  itself and their file is then readable by its owner only. Cursor's always holds the token, since
+  Cursor opened from the desktop does not see a shell's variables. All four also get an `X-Av-Agent` header: the `--agent` (or `AV_AGENT`) name, else `codex`, `grok`, `gemini` or `cursor`.
   An empty or blank config file is read as `{}`. Gemini gets no hooks: it calls `start_task`/`claim_task` and
   `get_context` itself. Cursor gets `sessionStart` (the pack as `additional_context`),
   `postToolUse` on `Write|Delete` (a checkpoint; notices as `additional_context`) and `stop` (the

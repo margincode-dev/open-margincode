@@ -7,8 +7,9 @@ description: Install Margincode, one memory for all the coding agents you pay fo
 
 When you are done, these should all be true: the Margincode daemon answers on
 `http://localhost:7420`, this repository has been added, Claude Code has the `av` MCP server,
-and the user knows how to start their first task. Claude Code's four hooks come with this
-plugin: they do nothing until `av` is installed, and `av init` does not write them again.
+and the user knows that their next session starts from the notes of this one. Claude Code's four
+hooks come with this plugin: they do nothing until `av` is installed, and `av init` does not write
+them again.
 
 Run the commands yourself, one step at a time, and say in one line what each one does. If a
 step fails, stop and follow the `doctor` skill in this plugin (`/margincode:doctor`) before you go on.
@@ -90,10 +91,10 @@ Keep it short:
 
 1. **Restart Claude Code** (exit, then run `claude` again). This session started before the
    `av` server existed, so it cannot use it, and its hooks found no daemon when it started.
-2. In the new session, ask: *"start an av task to <the goal>"*. Claude gets its own workspace
-   under `~/ws/<repo>/<task>`, records its decisions and dead ends as it works and submits when
-   it is done. That is the first checkpoint: the next session on this repo, or on the same task,
-   starts from those notes instead of from zero.
+2. Then work as usual, in the same checkout. Claude records its decisions and dead ends as it
+   goes, and the next session on this repository starts from those notes instead of from zero.
+   For a job to keep apart from the checkout, ask: *"start an av task to <the goal>"*; it gets
+   its own workspace under `~/ws/<repo>/<task>`.
 3. Watch the work at `http://localhost:7420/ui`.
 4. `av down` stops the daemon. `av up`, or the next `av init`, starts it again.
 5. Only now, one line: if they also use another vendor's agent (`command -v codex gemini grok

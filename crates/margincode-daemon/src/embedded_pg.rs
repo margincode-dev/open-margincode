@@ -40,6 +40,7 @@ impl EmbeddedPg {
         settings
             .configuration
             .insert("unix_socket_directories".into(), "''".into());
+        let given_install = install_dir.is_some();
         match install_dir {
             Some(path) => {
                 settings.installation_dir = path;
@@ -55,7 +56,12 @@ impl EmbeddedPg {
             settings.password = saved.trim().to_owned();
         }
         let mut pg = PostgreSQL::new(settings);
-        pg.setup().await.map_err(|e| failed("set up", dir, e))?;
+        if let Err(e) = pg.setup().await {
+            if given_install || !set_libstdcxx_aside(&pg.settings().installation_dir) {
+                return Err(failed("set up", dir, e));
+            }
+            pg.setup().await.map_err(|e| failed("set up", dir, e))?;
+        }
         ensure_utc_zone(&pg.settings().installation_dir);
         if pg.status() == Status::Started {
             // A pid file from a daemon that died without stopping it: stop that server if it still
@@ -130,6 +136,19 @@ fn tail(path: &Path, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
+/// The theseus Postgres bundle carries Debian 12's `libstdc++.so.6`, which needs glibc 2.36, while
+/// the rest of the bundle runs on 2.34. Where that keeps Postgres from starting, the system's own
+/// `libstdc++` does the job if it is GCC 12's or newer, so rename the bundled one. True when it
+/// was renamed.
+fn set_libstdcxx_aside(installation_dir: &Path) -> bool {
+    let runs = std::process::Command::new(installation_dir.join("bin/postgres"))
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success());
+    let bundled = installation_dir.join("lib/libstdc++.so.6");
+    !runs && std::fs::rename(&bundled, bundled.with_extension("6.bundled")).is_ok()
+}
+
 /// The theseus Postgres bundle drops tzdata link entries (`UTC`, `GMT`, ...), and sqlx always
 /// sends `TimeZone=UTC`, so restore `UTC` from the identical `UCT` file when it is missing.
 fn ensure_utc_zone(installation_dir: &Path) {
@@ -149,6 +168,27 @@ fn ensure_utc_zone(installation_dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_bundled_libstdcxx_is_set_aside_only_when_postgres_cannot_run_with_it() {
+        for (program, set_aside) in [("/usr/bin/false", true), ("/usr/bin/true", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (bin, lib) = (dir.path().join("bin"), dir.path().join("lib"));
+            std::fs::create_dir(&bin).unwrap();
+            std::fs::create_dir(&lib).unwrap();
+            std::fs::write(lib.join("libstdc++.so.6"), "").unwrap();
+            std::os::unix::fs::symlink(program, bin.join("postgres")).unwrap();
+
+            assert_eq!(set_libstdcxx_aside(dir.path()), set_aside, "{program}");
+            assert_eq!(lib.join("libstdc++.so.6").exists(), !set_aside, "{program}");
+        }
+    }
+
+    #[test]
+    fn the_database_keeps_its_name() {
+        assert_eq!(DATABASE, "scholion", "existing installs would open empty");
+    }
 
     #[test]
     fn the_root_hint_is_given_only_to_root() {

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Antigravity's and Cursor's hooks find the login of the workspace.** Both can run a user hook
+  outside the repository, where `av` found no `av login` and asked the local daemon instead, so a
+  session started without memory and was not recorded. The hooks now use the login bound to the
+  workspace their input names.
 - **Runs on older Linux.** The one-line install now works on Ubuntu 22.04, Debian 12 and Amazon
   Linux 2023: the Linux binaries need glibc 2.28 instead of 2.39, and lite mode's own Postgres
   runs there too. Where a binary still cannot run, `install.sh` and

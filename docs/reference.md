@@ -704,6 +704,9 @@ How every `av` run picks its address and token:
    address (a trailing `/` aside). A stored token is never sent to any other address.
 3. When both are given the file is not read; when it does not exist nothing is read.
 
+A hook looks first from the workspace its payload names (`cwd`, else `workspacePaths` or
+`workspace_roots`): Cursor and Antigravity run a user hook outside the repository.
+
 So a login changes nothing outside the repositories bound to it, and the hooks (`av hook …`, run
 by the agent in the repository) reach the daemon with no `AV_URL` or `AV_TOKEN` in the agent's
 environment. An agent CLI that reads its MCP server's token from `AV_TOKEN` (Codex, Grok,

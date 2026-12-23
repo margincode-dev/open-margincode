@@ -12991,6 +12991,10 @@ fn pending() -> (u16, String) {
 
 /// `av` with its own home (`$AV_HOME` is `home/av`) and no `AV_URL`, `AV_TOKEN` or browser.
 fn av_signed(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
+    av_signed_command(home, cwd, env, args).output().unwrap()
+}
+
+fn av_signed_command(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Command {
     let at = |sub: &str| home.join(sub);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_av"));
     cmd.current_dir(cwd)
@@ -13016,7 +13020,8 @@ fn av_signed(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Ou
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.args(args).output().unwrap()
+    cmd.args(args);
+    cmd
 }
 
 fn credentials(home: &Path) -> Option<serde_json::Value> {
@@ -13049,6 +13054,45 @@ fn a_linked_worktree_uses_the_login_of_its_main_checkout() {
     assert!(recorded.starts_with("recorded rec:"), "{recorded}");
     let pack = ok(av_signed(home.path(), repo.path(), &[], &["context"]));
     assert!(pack.contains("from a worktree"), "{pack}");
+}
+
+/// Antigravity and Cursor run a user hook outside the workspace and name it in the payload.
+#[test]
+fn a_hook_run_outside_the_repository_uses_the_login_of_the_payloads_workspace() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let s = login_server(vec![granted(&d.url)]);
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+    let login = ["login", s.url.as_str(), "--no-claude"];
+    ok(av_signed(home.path(), repo.path(), &[], &login));
+    let record = ["record", "--kind", "note", "--summary", "known to hooks"];
+    ok(av_signed(home.path(), repo.path(), &[], &record));
+
+    let ws = repo.path();
+    let payloads = [
+        serde_json::json!({"hookEventName": "SessionStart", "conversationId": "c-1", "cwd": ws,
+                           "workspacePaths": [ws]}),
+        serde_json::json!({"hookEventName": "SessionStart", "conversationId": "c-2", "cwd": "",
+                           "workspacePaths": [ws]}),
+        serde_json::json!({"hook_event_name": "sessionStart", "cursor_version": "2.4.0",
+                           "conversation_id": "c-3", "workspace_roots": [ws]}),
+    ];
+    for payload in payloads {
+        let file = home.path().join("payload.json");
+        std::fs::write(&file, payload.to_string()).unwrap();
+        let mut cmd = av_signed_command(home.path(), home.path(), &[], &["hook", "session-start"]);
+        cmd.envs(ROOMY_BUDGETS)
+            .env_remove("CLAUDE_PROJECT_DIR")
+            .env_remove("AV_HOOK_TOOL")
+            .stdin(std::fs::File::open(&file).unwrap());
+        let o = cmd.output().unwrap();
+        assert!(
+            out(&o).contains("known to hooks"),
+            "{payload}\n{}\n{}",
+            out(&o),
+            err(&o)
+        );
+    }
 }
 
 #[test]

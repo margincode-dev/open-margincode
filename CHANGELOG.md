@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Plugin for Claude Code: ready for memory without tasks.** After installing, the setup skill says to
+  keep working as usual and offers a task as an option, and the plugin has its own README, icon and
+  privacy link. On Claude Code 2.1.275 or later it installs in one line:
+  `claude plugin install margincode --marketplace margincode-dev/open-margincode`.
+
 ## 0.0.13 (2026-12-24)
 
 `av` installs on more machines, and Cursor and Antigravity remember. The install works on older Linux,

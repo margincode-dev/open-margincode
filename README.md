@@ -50,6 +50,9 @@ claude plugin marketplace add margincode-dev/open-margincode
 claude plugin install margincode@margincode
 ```
 
+On Claude Code 2.1.275 or later that is one line:
+`claude plugin install margincode --marketplace margincode-dev/open-margincode`.
+
 Then tell Claude: *"set up Margincode for this repo"*. It installs `av`, starts the daemon and
 checks that everything works.
 
@@ -82,9 +85,14 @@ irm https://open.margincode.dev/install.ps1 | iex     # or: scoop bucket add mar
 
 Versions, install folder, Windows and uninstalling are in [docs/install.md](docs/install.md).
 
-**Try it with no model and no API key:** [`examples/relay`](examples/relay) hands a task from one
-agent to another, and [`examples/wrong-note`](examples/wrong-note) shows a wrong note being
-corrected.
+**Try it with no model and no API key**, once `av` is installed. Each takes a few seconds and stays
+out of your own repositories:
+
+```bash
+git clone --depth 1 https://github.com/margincode-dev/open-margincode && cd open-margincode
+examples/relay/run.sh        # one agent hands a task to another
+examples/wrong-note/run.sh   # a wrong note is corrected for the next agent
+```
 
 ## How it works
 
@@ -156,7 +164,7 @@ Sharing a daemon with your team? `av login https://ADDRESS` signs you in from th
 
 - **[Reference](docs/reference.md)**: every command and setting, design, architecture and measurements
 - [Install](docs/install.md) · [Agent integrations](integrations/README.md) · [Record format](docs/record-format.md)
-- [Changelog](CHANGELOG.md): new in 0.0.11, records note when an agent had read outside content, and a person can hold any record (`av hold`)
+- [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Benchmarks](bench/README.md)
 
 The CLI is `margincode`, with the short alias `av`.

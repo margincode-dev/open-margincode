@@ -445,6 +445,11 @@ pub fn init(
         claude_plugin,
         cursor_project,
     )?;
+    if agents.contains(&Agent::Claude) {
+        println!(
+            "A one-shot run (claude -p) waits at its end for more work: run it with AV_HOOK_WAIT_SECS=0"
+        );
+    }
     let mcp_url = mcp_url(url);
     // a task's workspace is on the daemon's machine: from another one, work in a checkout
     let (checkout, dir) = if local_port(url).is_none() {
@@ -520,9 +525,6 @@ pub(crate) fn wire(
                 } else {
                     println!("Claude Code hooks: the margincode plugin runs them");
                 }
-                println!(
-                    "  a one-shot run (claude -p) waits at its end for more work: run it with AV_HOOK_WAIT_SECS=0"
-                );
                 // the default name is no one's: MCP then names the session after the client
                 claude_mcp(&mcp_url, token, named);
             }

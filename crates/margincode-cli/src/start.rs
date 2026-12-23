@@ -53,7 +53,7 @@ pub fn start(args: StartArgs) -> Result<()> {
     let setup = login::setup(&base, args.code)?;
     let job = checked_job(&setup.job)?;
     println!("Margincode at {base}");
-    let show = |what: &str, value: String| println!("  {what:<10}{value}");
+    let show = |what: &str, value: String| println!("  {what:<11}{value}");
     show(
         "account",
         format!("{} in {}", plain(&setup.account), plain(&setup.org)),

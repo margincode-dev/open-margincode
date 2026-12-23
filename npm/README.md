@@ -53,10 +53,10 @@ no install script, and no network calls besides those two downloads.
 | `--version TAG` | A specific release, such as `release/0.0.12` (or `MARGINCODE_VERSION`) |
 | `--no-init` | Install the binaries only |
 
-**Platforms:** Linux x86_64 and arm64 (glibc 2.39+), macOS on Apple silicon and (from the release
-after 0.0.12) Intel, Windows x64 and Arm (CLI only, into `%LOCALAPPDATA%\margincode\bin`; run the
-daemon in Docker or WSL). Needs Node 18.17+
-and `tar`. Keep `@latest`, or npx may run an older installed copy.
+**Platforms:** Linux x86_64 and arm64 (Ubuntu 22.04, Debian 12, Amazon Linux 2023 and newer; up to
+0.0.12, Ubuntu 24.04), macOS on Apple silicon and (from the release after 0.0.12) Intel, Windows x64
+and Arm (CLI only, into `%LOCALAPPDATA%\margincode\bin`; run the daemon in Docker or WSL). Needs
+Node 18.17+ and `tar`. Keep `@latest`, or npx may run an older installed copy.
 
 More: [install guide](https://github.com/margincode-dev/open-margincode/blob/main/docs/install.md) ·
 [⭐ star on GitHub](https://github.com/margincode-dev/open-margincode)

@@ -8,6 +8,7 @@ import { parseArgs } from "node:util";
 const REPO = "margincode-dev/open-margincode";
 const RELEASES = `https://github.com/${REPO}/releases/download`;
 const BUILD_FROM_SOURCE = "cargo build --release -p margincode-cli -p margincode-daemon";
+const OTHER_ROUTES = `Docker and building from source: https://github.com/${REPO}/blob/main/docs/install.md`;
 
 export const USAGE = `usage: npx margincode@latest install [--for AGENT]... [--dir PATH] [--version TAG] [--no-init]
 
@@ -98,6 +99,17 @@ function extract(tar, archive, dest) {
   });
 }
 
+// Catches a system whose C library is older than the one the binaries need.
+function checkRuns(file) {
+  return new Promise((resolve, reject) => {
+    execFile(file, ["--version"], (err, _stdout, stderr) => {
+      if (!err) return resolve();
+      const why = String(stderr).trim() || err.message;
+      reject(new InstallError(`the prebuilt binaries do not run on this system: ${why}\n${OTHER_ROUTES}`));
+    });
+  });
+}
+
 function run(file, args, cwd, env) {
   return new Promise((resolve, reject) => {
     const child = spawn(file, args, { cwd, env, stdio: "inherit" });
@@ -157,11 +169,16 @@ async function install(opts, ctx) {
       if (!st?.isFile()) throw new InstallError(`the archive has no ${bin}`);
     }
     fs.mkdirSync(dir, { recursive: true });
+    const staged = (bin) => path.join(dir, `${bin}.tmp`);
     for (const bin of bins) {
-      const dest = path.join(dir, bin);
-      fs.copyFileSync(path.join(unpacked, bin), `${dest}.tmp`);
-      fs.chmodSync(`${dest}.tmp`, 0o755);
-      fs.renameSync(`${dest}.tmp`, dest);
+      fs.copyFileSync(path.join(unpacked, bin), staged(bin));
+      fs.chmodSync(staged(bin), 0o755);
+    }
+    try {
+      if (!target.windows) await checkRuns(staged("margincode"));
+      for (const bin of bins) fs.renameSync(staged(bin), path.join(dir, bin));
+    } finally {
+      for (const bin of bins) fs.rmSync(staged(bin), { force: true });
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

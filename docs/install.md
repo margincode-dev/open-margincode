@@ -4,9 +4,13 @@ The one-line installer in the [README](../README.md) is the shortest route. Thes
 channels, all built from the same release assets
 (`margincode-v<version>-<target>.tar.gz`, with `margincode`, `av` and `margincode-daemon`).
 
-The Linux binaries are built on Ubuntu 24.04 and need glibc 2.39 or newer. On an older system
-(Ubuntu 22.04 has 2.35) they install and then stop with ``version `GLIBC_2.39' not found``;
-build from source there (`cargo build --release -p margincode-cli -p margincode-daemon`).
+The one-line install works on Ubuntu 22.04, Debian 12, Amazon Linux 2023 and newer. The binaries
+themselves need only glibc 2.28 (Debian 11, RHEL 8), but the daemon's own Postgres needs glibc 2.34
+and GCC 12's `libstdc++`: on Debian 11 or RHEL 8 and 9, use [Docker](#docker) or give the daemon
+another server with `AV_DATABASE_URL`. Releases up to 0.0.12 need glibc 2.39 (Ubuntu 24.04): elsewhere
+they install and then stop with ``version `GLIBC_2.39' not found``. Where the binaries do not run at
+all (Alpine, say), use Docker or build from source
+(`cargo build --release -p margincode-cli -p margincode-daemon`).
 
 macOS has builds for Apple silicon and, from the release after 0.0.12, Intel
 (`x86_64-apple-darwin`); every route below picks the right one. The binaries are not signed or
@@ -46,7 +50,7 @@ Then point `av` at a daemon. One of:
   "Native av.exe on Windows" in the [reference](reference.md) for the mounts a Windows checkout
   needs.
 - **WSL:** run everything in Linux instead: `curl -fsSL https://open.margincode.dev/install.sh | sh`
-  inside your WSL distribution (Ubuntu 24.04 or newer, for glibc 2.39), then `av init` there.
+  inside your WSL distribution (for 0.0.12 and older, Ubuntu 24.04 or newer), then `av init` there.
 
 ## npm (`npx margincode@latest install`)
 

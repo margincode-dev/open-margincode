@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://open.margincode.dev/install.sh | sh
 #
-# MARGINCODE_VERSION   a release tag (`release/0.0.12`, `v0.1.0`); default: the newest release,
+# MARGINCODE_VERSION   a release tag (`release/0.0.13`, `v0.1.0`); default: the newest release,
 #                    pre-releases included
 # MARGINCODE_INSTALL_DIR  where the binaries go; default: ~/.local/bin
 #
@@ -87,6 +87,6 @@ case ":$PATH:" in
     *":$dir:"*) ;;
     *) say "$dir is not on PATH; add it, e.g.: export PATH=\"$dir:\$PATH\"" ;;
 esac
-say "next: cd into a git repository and run: av init"
+say "next: if a page gave you this line, go back to it. Otherwise, in your project's folder, run: av init"
 say "or, in Claude Code: claude plugin marketplace add margincode-dev/open-margincode && claude plugin install margincode@margincode, then ask Claude to set up Margincode"
 say "if Margincode helps, a star helps others find it: https://github.com/margincode-dev/open-margincode"

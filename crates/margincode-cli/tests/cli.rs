@@ -5369,12 +5369,15 @@ fn init_adds_the_repo_and_wires_claude_code() {
         .unwrap_or_else(|| panic!("{first}"))
         .1;
     assert!(
-        next.starts_with("memory already works in this checkout"),
+        next.starts_with("restart your agent in this folder and ask it: what do you remember"),
         "{first}"
     );
     assert!(next.contains("`av record`"), "{first}");
-    let tasks = next.lines().nth(1).unwrap_or_default();
-    assert!(tasks.starts_with("Tasks are optional"), "{first}");
+    assert!(next.contains("Tasks are optional"), "{first}");
+    assert!(
+        !next.contains("\nMemory: "),
+        "the next step comes last: {first}"
+    );
     assert!(next.contains("av task start --repo demo"), "{first}");
     let calls = std::fs::read_to_string(&log).unwrap();
     assert!(
@@ -6224,7 +6227,32 @@ fn init_outside_a_git_repository_says_so() {
         &["init", "--no-claude"],
     );
     assert!(!o.status.success());
-    assert!(err(&o).contains("inside a git repository"), "{}", err(&o));
+    let said = err(&o);
+    assert!(said.contains("not inside a git repository"), "{said}");
+    assert!(said.contains("cd") && said.contains("`git init`"), "{said}");
+}
+
+#[test]
+fn init_in_a_repository_without_a_commit_asks_for_one() {
+    let d = start_daemon();
+    let (home, new) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    git(new.path(), &["init", "-q", "-b", "main"]);
+    let env = [("HOME", home.path().to_str().unwrap())];
+    let init = ["init", "--no-claude", "--name", "fresh"];
+
+    let o = av_env(&d.url, new.path(), &env, &init);
+    assert!(!o.status.success());
+    let said = err(&o);
+    assert!(
+        said.contains("no commit yet") && said.contains("`git add .`"),
+        "{said}"
+    );
+
+    std::fs::write(new.path().join("README.md"), "# fresh\n").unwrap();
+    git(new.path(), &["add", "."]);
+    git(new.path(), &["commit", "-q", "-m", "First commit"]);
+    let first = ok(av_env(&d.url, new.path(), &env, &init));
+    assert!(first.contains("repo fresh added from"), "{first}");
 }
 
 /// Run in git repo A, `--source` imports B: the path the daemon reads, as with a daemon in Docker.
@@ -6384,10 +6412,7 @@ fn up_refuses_a_remote_daemon_url() {
 }
 
 fn mcp_endpoint(agent: &str, home: &Path, token: &str) -> (String, Vec<(String, String)>) {
-    let expand = |v: &str| {
-        v.replace("${AV_TOKEN}", token)
-            .replace("${env:AV_TOKEN}", token)
-    };
+    let expand = |v: &str| v.replace("${AV_TOKEN}", token);
     match agent {
         "codex" | "grok" => {
             let dir = if agent == "codex" { ".codex" } else { ".grok" };
@@ -13126,6 +13151,10 @@ fn login_waits_for_the_approval_stores_the_token_unprinted_and_sets_up_the_repo(
     );
     assert!(stdout.contains(&d.url), "{stdout}");
     assert!(stdout.contains("added from"), "av init ran: {stdout}");
+    assert!(
+        stdout.contains("\nNext: restart your agent in this folder"),
+        "{stdout}"
+    );
 
     let starts = s.seen("POST /auth/cli/start");
     assert_eq!(starts.len(), 1, "{starts:?}");
@@ -13434,7 +13463,27 @@ fn login_names_the_agents_that_read_the_token_from_av_token() {
     ));
     assert!(codex.contains(READS_AV_TOKEN), "{codex}");
     assert!(codex.contains("Codex"), "{codex}");
+    assert!(
+        codex.find(READS_AV_TOKEN) < codex.find("\nNext: "),
+        "the token warning comes before the next step: {codex}"
+    );
     assert!(!codex.contains(FAKE_LOGIN_TOKEN), "{codex}");
+
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+    let cursor = ok(av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &["login", &s.url, "--no-claude", "--for", "cursor"],
+    ));
+    assert!(
+        !cursor.contains("AV_TOKEN"),
+        "nothing left to set: {cursor}"
+    );
+    assert!(!cursor.contains(FAKE_LOGIN_TOKEN), "{cursor}");
+    let entry = std::fs::read_to_string(home.path().join(".cursor/mcp.json")).unwrap();
+    assert!(entry.contains(FAKE_LOGIN_TOKEN), "signed in: {entry}");
 
     let home = TempDir::new().unwrap();
     let bin = TempDir::new().unwrap();
@@ -13913,13 +13962,12 @@ fn init_for_every_agent_prints_no_token_and_env_configs_hold_none() {
         args.extend(["--for", cli]);
     }
     args.extend(["--path", mcp_json.to_str().unwrap()]);
-    // Antigravity and OpenCode cannot expand an environment variable in their files, so those
-    // hold the literal token by design (owner-only); they are left out here.
+    // Antigravity, OpenCode and Cursor get no shell's environment variable, so their files hold
+    // the literal token by design (owner-only); they are left out here.
     let env_configs = [
         home.path().join(".codex/config.toml"),
         home.path().join(".grok/config.toml"),
         home.path().join(".gemini/settings.json"),
-        home.path().join(".cursor/mcp.json"),
         mcp_json.clone(),
     ];
 

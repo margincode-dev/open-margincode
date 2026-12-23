@@ -16,15 +16,16 @@ With `--cursor-project`, the hooks also go into the repository's `.cursor/hooks.
       "url": "http://localhost:7420/mcp",
       "headers": {
         "X-Av-Agent": "cursor",
-        "Authorization": "Bearer ${env:AV_TOKEN}"
+        "Authorization": "Bearer <the token>"
       }
     }
   }
 }
 ```
 
-MCP over streamable HTTP (`url`). Cursor expands `${env:NAME}` in headers, so the file never holds
-the token; without a token that line is left out. `X-Av-Agent` names it `cursor` for routing
+MCP over streamable HTTP (`url`). The file holds the token (`av login`'s, or `AV_TOKEN`) and is then
+readable by its owner only; without a token that line is left out. Cursor also expands
+`${env:NAME}` in headers, but opened from the desktop it does not see what a shell exports. `X-Av-Agent` names it `cursor` for routing
 (`av agent set cursor --best … --can … --cost N`).
 
 Checked against `cursor-agent` 2026.10.22 on 2026-10-31:

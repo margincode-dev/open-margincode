@@ -185,6 +185,49 @@ pub fn is_bound(dir: &Path) -> bool {
     matches!(load(&path()), Ok(Some(creds)) if bound(&creds, dir).is_some())
 }
 
+/// Whether the login bound to `dir` is the one for the address `url`.
+pub fn is_bound_to(dir: &Path, url: &str) -> bool {
+    matches!(load(&path()), Ok(Some(creds))
+        if bound(&creds, dir).is_some_and(|b| same_address(b) == same_address(url)))
+}
+
+/// The login stored for `url`.
+pub fn stored(url: &str) -> Option<Login> {
+    load(&path()).ok()??.logins.remove(same_address(url))
+}
+
+/// The address to give `av login` for the stored login whose workspace has a project of the name
+/// of the git root `root`. Every login is asked at once, for its list of projects only, and one
+/// that does not answer within `limit` is left out.
+pub fn workspace_with(root: &Path, limit: Duration) -> Option<String> {
+    let creds = load(&path()).ok()??;
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (url, login) in creds.logins {
+        let tx = tx.clone();
+        // a thread, not only a request timeout: looking up a host name has none
+        std::thread::spawn(move || {
+            let repos = crate::client::stored_token(&login.token, "the stored token")
+                .and_then(|token| {
+                    Client::new(&url, Some(token), None)
+                        .with_budget(limit)
+                        .get("/v1/repos", &[])
+                })
+                .ok();
+            let _ = tx.send((login.issuer, repos));
+        });
+    }
+    drop(tx);
+    let deadline = Instant::now() + limit;
+    while let Ok((issuer, repos)) =
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        if repos.is_some_and(|r| local::repo_in(&r, root).is_some()) {
+            return Some(issuer);
+        }
+    }
+    None
+}
+
 /// Where this run goes: `url` (flag or `AV_URL`) or the address bound to `cwd`, else
 /// [`DEFAULT_URL`]; `token` (flag or `AV_TOKEN`) or the one stored for exactly that address.
 /// The file is read only when one of the two is missing. The first run in a repository unbound

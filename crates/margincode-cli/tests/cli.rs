@@ -2647,14 +2647,16 @@ fn the_plugin_session_start_hook_says_once_that_setup_is_needed() {
         "http://127.0.0.1:1",
         "av hook session-start",
     );
-    assert!(out(&plain).is_empty(), "{}", out(&plain));
+    let told = no_memory_line(&plain);
+    assert!(!told.contains("/margincode:setup"), "{told}");
 
     // the plugin's server set to a Cloud host: setting up a local daemon would add a second server
     let cloud = format!(
         "export CLAUDE_PLUGIN_OPTION_SERVER_URL=https://cloud.margincode.dev/o/acme; {command}"
     );
     assert!(out(&run(no_av.path(), "http://127.0.0.1:1", &cloud)).is_empty());
-    assert!(out(&run(with_av.path(), "http://127.0.0.1:1", &cloud)).is_empty());
+    let told = no_memory_line(&run(with_av.path(), "http://127.0.0.1:1", &cloud));
+    assert!(!told.contains("/margincode:setup"), "{told}");
     let local = format!("export CLAUDE_PLUGIN_OPTION_SERVER_URL=http://localhost:7420; {command}");
     assert_eq!(
         lines(&run(no_av.path(), "http://127.0.0.1:1", &local)),
@@ -3430,7 +3432,8 @@ fn hook_session_start_outside_a_task_prints_the_repos_memory() {
     );
     let down = av_with("http://127.0.0.1:1", &d.src, &["hook", "session-start"]);
     assert!(down.status.success(), "{}", err(&down));
-    assert_eq!(out(&down), "");
+    let line = no_memory_line(&down);
+    assert!(line.contains("http://127.0.0.1:1"), "{line}");
 }
 
 /// A linked worktree of `repo` on a new branch, in a directory named unlike the repository.
@@ -13118,6 +13121,302 @@ fn a_hook_run_outside_the_repository_uses_the_login_of_the_payloads_workspace() 
             err(&o)
         );
     }
+}
+
+/// The address a test's `av login` was given, for logins written straight to the file.
+const FAKE_ISSUER: &str = "https://cloud.example.com";
+
+/// `home` signed in at `url`; `bound` are the git roots that use the login.
+fn signed_in(home: &Path, url: &str, bound: &[&Path]) {
+    let roots: serde_json::Map<String, serde_json::Value> = bound
+        .iter()
+        .map(|r| {
+            let root = r.canonicalize().unwrap().to_str().unwrap().to_owned();
+            (root, serde_json::json!(url))
+        })
+        .collect();
+    let mut creds = credentials(home).unwrap_or_else(|| serde_json::json!({"logins": {}}));
+    creds["logins"][url] = serde_json::json!({"issuer": FAKE_ISSUER, "token": FAKE_LOGIN_TOKEN});
+    creds["repos"] = serde_json::Value::Object(roots);
+    std::fs::create_dir_all(home.join("av")).unwrap();
+    std::fs::write(home.join("av/credentials.json"), creds.to_string()).unwrap();
+}
+
+/// A git repository in a folder called `name`, with one commit.
+fn git_repo_named(name: &str) -> (TempDir, PathBuf) {
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path().join(name);
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("app.py"), "x = 1\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    (dir, repo)
+}
+
+/// `av hook HOOK` as `av_signed` runs `av`, in `cwd` with `payload`; it never fails the agent.
+fn signed_hook(
+    home: &Path,
+    cwd: &Path,
+    env: &[(&str, &str)],
+    hook: &str,
+    payload: serde_json::Value,
+) -> Output {
+    let file = home.join("payload.json");
+    std::fs::write(&file, payload.to_string()).unwrap();
+    let mut cmd = av_signed_command(home, cwd, env, &["hook", hook]);
+    cmd.env_remove("CLAUDE_PROJECT_DIR")
+        .stdin(std::fs::File::open(&file).unwrap());
+    if !env.iter().any(|(k, _)| *k == "AV_HOOK_TOOL") {
+        cmd.env_remove("AV_HOOK_TOOL");
+    }
+    let o = cmd.output().unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    o
+}
+
+fn claude_start(cwd: &Path) -> serde_json::Value {
+    serde_json::json!({"session_id": "cc-1", "source": "startup", "cwd": cwd})
+}
+
+const NO_MEMORY: &str = "av: this session starts without";
+
+/// The one line a session start says instead of the memory.
+fn no_memory_line(o: &Output) -> String {
+    let said = out(o);
+    assert!(
+        said.starts_with(NO_MEMORY) && said.trim_end().lines().count() == 1,
+        "{said:?}; stderr: {}",
+        err(o)
+    );
+    said
+}
+
+#[test]
+fn session_start_in_a_signed_in_folder_says_why_it_has_no_memory() {
+    /// The daemon's address, the hook's environment and what the line has to say.
+    type Case<'a> = (String, &'a [(&'a str, &'a str)], &'a [&'a str]);
+    let (_dir, repo) = git_repo_named("demo");
+    let one_second = [("AV_HOOK_SESSION_START_SECS", "1")];
+    let cases: [Case; 5] = [
+        (
+            refused_url(),
+            &[],
+            &["is not running", "`av up`", "`av context`"],
+        ),
+        (
+            fake_daemon(Fake::Status(401)),
+            &[],
+            &["was refused", "`av login https://cloud.example.com` here"],
+        ),
+        (
+            fake_daemon(Fake::Status(409)),
+            &[],
+            &["answered: stand-in (HTTP 409)", "`av context`"],
+        ),
+        (
+            fake_daemon(Fake::Hang),
+            &one_second,
+            &["did not answer in time", "`av context`"],
+        ),
+        (
+            fake_daemon(Fake::AnswersThenHangs(1, r#"[{"name":"demo"}]"#)),
+            &one_second,
+            &["did not answer in time", "`av context`"],
+        ),
+    ];
+    for (url, env, says) in cases {
+        let home = TempDir::new().unwrap();
+        signed_in(home.path(), &url, &[&repo]);
+        let o = signed_hook(
+            home.path(),
+            &repo,
+            env,
+            "session-start",
+            claude_start(&repo),
+        );
+        let line = no_memory_line(&o);
+        for part in says {
+            assert!(line.contains(part), "{part}: {line}");
+        }
+        assert!(!line.contains(FAKE_LOGIN_TOKEN), "{line}");
+    }
+
+    let url = refused_url();
+    let home = TempDir::new().unwrap();
+    signed_in(home.path(), &url, &[&repo]);
+    let start = |payload, env| -> serde_json::Value {
+        let o = signed_hook(home.path(), home.path(), env, "session-start", payload);
+        serde_json::from_str(&out(&o)).unwrap_or_else(|e| panic!("{e}: {}", out(&o)))
+    };
+    let cursor = || {
+        serde_json::json!({"hook_event_name": "sessionStart", "cursor_version": "2.4.0",
+                           "conversation_id": uuid::Uuid::new_v4(), "workspace_roots": [repo]})
+    };
+    let said = start(cursor(), &[]);
+    let line = said["additional_context"].as_str().unwrap();
+    assert!(line.starts_with(NO_MEMORY), "{said}");
+    let antigravity = serde_json::json!({"hookEventName": "SessionStart", "conversationId": "c-1",
+                                         "cwd": "", "workspacePaths": [repo]});
+    let said = start(antigravity, &[]);
+    let line = &said["injectSteps"][0]["systemMessage"]["systemMessage"];
+    assert!(line.as_str().unwrap().starts_with(NO_MEMORY), "{said}");
+    assert_eq!(
+        start(cursor(), &[("AV_HOOK_SESSION_START_SECS", "0")]),
+        serde_json::json!({}),
+        "a budget of 0 turns the hook off"
+    );
+}
+
+#[test]
+fn session_start_in_a_signed_in_folder_without_a_project_says_how_to_connect_it() {
+    let (url, _) = header_log(r#"[{"name":"orders-app","git_source":null}]"#);
+    let (_dir, repo) = git_repo_named("my-orders");
+    let home = TempDir::new().unwrap();
+    signed_in(home.path(), &url, &[&repo]);
+    let o = signed_hook(
+        home.path(),
+        &repo,
+        &[],
+        "session-start",
+        claude_start(&repo),
+    );
+    let line = no_memory_line(&o);
+    assert!(
+        line.contains(&format!("{url} has no project named `my-orders`"))
+            && line.contains("`av login https://cloud.example.com --name NAME` here"),
+        "{line}"
+    );
+}
+
+/// The default address may answer on the machine that runs the tests; it has none of their
+/// projects, so what is said here stays the same.
+#[test]
+fn session_start_in_a_folder_that_is_not_connected_names_the_workspace_that_has_it() {
+    let (url, asked) = header_log(r#"[{"name":"demo-7c1f","git_source":null}]"#);
+    let (_dir, repo) = git_repo_named("demo-7c1f");
+    let (_dir2, other) = git_repo_named("unrelated-7c1f");
+    let home = TempDir::new().unwrap();
+    let start = |cwd: &Path, env: &[(&str, &str)]| {
+        signed_hook(home.path(), cwd, env, "session-start", claude_start(cwd))
+    };
+    let silent = |o: Output| assert_eq!((out(&o), err(&o)), (String::new(), String::new()));
+    silent(start(&repo, &[]));
+
+    signed_in(home.path(), &url, &[]);
+    let line = no_memory_line(&start(&repo, &[]));
+    assert!(
+        line.contains("project named `demo-7c1f`")
+            && line.contains("`av login https://cloud.example.com` here"),
+        "{line}"
+    );
+    for head in asked.lock().unwrap().iter() {
+        assert!(
+            head.starts_with("get /v1/repos http"),
+            "only the list: {head}"
+        );
+    }
+    silent(start(&other, &[]));
+    let before = asked.lock().unwrap().len();
+    silent(start(home.path(), &[]));
+    assert_eq!(asked.lock().unwrap().len(), before, "no git, no question");
+
+    // a workspace that does not answer costs an unrelated folder about 3 s, once for all logins
+    for _ in 0..2 {
+        signed_in(home.path(), &fake_daemon(Fake::Hang), &[]);
+    }
+    let began = std::time::Instant::now();
+    silent(start(&other, &[]));
+    let took = began.elapsed().as_secs_f32();
+    assert!((3.0..6.0).contains(&took), "{took}");
+}
+
+/// The daemon of `av up` is down: its store on disk says which folders are its projects.
+#[test]
+fn session_start_says_the_local_daemon_is_down_only_in_a_folder_it_holds() {
+    if std::net::TcpStream::connect("127.0.0.1:7420").is_ok() {
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "SKIPPED session_start_says_the_local_daemon_is_down: a daemon runs here"
+        );
+        return;
+    }
+    let (_dir, repo) = git_repo_named("demo");
+    let home = TempDir::new().unwrap();
+    let start = || {
+        let payload = claude_start(&repo);
+        signed_hook(home.path(), &repo, &[], "session-start", payload)
+    };
+    std::fs::create_dir_all(home.path().join("av/store/another")).unwrap();
+    let o = start();
+    assert_eq!((out(&o), err(&o)), (String::new(), String::new()));
+    std::fs::create_dir_all(home.path().join("av/store/demo")).unwrap();
+    let line = no_memory_line(&start());
+    assert!(
+        line.contains("is not running") && line.contains("`av up`"),
+        "{line}"
+    );
+}
+
+/// OpenCode's plugin passes the address of its own config in every folder of the account.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn an_address_from_opencodes_config_says_nothing_about_a_folder() {
+    let hang = std::net::TcpListener::bind("127.0.0.2:0").unwrap();
+    let url = format!("http://{}", hang.local_addr().unwrap());
+    let (_dir, repo) = git_repo_named("demo");
+    let home = TempDir::new().unwrap();
+    let env = [("AV_URL", url.as_str()), ("AV_HOOK_TOOL", "opencode")];
+    let began = std::time::Instant::now();
+    let o = signed_hook(
+        home.path(),
+        &repo,
+        &env,
+        "session-start",
+        claude_start(&repo),
+    );
+    let took = began.elapsed().as_secs_f32();
+    assert_eq!((out(&o), err(&o)), (String::new(), String::new()));
+    assert!((3.0..6.0).contains(&took), "{took}");
+
+    signed_in(home.path(), &url, &[&repo]);
+    let env = [env[0], env[1], ("AV_HOOK_SESSION_START_SECS", "1")];
+    let o = signed_hook(
+        home.path(),
+        &repo,
+        &env,
+        "session-start",
+        claude_start(&repo),
+    );
+    assert!(no_memory_line(&o).contains("did not answer in time"));
+}
+
+#[test]
+fn a_session_whose_start_got_no_answer_is_still_asked_for_records_at_its_stop() {
+    let (d, _scratch) = memory_only();
+    let session = format!("late-{}", uuid::Uuid::new_v4().simple());
+    let start =
+        serde_json::json!({"session_id": session, "source": "startup", "cwd": d.src}).to_string();
+    let o = av_stdin_env(
+        &refused_url(),
+        &d.src,
+        &[],
+        &["hook", "session-start"],
+        &start,
+    );
+    no_memory_line(&o);
+
+    let file = d.src.join("app/greeter.py");
+    let read = serde_json::json!({"session_id": session, "cwd": d.src, "tool_name": "Read",
+                                  "hook_event_name": "PreToolUse",
+                                  "tool_input": {"file_path": file}})
+    .to_string();
+    ok(av_stdin(&d, &d.src, &["hook", "pre-read"], &read));
+    std::fs::write(&file, "print('hello')\n").unwrap();
+    let stop = serde_json::json!({"session_id": session, "cwd": d.src}).to_string();
+    let asked = ok(av_stdin(&d, &d.src, &["hook", "stop"], &stop));
+    assert!(asked.contains("av record"), "{asked}");
 }
 
 #[test]

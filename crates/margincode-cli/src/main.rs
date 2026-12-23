@@ -2601,10 +2601,10 @@ fn run(cli: Cli, url_given: bool) -> Result<()> {
         workspace.or(here).as_deref(),
     )?;
     let (url, token) = (target.url.clone(), target.token.clone());
-    run_cmd(cli, url, token).map_err(|e| target.explain(e))
+    run_cmd(cli, url, url_given, token).map_err(|e| target.explain(e))
 }
 
-fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
+fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Result<()> {
     let client = Client::new(&url, token.clone(), client::caller_from_env()?);
     match &cli.cmd {
         Cmd::Up => local::up(&client, &url)?,
@@ -3851,6 +3851,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 outside_hook,
             } => hook::session_start(
                 &client,
+                url_given,
                 &hook::hook_agent(&cli.agent),
                 *budget,
                 code,

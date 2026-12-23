@@ -58,7 +58,7 @@ emits Antigravity's JSON contract:
 
 | Antigravity event | av command | What it does |
 |---|---|---|
-| `SessionStart` | `av hook session-start` | Starts a fresh pack session (Antigravity sends no `source`), injects the pack, record reminder, scratch path and container note via `{"injectSteps": [{"systemMessage": {"systemMessage": "…"}}]}`, or `{}` outside a task. |
+| `SessionStart` | `av hook session-start` | Starts a fresh pack session (Antigravity sends no `source`), injects the pack, record reminder, scratch path and container note via `{"injectSteps": [{"systemMessage": {"systemMessage": "…"}}]}`, or `{}` with nothing to say. Installed with `timeout` 65 s. |
 | `PostToolUse` | `av hook post-edit` | Resolves the task from `toolCall.args.Path`/`TargetFile`/`path`, `cwd`, or `workspacePaths[0]`, checkpoints (debounced), and prints `{}`. |
 | `Stop` | `av hook stop` | Uses `conversationId` and `continuationActive`, allows `USER_CANCELED` and `ERROR` stops with `{}`, and blocks/continues with `{"decision": "continue", "reason": "…"}` for footprint warnings, claim takeovers, unrecorded edits, or waiting work. Installed with `timeout` matching `AV_HOOK_WAIT_SECS` + 60 s (default 660 s). |
 | `PreToolUse` | not installed | Antigravity requires a permission `decision` (`allow`/`deny`/`ask`/`force_ask`) with no context-only channel, so `av init --for antigravity` leaves `PreToolUse` out rather than overriding the user's permission rules. |

@@ -36,7 +36,7 @@ is done once: the second copy of a hook finds the first one's claim and exits
 ([reference](../docs/reference.md#agent-integrations)).
 
 **Hook timeouts.** Every hook `av init` writes (Claude Code, Codex, Grok Build, Cursor) and every
-hook of the plugin has one: session start 45 s, pre-read 10 s, post-edit 30 s, stop 660 s. Each is
+hook of the plugin has one: session start 65 s, pre-read 10 s, post-edit 30 s, stop 660 s. Each is
 the hook's budget on the daemon plus what it does on the machine: the footprint snapshot at
 session start (`AV_FOOTPRINT_SECS`, 20 s), a remote checkout's git steps after an edit, the wait
 for work at a stop (`AV_HOOK_WAIT_SECS`, 600 s, plus 60). `av init` takes them from those

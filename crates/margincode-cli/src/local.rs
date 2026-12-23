@@ -284,10 +284,28 @@ pub fn repo_name(dir: &Path) -> String {
     }
 }
 
+/// The root of the git checkout `dir` is in.
+pub(crate) fn checkout_root(dir: &Path) -> Option<&Path> {
+    dir.ancestors().find(|d| d.join(".git").exists())
+}
+
+/// The name a daemon's project for the git root `root` goes by, unless `av login --name` or an
+/// import chose another: its folder's, or for a linked worktree that of the main checkout.
+pub(crate) fn project_name(root: &Path) -> String {
+    repo_name(main_checkout(root).as_deref().unwrap_or(root))
+}
+
+/// Whether the daemon `av up` runs on this machine holds the project of the git root `root`, read
+/// from its store on disk (`$AV_HOME/store/<name>`), so also while it is down.
+pub(crate) fn in_lite_store(url: &str, root: &Path) -> bool {
+    let store = env_path("AV_STORE_ROOT").unwrap_or_else(|| av_home().join("store"));
+    local_port(url).is_some() && store.join(project_name(root)).is_dir()
+}
+
 /// The git root holding `dir` and the daemon's name for that repository (`repo_in`). `None`
 /// outside a git repository or when the daemon lacks it; an error when the daemon does not answer.
 pub(crate) fn known_repo(client: &Client, dir: &Path) -> Result<Option<(PathBuf, String)>> {
-    let Some(root) = dir.ancestors().find(|d| d.join(".git").exists()) else {
+    let Some(root) = checkout_root(dir) else {
         return Ok(None);
     };
     let repos = client.get("/v1/repos", &[])?;
@@ -851,6 +869,7 @@ pub fn install_antigravity_hooks(home_dir: &Path) -> Result<PathBuf> {
         "SessionStart": [{
             "type": "command",
             "command": antigravity_hook_cmd("session-start", win),
+            "timeout": crate::hook::timeout_secs("session-start"),
         }],
         "PostToolUse": [{
             "matcher": "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file",
@@ -1946,7 +1965,7 @@ mod tests {
         let default_wait = crate::hook::stop_timeout_for(crate::hook::DEFAULT_WAIT_SECS);
         for hook in &mut expected {
             hook.3 = match hook.2.as_str() {
-                "session-start" => json!(45),
+                "session-start" => json!(65),
                 "pre-read" => json!(10),
                 "post-edit" => json!(30),
                 "outside" => json!(10),
@@ -2714,6 +2733,7 @@ mod tests {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert!(v["other"]["Stop"].is_array(), "{v}");
         assert!(v["av"]["SessionStart"][0]["command"].is_string(), "{v}");
+        assert_eq!(v["av"]["SessionStart"][0]["timeout"], 65, "{v}");
         assert!(v["av"]["PostToolUse"][0]["matcher"].is_string(), "{v}");
         assert!(v["av"]["Stop"][0]["timeout"].is_u64(), "{v}");
         assert!(v["av"].get("PreToolUse").is_none(), "{v}");

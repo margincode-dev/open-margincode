@@ -199,6 +199,10 @@ impl Client {
         &self.base
     }
 
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
     /// Gives the next requests the whole budget again (a poll after a deliberate wait), unless a
     /// request already failed.
     pub fn restart_budget(&self) {

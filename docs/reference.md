@@ -3561,7 +3561,7 @@ opens with a warning naming the culprit merge.
   `.claude-plugin/marketplace.json`) runs the same four hooks as below from its
   `hooks/hooks.json`, with `av init`'s matchers, timeouts and `"shell": "bash"` (a test keeps
   the two in step), each a no-op when `av` is not on `PATH`. Its timeouts are fixed at the
-  defaults (session start 45 s, pre-read 10 s, post-edit 30 s, stop 660 s, the default wait plus
+  defaults (session start 65 s, pre-read 10 s, post-edit 30 s, stop 660 s, the default wait plus
   60 s); with a longer `AV_HOOK_WAIT_SECS` or budget, Claude Code cancels the hook first.
   `"shell": "bash"` runs the command in sh on macOS and Linux and in Git Bash on Windows, where
   Claude Code would otherwise use PowerShell without Git Bash. When the plugin and
@@ -3645,7 +3645,8 @@ opens with a warning naming the culprit merge.
   so run it again after changing the wait: `AV_HOOK_WAIT_SECS=120 integrations/claude-code/install.sh`.
 
   **When the daemon does not answer.** Each hook waits on the daemon for at most its budget, all its
-  requests together: `session-start` 15 s (`AV_HOOK_SESSION_START_SECS`), `pre-read` 3 s
+  requests together: `session-start` 15 s, or 35 s for a daemon on another machine, which may be a
+  workspace that has to wake up (`AV_HOOK_SESSION_START_SECS`), `pre-read` 3 s
   (`AV_HOOK_PRE_READ_SECS`), `post-edit` 5 s (`AV_HOOK_POST_EDIT_SECS`) and `stop` 10 s
   (`AV_HOOK_STOP_SECS`), whole seconds; `0` makes the hook ask the daemon nothing. Within the
   budget, connecting is still capped at 5 s, as for every command, but the 300 s per request of
@@ -3657,7 +3658,13 @@ opens with a warning naming the culprit merge.
   hook's budget covers what it asks before the wait for work, and starts over for each later look
   at the backlog, so the wait itself is not cut short. Past the budget, or on a refused connection,
   an HTTP error or a wrong token, the hook exits 0 with nothing from the daemon on stdout and a line
-  on stderr for each step that failed, and the agent's tool call goes on. A hook that gave up
+  on stderr for each step that failed, and the agent's tool call goes on. `session-start` outside a
+  task also tells the agent, in one line, that the session starts without the project's memory, why,
+  and what the user can do. It says so where av is meant to work: in a folder with an `av login`,
+  with an address in `AV_URL`, or in a repository whose store is under `$AV_HOME/store` (lite mode).
+  It also says when the workspace has no project under this folder's name and, in a folder that is
+  not connected, when a workspace you are signed in to has one (it asks each for its list of
+  projects, 3 s at most in all). In any other folder it says nothing. A hook that gave up
   because the daemon did not answer in time writes `hooks-unreachable.json` (the daemon's URL and
   the time) into av's home: for the next 30 s the `pre-read` and `post-edit` hooks of every session
   on the machine send that daemon nothing, so a hung daemon costs one budget per 30 s instead of

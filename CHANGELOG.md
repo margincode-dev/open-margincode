@@ -17,6 +17,15 @@ Cursor once you have updated.
 - **Lite mode's own Postgres writes safely.** It ran with `fsync` off, so a power cut or a system
   crash could lose the last notes, or leave a database that did not start. It now syncs each write
   to the disk. An existing database gets this at the daemon's next start (`av down`, then `av up`).
+- **A session that starts without memory says so, and why.** When the workspace does not answer,
+  refuses the login, or has no project under the folder's name, the session-start hook tells the
+  agent in one line, with what to do (`av login …`, `av up`, `av context`); before, it said nothing.
+  In a folder that is not connected, while a workspace you are signed in to has a project of its
+  name, it names the `av login` to run. A folder that has nothing to do with av still hears
+  nothing. The hook now waits up to 35 s (it was 15) for a daemon on another machine, so a sleeping
+  workspace has time to wake up, and such a session is still asked for its records at the end. Run
+  `av login` or `av init` again to get the longer hook limit too; Codex then asks to trust the hooks
+  again.
 - **`av init` ends with one next step.** The last lines of `av init` and `av login` now say to
   restart the agent and ask it what it remembers about the project; tasks come below, as optional.
   Outside a git repository, the error says how to fix it: go to the project's folder, or run

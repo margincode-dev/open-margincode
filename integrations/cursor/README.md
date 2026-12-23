@@ -49,7 +49,7 @@ redirects to docs.grok.com/build/agents-window/hooks, and cursor.com/docs/refere
   "version": 1,
   "hooks": {
     "sessionStart": [
-      { "command": "command -v av >/dev/null 2>&1 && AV_AGENT='cursor' av hook session-start; exit 0", "timeout": 45 }
+      { "command": "command -v av >/dev/null 2>&1 && AV_AGENT='cursor' av hook session-start; exit 0", "timeout": 65 }
     ],
     "postToolUse": [
       { "command": "command -v av >/dev/null 2>&1 && AV_AGENT='cursor' av hook post-edit; exit 0", "timeout": 30, "matcher": "Write|Delete" }
@@ -92,8 +92,8 @@ What av relies on, from that documentation:
   `~/.cursor/hooks.json`. The CLI's changelog (cursor.com/docs/cli/changelog) lists hooks,
   including stop follow-ups, Claude Code's `settings.json` hooks and Claude Code-format answers.
 
-Timeouts: `sessionStart` 45 s (its 15 s budget on the daemon, the 20 s footprint snapshot, 10 s
-spare), `postToolUse` 30 s (5 s on the daemon plus a remote checkout's git steps), `stop` 660 s
+Timeouts: `sessionStart` 65 s (its budget on the daemon, up to 35 s, the 20 s footprint snapshot,
+10 s spare), `postToolUse` 30 s (5 s on the daemon plus a remote checkout's git steps), `stop` 660 s
 (the 600 s wait for work plus 60 s). Each follows `AV_HOOK_*_SECS`, `AV_FOOTPRINT_SECS` and
 `AV_HOOK_WAIT_SECS` when `av init` runs. Cursor's own default is "platform default", not given.
 

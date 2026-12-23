@@ -35,7 +35,7 @@ server's own instructions, so for Codex the file is not optional.
 Each command is `command -v av >/dev/null 2>&1 && av hook NAME; exit 0` (Codex runs it with
 `$SHELL -lc`), and `commandWindows` is `where av >nul 2>&1 && av hook NAME || exit /b 0` (run with
 `cmd /C`), so a machine without `av` gets nothing and no error. Each has a timeout:
-`SessionStart` 45 s, `PreToolUse` 10 s, `PostToolUse` 30 s, and `Stop` `AV_HOOK_WAIT_SECS` + 60 s
+`SessionStart` 65 s, `PreToolUse` 10 s, `PostToolUse` 30 s, and `Stop` `AV_HOOK_WAIT_SECS` + 60 s
 (660 s by default), because it may wait for work (the reasons are in
 [`../README.md`](../README.md), "Hook timeouts").
 

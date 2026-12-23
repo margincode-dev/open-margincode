@@ -1,8 +1,11 @@
 //! `av send`: this directory's project, as a git bundle, to a server on another machine
-//! (`POST /v1/repos/{name}/import/bundle`).
+//! (`POST /v1/repos/{name}/import/bundle`), then what its default branch gained since
+//! (`POST /v1/repos/{name}/trunk/bundle`), also by itself when a session starts ([`follow`]).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use serde_json::Value;
 
 use crate::client::{CliError, Client, Result};
 use crate::local;
@@ -158,12 +161,110 @@ fn empty_bundle(dir: &Path, to: &str) -> Result<()> {
     run_git(&empty, &["bundle", "create", "--quiet", to, &main]).map(|_| ())
 }
 
-/// Sends `p` unless the server has it, and waits for the import. The line to print.
-pub fn send(client: &Client, p: &Project, notes_only: bool) -> Result<String> {
+/// A bundle of `refs/heads/{p.branch}` from `base` to `tip`. A bundle names a ref as its
+/// repository does, and `tip` can be the remote's branch, so it is made in a repository of its own
+/// that borrows the project's objects.
+fn newer_bundle(p: &Project, dir: &Path, base: &str, tip: &str, to: &str) -> Result<()> {
+    run_git(dir, &["init", "--quiet", "--bare", "newer"])?;
+    let newer = dir.join("newer");
+    let objects = run_git(&p.root, &["rev-parse", "--git-path", "objects"])?;
+    let objects = p.root.join(objects);
+    std::fs::write(
+        newer.join("objects/info/alternates"),
+        format!("{}\n", objects.display()),
+    )
+    .map_err(|e| fail(format!("cannot prepare what to send: {e}")))?;
+    let branch = format!("refs/heads/{}", p.branch);
+    run_git(&newer, &["update-ref", &branch, tip])?;
+    let range = format!("{base}..{branch}");
+    run_git(&newer, &["bundle", "create", "--quiet", to, &range]).map(|_| ())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum What {
+    /// The project, or what is new of it when the server has it.
+    All,
+    /// None of the code.
+    NotesOnly,
+    /// Only what is new.
+    Newer,
+}
+
+/// Sends `p`, waits for the server to have it and returns the line to print. From then on a
+/// session sends its new commits, unless none of its code is there.
+pub fn send(client: &Client, p: &Project, what: What) -> Result<String> {
     let name = &p.name;
-    if let Some(line) = already_there(client, p)? {
+    let there = there(client, p)?;
+    let line = match (&there, what) {
+        (There::No, What::Newer) => {
+            return Err(fail(format!(
+                "{name} is not there any more: `av send` sends it whole again"
+            )));
+        }
+        (There::No, _) => send_whole(client, p, what == What::NotesOnly)?,
+        (There::NotesOnly, _) => format!("{name} is already there, for notes only"),
+        (There::Imported, _) => format!("{name} is already there"),
+        (There::Sent { .. }, What::NotesOnly) => format!(
+            "{name} is already there with its code, which stays; no new commit is sent from here"
+        ),
+        (There::Sent { head }, _) => send_newer(client, p, head)?,
+    };
+    if what == What::Newer {
         return Ok(line);
     }
+    let follows = what == What::All && matches!(there, There::No | There::Sent { .. });
+    crate::login::set_sent(&p.root, client.base(), follows.then_some(name.as_str()))?;
+    Ok(if follows {
+        format!(
+            "{line}\nNew commits of {} are sent when a session starts here (`av send --stop` ends \
+             that)",
+            p.branch
+        )
+    } else {
+        line
+    })
+}
+
+/// `av send --stop`.
+pub fn stop(client: &Client) -> Result<String> {
+    let root = local::git_root()?;
+    let Some((_, name)) = crate::login::sent_from(client.base(), &root) else {
+        return Ok("no new commit is sent from here".into());
+    };
+    crate::login::set_sent(&root, client.base(), None)?;
+    Ok(format!(
+        "new commits of {name} stay on this machine; what was sent stays at {}",
+        client.base()
+    ))
+}
+
+/// When a session starts in `dir`: sends the new commits of its project, if `av send` sent it to
+/// `url`, in a process of its own so that the session does not wait. What it says is in
+/// `$AV_HOME/send.log`.
+pub fn follow(url: &str, dir: &Path) {
+    let Some((root, _)) = crate::login::sent_from(url, dir) else {
+        return;
+    };
+    let run = || -> std::io::Result<()> {
+        let log = std::fs::File::create(local::av_home().join("send.log"))?;
+        let mut cmd = Command::new(std::env::current_exe()?);
+        cmd.args(["--url", url, "send", "--newer"])
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log);
+        // the end of the hook, or Ctrl-C in the agent, does not stop it
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        cmd.spawn().map(|_| ())
+    };
+    if let Err(e) = run() {
+        eprintln!("av: new commits were not sent: {e}");
+    }
+}
+
+fn send_whole(client: &Client, p: &Project, notes_only: bool) -> Result<String> {
+    let name = &p.name;
     let dir = tempfile::tempdir().map_err(|e| fail(format!("no temporary directory: {e}")))?;
     let file = dir.path().join("sent.bundle");
     let to = file.to_string_lossy();
@@ -174,23 +275,7 @@ pub fn send(client: &Client, p: &Project, notes_only: bool) -> Result<String> {
         run_git(&p.root, &["bundle", "create", "--quiet", &to, &p.from])?;
         &p.branch
     };
-    let size = std::fs::metadata(&file)
-        .map_err(|e| fail(format!("the bundle was not made: {e}")))?
-        .len();
-    if size > MAX_BUNDLE_BYTES {
-        return Err(fail(format!(
-            "{name} is {} MiB with its history, over the {} MiB a server takes: pass --notes-only \
-             to keep notes without the code",
-            size >> 20,
-            MAX_BUNDLE_BYTES >> 20
-        )));
-    }
-    client.post_file(
-        &format!("/v1/repos/{}/import/bundle", crate::urlencode(name)),
-        &[("branch", branch)],
-        &file,
-        size,
-    )?;
+    post(client, p, "import/bundle", branch, &file)?;
     crate::wait_import(client, name)?;
     Ok(if notes_only {
         format!("{name} added for notes; your code stays on this machine")
@@ -199,15 +284,79 @@ pub fn send(client: &Client, p: &Project, notes_only: bool) -> Result<String> {
     })
 }
 
-/// The line to print when the server has a repository of this name that is this project; an error
-/// when it is another one: the two would share one memory.
-fn already_there(client: &Client, p: &Project) -> Result<Option<String>> {
+fn post(client: &Client, p: &Project, route: &str, branch: &str, file: &Path) -> Result<Value> {
+    let name = &p.name;
+    let size = std::fs::metadata(file)
+        .map_err(|e| fail(format!("the bundle was not made: {e}")))?
+        .len();
+    if size > MAX_BUNDLE_BYTES {
+        return Err(fail(format!(
+            "what there is to send of {name} is {} MiB with its history, over the {} MiB a server \
+             takes: pass --notes-only to keep notes without the code",
+            size >> 20,
+            MAX_BUNDLE_BYTES >> 20
+        )));
+    }
+    client.post_file(
+        &format!("/v1/repos/{}/{route}", crate::urlencode(name)),
+        &[("branch", branch)],
+        file,
+        size,
+    )
+}
+
+/// Sends what the default branch gained since `head`, the server's newest commit.
+fn send_newer(client: &Client, p: &Project, head: &str) -> Result<String> {
+    let (name, branch) = (&p.name, &p.branch);
+    let follows = |a: &str, b: &str| git(&p.root, &["merge-base", "--is-ancestor", a, b]).is_some();
+    let tip = run_git(&p.root, &["rev-parse", &p.from])?;
+    if follows(&tip, head) {
+        return Ok(format!("{name} is there and up to date"));
+    }
+    let another_way = || {
+        format!(
+            "{name} is there, with commits that {branch} here does not have: nothing was sent, \
+             and nothing there was changed"
+        )
+    };
+    if !follows(head, &tip) {
+        return Ok(another_way());
+    }
+    let dir = tempfile::tempdir().map_err(|e| fail(format!("no temporary directory: {e}")))?;
+    let file = dir.path().join("newer.bundle");
+    newer_bundle(p, dir.path(), head, &tip, &file.to_string_lossy())?;
+    match post(client, p, "trunk/bundle", branch, &file) {
+        Ok(_) => {}
+        // it moved since `head` was read
+        Err(CliError::Api { status: 409, .. }) => return Ok(another_way()),
+        Err(e) => return Err(e),
+    }
+    let range = format!("{head}..{tip}");
+    let n = run_git(&p.root, &["rev-list", "--count", &range])?;
+    let s = if n == "1" { "" } else { "s" };
+    Ok(format!("{n} new commit{s} of {branch} sent to {name}"))
+}
+
+/// What the server has under the project's name.
+enum There {
+    No,
+    NotesOnly,
+    /// This project, which the server took from a path or an address of its own and follows there.
+    Imported,
+    /// This project, sent from a checkout. `head` is its newest commit there.
+    Sent {
+        head: String,
+    },
+}
+
+/// An error when the server has another project of this name: the two would share one memory.
+fn there(client: &Client, p: &Project) -> Result<There> {
     let name = &p.name;
     let repos = client.get("/v1/repos", &[])?;
-    let listed = |r: &serde_json::Value| r["name"].as_str() == Some(name);
-    if !repos.as_array().is_some_and(|all| all.iter().any(listed)) {
-        return Ok(None);
-    }
+    let listed = |r: &&Value| r["name"].as_str() == Some(name);
+    let Some(repo) = repos.as_array().and_then(|all| all.iter().find(listed)) else {
+        return Ok(There::No);
+    };
     let path = format!("/v1/repos/{}/log", crate::urlencode(name));
     let log = client.get(&path, &[("limit", "200")])?;
     let commits = log["commits"].as_array().map_or(&[][..], Vec::as_slice);
@@ -215,17 +364,23 @@ fn already_there(client: &Client, p: &Project) -> Result<Option<String>> {
         .iter()
         .any(|c| c["description"].as_str().map(str::trim) == Some(NOTES_ONLY.1))
     {
-        return Ok(Some(format!("{name} is already there, for notes only")));
+        return Ok(There::NotesOnly);
     }
-    if commits
+    let ids: Vec<&str> = commits
         .iter()
         .filter_map(|c| c["change"].as_str())
-        .any(|id| p.has_commit(id))
-    {
-        return Ok(Some(format!("{name} is already there")));
+        .collect();
+    if !ids.iter().any(|id| p.has_commit(id)) {
+        return Err(fail(format!(
+            "the server already has another project called {name}, and nothing was sent: pass \
+             --name with another name for this one"
+        )));
     }
-    Err(fail(format!(
-        "the server already has another project called {name}, and nothing was sent: pass --name \
-         with another name for this one"
-    )))
+    Ok(if repo["git_source"].is_null() {
+        There::Sent {
+            head: ids[0].to_owned(),
+        }
+    } else {
+        There::Imported
+    })
 }

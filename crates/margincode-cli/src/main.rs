@@ -187,7 +187,8 @@ enum Cmd {
         no_launch: bool,
     },
     /// Send this project to a server on another machine: the commits of its default branch, never
-    /// a file git ignores or that is not committed. Does nothing when the server has it.
+    /// a file git ignores or that is not committed. When the server has it, only what that branch
+    /// gained since. From then on a session that starts here sends new commits by itself.
     Send {
         /// The project's name there (default: this directory's).
         #[arg(long)]
@@ -195,6 +196,12 @@ enum Cmd {
         /// Send none of the code: only the notes agents write are kept there.
         #[arg(long)]
         notes_only: bool,
+        /// Send no new commits from here any more. What was sent stays there.
+        #[arg(long, conflicts_with_all = ["name", "notes_only"])]
+        stop: bool,
+        /// Only new commits: never the whole project (what the session-start hook runs).
+        #[arg(long, hide = true, conflicts_with_all = ["notes_only", "stop"])]
+        newer: bool,
     },
     /// Revoke the stored token, then forget the login and the repositories bound to it. Does not
     /// undo `av init` (`av uninstall` does).
@@ -2668,9 +2675,22 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
         Cmd::Login { .. } | Cmd::Start { .. } | Cmd::Logout { .. } | Cmd::CheckRules { .. } => {
             unreachable!("handled in run")
         }
-        Cmd::Send { name, notes_only } => {
-            let project = send::Project::here(name.as_deref(), *notes_only)?;
-            println!("{}", send::send(&client, &project, *notes_only)?);
+        Cmd::Send { stop: true, .. } => println!("{}", send::stop(&client)?),
+        Cmd::Send {
+            name,
+            notes_only,
+            newer,
+            ..
+        } => {
+            let known = login::sent_from(&url, &cwd()?).map(|(_, name)| name);
+            let name = name.as_deref().or(known.as_deref());
+            let project = send::Project::here(name, *notes_only)?;
+            let what = match (notes_only, newer) {
+                (true, _) => send::What::NotesOnly,
+                (_, true) => send::What::Newer,
+                _ => send::What::All,
+            };
+            println!("{}", send::send(&client, &project, what)?);
         }
         Cmd::Init {
             name,

@@ -3,21 +3,27 @@
 //! written to a staging directory under the store root, made a bare repository there
 //! (`margincode_vcs::unbundle`) and imported as `POST /v1/repos` imports a path; the directory
 //! goes at the end. Answers 202 with the job of `GET /v1/repos/{name}/import`.
+//!
+//! `POST /v1/repos/{name}/trunk/bundle?branch=B`: what that branch gained since. The body is a
+//! bundle of `refs/heads/B` from a commit of trunk on; trunk is fast-forwarded to it. Answers as
+//! `POST /v1/repos/{name}/trunk/advance`.
 
-use std::path::Path as FsPath;
+use std::path::{Path as FsPath, PathBuf};
 
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::Response;
 use futures::{Stream, StreamExt};
-use margincode_core::{AvError, Result, check_backup_branch};
+use margincode_core::{Advance, AvError, Result, check_backup_branch};
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 
-use crate::AppState;
 use crate::api::{ImportJob, start_import};
+use crate::backup::{advance_trunk, advanced, guard};
 use crate::error::ApiError;
+use crate::{AppState, BackupAction};
 
 pub(crate) const MAX_BUNDLE_BYTES: u64 = 512 << 20;
 const STAGING: &str = ".incoming-";
@@ -49,17 +55,7 @@ pub(crate) async fn post_bundle(
         ))
         .into());
     }
-    let declared = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-    if declared.is_some_and(|n| n > MAX_BUNDLE_BYTES) {
-        return Err(too_large(MAX_BUNDLE_BYTES).into());
-    }
-    crate::disk::ensure_room(&st).await?;
-
-    let staging = staging_dir(&st)?;
-    let sent = staging.path().join("sent.bundle");
-    write_limited(body.into_data_stream(), &sent, MAX_BUNDLE_BYTES).await?;
+    let (staging, sent) = received(&st, &headers, body).await?;
     let repo = staging.path().join("repo");
     let (branch, into) = (q.branch.clone(), repo.clone());
     tokio::task::spawn_blocking(move || {
@@ -71,6 +67,81 @@ pub(crate) async fn post_bundle(
 
     let (job, _) = start_import(&st, &name, repo, Some(staging), q.mine_history)?;
     Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct NewerQuery {
+    branch: String,
+}
+
+/// What an event says of where these commits came from.
+const SENT: &str = "a checkout (av send)";
+
+pub(crate) async fn post_newer(
+    State(st): State<AppState>,
+    Path(name): Path<String>,
+    Query(q): Query<NewerQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> std::result::Result<Response, ApiError> {
+    check_backup_branch(&q.branch)?;
+    let repos = st.store.list_repos().await?;
+    let repo = repos
+        .iter()
+        .find(|r| r.name == name)
+        .ok_or_else(|| AvError::NotFound(format!("repo {name}")))?;
+    if repo.git_source.is_some() {
+        return Err(AvError::Conflict(format!(
+            "{name} was not sent from a checkout: it follows what it was imported from"
+        ))
+        .into());
+    }
+    guard(&st, &name, BackupAction::Sent { branch: &q.branch }).await?;
+
+    let (_staging, sent) = received(&st, &headers, body).await?;
+    let file = sent.clone();
+    let holds = tokio::task::spawn_blocking(move || margincode_vcs::bundle_ref(&file))
+        .await
+        .map_err(|e| AvError::Vcs(format!("reading the bundle stopped: {e}")))??;
+    let wanted = format!("refs/heads/{}", q.branch);
+    if holds != wanted {
+        return Err(AvError::Invalid(format!("the bundle holds {holds}, not {wanted}")).into());
+    }
+    let outcome = advance_trunk(&st, &name, &sent.to_string_lossy(), SENT, &q.branch)
+        .await
+        .map_err(|e| match e {
+            AvError::Vcs(why) => {
+                tracing::warn!(repo = %name, error = %why, "commits sent from a checkout were not taken");
+                AvError::Invalid(
+                    "the bundle is damaged, or starts from a commit this project does not have"
+                        .into(),
+                )
+            }
+            e => e,
+        })?;
+    if matches!(outcome, Advance::FastForwarded { .. }) {
+        crate::memory::follow_after_advance(&st, &name).await?;
+    }
+    Ok(advanced(&st, &name, &q.branch, outcome))
+}
+
+/// The request's body as a file in a staging directory, which goes with the first value.
+async fn received(
+    st: &AppState,
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<(tempfile::TempDir, PathBuf)> {
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > MAX_BUNDLE_BYTES) {
+        return Err(too_large(MAX_BUNDLE_BYTES));
+    }
+    crate::disk::ensure_room(st).await?;
+    let staging = staging_dir(st)?;
+    let sent = staging.path().join("sent.bundle");
+    write_limited(body.into_data_stream(), &sent, MAX_BUNDLE_BYTES).await?;
+    Ok((staging, sent))
 }
 
 fn staging_dir(st: &AppState) -> Result<tempfile::TempDir> {

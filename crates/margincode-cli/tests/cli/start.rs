@@ -279,9 +279,6 @@ fn send_takes_the_default_branch_and_not_the_one_checked_out() {
     let show = |p: &str| av_signed(home.path(), repo.path(), &[], &["show", p, "--repo", &name]);
     ok(show("README.md"));
     assert!(!show("wip.txt").status.success());
-
-    let again = ok(av_signed(home.path(), repo.path(), &[], &["send"]));
-    assert!(again.contains("already there"), "{again}");
 }
 
 #[test]
@@ -321,4 +318,146 @@ fn send_refuses_a_shallow_clone_with_the_command_that_mends_it() {
     let o = av_signed(home.path(), &shallow, &[], &["send"]);
     assert!(!o.status.success());
     assert!(err(&o).contains("git fetch --unshallow"), "{}", err(&o));
+}
+
+fn commit(repo: &Path, file: &str) {
+    std::fs::write(repo.join(file), "new\n").unwrap();
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "-m", file]);
+}
+
+/// Whether the server's main has `file`, asked from `repo`.
+fn has(home: &Path, repo: &Path, name: &str, file: &str) -> bool {
+    let show = ["show", file, "--repo", name];
+    av_signed(home, repo, &[], &show).status.success()
+}
+
+#[test]
+fn send_again_sends_only_what_the_default_branch_gained() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    signed_in(&d, home.path(), repo.path());
+    let send = || ok(av_signed(home.path(), repo.path(), &[], &["send"]));
+    let name = name_of(&repo);
+    let first = send();
+    assert!(first.contains("av send --stop"), "how to end it: {first}");
+
+    commit(repo.path(), "mine.txt");
+    let said = send();
+    assert!(said.contains("1 new commit of main sent"), "{said}");
+    assert!(has(home.path(), repo.path(), &name, "mine.txt"));
+    assert!(send().contains("up to date"));
+
+    // work on a branch, and main only fetched: the remote's main is the newer one
+    git(repo.path(), &["checkout", "-q", "-b", "topic"]);
+    commit(repo.path(), "theirs.txt");
+    let topic = "refs/heads/topic";
+    git(
+        repo.path(),
+        &["update-ref", "refs/remotes/origin/main", topic],
+    );
+    commit(repo.path(), "wip.txt");
+    let said = send();
+    assert!(said.contains("1 new commit of main sent"), "{said}");
+    assert!(has(home.path(), repo.path(), &name, "theirs.txt"));
+    assert!(!has(home.path(), repo.path(), &name, "wip.txt"));
+}
+
+#[test]
+fn send_leaves_a_main_that_went_another_way_alone() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    signed_in(&d, home.path(), repo.path());
+    let name = name_of(&repo);
+    ok(av_signed(home.path(), repo.path(), &[], &["send"]));
+    git(repo.path(), &["checkout", "-q", "-b", "kept"]);
+    git(repo.path(), &["checkout", "-q", "main"]);
+    commit(repo.path(), "one.txt");
+    ok(av_signed(home.path(), repo.path(), &[], &["send"]));
+
+    git(repo.path(), &["reset", "-q", "--hard", "kept"]);
+    let behind = ok(av_signed(home.path(), repo.path(), &[], &["send"]));
+    assert!(behind.contains("up to date"), "{behind}");
+    commit(repo.path(), "other.txt");
+    let said = ok(av_signed(home.path(), repo.path(), &[], &["send"]));
+    assert!(said.contains("nothing was sent"), "{said}");
+    assert!(has(home.path(), repo.path(), &name, "one.txt"));
+}
+
+/// Runs the hook a Claude Code session starts with, in `dir`.
+fn session_starts(home: &Path, dir: &Path) {
+    let input = serde_json::json!({
+        "hook_event_name": "SessionStart", "source": "startup", "cwd": dir,
+        "session_id": uuid::Uuid::new_v4().to_string(),
+    });
+    let mut child = av_signed_command(home, dir, &[], &["hook", "session-start"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    std::io::Write::write_all(&mut stdin, input.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    ok(child.wait_with_output().unwrap());
+}
+
+#[test]
+fn a_session_sends_the_new_commits_of_a_project_until_it_is_stopped() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    signed_in(&d, home.path(), repo.path());
+    let name = name_of(&repo);
+    let log = home.path().join("av/send.log");
+    session_starts(home.path(), repo.path());
+    assert!(!log.exists(), "nobody said this project may be sent");
+
+    ok(av_signed(home.path(), repo.path(), &[], &["send"]));
+    commit(repo.path(), "later.txt");
+    let tree = TempDir::new().unwrap();
+    let linked = tree.path().join("linked");
+    let to = linked.to_str().unwrap();
+    git(repo.path(), &["worktree", "add", "-q", to, "-b", "topic"]);
+    session_starts(home.path(), &linked);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !has(home.path(), repo.path(), &name, "later.txt") {
+        let said = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(std::time::Instant::now() < deadline, "{said}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    let said = ok(av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &["send", "--stop"],
+    ));
+    assert!(said.contains("stay on this machine"), "{said}");
+    std::fs::remove_file(&log).unwrap();
+    session_starts(home.path(), repo.path());
+    assert!(!log.exists(), "stopped");
+}
+
+#[test]
+fn a_session_never_sends_a_project_kept_for_notes_only() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    signed_in(&d, home.path(), repo.path());
+    for args in [&["send", "--notes-only"][..], &["send"]] {
+        let said = ok(av_signed(home.path(), repo.path(), &[], args));
+        assert!(said.contains("notes"), "{said}");
+        session_starts(home.path(), repo.path());
+        assert!(!home.path().join("av/send.log").exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn what_a_session_sends_never_makes_a_project_that_was_removed_there() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    signed_in(&d, home.path(), repo.path());
+    let o = av_signed(home.path(), repo.path(), &[], &["send", "--newer"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("is not there"), "{}", err(&o));
+    assert!(!repo_names(&d, home.path(), repo.path()).contains(&name_of(&repo)));
 }

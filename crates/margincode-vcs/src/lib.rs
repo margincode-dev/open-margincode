@@ -5,5 +5,5 @@ pub mod patch;
 /// paths off disk.
 pub mod sparse;
 
-pub use bundle::unbundle;
+pub use bundle::{bundle_ref, unbundle};
 pub use jj::{ExecBit, JjVcs, valid_component};

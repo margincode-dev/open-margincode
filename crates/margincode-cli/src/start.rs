@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::agents::Agent;
 use crate::client::{CliError, Client, Result, caller_from_env};
-use crate::send::{self, Project};
+use crate::send::{self, Project, What};
 use crate::{local, login};
 
 const MAX_JOB_CHARS: usize = 2000;
@@ -70,10 +70,11 @@ pub fn start(args: StartArgs) -> Result<()> {
             "none of the code: only the notes agents write are kept there".into()
         } else {
             format!(
-                "a copy of {} to the workspace of {} there; what git ignores or is not committed \
-                 stays here",
+                "a copy of {} to the workspace of {} there, and new commits of {} when a session \
+                 starts; what git ignores or is not committed stays here",
                 project.contents(),
-                plain(&setup.org)
+                plain(&setup.org),
+                project.branch
             )
         },
     );
@@ -109,7 +110,11 @@ pub fn start(args: StartArgs) -> Result<()> {
 fn set_up(args: &StartArgs, project: &Project, url: &str, token: &str) -> Result<()> {
     let client = Client::new(url, Some(token.to_owned()), caller_from_env()?);
     wait_for_workspace(&client)?;
-    println!("{}", send::send(&client, project, args.notes_only)?);
+    let what = match args.notes_only {
+        true => What::NotesOnly,
+        false => What::All,
+    };
+    println!("{}", send::send(&client, project, what)?);
     // `wire` leaves an existing Claude Code entry alone; it may hold another login's token
     if args.agent == Agent::Claude
         && let Err(e) = local::claude_mcp_remove(false)

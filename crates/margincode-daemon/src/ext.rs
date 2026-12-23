@@ -185,6 +185,9 @@ pub enum BackupAction<'a> {
     /// `POST /v1/repos/{name}/trunk/advance`: trunk fast-forwarded to `branch` of `remote` when
     /// that descends from it.
     Advance { remote: &'a str, branch: &'a str },
+    /// `POST /v1/repos/{name}/trunk/bundle`: trunk fast-forwarded to the commits a checkout on
+    /// another machine sent, when they descend from it. Only a repository that was itself sent.
+    Sent { branch: &'a str },
 }
 
 /// A write to a repository's shared memory, as `Guarded::MemoryWrite` names it.

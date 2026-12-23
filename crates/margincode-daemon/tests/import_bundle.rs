@@ -178,3 +178,160 @@ async fn a_repository_of_one_empty_commit_keeps_notes() {
     .await;
     assert!(status.is_success(), "{status} {body}");
 }
+
+/// `sent`, made from the source's `main` as it is now.
+async fn sent(e: &Env) -> String {
+    let uri = "/v1/repos/sent/import/bundle?branch=main";
+    let (status, body) = send(e, uri, bundle(&e.src_path, "main")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(finished(e, "sent").await["state"], "done");
+    git_out(&e.src_path, &["rev-parse", "main"])
+}
+
+fn commit(repo: &Path, file: &str, text: &str) -> String {
+    std::fs::write(repo.join(file), text).unwrap();
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "-m", file]);
+    git_out(repo, &["rev-parse", "HEAD"])
+}
+
+const NEWER: &str = "/v1/repos/sent/trunk/bundle?branch=main";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bundle_of_new_commits_moves_main_and_its_index() {
+    let staging = TempDir::new().unwrap();
+    let e = env_in(&staging).await;
+    let old = sent(&e).await;
+    let new = commit(&e.src_path, "app/later.py", "def later_on():\n    pass\n");
+    let newer = bundle(&e.src_path, &format!("{old}..main"));
+
+    let (status, body) = send(&e, NEWER, newer.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({"outcome": "fast_forwarded", "from": old, "to": new})
+    );
+    let indexed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM index_files WHERE repo = 'sent' AND scope = 'main' AND path = 'app/later.py'",
+    )
+    .fetch_one(e.state.pool())
+    .await
+    .unwrap();
+    assert_eq!(indexed, 1);
+    let payload: Value = sqlx::query_scalar(
+        "SELECT payload FROM events WHERE repo = 'sent' AND kind = 'trunk:advanced'",
+    )
+    .fetch_one(e.state.pool())
+    .await
+    .unwrap();
+    assert_eq!(payload["remote"], "a checkout (av send)", "{payload}");
+    assert!(is_empty(&staging), "the staging directory is gone");
+
+    let (status, body) = send(&e, NEWER, newer).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"outcome": "up_to_date", "head": new}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bundle_that_does_not_follow_main_leaves_it_alone() {
+    let e = env().await;
+    let old = sent(&e).await;
+    commit(&e.src_path, "one.txt", "one\n");
+    let (status, _) = send(&e, NEWER, bundle(&e.src_path, &format!("{old}..main"))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    git(&e.src_path, &["reset", "-q", "--hard", &old]);
+    commit(&e.src_path, "other.txt", "other\n");
+    let (status, body) = send(&e, NEWER, bundle(&e.src_path, &format!("{old}..main"))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["outcome"], "diverged", "{body}");
+    let main = "/v1/repos/sent/files/one.txt?at=main";
+    assert_eq!(call(&e.app, "GET", main, None).await.0, StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_commits_are_refused_where_they_cannot_be_right() {
+    let staging = TempDir::new().unwrap();
+    let e = env_in(&staging).await;
+    sent(&e).await;
+    let missing = commit(&e.src_path, "never-sent.txt", "x\n");
+    commit(&e.src_path, "later.txt", "x\n");
+    let gap = bundle(&e.src_path, &format!("{missing}..main"));
+    let whole = bundle(&e.src_path, "main");
+    for (uri, body, status, says) in [
+        // imported from a path the daemon reads: it does not follow a checkout elsewhere
+        (
+            "/v1/repos/demo/trunk/bundle?branch=main",
+            whole.clone(),
+            StatusCode::CONFLICT,
+            "demo was not sent",
+        ),
+        (
+            "/v1/repos/nowhere/trunk/bundle?branch=main",
+            whole.clone(),
+            StatusCode::NOT_FOUND,
+            "nowhere",
+        ),
+        (
+            NEWER,
+            b"no bundle".to_vec(),
+            StatusCode::BAD_REQUEST,
+            "not a git bundle",
+        ),
+        (
+            NEWER,
+            gap,
+            StatusCode::BAD_REQUEST,
+            "commit this project does not have",
+        ),
+        (
+            "/v1/repos/sent/trunk/bundle?branch=other",
+            whole,
+            StatusCode::BAD_REQUEST,
+            "refs/heads/other",
+        ),
+    ] {
+        let (got, answer) = send(&e, uri, body).await;
+        assert_eq!(got, status, "{uri}: {answer}");
+        let error = answer["error"].as_str().unwrap();
+        assert!(error.contains(says), "{uri}: {error}");
+        let root = staging.path().to_str().unwrap();
+        assert!(!error.contains(root), "no path of the daemon: {error}");
+    }
+    assert!(is_empty(&staging));
+}
+
+struct NoneSent(std::sync::Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl margincode_daemon::MergeGuard for NoneSent {
+    async fn check(&self, action: margincode_daemon::Guarded<'_>) -> Result<(), String> {
+        let margincode_daemon::Guarded::Backup { repo, action } = action else {
+            return Ok(());
+        };
+        self.0.lock().unwrap().push(format!("{repo}: {action:?}"));
+        Err("not from here".into())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guard_can_refuse_new_commits() {
+    let guard = std::sync::Arc::new(NoneSent(Default::default()));
+    let g = guard.clone();
+    let e = env_with(move |s| s.with_merge_guard(g)).await;
+    let old = sent(&e).await;
+    commit(&e.src_path, "later.txt", "x\n");
+    let newer = bundle(&e.src_path, &format!("{old}..main"));
+    let (status, body) = send(&e, NEWER, newer).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("not from here"),
+        "{body}"
+    );
+    let (_, log) = call(&e.app, "GET", "/v1/repos/sent/log?limit=1", None).await;
+    assert_eq!(log["commits"][0]["change"], old.as_str(), "{log}");
+    assert_eq!(
+        *guard.0.lock().unwrap(),
+        [r#"sent: Sent { branch: "main" }"#]
+    );
+}

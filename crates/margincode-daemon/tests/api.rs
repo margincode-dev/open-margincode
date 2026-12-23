@@ -2478,6 +2478,7 @@ impl margincode_daemon::MergeGuard for BackupGuard {
             BackupAction::Advance { remote, branch } => {
                 format!("{repo}: advance from {remote} {branch}")
             }
+            BackupAction::Sent { branch } => format!("{repo}: sent {branch}"),
         };
         self.asked.lock().unwrap().push(what);
         if self.allow {

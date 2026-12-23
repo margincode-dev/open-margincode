@@ -24,6 +24,16 @@ pub struct Credentials {
     /// command there says it goes to the default address instead.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub signed_out: BTreeMap<String, String>,
+    /// Main checkouts whose project `av send` sent: a session there sends its new commits.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sent: BTreeMap<String, Sent>,
+}
+
+/// Where a project was sent, and its name there.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sent {
+    pub url: String,
+    pub name: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -130,7 +140,11 @@ pub fn stored(url: &str, token: &str) -> bool {
 /// With nothing left in it the file is removed.
 fn save(path: &Path, creds: &Credentials) -> Result<()> {
     let failed = |e: std::io::Error| local(format!("cannot write {}: {e}", path.display()));
-    if creds.logins.is_empty() && creds.repos.is_empty() && creds.signed_out.is_empty() {
+    if creds.logins.is_empty()
+        && creds.repos.is_empty()
+        && creds.signed_out.is_empty()
+        && creds.sent.is_empty()
+    {
         return match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(e)),
             _ => Ok(()),
@@ -158,10 +172,7 @@ fn save(path: &Path, creds: &Credentials) -> Result<()> {
 
 /// The entry of `roots` for `dir` or its nearest ancestor that has one, else the one for the main
 /// checkout of the linked worktree `dir` is in.
-fn nearest<'a>(
-    roots: &'a BTreeMap<String, String>,
-    dir: &Path,
-) -> Option<(&'a String, &'a String)> {
+fn nearest<'a, V>(roots: &'a BTreeMap<String, V>, dir: &Path) -> Option<(&'a String, &'a V)> {
     if roots.is_empty() {
         return None;
     }
@@ -181,6 +192,33 @@ fn bound<'a>(creds: &'a Credentials, dir: &Path) -> Option<&'a String> {
 /// Whether a login is bound to `dir`. `false` for a file that cannot be read: `resolve` says so.
 pub fn is_bound(dir: &Path) -> bool {
     matches!(load(&path()), Ok(Some(creds)) if bound(&creds, dir).is_some())
+}
+
+/// The project `dir` is in, when it was sent to `url`: its main checkout and its name there.
+pub fn sent_from(url: &str, dir: &Path) -> Option<(PathBuf, String)> {
+    let creds = load(&path()).ok().flatten()?;
+    let (root, sent) = nearest(&creds.sent, dir)?;
+    (sent.url == same_address(url)).then(|| (root.into(), sent.name.clone()))
+}
+
+/// Remembers that the project at `root` was sent to `url` as `name`; with no name, forgets it.
+pub fn set_sent(root: &Path, url: &str, name: Option<&str>) -> Result<()> {
+    let file = path();
+    let mut creds = load(&file)?.unwrap_or_default();
+    let root = local::main_checkout(root).unwrap_or_else(|| root.into());
+    let root = real(&root).unwrap_or(root).to_string_lossy().into_owned();
+    let sent = name.map(|name| Sent {
+        url: same_address(url).to_owned(),
+        name: name.to_owned(),
+    });
+    if creds.sent.get(&root) == sent.as_ref() {
+        return Ok(());
+    }
+    match sent {
+        Some(sent) => creds.sent.insert(root, sent),
+        None => creds.sent.remove(&root),
+    };
+    save(&file, &creds)
 }
 
 /// Where this run goes: `url` (flag or `AV_URL`) or the address bound to `cwd`, else
@@ -656,6 +694,9 @@ pub fn logout(address: Option<&str>, cwd: Option<&Path>) -> Result<()> {
              revoked token, until `av uninstall` or a new `av login`."
         );
     }
+    creds
+        .sent
+        .retain(|_, sent| !issuers.contains_key(&sent.url));
     let mut unbound = 0;
     for (root, url) in std::mem::take(&mut creds.repos) {
         match issuers.get(&url) {

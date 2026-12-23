@@ -87,8 +87,8 @@ The full rules, with the functions that enforce them, are in `docs/architecture.
 - `submit`/`handoff` need an intent plus at least one decision/attempt/note/handoff record.
 - A record the write screen holds (`margincode_core::screen`) reaches no other agent until a
   person releases it (`pg::NOT_HELD`, `Record::held`); nothing is refused.
-- `main` advances only via `merge`, `revert` (adds a commit), or fast-forward from the backup
-  remote.
+- `main` advances only via `merge`, `revert` (adds a commit), or fast-forward: from the backup
+  remote, or from the checkout it was imported or sent from.
 - The daemon never runs repository commands: validations are attestations reported by clients;
   a remote checkpoint's patch is applied in process (`margincode-vcs::patch`), never `git apply`.
 - Workspace paths returned to clients are host paths (`ws_host_root`), not container paths.

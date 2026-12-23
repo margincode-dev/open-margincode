@@ -780,15 +780,34 @@ A daemon on another machine cannot read this one's directories. `av send [--name
 - **`--notes-only`** sends one empty commit instead: records, search and the board work, with no
   code on the daemon, so nothing there can say whether the code under a record changed.
 - The repository is named after the directory (a linked worktree's main checkout), or `--name`.
-  When the daemon has one of that name with a commit this one has too, nothing is sent; when that
-  one is another project, `av send` stops, because the two would share a memory.
+  When the daemon has another project of that name, `av send` stops, because the two would share a
+  memory.
 - At most 512 MiB. A shallow clone is refused with the command that completes it.
 
 The route is `POST /v1/repos/{name}/import/bundle?branch=B&mine_history=N`, with the bundle (one
 ref, no missing commits) as the body. It answers `202` with the import job of
 `GET /v1/repos/{name}/import`, `409` when the name is taken and `400` for a body that is no such
-bundle or is over the limit. The daemon keeps no path to the sender's machine, so later commits do
-not follow by themselves.
+bundle or is over the limit.
+
+**New commits.** The daemon keeps no path to the sender's machine, so this machine sends what is
+new. After `av send` or `av start` sent a project, each agent session that starts in it (the
+session-start hook, linked worktrees too) sends the commits the default branch gained since, in the
+background: the session does not wait, and the next pack reads the new main. `av send` does the
+same at once and says what it did. Never sent: another branch, uncommitted work, and anything of a
+project kept with `--notes-only`.
+
+- `av send --stop` ends it for the project; what was sent stays. `av logout` ends it too. Which
+  projects are sent is in `$AV_HOME/credentials.json`; what the last session's sending said is in
+  `$AV_HOME/send.log`.
+- Main only moves forward. When the daemon's main has commits this branch lacks (a task merged
+  there, a rewritten history here), nothing is sent and nothing changes on either side.
+- A repository the daemon imported from a path or an address of its own follows that, and takes
+  nothing from here.
+
+The route is `POST /v1/repos/{name}/trunk/bundle?branch=B`, with a bundle of `refs/heads/B` from a
+commit of main on. It answers as `POST /v1/repos/{name}/trunk/advance` (the event's `remote` is
+`a checkout (av send)`), `400` when the bundle starts from a commit the daemon lacks, and `409`
+also for a repository that was not sent.
 
 ### Full stack (Docker)
 

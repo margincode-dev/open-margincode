@@ -11,6 +11,8 @@
 - **Send a project to a daemon on another machine.** `av send` sends the default branch with its
   history, never a file git ignores or that is not committed; `--notes-only` keeps the code here
   and only the notes there. Until now such a daemon could only add a path or a mount of its own.
+  Each agent session that starts in the project then sends the commits that branch gained since;
+  `av send --stop` ends that.
 - **Codex, Grok Build and Gemini CLI stay connected after a login.** `av login` and `av start` write
   the login's token into their configuration, which is then readable by its owner only. Before, the
   entry read `AV_TOKEN`, which a login does not set, so Margincode's tools were refused in every

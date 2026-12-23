@@ -518,6 +518,9 @@ fn session_start_in(
         ),
         Host::Cursor => println!("{}", json!({"additional_context": lines.join("\n")})),
     }
+    if let Some(dir) = &dir {
+        crate::send::follow(client.base(), dir);
+    }
     if let Some(session) = session {
         snapshot_footprint(client, &session, task_ws_root);
     }

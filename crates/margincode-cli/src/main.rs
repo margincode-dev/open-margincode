@@ -3432,7 +3432,10 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             let cwd = std::env::current_dir().map_err(|e| CliError::Local(e.to_string()))?;
             let roots = claude_mem::roots(&cwd);
             let repo = match repo_for(&cli, &client, repo) {
-                Err(CliError::NoTask) => local::repo_name(&roots[0]),
+                Err(CliError::NoTask) => local::known_repo(&client, &roots[0])
+                    .ok()
+                    .flatten()
+                    .map_or_else(|| local::repo_name(&roots[0]), |(_, repo)| repo),
                 r => r?,
             };
             let db = match db {

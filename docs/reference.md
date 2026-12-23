@@ -660,6 +660,9 @@ does (`--name`, `--for` and `--no-claude` as there). Unlike `av init`, it replac
 Claude Code already has (`claude mcp remove`, then `add`), so the entry holds this login's
 address and token; the other agents' entries are rewritten by `av init` anyway. When the daemon
 has repositories but none named like this directory, it lists them and says to pass `--name`.
+The name given there is kept with the binding: the hooks, `av record`, `av context` and the other
+commands then use that project in this folder and in its linked worktrees, whatever the folder is
+called, and a later `av login` without `--name` keeps it. `av logout` forgets it.
 Outside a repository it stores the login and
 says to run it again in one. When exactly one stored login of the same address still works (an
 authorised `GET /v1/repos` on its address), `av login` reuses it and opens no browser: a second
@@ -694,7 +697,8 @@ from `av logout` is left to show.
     "<address av uses>": { "issuer": "<address given to av login>", "token": "...",
                            "expires_at": "...", "account": "...", "org": "..." }
   },
-  "repos": { "<git root>": "<address av uses>" }
+  "repos": { "<git root>": "<address av uses>" },
+  "names": { "<git root>": "<project given with --name>" }
 }
 ```
 

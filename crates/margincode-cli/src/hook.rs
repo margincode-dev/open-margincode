@@ -598,7 +598,7 @@ fn no_memory(client: &Client, dir: &Path, via: Via, failed: Option<CliError>) ->
     }
     let url = client.base();
     let expected = matches!(via, Via::Login | Via::Given) || crate::local::in_lite_store(url, root);
-    let name = crate::local::project_name(root);
+    let name = crate::local::project_name(url, root);
     match failed {
         Some(e) if expected => {
             eprintln!("av: hook session-start: {e}");

@@ -13331,6 +13331,72 @@ fn session_start_in_a_folder_that_is_not_connected_names_the_workspace_that_has_
     assert!((3.0..6.0).contains(&took), "{took}");
 }
 
+/// The folder's name is another project's: only `--name` says which one it holds.
+// macOS has no 127.0.0.2 without an alias (see `init_against_a_daemon_on_another_host_...`).
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_login_with_a_name_connects_a_folder_of_another_name() {
+    let d = start_daemon_on("127.0.0.2", Some(FAKE_LOGIN_TOKEN));
+    let s = login_server(vec![granted(&d.url)]);
+    let home = TempDir::new().unwrap();
+    let (_dir, repo) = git_repo_named("web");
+    let (_dir2, blog) = git_repo_named("source");
+    let token = [("AV_TOKEN", FAKE_LOGIN_TOKEN), ("AV_URL", d.url.as_str())];
+    for (name, source) in [("web", &d.src), ("web-blog", &blog)] {
+        let add = ["repo", "add", name, source.to_str().unwrap()];
+        ok(av_signed(home.path(), home.path(), &token, &add));
+    }
+    let av = |cwd: &Path, args: &[&str]| ok(av_signed(home.path(), cwd, &[], args));
+    let start = |cwd: &Path| {
+        let env = [("AV_HOOK_SESSION_START_SECS", "60")];
+        out(&signed_hook(
+            home.path(),
+            cwd,
+            &env,
+            "session-start",
+            claude_start(cwd),
+        ))
+    };
+
+    let login = ["login", s.url.as_str(), "--no-claude"];
+    let named = av(&repo, &[&login[..], &["--name", "web-blog"]].concat());
+    assert!(
+        named.contains("\nNext: restart your agent in this folder"),
+        "{named}"
+    );
+    let record =
+        |cwd: &Path, summary: &str| av(cwd, &["record", "--kind", "note", "--summary", summary]);
+    let kept = record(&repo, "posts are static");
+    assert!(kept.contains("web-blog/memory"), "{kept}");
+    assert!(start(&repo).contains("posts are static"));
+    assert!(av(&repo, &["context"]).contains("posts are static"));
+
+    let again = av(&repo, &login);
+    assert!(again.contains("repo web-blog already added"), "{again}");
+    let (_dir3, wt) = linked_worktree(&repo);
+    let kept = record(&wt, "from a worktree");
+    assert!(kept.contains("web-blog/memory"), "{kept}");
+    let file = credentials(home.path()).unwrap();
+    assert_eq!(
+        file["names"].as_object().unwrap().len(),
+        1,
+        "the worktree follows its main checkout: {file}"
+    );
+    let wrong = av_signed(
+        home.path(),
+        &repo,
+        &[],
+        &[&login[..], &["--name", "nope"]].concat(),
+    );
+    assert!(!wrong.status.success());
+    let kept = record(&repo, "after a wrong name");
+    assert!(kept.contains("web-blog/memory"), "{kept}");
+
+    av(&repo, &["logout"]);
+    let left = credentials(home.path()).unwrap();
+    assert!(left["names"].is_null(), "{left}");
+}
+
 #[test]
 fn a_command_in_a_folder_that_is_not_connected_names_the_login_to_run() {
     if std::net::TcpStream::connect("127.0.0.1:7420").is_ok() {

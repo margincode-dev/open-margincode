@@ -289,27 +289,36 @@ pub(crate) fn checkout_root(dir: &Path) -> Option<&Path> {
     dir.ancestors().find(|d| d.join(".git").exists())
 }
 
-/// The name a daemon's project for the git root `root` goes by, unless `av login --name` or an
-/// import chose another: its folder's, or for a linked worktree that of the main checkout.
-pub(crate) fn project_name(root: &Path) -> String {
-    repo_name(main_checkout(root).as_deref().unwrap_or(root))
+/// The name the project of the git root `root` should have at the address `url`: the one given to
+/// `av login --name`, else its folder's, or for a linked worktree that of the main checkout.
+pub(crate) fn project_name(url: &str, root: &Path) -> String {
+    crate::login::chosen_name(root, url)
+        .unwrap_or_else(|| repo_name(main_checkout(root).as_deref().unwrap_or(root)))
 }
 
 /// Whether the daemon `av up` runs on this machine holds the project of the git root `root`, read
 /// from its store on disk (`$AV_HOME/store/<name>`), so also while it is down.
 pub(crate) fn in_lite_store(url: &str, root: &Path) -> bool {
     let store = env_path("AV_STORE_ROOT").unwrap_or_else(|| av_home().join("store"));
-    local_port(url).is_some() && store.join(project_name(root)).is_dir()
+    local_port(url).is_some() && store.join(project_name(url, root)).is_dir()
 }
 
-/// The git root holding `dir` and the daemon's name for that repository (`repo_in`). `None`
+/// The git root holding `dir` and the daemon's name for that repository: the one given to
+/// `av login --name` and no other, else `repo_in`. `None`
 /// outside a git repository or when the daemon lacks it; an error when the daemon does not answer.
 pub(crate) fn known_repo(client: &Client, dir: &Path) -> Result<Option<(PathBuf, String)>> {
     let Some(root) = checkout_root(dir) else {
         return Ok(None);
     };
     let repos = client.get("/v1/repos", &[])?;
-    Ok(repo_in(&repos, root).map(|name| (root.to_path_buf(), name)))
+    let name = match crate::login::chosen_name(root, client.base()) {
+        Some(name) => repos
+            .as_array()
+            .is_some_and(|all| all.iter().any(|r| r["name"] == name.as_str()))
+            .then_some(name),
+        None => repo_in(&repos, root),
+    };
+    Ok(name.map(|name| (root.to_path_buf(), name)))
 }
 
 /// `p` canonical, without the `\\?\` Windows puts before a drive letter there.

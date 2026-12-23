@@ -26,6 +26,10 @@ Cursor once you have updated.
   workspace has time to wake up, and such a session is still asked for its records at the end. Run
   `av login` or `av init` again to get the longer hook limit too; Codex then asks to trust the hooks
   again.
+- **`av login --name NAME` works in a folder of another name.** The name is now kept with the
+  folder's login, so the hooks, `av record` and `av context` use that project there and in its git
+  worktrees. Before, it changed nothing: they went by the folder's name, and found no project or,
+  when another project had that name, the wrong one.
 - **In a folder that is not connected, `av` names the login to run.** With a login stored and no
   daemon on this machine, `av record`, `av context` and the other commands said only to start one
   with `av up`; they now add the `av login …` that connects the folder.

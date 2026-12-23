@@ -12,14 +12,16 @@ use crate::local::{self, real};
 
 pub const DEFAULT_URL: &str = "http://127.0.0.1:7420";
 
-/// `$AV_HOME/credentials.json`: the logins by the address `av` uses for each, and the git roots
-/// bound to one of them.
+/// `$AV_HOME/credentials.json`: the logins by the address `av` uses for each, the git roots
+/// bound to one of them, and the project `av login --name` named for a root.
 #[derive(Default, Serialize, Deserialize)]
 pub struct Credentials {
     #[serde(default)]
     pub logins: BTreeMap<String, Login>,
     #[serde(default)]
     pub repos: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: BTreeMap<String, String>,
     /// Git roots unbound by `av logout`, with the address given to `av login`, until the next
     /// command there says it goes to the default address instead.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -194,6 +196,22 @@ fn nearest<'a>(
 /// The address bound to `dir` or its nearest ancestor that has one.
 fn bound<'a>(creds: &'a Credentials, dir: &Path) -> Option<&'a String> {
     nearest(&creds.repos, dir).map(|(_, url)| url)
+}
+
+/// The project named for the git root `root` at the address `url`: by the root's own login, else by
+/// that of the main checkout it is a linked worktree of.
+fn chosen<'a>(creds: &'a Credentials, root: &Path, url: &str) -> Option<&'a String> {
+    let key = [real(root), local::main_checkout(root)]
+        .into_iter()
+        .flatten()
+        .map(|p| p.to_string_lossy().into_owned())
+        .find(|key| creds.repos.contains_key(key))?;
+    (same_address(&creds.repos[&key]) == same_address(url)).then(|| creds.names.get(&key))?
+}
+
+/// The project `av login --name` named for the git root `root` at the address `url`.
+pub fn chosen_name(root: &Path, url: &str) -> Option<String> {
+    chosen(&load(&path()).ok()??, root, url).cloned()
 }
 
 /// Whether a login is bound to `dir`. `false` for a file that cannot be read: `resolve` says so.
@@ -545,8 +563,13 @@ pub fn login(args: LoginArgs) -> Result<()> {
         return Ok(());
     };
     let root_key = root.to_string_lossy().into_owned();
+    let kept = chosen(&creds, &root, &url).cloned();
+    if kept.is_none() {
+        creds.names.remove(&root_key); // it named a project at another address
+    }
+    let name = args.repo_name.or(kept.as_deref());
     creds.signed_out.remove(&root_key);
-    creds.repos.insert(root_key, url.clone());
+    creds.repos.insert(root_key.clone(), url.clone());
     save(&file, &creds)?;
     println!("{} now uses {url}", root.display());
     let client = Client::new(
@@ -564,16 +587,19 @@ pub fn login(args: LoginArgs) -> Result<()> {
         &client,
         &url,
         Some(&login.token),
-        local::Repo {
-            name: args.repo_name,
-            source: None,
-        },
+        local::Repo { name, source: None },
         args.agents,
         None,
         args.agent_name,
         false,
         false,
     )?;
+    if let (Some(repo), Some(_)) = (&repo, name) {
+        // read again: an import may have taken minutes
+        let mut creds = load(&file)?.unwrap_or_default();
+        creds.names.insert(root_key, repo.clone());
+        save(&file, &creds)?;
+    }
     if let Some(repo) = &repo {
         local::seed_memory_or_warn(&client, repo, args.seed, args.mine_history);
     }
@@ -656,6 +682,7 @@ pub fn logout(address: Option<&str>, cwd: Option<&Path>) -> Result<()> {
     for (root, url) in std::mem::take(&mut creds.repos) {
         match issuers.get(&url) {
             Some(issuer) => {
+                creds.names.remove(&root);
                 creds.signed_out.insert(root, issuer.clone());
                 unbound += 1;
             }
@@ -734,6 +761,35 @@ mod tests {
         assert_eq!(t.url, "http://cell.test/o/acme");
         assert_eq!(t.token.as_deref(), Some("fake-given"));
         assert!(t.stored.is_none());
+    }
+
+    #[test]
+    fn a_chosen_name_counts_for_its_own_root_and_address() {
+        let repo = tempfile::TempDir::new().unwrap();
+        let nested = repo.path().join("vendor/nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let mut c = creds(repo.path(), "http://cell.test/o/acme");
+        let key = c.repos.keys().next().unwrap().clone();
+        c.names.insert(key, "orders-app".into());
+        let at = |dir: &Path, url: &str| chosen(&c, dir, url).cloned();
+        assert_eq!(
+            at(repo.path(), "http://cell.test/o/acme/").as_deref(),
+            Some("orders-app")
+        );
+        assert_eq!(at(repo.path(), "http://other.test"), None);
+        assert_eq!(
+            at(&nested, "http://cell.test/o/acme"),
+            None,
+            "another repository inside the folder"
+        );
+    }
+
+    #[test]
+    fn a_file_of_an_older_av_loads() {
+        let c: Credentials =
+            serde_json::from_str(r#"{"logins": {}, "repos": {"/r": "u"}}"#).unwrap();
+        assert!(c.names.is_empty());
+        assert!(!serde_json::to_string(&c).unwrap().contains("names"));
     }
 
     #[test]

@@ -476,8 +476,9 @@ The daemon can also run on the host (`cargo run -p margincode-daemon`) against t
   anchors and hashes, any cited receipt and an outbox row in one transaction.
 - **Context**: gather candidates (Postgres, the index, jj file reads, and semantic search if it is
   configured), score, fit the budget, render, update the session ledger, store the receipt.
-- **Outbox worker**: every second, claims up to 32 outbox rows (`FOR UPDATE SKIP LOCKED`, one
-  worker per database via an advisory lock), embeds runs of upserts in one call, and writes them
+- **Outbox worker**: every second, claims up to 32 outbox rows, records and conventions before
+  code, so that a note written during an import does not wait for it (`FOR UPDATE SKIP LOCKED`,
+  one worker per database via an advisory lock), embeds runs of upserts in one call, and writes them
   to Qdrant. A failed row is retried with backoff and never blocks the others.
 
 ### Concurrency

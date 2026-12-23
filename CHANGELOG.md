@@ -107,6 +107,9 @@ Cursor once you have updated.
 - **`av search` finds notes when not every word matches.** When no record has every word of the
   query, `av search` and MCP `search_history` say so and show the best 5 that have some of them;
   before, they said that nothing matches. The route's answer has a new field, `some_words`.
+- **New notes are searchable by meaning during an import.** The embedding queue now takes records
+  and conventions before code, so a note written while a repository is being imported no longer
+  waits for all of its code.
 - **Agents are asked to say where a fact lives and how to check it.** The session-start line's
   example record now has a body (`where: src/app.py:changed_fn; check: pytest -k changed_fn`),
   and the Stop hook's requests, the MCP `record` tool's description and `av record --body`'s help

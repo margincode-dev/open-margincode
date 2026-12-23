@@ -71,7 +71,8 @@ fn start_signs_in_sends_the_project_and_starts_the_tool_with_the_job() {
     );
     let (stdout, stderr) = (out(&o), err(&o));
     assert!(o.status.success(), "{stdout}\n{stderr}");
-    for part in ["ana@example.com", "acme", &name_of(&repo), "1 file", JOB] {
+    let sent = "a copy of 1 file and 1 commit of main to the workspace of acme there";
+    for part in ["ana@example.com", &name_of(&repo), sent, JOB] {
         assert!(stdout.contains(part), "{part} in {stdout}");
     }
     for secret in [FAKE_LOGIN_TOKEN, CODE] {
@@ -104,6 +105,29 @@ fn start_signs_in_sends_the_project_and_starts_the_tool_with_the_job() {
     assert!(log.contains(av_dir.to_str().unwrap()), "av is found: {log}");
     let settings = std::fs::read_to_string(home.path().join(".claude/settings.json")).unwrap();
     assert!(settings.contains("av hook session-start"), "{settings}");
+}
+
+/// Cursor and the others that `av` does not open itself are often an app with no command.
+#[test]
+fn start_connects_a_tool_that_has_no_command_here_and_says_to_open_it() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let s = setup_server(&d);
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    let o = av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &["start", &s.url, CODE, "--for", "cursor", "--yes"],
+    );
+    let (stdout, stderr) = (out(&o), err(&o));
+    assert!(o.status.success(), "{stdout}\n{stderr}");
+    let root = repo.path().canonicalize().unwrap();
+    let next = format!(
+        "Ready. Now open Cursor in {} and paste its first job:\n  {JOB}\n",
+        root.display()
+    );
+    assert!(stdout.ends_with(&next), "{stdout}");
+    assert!(home.path().join(".cursor/hooks.json").is_file());
 }
 
 #[test]

@@ -36,11 +36,13 @@ pub fn start(args: StartArgs) -> Result<()> {
     let program = program(args.agent)
         .ok_or_else(|| fail("av start connects one agent CLI: for another client use av login"))?;
     let project = Project::here(args.name, args.notes_only)?;
-    if args.launch && !on_path(program) {
+    let tool = board_name(args.agent);
+    // only one that av opens itself needs a command: Cursor is often an app without one
+    let opens = args.launch && takes_job(args.agent);
+    if opens && !on_path(program) {
         return Err(fail(format!(
-            "{} is not installed here (no `{program}` command): install it first, or pick another \
-             tool on the board. The line stays good for 30 minutes",
-            args.agent.name()
+            "{tool} is not installed here (no `{program}` command): install it first, or pick \
+             another tool on the board. The line stays good for 30 minutes"
         )));
     }
     let asked = args.yes || (std::io::stdin().is_terminal() && std::io::stdout().is_terminal());
@@ -68,12 +70,14 @@ pub fn start(args: StartArgs) -> Result<()> {
             "none of the code: only the notes agents write are kept there".into()
         } else {
             format!(
-                "{}, never a file git ignores or that is not committed",
-                project.contents()
+                "a copy of {} to the workspace of {} there; what git ignores or is not committed \
+                 stays here",
+                project.contents(),
+                plain(&setup.org)
             )
         },
     );
-    show("connects", format!("{} on this machine", args.agent.name()));
+    show("connects", format!("{tool} on this machine"));
     if !job.is_empty() {
         show("first job", job.clone());
     }
@@ -88,14 +92,17 @@ pub fn start(args: StartArgs) -> Result<()> {
             "{e}\nThe line is used up: copy a new one from the board and paste it here to go on"
         ))
     })?;
-    if !args.launch || !takes_job(args.agent) || job.is_empty() {
-        println!("Ready. Start {} here: {program}", args.agent.name());
-        if !job.is_empty() {
-            println!("Then paste its first job:\n  {job}");
+    if !opens || job.is_empty() {
+        let root = project.root.display();
+        print!("Ready. Now open {tool} in {root}");
+        if job.is_empty() {
+            println!();
+        } else {
+            println!(" and paste its first job:\n  {job}");
         }
         return Ok(());
     }
-    println!("Starting {}...", args.agent.name());
+    println!("Starting {tool}...");
     launch(args.agent, program, &job, &project.root, &signed_in.token)
 }
 
@@ -164,6 +171,14 @@ fn checked_job(job: &str) -> Result<String> {
             "refused: the job in this line does not start with a letter or a digit: write it \
              again on the board and copy the new line",
         ))
+    }
+}
+
+/// What a board calls an agent: Cursor's app and its CLI read the same files.
+fn board_name(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Cursor => "Cursor",
+        agent => agent.name(),
     }
 }
 

@@ -748,7 +748,7 @@ arguments (with `av` installed already, `av start URL CODE` alone does the rest)
 
 1. It checks this machine first and sends nothing until that passes: the address is `https://` (or
    this machine's own), the directory is in a git repository with a commit that is not a shallow
-   clone, and the agent CLI (`--for`, default Claude Code) is installed.
+   clone, and the agent CLI (`--for`, default Claude Code) is installed, when `av` opens it (step 4).
 2. It asks the address what the code is for, prints the account, the project, what is sent, which
    agent is connected and its first job, and asks once. `--yes` does not ask; without a terminal
    it is needed. Until then the code is not used.
@@ -756,8 +756,9 @@ arguments (with `av` installed already, `av start URL CODE` alone does the rest)
    workspace that is still being made, sends the project (as `av send`, below), connects the
    agent as `av init` does, and loads the rule files and git history into the memory.
 4. It starts the agent in the project with the first job, for Claude Code, Codex, Gemini CLI and
-   Grok Build. `av` is on that agent's `PATH` and `AV_TOKEN` is set for it. For the others it
-   prints the job to paste. `--no-launch` stops before this step.
+   Grok Build. `av` is on that agent's `PATH` and `AV_TOKEN` is set for it. The others, such as
+   Cursor's app, need no command on this machine: it says to open them there and prints the job to
+   paste. `--no-launch` does the same for every agent.
 
 A job that starts with anything but a letter or a digit is refused, so it cannot reach the agent
 CLI as an option or a command. A code works once; after a failure past the question, copy a new

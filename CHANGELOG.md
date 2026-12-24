@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **`av doctor` says whether your agents get their notes.** Hooks never fail an agent, so a setup
+  that stopped working looked like one that works. Run it in the project's folder: it checks the
+  daemon, the login and the project, then each agent on this computer (its hooks and `av` tools are
+  in its config, the hooks still find `av` after a Node.js update moved it, the address and key are
+  the current ones), says when each last got notes, and prints the command that repairs each
+  fault. It changes nothing and exits `1` when something is broken. For the last part, a session
+  start that got notes writes the time to `$AV_HOME/last-notes.json`, by agent and daemon address.
 - **A project keeps following a branch whose history was rewritten.** `git commit --amend` or a
   rebase, then a forced push, stopped main for good: every advance answered `diverged`, and the
   records were judged against the old code. Main now goes with the rewritten branch, and with a

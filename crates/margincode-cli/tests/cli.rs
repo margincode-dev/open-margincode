@@ -14,6 +14,8 @@ use tokio::sync::oneshot;
 // under tests/cli/, so cargo does not build it as a test binary of its own
 #[path = "cli/check_rules.rs"]
 mod check_rules;
+#[path = "cli/doctor.rs"]
+mod doctor;
 #[path = "cli/export.rs"]
 mod export;
 #[path = "cli/import_claude_mem.rs"]

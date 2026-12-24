@@ -98,7 +98,7 @@ Flash for about $0.03; it shows the loop working, not token savings. What change
 
 **Ask Claude to set it up**: `claude plugin marketplace add margincode-dev/open-margincode`, then `claude plugin
 install margincode@margincode`, then say *"set up Margincode for this repo"* (`/margincode:setup`; `/margincode:team`
-for several agents, `/margincode:doctor` when something is broken). The plugin, in
+for several agents, `/margincode:doctor` when something is broken; without the plugin, `av doctor`). The plugin, in
 `integrations/claude-code/plugin/`, carries the skills, Claude Code's four av hooks
 (`hooks/hooks.json`) and the `av` MCP server (`.mcp.json`; for Margincode Cloud, give it your
 organisation's address and a member token when Claude Code asks); setup installs the binaries and runs `av init --claude-plugin`, which
@@ -669,6 +669,34 @@ prints one line naming the file and `av uninstall --for cursor --cursor-project`
 then fails. The listed backups beside the Antigravity and OpenCode configs can hold the token
 itself. It keeps the daemon's data, the workspaces and the binaries; `docs/install.md`,
 "Uninstall", says how to remove those.
+
+### Is my memory working? (`av doctor`)
+
+Hooks never fail an agent, so a setup that stopped working looks like one that works. `av doctor`,
+run in the project's folder, checks the way from each agent to the project's notes and prints one
+line a check, with the repair under each line marked `!!`:
+
+```text
+av 0.0.15 in /home/ana/shop
+ok  project shop at https://daemon.example.com: 214 notes, signed in until 2027-03-05
+ok  Claude Code: last got notes 3 hours ago
+!!  Codex: its hooks look for av in /home/ana/.nvm/versions/node/v20.11.0/bin, where it no longer is, so they do nothing
+    av login https://daemon.example.com --for codex
+--  Cursor Agent: on this computer, not connected
+    av login https://daemon.example.com --for cursor
+```
+
+It checks that the daemon answers, takes the key and has this folder's project; then, for each
+agent `av init` can wire, that its hooks and its `av` MCP server are in its config, that the hooks
+can still find `av`, and that the server's address and key are the ones this folder uses. `--`
+is not a fault: an agent that is on this computer and not connected, or one that no session has
+started with notes yet (Codex runs new hooks only once you trust them, in `/hooks`). It changes
+nothing, never prints a key, and exits `1` when a line is marked `!!`. With no daemon it still
+checks the agents, except for the address and key.
+
+"Last got notes" is what this computer saw: each session start that got them writes the time to
+`$AV_HOME/last-notes.json`, by agent and daemon address (no project, path or session), and nothing
+is sent.
 
 ### Signing in to a shared daemon (`av login`)
 

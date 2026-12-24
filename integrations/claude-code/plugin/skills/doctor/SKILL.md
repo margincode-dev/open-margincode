@@ -10,6 +10,11 @@ in one sentence, then run the remaining checks. Never delete `~/.margincode` (th
 its Postgres database and its copies of the repositories) or anything under `~/ws` (task
 workspaces that may hold unsubmitted work) unless the user asks you to.
 
+Start with `av doctor` in the project's folder: it checks the daemon, the login, the project and
+every agent's hooks and tools, and prints the repair under each line marked `!!`. The checks below
+are for what it cannot see or repair, for an `av` without that command (0.0.14 and older), and for
+no `av` at all.
+
 If the plugin's server is a Margincode Cloud address (`/plugin`, margincode, Configure), nothing
 needs to run on this machine: skip checks 1 to 3 and do not run setup, which would start a local
 daemon and a second `av` server. Go to check 4.

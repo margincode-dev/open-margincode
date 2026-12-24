@@ -29,7 +29,7 @@ pub fn home_dir() -> Option<PathBuf> {
     margincode_agentrun::slots::home_dir()
 }
 
-fn env_path(key: &str) -> Option<PathBuf> {
+pub(crate) fn env_path(key: &str) -> Option<PathBuf> {
     std::env::var_os(key)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -1017,7 +1017,7 @@ fn claude_config_home(path: &Path) -> Option<PathBuf> {
 }
 
 /// Grok reads that file, so a second copy in `~/.grok/hooks` would fire twice.
-fn claude_settings_have_ours(path: &Path) -> bool {
+pub(crate) fn claude_settings_have_ours(path: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(path) else {
         return false;
     };
@@ -1336,6 +1336,9 @@ const INSTALL_SH_HOOKS: [&str; 5] = [
     "stop.sh",
 ];
 
+/// [`Step::what`] of an agent's MCP entry; every other step is a hook of some kind.
+pub const MCP_SERVER: &str = "MCP server `av`";
+
 /// One file `av uninstall` checks, and what it would do to it.
 pub struct Step {
     pub path: PathBuf,
@@ -1353,7 +1356,7 @@ pub fn plan_uninstall(
     mcp_json: Option<&Path>,
 ) -> Vec<Step> {
     let mut steps = Vec::new();
-    let server = "MCP server `av`";
+    let server = MCP_SERVER;
     for &agent in agents {
         let path = match agent {
             Agent::McpJson => match mcp_json {
@@ -1528,7 +1531,7 @@ fn install_sh_steps(dir: &Path) -> Vec<Step> {
 }
 
 /// The copy of Cursor's hooks `av init --cursor-project` wrote into the repository at `root`.
-fn cursor_project_step(root: &Path) -> Step {
+pub(crate) fn cursor_project_step(root: &Path) -> Step {
     let path = root.join(".cursor/hooks.json");
     let undo = cursor_hooks_without_ours(&path);
     Step {
@@ -1705,6 +1708,11 @@ pub fn claude_mcp_remove(dry_run: bool) -> Result<bool> {
             ))),
         },
     }
+}
+
+/// Whether Claude Code has an `av` MCP server in any scope, by its own CLI.
+pub(crate) fn claude_has_server() -> bool {
+    claude_quiet(&["mcp", "get", agents::SERVER]).is_ok_and(|s| s.success())
 }
 
 fn claude_quiet(args: &[&str]) -> std::io::Result<std::process::ExitStatus> {

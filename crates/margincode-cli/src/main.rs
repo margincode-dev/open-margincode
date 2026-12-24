@@ -6,6 +6,7 @@ mod containers;
 mod crates_scope;
 mod diff_check;
 mod disk;
+mod doctor;
 mod dream;
 mod edited;
 mod footprint;
@@ -117,6 +118,10 @@ enum Cmd {
         #[arg(long, value_name = "PATH")]
         source: Option<String>,
     },
+    /// Check whether the agents on this computer get the notes of this folder's project: the
+    /// daemon, the login, the project, then each agent's hooks and `av` tools, with the command
+    /// that repairs what is broken. Changes nothing; fails when something is.
+    Doctor,
     /// Take out what `av init` added to agent configs, entry by entry: hooks, the `av` MCP
     /// server, the OpenCode plugin. Works with no daemon. Keeps av's data and the binaries.
     Uninstall {
@@ -2694,6 +2699,9 @@ fn run(cli: Cli, url_given: bool) -> Result<()> {
         env_token,
         workspace.or(here).as_deref(),
     )?;
+    if let Cmd::Doctor = &cli.cmd {
+        return doctor::run(&target, client::caller_from_env()?, &cwd()?);
+    }
     let (url, token) = (target.url.clone(), target.token.clone());
     run_cmd(cli, url, url_given, token).map_err(|e| target.explain(e))
 }
@@ -2703,7 +2711,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
     match &cli.cmd {
         Cmd::Up => local::up(&client, &url)?,
         Cmd::Down => local::down(&client, &url)?,
-        Cmd::Login { .. } | Cmd::Logout { .. } | Cmd::CheckRules { .. } => {
+        Cmd::Login { .. } | Cmd::Logout { .. } | Cmd::CheckRules { .. } | Cmd::Doctor => {
             unreachable!("handled in run")
         }
         Cmd::Init {

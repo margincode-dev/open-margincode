@@ -3,6 +3,7 @@
 //! file (Plan 12: build output is the disk agents spend).
 
 mod bundle;
+mod follow;
 mod merge;
 mod merge_fuzz;
 mod patch;

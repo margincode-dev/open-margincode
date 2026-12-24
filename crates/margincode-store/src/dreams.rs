@@ -31,6 +31,30 @@ pub(crate) const VERDICT_STATE: &str = "CASE
                    ORDER BY w.id DESC LIMIT 1), 'proposed')
   END";
 
+/// Whether a record's newest effective verdict counts, as a condition on its row `ev` (`id`,
+/// `record_id`, `verdict`, `canonical`, `created_at`). A `duplicate` does not while the record it
+/// names is itself hidden by that record's newest effective verdict: the two would both be gone.
+/// Of two records that name each other the older verdict counts. One whose canonical record is
+/// superseded or held still counts: the newer record, or the person who releases it, speaks for
+/// both. When it does not count the record has no verdict in effect, whatever came before it.
+pub(crate) fn verdict_counts() -> String {
+    format!(
+        "(ev.verdict <> 'duplicate' OR NOT EXISTS (
+           SELECT 1 FROM records k
+             JOIN LATERAL (
+               SELECT v.id, v.verdict, v.canonical, v.created_at FROM record_verdicts v
+               WHERE v.record_id = k.id AND v.verdict NOT IN ('promote', 'conflict', 'suspect')
+                 AND ({VERDICT_STATE}) = 'effective'
+               ORDER BY v.created_at DESC, v.id LIMIT 1
+             ) kv ON true
+           WHERE k.id = ev.canonical
+             AND (kv.verdict IN ('duplicate', 'outdated')
+                  OR (k.draft AND kv.verdict = 'disputed'))
+             AND (kv.canonical IS DISTINCT FROM ev.record_id
+                  OR (kv.created_at, kv.id) < (ev.created_at, ev.id))))"
+    )
+}
+
 /// `against` is the handle of the rule a `conflict` names, read from its row.
 const VERDICT_COLS: &str = "v.id, v.record_id, v.verdict, v.reason, v.canonical, v.retracts,
     v.evidence, v.anchor_hashes, v.author_agent, v.dream_id, v.created_at, v.convention_text,
@@ -1086,26 +1110,32 @@ impl PgStore {
     }
 
     /// The live records of `repo` a dream may judge, at most `scan`: decisions, attempts and
-    /// notes written by agents (not mined from git), not superseded, not hidden by a verdict in
-    /// effect, with no verdict waiting for its review, and, with an `area`, anchored under it.
+    /// notes written by agents (not mined from git), not superseded, not a duplicate by a verdict
+    /// that counts, with no verdict waiting for its review, and, with an `area`, anchored under it.
     /// Those that may wait (a verdict in effect, or a decline, that no failure of their origin
     /// came after) come after the others, looked at longest ago first, so they never crowd an older
     /// record nobody looked at out of the scan and each in turn is looked at again; the others
-    /// newest first. Verdicts, declines and failures are read once per call, for `repo` only.
+    /// newest first. After them, and beside `scan`, every record that an `outdated` verdict, or a
+    /// dispute of a draft, hides: the caller keeps those whose code changed since. Verdicts,
+    /// declines and failures are read once per call, for `repo` only.
     pub async fn dream_candidates(
         &self,
         repo: &str,
         area: &str,
         scan: i64,
     ) -> Result<Vec<DreamCandidate>> {
+        let counts = verdict_counts();
         let rows = sqlx::query(&format!(
-            "WITH jv AS (
-               SELECT DISTINCT ON (v.record_id) v.record_id, v.created_at, v.verdict
+            "WITH ev AS (
+               SELECT DISTINCT ON (v.record_id) v.record_id, v.created_at, v.verdict, v.id,
+                      v.canonical
                  FROM record_verdicts v JOIN records r ON r.id = v.record_id
                  JOIN tasks t ON t.id = r.task_id
                 WHERE t.repo = $1 AND v.verdict NOT IN ('promote', 'conflict', 'suspect')
                   AND ({VERDICT_STATE}) = 'effective'
                 ORDER BY v.record_id, v.created_at DESC, v.id
+             ), jv AS (
+               SELECT * FROM ev WHERE {counts}
              ), lv AS (
                SELECT v.record_id, max(v.created_at) AS at
                  FROM record_verdicts v JOIN records r ON r.id = v.record_id
@@ -1142,12 +1172,21 @@ impl PgStore {
                 GROUP BY e.task_id
              )
              SELECT * FROM (
+             SELECT q.*, row_number() OVER (
+                      PARTITION BY q.hidden
+                      ORDER BY w.may_wait, CASE WHEN w.may_wait THEN q.looked_at END,
+                               q.created_at DESC, q.id) AS place
+             FROM (
                SELECT {RECORD_COLS},
                       EXISTS (SELECT 1 FROM record_verdicts v WHERE v.record_id = r.id)
                         AS had_verdict,
                       dc.score AS declined_score, dc.at AS declined_at,
                       jv.created_at AS judged_at, GREATEST(lv.at, dc.at) AS looked_at,
                       sn.hashes AS seen_hashes,
+                      -- as `margincode_core::standing::hides_record` (packs) reads the newest
+                      -- verdict in effect
+                      COALESCE(jv.verdict = 'outdated'
+                               OR (r.draft AND jv.verdict = 'disputed'), false) AS hidden,
                       CASE WHEN t.status = 'merged' THEN NULL
                            WHEN t.status = 'abandoned'
                              THEN CASE WHEN r.kind = 'decision' THEN f.abandoned_at END
@@ -1167,12 +1206,8 @@ impl PgStore {
                    SELECT 1 FROM record_verdicts v WHERE v.record_id = r.id
                      -- a person released the record a suspect named: that suspect waits no more
                      AND NOT (v.verdict = 'suspect' AND r.released_at IS NOT NULL)
-                     AND (({VERDICT_STATE}) = 'proposed'
-                          OR (({VERDICT_STATE}) = 'effective'
-                              AND v.verdict IN ('duplicate', 'outdated'))))
-                 -- the newest verdict in effect, as `margincode_core::standing::hides_record`
-                 -- (packs) reads it: a dispute hides a draft
-                 AND NOT (r.draft AND COALESCE(jv.verdict = 'disputed', false))
+                     AND ({VERDICT_STATE}) = 'proposed')
+                 AND jv.verdict IS DISTINCT FROM 'duplicate'
                  AND ($3 = '' OR EXISTS (
                    SELECT 1 FROM anchors a WHERE a.record_id = r.id
                      AND (a.path = $3 OR a.path LIKE replace(replace(replace($3,
@@ -1183,9 +1218,9 @@ impl PgStore {
                                         OR (q.declined_score IS NOT NULL
                                             AND NOT COALESCE(q.failed_at > q.declined_at, false))
                                         AS may_wait) w
-             ORDER BY w.may_wait, CASE WHEN w.may_wait THEN q.looked_at END,
-                      q.created_at DESC, q.id
-             LIMIT $4"
+             ) placed
+             WHERE placed.hidden OR placed.place <= $4
+             ORDER BY placed.hidden, placed.place"
         ))
         .bind(repo)
         .bind(margincode_core::history::MINED_AUTHOR)

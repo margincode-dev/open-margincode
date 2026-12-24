@@ -384,10 +384,11 @@ impl MergeGuard for AllowAll {
 /// /v1/tasks/{id}/checkpoint`, a remote checkout's patch too; not the snapshots `validate`,
 /// `submit` and `merge` take, whose answers are their own). What it returns is added to the
 /// answer beside `head_change`, `changed` and `warnings`: an object whose keys are added where the
-/// daemon's are not (the daemon's win). A `notices` field, a list of strings, is for the agent:
+/// daemon's are not (the daemon's win). A `notices` field, a list of strings, is for the agent and
+/// follows the daemon's own notices (`live.rs`: another task changing the same function):
 /// the MCP `checkpoint` tool answers with the whole object, and the Claude Code `post-edit` hook
 /// prints `notices` as `additionalContext`, so an extension can warn an agent right after an
-/// edit (another task editing the same lines, say). `Err(reason)` is logged and the answer is
+/// edit. `Err(reason)` is logged and the answer is
 /// as it was; the checkpoint itself is done by then and never fails on the hook.
 #[async_trait]
 pub trait CheckpointHook: Send + Sync {
@@ -415,7 +416,8 @@ impl CheckpointHook for NoCheckpointHook {
     }
 }
 
-/// `answer` plus the hook's keys that it lacks; a hook that fails or answers a non-object adds nothing.
+/// `answer` plus the hook's keys that it lacks, and the hook's `notices` after its own; a hook
+/// that fails or answers a non-object adds nothing.
 pub(crate) async fn with_hook(
     hook: &dyn CheckpointHook,
     task: &Task,
@@ -427,7 +429,15 @@ pub(crate) async fn with_hook(
         Ok(Value::Object(extra)) => {
             if let Some(a) = answer.as_object_mut() {
                 for (k, v) in extra {
-                    a.entry(k).or_insert(v);
+                    match (a.get_mut(&k), v) {
+                        (Some(Value::Array(ours)), Value::Array(more)) if k == "notices" => {
+                            ours.extend(more);
+                        }
+                        (Some(_), _) => {}
+                        (None, v) => {
+                            a.insert(k, v);
+                        }
+                    }
                 }
             }
         }

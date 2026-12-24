@@ -377,6 +377,20 @@ fn patch_paths(input: &Value) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The files a tool call reads or edits.
+fn tool_files(input: &Value) -> Vec<PathBuf> {
+    match input["tool_input"]["file_path"].as_str() {
+        Some(file) => vec![PathBuf::from(file)],
+        None => patch_paths(input),
+    }
+}
+
+/// `file` as the daemon names it, when it is under `root`.
+fn repo_path(file: &Path, root: &Path) -> Option<String> {
+    let path = file.strip_prefix(root).ok()?.to_str()?;
+    Some(path.replace('\\', "/"))
+}
+
 fn start_dir(input: &Value) -> Option<PathBuf> {
     let tool_file = input["tool_input"]["file_path"]
         .as_str()
@@ -1505,22 +1519,19 @@ fn pre_read_in(client: &Client) {
             (root, route, memory_ledger(&session, None))
         }
     };
-    let files = match input["tool_input"]["file_path"].as_str() {
-        Some(file) => vec![PathBuf::from(file)],
-        None => patch_paths(&input),
-    };
     let who = Who::of(&input);
+    let (by, checkout) = (by(&input).unwrap_or_default(), checkout_id(&dir));
     let mut found = Vec::new();
-    for file in files {
-        let Some(path) = file
-            .strip_prefix(&dir)
-            .ok()
-            .and_then(|p| p.to_str())
-            .map(|p| p.replace('\\', "/"))
-        else {
+    for file in tool_files(&input) {
+        let Some(path) = repo_path(&file, &dir) else {
             continue;
         };
-        let mut query = vec![("path", path.as_str()), ("session", session.as_str())];
+        let mut query = vec![
+            ("path", path.as_str()),
+            ("session", session.as_str()),
+            ("by", by.as_str()),
+            ("checkout", checkout.as_str()),
+        ];
         who.add_to(&mut query);
         match client.get(&route, &query) {
             Ok(r) => {
@@ -1890,7 +1901,10 @@ fn post_edit_in(client: &Client, agent: &str) {
 
 /// What the agent is told after the edit, if anything.
 fn post_edit_body(client: &Client, agent: &str, input: &Value) -> Option<String> {
-    let (dir, mut tf) = start_dir(input).and_then(|d| taskfile::find(&d))?;
+    let start = start_dir(input)?;
+    let Some((dir, mut tf)) = taskfile::find(&start) else {
+        return report_edits(client, input, &start);
+    };
     // a named agent whose claim was taken over checkpoints nothing, and is told on every edit:
     // a refusal on stderr reaches nobody
     let generation = match claim(&tf, agent) {
@@ -1928,7 +1942,81 @@ fn post_edit_body(client: &Client, agent: &str, input: &Value) -> Option<String>
     }
 }
 
-fn notices_text(answer: &Value) -> Option<String> {
+/// Without a task: tells the daemon which functions the edit changed, by name, and the agent who
+/// else is changing them.
+fn report_edits(client: &Client, input: &Value, start: &Path) -> Option<String> {
+    let by = by(input)?;
+    let session = memory_ledger(&session_id_of(input)?, None);
+    let (root, repo) = crate::local::known_repo(client, start).ok()??;
+    let route = format!("/v1/repos/{}/edits", crate::urlencode(&repo));
+    let checkout = checkout_id(&root);
+    let tool = Who::of(input).tool;
+    let mut notices = vec![];
+    for file in tool_files(input) {
+        let Some(path) = repo_path(&file, &root) else {
+            continue;
+        };
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let functions = crate::edited::functions(input, &file, &path, &text);
+        let edit = json!({"by": by, "session": session, "checkout": checkout, "tool": tool,
+                          "path": path, "functions": functions});
+        match client.post(&route, &edit) {
+            Ok(answer) => notices.extend(answer["notices"].as_array().cloned().unwrap_or_default()),
+            Err(e) => {
+                eprintln!("av: hook post-edit: {e}");
+                break;
+            }
+        }
+    }
+    notices_text(&json!({ "notices": notices }))
+}
+
+/// Which agent this is among those that edit without a task: the conversation, with the agent
+/// behind it for one that conversation sent (Claude Code's `agent_id`).
+fn by(input: &Value) -> Option<String> {
+    let session = session_id_of(input)?;
+    Some(match input["agent_id"].as_str() {
+        Some(agent) => format!("{session}/{agent}"),
+        None => session,
+    })
+}
+
+/// Names the folder `root` on this machine without telling its path: two sessions with one id
+/// write to the same files. Empty when it cannot be known.
+fn checkout_id(root: &Path) -> String {
+    let file = crate::local::av_home().join("machine");
+    let read = || {
+        std::fs::read_to_string(&file)
+            .ok()
+            .filter(|id| !id.is_empty())
+    };
+    let machine = read().or_else(|| {
+        std::fs::create_dir_all(crate::local::av_home()).ok()?;
+        let new = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file);
+        match new {
+            Ok(mut f) => {
+                let id = uuid::Uuid::new_v4().to_string();
+                f.write_all(id.as_bytes()).ok()?;
+                Some(id)
+            }
+            Err(_) => read(),
+        }
+    });
+    let (Some(machine), Some(root)) = (machine, crate::local::real(root)) else {
+        return String::new();
+    };
+    Sha256::digest(format!("{machine}\n{}", root.display()))
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What a checkpoint's or a submit's answer has for the agent about others on the same code.
+pub fn notices_text(answer: &Value) -> Option<String> {
     let lines: Vec<&str> = answer["notices"]
         .as_array()?
         .iter()
@@ -2124,10 +2212,13 @@ fn nudge_to_record(
         taskfile::Claim::Holds(generation) => generation,
         taskfile::Claim::TakenBy(_) => return false,
     };
-    if let Err(e) = crate::remote::checkpoint_task(client, &tf.task, generation, dir) {
-        eprintln!("av: hook stop: checkpoint failed: {e}");
-        return false;
-    }
+    let notices = match crate::remote::checkpoint_task(client, &tf.task, generation, dir) {
+        Ok(answer) => notices_text(&answer),
+        Err(e) => {
+            eprintln!("av: hook stop: checkpoint failed: {e}");
+            return false;
+        }
+    };
     let r = match client.get(&format!("/v1/tasks/{}/unrecorded", tf.task), &[]) {
         Ok(r) => r,
         Err(e) => {
@@ -2140,7 +2231,10 @@ fn nudge_to_record(
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     if r["status"] != "open" || syms.is_empty() {
-        return false;
+        if let Some(notices) = &notices {
+            print_stop_continue(host, notices);
+        }
+        return notices.is_some();
     }
     let words = last_message(input)
         .filter(|_| drafts_on())
@@ -2157,13 +2251,14 @@ fn nudge_to_record(
     if syms.len() > NUDGE_SYMBOLS {
         names.push_str(&format!(" and {} more", syms.len() - NUDGE_SYMBOLS));
     }
-    let reason = format!(
+    let mut reason = notices.map(|n| n + "\n").unwrap_or_default();
+    reason.push_str(&format!(
         "av: no record explains your changes to {names}. Record why in one call so the next \
          agent does not redo or undo it: `av record --json -` with [{{kind, summary, anchors}}] \
          (summary ≤ {MAX_SUMMARY_CHARS} chars, rest in body: {CHECK_ASK}; kind attempt for a dead end), or \
          `av submit --record \"decision: ... @ path:Symbol\"` if done. Then end your turn in a \
          line; do not recap. If nothing is worth recording, say so and stop."
-    );
+    ));
     print_stop_continue(host, &reason);
     true
 }

@@ -17,7 +17,7 @@ use crate::AppState;
 use crate::error::ApiResult;
 use crate::flow::fence;
 use crate::indexing::{
-    index_change, init_task_overlay, overlay_needs_reconcile, reconcile_task_overlay,
+    index_change, init_task_overlay, overlay_head, overlay_needs_reconcile, reconcile_task_overlay,
     update_overlay_changed,
 };
 use crate::sessions::Seen;
@@ -223,6 +223,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(crate::dream::routes())
         .merge(crate::constitution::routes())
         .merge(crate::outcomes::routes())
+        .merge(crate::live::routes())
         .merge(crate::questions::routes())
         .merge(crate::held::routes())
 }
@@ -434,6 +435,18 @@ fn visible_source(src: &std::path::Path) -> Result<()> {
     )))
 }
 
+/// Main of `name` when an import of it from `source` stopped before main's index was whole: the
+/// same import again goes on from there.
+async fn cut_off(st: &AppState, name: &str, source: Option<&str>) -> Result<Option<ChangeId>> {
+    let mut repos = st.store.list_repos().await?.into_iter();
+    let same =
+        repos.any(|r| r.name == name && source.is_some() && r.git_source.as_deref() == source);
+    if !same || st.index.scope_change(name, "main").await?.is_some() {
+        return Ok(None);
+    }
+    Ok(st.vcs.trunk(name).await.ok())
+}
+
 async fn import(
     st: &AppState,
     name: &str,
@@ -441,18 +454,18 @@ async fn import(
     remember_source: bool,
     mine_history: usize,
 ) -> Result<Imported> {
-    let main = st.vcs.init_repo(name, src).await?;
-    // the path as imported: init_repo has checked it is an existing directory
+    // the path as imported, for a repository that was not sent here
     let source = remember_source.then(|| src.canonicalize().ok()).flatten();
-    st.store
-        .register_repo(name, source.as_deref().and_then(|p| p.to_str()))
-        .await?;
+    let source = source.as_deref().and_then(|p| p.to_str());
+    let main = match cut_off(st, name, source).await? {
+        Some(main) => main,
+        None => st.vcs.init_repo(name, src).await?,
+    };
+    st.store.register_repo(name, source).await?;
     crate::build_cache::ensure_logged(st, name).await;
-    let stats = index_change(st, name, "main", &main).await?;
-    // the repo is imported and indexed whatever mining does: a failure is logged, not fatal
-    // (`av repo mine` can try again)
+    // mining is no reason for an import to fail: that is logged (`av repo mine` can try again)
     let mined = if mine_history > 0 {
-        match crate::history::mine(st, name, mine_history).await {
+        match crate::history::mine(st, name, mine_history, None).await {
             Ok(m) => Some(m.records),
             Err(e) => {
                 tracing::warn!(repo = name, error = %e, "mining git history failed");
@@ -462,6 +475,8 @@ async fn import(
     } else {
         None
     };
+    // last: main's index is what says that the import is whole (`cut_off`)
+    let stats = index_change(st, name, "main", &main).await?;
     Ok((main, stats.parsed + stats.cached, mined))
 }
 
@@ -475,7 +490,8 @@ fn import_job(st: &AppState, name: &str) -> Result<ImportJob> {
 }
 
 /// The state of a repo's import: `running`, `done` (with `main_change` and `indexed_files`) or
-/// `failed` (with `error`; the half-made repo is gone, so the same name can be imported again).
+/// `failed` (with `error`; the same import can be sent again, and goes on where it stopped when
+/// the copy was made).
 async fn get_import(State(st): State<AppState>, Path(name): Path<String>) -> ApiResult<ImportJob> {
     Ok(Json(import_job(&st, &name)?))
 }
@@ -875,6 +891,9 @@ pub(crate) struct RecordsAtQuery {
     /// The agent tool asking (`claude-code`, `codex`, ...), noted with the session.
     pub(crate) tool: Option<String>,
     pub(crate) model: Option<String>,
+    /// Without a task: which agent asks and in which checkout (`live::EditsBody`).
+    pub(crate) by: Option<String>,
+    pub(crate) checkout: Option<String>,
 }
 
 /// What other tasks recorded about one file: for a hook to show an agent as it opens the file, so the why
@@ -886,7 +905,12 @@ async fn records_at(
 ) -> ApiResult<margincode_pack::RecordsAt> {
     let session = q.session.as_deref().filter(|s| !s.trim().is_empty());
     let path = q.path.trim().trim_start_matches("./");
-    let answer = st.packer.records_at(task_id(id), path, session).await?;
+    let mut answer = st.packer.records_at(task_id(id), path, session).await?;
+    if let Some(session) = session {
+        let task = st.store.get_task(task_id(id)).await?;
+        let reader = crate::live::Reader::Task(&task);
+        crate::live::before_edit(&st, &task.repo, path, reader, session, &mut answer).await;
+    }
     // without a session it is not an agent opening the file (`av notes` asks for each changed one)
     if let Some(seen) = Seen::of(session, q.tool.as_deref(), q.model.as_deref()) {
         crate::outcomes::note_read(&st, task_id(id), path, false);
@@ -919,8 +943,7 @@ async fn checkpoint(
     }
     let (head, changed, warnings) = snapshot_and_index(&st, &task).await?;
     let answer = json!({ "head_change": head, "changed": changed, "warnings": warnings });
-    let answer =
-        crate::ext::with_hook(st.checkpoint_hook.as_ref(), &task, &head, &changed, answer).await;
+    let answer = crate::live::after_checkpoint(&st, &task, &head, &changed, answer).await;
     Ok(Json(answer).into_response())
 }
 
@@ -1167,7 +1190,8 @@ pub(crate) async fn write_record(
     if let (true, Some(old)) = (anchors.is_empty(), &old) {
         anchors = old.anchors.clone();
     }
-    let warnings = qualify_anchors(st, task, &mut anchors).await?;
+    let mut warnings = own_paths(st, task, &mut anchors).await?;
+    warnings.extend(qualify_anchors(st, task, &mut anchors).await?);
     let hashes = st.packer.anchor_hashes(task.id, &anchors).await?;
     let stamp = writer
         .stamp(st, task, b.session.as_deref(), b.draft, b.outside_lost)
@@ -1205,6 +1229,64 @@ pub(crate) async fn write_record(
         }
     }
     Ok((record, warnings))
+}
+
+/// Names each anchor's file as the repository does: `./` goes, and so does what a full path has in
+/// front of it (agents' own file tools use full paths): the root of the task's workspace or of the
+/// checkout the repo was imported from, else, for a checkout elsewhere, all up to a folder named
+/// as the repo, when the rest is a file of it. Answers the full paths that are left as given.
+pub(crate) async fn own_paths(
+    st: &AppState,
+    task: &Task,
+    anchors: &mut [Anchor],
+) -> Result<Vec<String>> {
+    let mut warnings = vec![];
+    for a in anchors {
+        let mut path = a.path.replace('\\', "/");
+        while let Some(rest) = path.strip_prefix("./") {
+            path = rest.to_owned();
+        }
+        if path.starts_with('/') || path.get(1..3) == Some(":/") {
+            match below_root(st, task, &path).await? {
+                Some(own) => path = own,
+                None => warnings.push(format!(
+                    "anchor `{path}`: this path is not in the project; the record is kept, but \
+                     reading the file will not show it (name the file from the repository's root, \
+                     e.g. `src/app.py`)"
+                )),
+            }
+        }
+        a.path = path;
+    }
+    Ok(warnings)
+}
+
+async fn below_root(st: &AppState, task: &Task, path: &str) -> Result<Option<String>> {
+    let mut repos = st.store.list_repos().await?.into_iter();
+    let source = repos
+        .find(|r| r.name == task.repo)
+        .and_then(|r| r.git_source);
+    let workspace = task.workspace_path.to_string_lossy();
+    for root in [Some(&*workspace), source.as_deref()].into_iter().flatten() {
+        if let Some(rest) = path.strip_prefix(root).and_then(|r| r.strip_prefix('/'))
+            && !root.is_empty()
+        {
+            return Ok(Some(rest.to_owned()));
+        }
+    }
+    let folder = format!("/{}/", task.repo);
+    for (at, _) in path.match_indices(&folder) {
+        let rest = &path[at + folder.len()..];
+        if st
+            .vcs
+            .read_file(&task.repo, overlay_head(task), rest)
+            .await
+            .is_ok()
+        {
+            return Ok(Some(rest.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 /// An anchor names a symbol by its qualified name (`PgStore.create_task`), and `unrecorded` and

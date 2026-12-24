@@ -615,12 +615,27 @@ impl Packer {
         } else {
             task.id
         };
+        let former = self.store.former_paths(&task.repo, path).await?;
+        let mut paths = vec![path.to_owned()];
+        paths.extend(former.iter().map(|(p, _)| p.clone()));
         let mut recs = self
             .store
-            .records_anchored_to(&task.repo, &[path.to_owned()], &[])
+            .records_anchored_to(&task.repo, &paths, &[])
             .await?;
+        // a record of a former path is judged and shown at this one
+        for r in &mut recs {
+            let moved = |p: &str| {
+                former
+                    .iter()
+                    .any(|(f, until)| f == p && r.created_at < *until)
+            };
+            for a in r.anchors.iter_mut().filter(|a| moved(&a.path)) {
+                a.path = path.to_owned();
+            }
+        }
         recs.retain(|r| {
-            r.task_id != reader
+            r.anchors.iter().any(|a| a.path == path)
+                && r.task_id != reader
                 && !matches!(
                     r.kind,
                     margincode_core::RecordKind::Intent

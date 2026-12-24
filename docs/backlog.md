@@ -7,6 +7,15 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-24: a sent project does not follow a rewritten history
+
+- **Where.** `av send` after `git commit --amend` or a rebase of the branch that was sent;
+  `import_bundle::post_newer`, pull request 241. Known from the code: `advance_to` keeps nothing as seen
+  of a bundle, so it answers `409`, `diverged`.
+- **Why it stays so.** Two checkouts can send to one project, and one of them must not take the other's
+  commits off main. To follow, the daemon has to know which checkout sent what.
+- **Way round.** Send it under another name (`av send --name`).
+
 ## 2026-12-23: new commits of a partial clone may not be sent
 
 - **Where.** `av send` in a clone made with `--filter=blob:none`, when the newer commits are only
@@ -18,6 +27,35 @@ the suspected cause, marked as a guess; the status.
   one has no promisor remote to fetch the missing files from. In the clone itself the same bundle is
   made.
 - **Way round.** `git checkout main && git pull`, which fetches those files.
+
+## 2026-12-24: what the fixes of following, imports, dreams and anchors left open
+
+Seen by reading the code while the entry below this one was worked on, unless it says otherwise. No
+note is lost by any of them.
+
+1. **Packs, the memory map and dreams do not follow a moved file.** Only the notes of a file being
+   read look at its old paths (`IntentStore::former_paths`). A dream is still told that the code is
+   gone, so it may judge such a note `outdated`; it can be brought back (`av verdict retract`).
+2. **A main put back to an older commit has young notes hashed again.** `memory::settle` takes the
+   first change of a file within a day as the code the note is about. After a rewind that is the
+   older code, so the note reads as current there, and is marked when the newer code comes again.
+3. **A language `av` learns to index later makes its notes read `changed since recorded` once.**
+   Until then they stand for the whole file; the symbol's own hash is another value.
+4. **A symbol in a file over `MAX_FILE_BYTES` reads as gone**, in the languages `av` indexes: the
+   file is left out of the index, and the note does not fall back to the whole file.
+5. **A merge does not hash the notes of its task again.** `settle` sees only what was written without a
+   task, so a task's note is compared with the code as it was in the workspace.
+6. **While a task is open, no dream can call its note on missing code `outdated`**, also when the code
+   was given up. Closing the task (merged or abandoned) ends that.
+7. **`av dream` leaves its run open when only the last call fails.** The error of the final
+   `POST /v1/dreams/{id}/finish` is returned without marking the run failed, as the errors before it
+   do; the next run waits until the daemon calls the old one abandoned.
+8. **An import cut off by a restart is listed as a normal project** until it is asked for again, with an
+   empty memory map and no sign that its index is missing.
+9. **Under `nohup` two tests of the CLI do not pass**, seen in both of two runs of the whole suite:
+   `an_interrupted_dream_ends_its_agent_too` fails and `an_interrupted_watch_ends_its_command_too`
+   never ends. Both send SIGHUP, which `nohup` tells every child to ignore. Run the suite without it.
+
 - **Status.** Open.
 
 ## 2026-12-23: what the check of losing memory before 0.0.13 left open
@@ -28,9 +66,11 @@ deleted by any of them; most hide one, or stop something without saying so. In t
 1. **An import cut half way can never be finished.** Killed during `POST /v1/repos`, the daemon keeps
    the repository's store without its index; a second import answers `repo ... already exists`, and
    nothing deletes or renames a repository.
+   Fixed after 0.0.14 ("An import cut off by a restart can be finished").
 2. **Rewritten history stops the following of a remote for good.** `git commit --amend`, then
    `push -f`: every `trunk/advance` answers `409`, also when `main` here holds no work of its own.
    Guess at a fix: when trunk is the remote head fetched last time, or an ancestor of it, move it.
+   Fixed after 0.0.14 ("A project keeps following a branch whose history was rewritten").
 3. **Lite mode's Postgres gone, the daemon stays.** After its server process is killed, `/healthz`
    answers 200, `av up` says `daemon already running`, and every request ends in `500` after 30 s,
    until a restart. The same after an `av down` interrupted while an agent waits for work, then
@@ -39,17 +79,24 @@ deleted by any of them; most hide one, or stop something without saying so. In t
 4. **A dream can hide a record about code that is not on `main` yet, for good.** The verdict is
    `outdated`, since the code is not there. When the code lands, the record stays hidden and no later
    dream is handed it, for its verdict holds no hash of the code. `av verdict retract` brings it back.
+   Fixed after 0.0.14 ("A dream no longer hides a note because its code is not on `main` yet").
 5. **Two records named duplicates of each other are both hidden.** A verdict's canonical record is
    checked when it is proposed, not when it is agreed to.
+   Fixed after 0.0.14 ("Two notes that say the same are never both hidden").
 6. **One bad character in the dream agent's JSON throws the run away.** `read_output` fails before the
    round that would let the agent correct it.
+   Fixed after 0.0.14 ("One bad character no longer costs a whole dream").
 7. **An anchor the repository cannot match is stored without a word.** An absolute path, `./app.py`, a
    path relative to a subdirectory, or a file `main` lacks: the note is in the session's pack and in
    search, but not shown when its file is read.
+   Fixed after 0.0.14 for all but a file `main` lacks ("Notes on code in any language").
 8. **Only `.py`, `.ts`, `.tsx` and `.rs` symbols are indexed**, so an anchor on a symbol of any other
    language reads `(anchor_stale)` from its first minute, and a change of that code is never noticed.
+   Fixed after 0.0.14 ("Notes on code in any language").
 9. **A moved file's records are not shown when it is read** at its new path. They stay in packs, as
    `(anchor_stale)`.
+   Fixed after 0.0.14 for reading the file ("A moved file keeps its notes"). Open: packs, the
+   memory map and dreams still take the code as gone, so a dream may call such a record outdated.
 10. **A lost or empty Qdrant is not noticed.** The next write makes the collections again, with that
     one point; packs lose the older records found by meaning until someone runs `av reindex`.
     Embedding failures are only in `outbox.last_error`, never in the log. *Fixed: the daemon
@@ -59,6 +106,7 @@ deleted by any of them; most hide one, or stop something without saying so. In t
     worker's advisory lock then stays on a pooled connection, and the queue stands still for a while.
     *Fixed: it runs on a task of its own, and the CLI polls it.*
 12. **Commits made after the first `av init` or `av login` are not mined.** Only those two call `seed`.
+    Fixed after 0.0.14 ("Commits that arrive later become notes too").
 13. **`av import claude-mem` reads the newest 500** and does not say that there are more. *Fixed:
     it says how many and the `--limit` that reads them.*
 14. **A batch that fails half way does not name what was not stored** (`av record --json`), so an agent
@@ -1467,4 +1515,14 @@ deleted by any of them; most hide one, or stop something without saying so. In t
   second. Widening all of `bench/results/` made each checkpoint 4.2 s.
 - **Guess.** The snapshot walks every widened file on disk; a path that a sparse pattern already
   covers could skip the walk.
+- **Status.** Open.
+
+## 2026-12-24: a timing test failed once beside two other suites
+
+- **Where.** `rule_check::tests::many_long_wildcard_gitignore_lines_stop_at_the_byte_cap_fast`
+  (`crates/margincode-cli/src/rule_check.rs`), on a 4-core Linux container running three test
+  programs at a time.
+- **Seen.** It took 8.6 s and failed its time limit. The program it is in passed three times in a row
+  on the idle machine, in about 2 s each.
+- **Guess.** The machine was busy; the limit is on wall-clock time.
 - **Status.** Open.

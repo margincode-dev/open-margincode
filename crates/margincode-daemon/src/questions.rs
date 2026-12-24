@@ -71,7 +71,7 @@ async fn ask(
         },
     }
     .checked()?;
-    let anchors = b.anchors.unwrap_or_default();
+    let mut anchors = b.anchors.unwrap_or_default();
     let mut agent = b.agent.unwrap_or_default().trim().to_owned();
     if agent.is_empty() {
         return Err(AvError::Invalid("agent must name who asks".into()).into());
@@ -108,6 +108,7 @@ async fn ask(
     }
     // the anchored code is hashed as it is now, as `record` does
     snapshot_and_index(&st, &task).await?;
+    crate::api::own_paths(&st, &task, &mut anchors).await?;
     let level = match profile_of(&st.store.list_profiles().await?, &task.owner_agent) {
         Some(owner) => st.store.ask_level(&owner.name).await?,
         None => None,

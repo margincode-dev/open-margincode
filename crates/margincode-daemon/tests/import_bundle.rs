@@ -204,6 +204,9 @@ async fn a_bundle_of_new_commits_moves_main_and_its_index() {
     let old = sent(&e).await;
     let new = commit(&e.src_path, "app/later.py", "def later_on():\n    pass\n");
     let newer = bundle(&e.src_path, &format!("{old}..main"));
+    let git_dir = e._store.path().join("sent/git");
+    let seen = || git_out(&git_dir, &["for-each-ref", "refs/av/seen"]);
+    let before = seen();
 
     let (status, body) = send(&e, NEWER, newer.clone()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -226,6 +229,7 @@ async fn a_bundle_of_new_commits_moves_main_and_its_index() {
     .unwrap();
     assert_eq!(payload["remote"], "a checkout (av send)", "{payload}");
     assert!(is_empty(&staging), "the staging directory is gone");
+    assert_eq!(seen(), before, "a bundle has no branch to follow");
 
     let (status, body) = send(&e, NEWER, newer).await;
     assert_eq!(status, StatusCode::OK, "{body}");

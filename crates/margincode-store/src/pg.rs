@@ -865,6 +865,32 @@ pub(crate) const NOT_SUPERSEDED: &str =
     "NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id
                    AND (n.held_reason IS NULL OR n.released_at IS NOT NULL))";
 
+impl PgStore {
+    /// Keeps that the files of `moves` (old path, new path) moved in main's `change`, once.
+    pub async fn add_moves(
+        &self,
+        repo: &str,
+        change: &ChangeId,
+        moves: &[(String, String)],
+    ) -> Result<()> {
+        let (old, new): (Vec<&str>, Vec<&str>) =
+            moves.iter().map(|(o, n)| (o.as_str(), n.as_str())).unzip();
+        sqlx::query(
+            "INSERT INTO file_moves (repo, old_path, new_path, change_id)
+             SELECT $1, o, n, $4 FROM unnest($2::text[], $3::text[]) AS m (o, n)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(repo)
+        .bind(old)
+        .bind(new)
+        .bind(&change.0)
+        .execute(&self.pool)
+        .await
+        .map_err(serr)?;
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl IntentStore for PgStore {
     async fn add_verdict(
@@ -2083,6 +2109,24 @@ impl IntentStore for PgStore {
         rows.iter().map(task_from_row).collect()
     }
 
+    async fn live_tasks(&self, repo: &str) -> Result<Vec<(Task, Vec<String>)>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {TASK_COLS},
+                    ARRAY(SELECT x.path FROM task_touched x WHERE x.task_id = t.id
+                          ORDER BY x.path COLLATE \"C\") AS touched
+             FROM tasks t
+             WHERE t.repo = $1 AND t.status NOT IN ('merged', 'abandoned')
+             ORDER BY t.created_at, t.slug COLLATE \"C\""
+        ))
+        .bind(repo)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        rows.iter()
+            .map(|r| Ok((task_from_row(r)?, r.try_get("touched").map_err(serr)?)))
+            .collect()
+    }
+
     async fn add_record_with(
         &self,
         r: NewRecord,
@@ -2181,6 +2225,28 @@ impl IntentStore for PgStore {
         self.hydrate_records(rows).await
     }
 
+    async fn former_paths(
+        &self,
+        repo: &str,
+        path: &str,
+    ) -> Result<Vec<(String, chrono::DateTime<chrono::Utc>)>> {
+        // each step goes back in time, so a file that moved there and back ends the walk
+        sqlx::query_as(
+            "WITH RECURSIVE former (path, until) AS (
+               SELECT $2::text, 'infinity'::timestamptz
+               UNION
+               SELECT m.old_path, m.moved_at FROM file_moves m JOIN former f
+                 ON m.repo = $1 AND m.new_path = f.path AND m.moved_at < f.until
+             )
+             SELECT path, max(until) FROM former WHERE until < 'infinity' GROUP BY path",
+        )
+        .bind(repo)
+        .bind(path)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)
+    }
+
     async fn recent_records(&self, repo: &str, limit: usize) -> Result<Vec<Record>> {
         let rows = sqlx::query(&format!(
             "SELECT {RECORD_COLS} FROM records r JOIN tasks t ON t.id = r.task_id
@@ -2207,6 +2273,7 @@ impl IntentStore for PgStore {
         }
         let ids: Vec<Uuid> = ids.iter().map(|id| id.0).collect();
         let state = crate::dreams::VERDICT_STATE;
+        let counts = crate::dreams::verdict_counts();
         let rows = sqlx::query(&format!(
             "SELECT r.id, t.status,
                     (SELECT max(e.at) FROM events e
@@ -2214,11 +2281,13 @@ impl IntentStore for PgStore {
                     ev.id AS verdict_id, ev.verdict, ev.reason, ev.anchor_hashes, ov.overruled
              FROM records r JOIN tasks t ON t.id = r.task_id
              LEFT JOIN LATERAL (
-               SELECT v.id, v.verdict, v.reason, v.anchor_hashes FROM record_verdicts v
+               SELECT v.id, v.record_id, v.verdict, v.canonical, v.created_at, v.reason,
+                      v.anchor_hashes
+               FROM record_verdicts v
                WHERE v.record_id = r.id AND v.verdict NOT IN ('promote', 'conflict', 'suspect')
                  AND ({state}) = 'effective'
                ORDER BY v.created_at DESC, v.id LIMIT 1
-             ) ev ON true
+             ) ev ON {counts}
              LEFT JOIN LATERAL (
                SELECT jsonb_agg(jsonb_build_object(
                         'id', v.id, 'reason', v.reason,

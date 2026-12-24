@@ -27,6 +27,13 @@ async fn post_item(e: &Env, repo: &str, title: &str, needs: &[&str], reserve: i6
     body
 }
 
+/// A second project, of the same source as `demo`.
+async fn add_project(e: &Env, name: &str) {
+    let body = json!({"name": name, "git_source": e.src_path});
+    let (status, body) = call(&e.app, "POST", "/v1/repos", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
 async fn next(e: &Env, agent: &str) -> (StatusCode, Value) {
     call(
         &e.app,
@@ -163,8 +170,12 @@ async fn an_item_nobody_can_do_stays_queued() {
 async fn an_item_that_cannot_start_is_requeued_and_does_not_block_the_others() {
     let e = env().await;
     put_agent(&e, "muse", &[], &["code"], 1).await;
-    // older, so it is tried first, but the repo does not exist
-    post_item(&e, "no-such-repo", "broken", &[], 0).await;
+    // older, so it is tried first, but the repo does not exist: 0.0.14 and before took such posts
+    post_item(&e, "demo", "broken", &[], 0).await;
+    sqlx::query("UPDATE backlog SET repo = 'no-such-repo'")
+        .execute(e.store.pool())
+        .await
+        .unwrap();
     post_item(&e, "demo", "fine", &[], 0).await;
     let (status, body) = next(&e, "muse").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1385,6 +1396,7 @@ async fn targets_are_added_listed_and_closed_over_http() {
     assert_eq!(t["status"], "active");
     assert_eq!(t["due"], "2026-12-01");
     assert_eq!(t["created_by"], "user");
+    add_project(&e, "other").await;
     add_target(&e, "other", "Elsewhere").await;
     assert_eq!(targets(&e, "?repo=demo").await.len(), 1);
     assert_eq!(targets(&e, "").await.len(), 2);
@@ -2011,6 +2023,7 @@ async fn agent_posts_propose_makes_every_agents_post_a_proposal() {
     assert_eq!(b["posted_by"], "user");
 
     // another repo keeps the default: an agent's post queues
+    add_project(&e, "other").await;
     let (_, b) = post_json(
         &e,
         json!({"repo": "other", "title": "x", "goal": "g", "posted_by": "claude"}),
@@ -2672,4 +2685,25 @@ async fn a_paused_agent_does_not_keep_a_review_from_the_others() {
     let (_, body) = next(&e, "muse").await;
     assert_eq!(body["from"], "review", "{body}");
     assert_eq!(body["task"]["id"], t["task"]["id"], "{body}");
+}
+
+/// Nothing could ever start it: every `next` took it, could make no workspace and put it back.
+#[tokio::test]
+async fn work_for_a_project_that_does_not_exist_is_refused() {
+    let e = env().await;
+    let item = json!({"repo": "nowhere", "title": "x", "goal": "x"});
+    for (path, body) in [
+        ("/v1/backlog", item),
+        ("/v1/targets", json!({"repo": "nowhere", "title": "x"})),
+    ] {
+        let (status, body) = call(&e.app, "POST", path, Some(body)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+        assert!(body.to_string().contains("repo nowhere"), "{path}: {body}");
+    }
+    assert!(backlog(&e, "").await.is_empty());
+
+    let (status, body) = post_json(&e, json!({"repo": " ", "title": "x", "goal": "x"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = post_json(&e, json!({"repo": " demo ", "title": "x", "goal": "x"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

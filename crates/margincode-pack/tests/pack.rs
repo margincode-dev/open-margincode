@@ -523,8 +523,8 @@ async fn anchor_on_existing_non_code_file_is_not_stale_but_missing_file_is() {
         "a file that is gone is stale"
     );
     assert!(
-        line("readme symbol claim").contains("anchor_stale"),
-        "a symbol in a non-indexed file cannot be resolved"
+        !line("readme symbol claim").contains("anchor_stale"),
+        "a symbol in a language without a parser stands for its file"
     );
 }
 

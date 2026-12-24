@@ -3589,6 +3589,149 @@ fn hook_pre_read_outside_a_task_shows_the_memory_once_per_conversation() {
     }
 }
 
+/// The last edits of an agent fall inside post-edit's debounce, so what they clash with is said by
+/// whatever checkpoints next.
+#[test]
+fn a_clash_no_edit_told_is_told_by_validate_submit_and_the_stop_hook() {
+    let (d, ws, scratch) = started();
+    let hello =
+        |text: &str| format!("class Greeter:\n    def hello(self, name):\n        {text}\n");
+    std::fs::write(ws.join("app/greeter.py"), hello("return 'Dear ' + name")).unwrap();
+    ok(av(&d, &ws, &["checkpoint"]));
+    let second = |slug: &str| {
+        let args = [
+            "task", "start", "--repo", "demo", "--title", slug, "--goal", "greet",
+        ];
+        ok(av(&d, scratch.path(), &args));
+        let ws = d.ws.join("demo").join(slug);
+        std::fs::write(ws.join("app/greeter.py"), hello("return 'Hola ' + name")).unwrap();
+        ws
+    };
+    let clash = "will not merge with task improve-greeting";
+
+    let ws = second("by-validate");
+    let said = ok(av(&d, &ws, &["validate", "--", "true"]));
+    assert!(said.contains(clash), "{said}");
+
+    let ws = second("by-submit");
+    let said = ok(av(
+        &d,
+        &ws,
+        &["submit", "--record", "decision: say Hola @ app/greeter.py"],
+    ));
+    assert!(said.contains(clash), "{said}");
+
+    let ws = second("by-stop");
+    let stop = |active| {
+        ok(av_stdin(
+            &d,
+            &ws,
+            &["hook", "stop"],
+            &stop_input(&ws, "s", active),
+        ))
+    };
+    let said: serde_json::Value = serde_json::from_str(&stop(false)).unwrap();
+    let reason = said["reason"].as_str().unwrap();
+    assert!(
+        reason.contains(clash) && reason.contains("av record"),
+        "{reason}"
+    );
+
+    // recorded, so there is nothing else to say
+    let ws = second("by-stop-recorded");
+    ok(av(
+        &d,
+        &ws,
+        &[
+            "record",
+            "--kind",
+            "decision",
+            "--summary",
+            "Hola",
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+    let stop = || {
+        ok(av_stdin(
+            &d,
+            &ws,
+            &["hook", "stop"],
+            &stop_input(&ws, "t", false),
+        ))
+    };
+    let said: serde_json::Value = serde_json::from_str(&stop()).unwrap();
+    let reason = said["reason"].as_str().unwrap();
+    assert!(
+        reason.contains(clash) && !reason.contains("av record"),
+        "{reason}"
+    );
+    assert_eq!(stop(), "", "once");
+}
+
+/// Two conversations in one ordinary folder, no task: each hears what the other is changing.
+#[test]
+fn hooks_outside_a_task_tell_two_sessions_in_one_folder_of_each_other() {
+    let (d, _scratch) = memory_only();
+    let file = d.src.join("app/greeter.py");
+    let hook = |sub: &str,
+                session: &str,
+                agent: Option<&str>,
+                tool: &str,
+                tool_input: serde_json::Value| {
+        let mut input = serde_json::json!({
+            "session_id": session, "cwd": d.src, "tool_name": tool, "tool_input": tool_input,
+            "hook_event_name": if sub == "pre-read" { "PreToolUse" } else { "PostToolUse" },
+        });
+        if let Some(agent) = agent {
+            input["agent_id"] = serde_json::json!(agent);
+        }
+        let said = ok(av_stdin(&d, &d.src, &["hook", sub], &input.to_string()));
+        serde_json::from_str::<serde_json::Value>(&said)
+            .ok()
+            .and_then(|v| {
+                v["hookSpecificOutput"]["additionalContext"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default()
+    };
+    let read = || serde_json::json!({"file_path": file});
+    let old = std::fs::read_to_string(&file).unwrap();
+    let new = old.replace("return name", "return 'Dear ' + name");
+    assert_ne!(old, new);
+    assert_eq!(hook("pre-read", "one", None, "Read", read()), "");
+    std::fs::write(&file, &new).unwrap();
+    let edit = serde_json::json!({"file_path": file, "old_string": "return name",
+                                  "new_string": "return 'Dear ' + name"});
+    assert_eq!(hook("post-edit", "one", None, "Edit", edit.clone()), "");
+
+    let told = hook("pre-read", "two", None, "Read", read());
+    for part in [
+        "app/greeter.py",
+        "Greeter.hello",
+        "this same folder",
+        "do not revert",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    assert_eq!(hook("pre-read", "two", None, "Read", read()), "", "once");
+    assert_eq!(hook("pre-read", "one", None, "Read", read()), "", "its own");
+    // an agent the first conversation sent is told, by name of the function only
+    let sent = hook("pre-read", "one", Some("a1"), "Read", read());
+    assert!(sent.contains("Greeter.hello"), "{sent}");
+
+    // no hook before the edit (Cursor): told after it
+    let late = hook("post-edit", "three", None, "Edit", edit);
+    assert!(late.contains("this same folder"), "{late}");
+
+    // nothing for a file outside the repository, or a folder the daemon does not know
+    let elsewhere = TempDir::new().unwrap();
+    let outside =
+        serde_json::json!({"file_path": elsewhere.path().join("x.py"), "content": "x = 1\n"});
+    assert_eq!(hook("post-edit", "one", None, "Write", outside), "");
+}
+
 #[test]
 fn hook_pre_read_is_silent_outside_a_task_and_when_the_daemon_is_down() {
     let d = start_daemon();
@@ -10700,7 +10843,7 @@ fn a_dream_asks_again_for_items_with_no_line_and_keeps_what_was_left_out() {
     );
 }
 
-/// A stand-in agent that writes `rounds[n - 1]` to `out` in round n, with `$1` and `$2` the
+/// A stand-in agent that writes `rounds[n - 1]` to `out` in round n (no file when empty), with `$1` and `$2` the
 /// items' handles in order (`mark` is `rec` or `vd`); `$u1` is the first without its mark, in
 /// capitals, `$s1` the first with a space after its mark, and `$w2` a full id that is not the
 /// second's but starts like it.
@@ -10711,7 +10854,10 @@ fn scripted(mark: &str, out: &str, rounds: &[&str]) -> String {
          w2=\"${{2#rec:}}-0000-4000-8000-000000000000\"\ncase $AV_DREAM_ROUND in\n"
     );
     for (n, r) in rounds.iter().enumerate() {
-        s += &format!("{}) cat > {out} <<EOF\n{r}\nEOF\n;;\n", n + 1);
+        s += &match *r {
+            "" => format!("{}) rm -f {out};;\n", n + 1),
+            r => format!("{}) cat > {out} <<EOF\n{r}\nEOF\n;;\n", n + 1),
+        };
     }
     s + "esac\n"
 }
@@ -10829,6 +10975,105 @@ fn an_item_taken_once_stays_judged_whatever_else_names_it() {
         got.contains("done: 1 proposed, 0 refused, 1 left out, 0 not accounted for"),
         "{got}"
     );
+}
+
+/// An unescaped quote mark in a reason: the file is not JSON.
+const BROKEN: &str =
+    r#"{"verdicts": [{"record": "$1", "verdict": "disputed", "reason": "it says "never""}]}"#;
+
+#[test]
+fn a_file_that_is_not_json_is_given_back_to_the_agent_to_fix() {
+    let (d, home) = two_records_recorded();
+    let home = home.path();
+    let both = format!(r#"{{"verdicts": [{CONFIRM_1}, {CONFIRM_2}]}}"#);
+    let agent = scripted("rec", "verdicts.json", &[BROKEN, &both]);
+    let dream = |name: &str, verify: &[&str], agent: &str| {
+        let run = ["dream", "--repo", "demo"];
+        let args = [&run, verify, &["--", "sh", "-c", agent]].concat();
+        ok(av_home(&d, home, name, &args))
+    };
+    let got = dream("dreamer", &[], &agent);
+    assert!(got.contains("asking the agent to write it again"), "{got}");
+    assert!(
+        got.contains("done: 2 proposed, 0 refused, 0 left out, 0 not accounted for"),
+        "{got}"
+    );
+    let (review, dir) = run_dir(home, |_| true);
+    let told: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("refused.json")).unwrap()).unwrap();
+    assert_eq!(told["refused"][0]["file"], "verdicts.json", "{told}");
+    let why = told["refused"][0]["why"].as_str().unwrap();
+    assert!(
+        why.contains("line 1 column") && why.contains("Nothing was taken"),
+        "{why}"
+    );
+
+    let agree = |n: u8| {
+        format!(
+            r#"{{"verdict": "${n}", "agree": true,
+                 "evidence": [{{"code": "app/greeter.py", "quote": "class Greeter:"}}]}}"#
+        )
+    };
+    let both = format!(r#"{{"reviews": [{}, {}]}}"#, agree(1), agree(2));
+    let agent = scripted("vd", "reviews.json", &["All done.", &both]);
+    let got = dream("checker", &["--verify"], &agent);
+    assert!(
+        got.contains("done: 0 refused, 0 left out, 0 not accounted for"),
+        "{got}"
+    );
+    let (_, dir) = run_dir(home, |p| !p.ends_with(&review));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("rounds")).unwrap(),
+        "1\n2\n"
+    );
+}
+
+#[test]
+fn a_file_the_agent_forgot_is_asked_for() {
+    let (got, rounds) = two_item_run(
+        "1",
+        &[
+            "",
+            &format!(r#"{{"verdicts": [{CONFIRM_1}, {CONFIRM_2}]}}"#),
+        ],
+    );
+    assert_eq!(rounds, "1\n2\n");
+    assert!(got.contains("done: 2 proposed"), "{got}");
+}
+
+#[test]
+fn a_broken_file_in_a_fix_round_keeps_what_an_earlier_round_gave() {
+    let (got, rounds) = two_item_run("1", &[&format!(r#"{{"verdicts": [{CONFIRM_1}]}}"#), BROKEN]);
+    assert_eq!(rounds, "1\n2\n");
+    assert!(
+        got.contains("done: 1 proposed, 0 refused, 0 left out, 1 not accounted for"),
+        "{got}"
+    );
+}
+
+#[test]
+fn a_file_still_broken_after_the_last_round_fails_the_run() {
+    let (d, home) = two_records_recorded();
+    let home = home.path();
+    let agent = scripted("rec", "verdicts.json", &[BROKEN, BROKEN]);
+    let o = av_home(
+        &d,
+        home,
+        "dreamer",
+        &["dream", "--repo", "demo", "--", "sh", "-c", &agent],
+    );
+    assert!(
+        !o.status.success() && err(&o).contains("line 1 column"),
+        "{}",
+        err(&o)
+    );
+    let (id, dir) = run_dir(home, |_| true);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("rounds")).unwrap(),
+        "1\n2\n"
+    );
+    let shown = ok(av_home(&d, home, "dreamer", &["dream", "show", &id]));
+    assert!(shown.contains("· failed"), "{shown}");
 }
 
 #[test]

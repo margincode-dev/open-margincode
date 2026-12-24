@@ -7,6 +7,7 @@ mod crates_scope;
 mod diff_check;
 mod disk;
 mod dream;
+mod edited;
 mod footprint;
 mod hook;
 mod local;

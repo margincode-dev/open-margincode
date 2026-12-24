@@ -3553,6 +3553,69 @@ fn hook_pre_read_outside_a_task_shows_the_memory_once_per_conversation() {
     }
 }
 
+/// Two conversations in one ordinary folder, no task: each hears what the other is changing.
+#[test]
+fn hooks_outside_a_task_tell_two_sessions_in_one_folder_of_each_other() {
+    let (d, _scratch) = memory_only();
+    let file = d.src.join("app/greeter.py");
+    let hook = |sub: &str,
+                session: &str,
+                agent: Option<&str>,
+                tool: &str,
+                tool_input: serde_json::Value| {
+        let mut input = serde_json::json!({
+            "session_id": session, "cwd": d.src, "tool_name": tool, "tool_input": tool_input,
+            "hook_event_name": if sub == "pre-read" { "PreToolUse" } else { "PostToolUse" },
+        });
+        if let Some(agent) = agent {
+            input["agent_id"] = serde_json::json!(agent);
+        }
+        let said = ok(av_stdin(&d, &d.src, &["hook", sub], &input.to_string()));
+        serde_json::from_str::<serde_json::Value>(&said)
+            .ok()
+            .and_then(|v| {
+                v["hookSpecificOutput"]["additionalContext"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default()
+    };
+    let read = || serde_json::json!({"file_path": file});
+    let old = std::fs::read_to_string(&file).unwrap();
+    let new = old.replace("return name", "return 'Dear ' + name");
+    assert_ne!(old, new);
+    assert_eq!(hook("pre-read", "one", None, "Read", read()), "");
+    std::fs::write(&file, &new).unwrap();
+    let edit = serde_json::json!({"file_path": file, "old_string": "return name",
+                                  "new_string": "return 'Dear ' + name"});
+    assert_eq!(hook("post-edit", "one", None, "Edit", edit.clone()), "");
+
+    let told = hook("pre-read", "two", None, "Read", read());
+    for part in [
+        "app/greeter.py",
+        "Greeter.hello",
+        "this same folder",
+        "do not revert",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    assert_eq!(hook("pre-read", "two", None, "Read", read()), "", "once");
+    assert_eq!(hook("pre-read", "one", None, "Read", read()), "", "its own");
+    // an agent the first conversation sent is told, by name of the function only
+    let sent = hook("pre-read", "one", Some("a1"), "Read", read());
+    assert!(sent.contains("Greeter.hello"), "{sent}");
+
+    // no hook before the edit (Cursor): told after it
+    let late = hook("post-edit", "three", None, "Edit", edit);
+    assert!(late.contains("this same folder"), "{late}");
+
+    // nothing for a file outside the repository, or a folder the daemon does not know
+    let elsewhere = TempDir::new().unwrap();
+    let outside =
+        serde_json::json!({"file_path": elsewhere.path().join("x.py"), "content": "x = 1\n"});
+    assert_eq!(hook("post-edit", "one", None, "Write", outside), "");
+}
+
 #[test]
 fn hook_pre_read_is_silent_outside_a_task_and_when_the_daemon_is_down() {
     let d = start_daemon();

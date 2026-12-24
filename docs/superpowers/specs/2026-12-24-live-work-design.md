@@ -60,7 +60,7 @@ worth a line.
 **At the start of a task**: the `live:` line names functions, and also covers files the goal names.
 
 **The queue**: `next` gives out work that overlaps nobody first, within one priority. With
-`avoid_overlap_secs` it holds an overlapping item back until the other task is merged, abandoned or
+`overlap_wait_secs` it holds an overlapping item back until the other task is merged, abandoned or
 quiet, or that time has passed. An item overlaps when its goal names a function that live work
 changes, or a file live work changes and no function. A goal that names neither never waits.
 

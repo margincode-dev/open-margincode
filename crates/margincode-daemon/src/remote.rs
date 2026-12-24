@@ -105,8 +105,7 @@ pub(crate) async fn checkpoint(
         "head_change": head, "changed": changed, "warnings": warnings,
         "applied": applied, "tree": git_tree(&tree),
     });
-    let answer =
-        crate::ext::with_hook(st.checkpoint_hook.as_ref(), &task, &head, &changed, answer).await;
+    let answer = crate::live::after_checkpoint(st, &task, &head, &changed, answer).await;
     Ok(axum::Json(answer).into_response())
 }
 

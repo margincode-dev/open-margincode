@@ -2056,6 +2056,24 @@ impl IntentStore for PgStore {
         rows.iter().map(task_from_row).collect()
     }
 
+    async fn live_tasks(&self, repo: &str) -> Result<Vec<(Task, Vec<String>)>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {TASK_COLS},
+                    ARRAY(SELECT x.path FROM task_touched x WHERE x.task_id = t.id
+                          ORDER BY x.path COLLATE \"C\") AS touched
+             FROM tasks t
+             WHERE t.repo = $1 AND t.status NOT IN ('merged', 'abandoned')
+             ORDER BY t.created_at, t.slug COLLATE \"C\""
+        ))
+        .bind(repo)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        rows.iter()
+            .map(|r| Ok((task_from_row(r)?, r.try_get("touched").map_err(serr)?)))
+            .collect()
+    }
+
     async fn add_record_with(
         &self,
         r: NewRecord,

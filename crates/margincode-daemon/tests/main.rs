@@ -14,6 +14,7 @@ mod export;
 mod history;
 mod hosts;
 mod import_notes;
+mod live;
 mod mcp;
 mod memory;
 mod memory_graph;

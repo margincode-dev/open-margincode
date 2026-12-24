@@ -27,7 +27,9 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.13:** the installers cover older Linux, Windows in one line and Intel macOS; Cursor and
+**New in 0.0.14:** a task checkout outside the project uses the login it was made with; the list of large
+folders and Docker containers goes to a daemon on this machine only, and the home folder is no longer
+looked through; lite mode starts its own Postgres again when it dies. **In 0.0.13:** the installers cover older Linux, Windows in one line and Intel macOS; Cursor and
 Antigravity get their memory from `av login`; git worktrees share the main checkout's memory.
 **In 0.0.12:** documentation only: the README and the npm page are rewritten. **In 0.0.11:** each record's `source` and `outside` (migration 0042) and the Claude Code
 outside hook (`av hook outside`, `POST /v1/tasks/{id}/outside`), the dream's `suspect` verdict
@@ -713,9 +715,11 @@ from `av logout` is left to show.
 
 How every `av` run picks its address and token:
 
-1. The address is `--url` or `AV_URL` when given. Otherwise the address bound to the current
-   directory or its nearest parent in `repos` (a lookup per parent directory: no `git` runs),
-   else `http://127.0.0.1:7420`.
+1. The address is `--url` or `AV_URL` when given. Otherwise, in a task checkout (`av task start
+   --checkout`, `av next --checkout`, `av remote clone`), the address the checkout was made from,
+   kept in its `.av-task` and used only while there is a stored login for it. Otherwise the
+   address bound to the current directory or its nearest parent in `repos` (a lookup per parent
+   directory: no `git` runs), else `http://127.0.0.1:7420`.
 2. The token is `--token` or `AV_TOKEN` when given. Otherwise the stored token for exactly that
    address (a trailing `/` aside). A stored token is never sent to any other address.
 3. When both are given the file is not read; when it does not exist nothing is read.
@@ -2896,13 +2900,16 @@ and passes), so an older `av` cannot pass it. A package at the workspace root ow
 those packages only.
 
 **What a session leaves outside its workspace.** The Claude Code hooks (and Grok's, which run the
-same `av hook`) take a snapshot at `SessionStart`: under `$HOME`, the temp dir and
-`AV_FOOTPRINT_ROOTS` (a path list), they measure every directory named `target`, `node_modules`,
+same `av hook`) take a snapshot at `SessionStart`: under the git repository the session is in, the
+temp dir and `AV_FOOTPRINT_ROOTS` (a path list), they measure every directory named `target`, `node_modules`,
 `.venv`, `venv`, `dist`, `build`, `.cache`, `worktrees`, `.gradle` or `.next` down to four levels.
-`AV_WS_ROOT` and `$AV_HOME` are left out. `Stop` scans again and diffs. When the session added at
+`AV_WS_ROOT` and `$AV_HOME` are left out. The home folder is never looked through (up to 0.0.13
+it was, the names in `~/.ssh` included), also not when it is itself a git repository: a build
+left elsewhere in it is found only when `AV_FOOTPRINT_ROOTS` names the place. `Stop` scans again and diffs. When the session added at
 least `AV_FOOTPRINT_WARN_MB` (default 512), it blocks the stop once per session. The agent is told
 where, and asked to build inside the workspace or the repo's cache, move it to `$AV_SCRATCH`, or
-remove it, and to record where anything kept lives. Every addition is reported to the daemon, and
+remove it, and to record where anything kept lives. Every addition is reported to a daemon on this
+machine (`localhost`, `127.0.0.1`, `[::1]`), never to one elsewhere, and
 `av disk` lists it under "outside any workspace" with the agent, task, time and largest paths. The
 daemon only shows these paths and never removes them. A scan stops at `AV_FOOTPRINT_SECS`
 (default 20) and is then marked `partial`, so some directories may be missing or counted as new.
@@ -2918,7 +2925,7 @@ and `av.agent=<agent>`. In a task, `SessionStart` appends
 With `docker` on `PATH`, `Stop` lists what carries the task's label (`docker ps -a --size`,
 `docker images` plus `docker image inspect`, `docker volume ls`, all with
 `--filter label=av.task=<id>`, read-only, within `AV_FOOTPRINT_SECS`) and sends it with the
-footprint as a `containers` section (`{containers: [{id, name, state, size}], images: [{id,
+footprint, so only to a daemon on this machine, as a `containers` section (`{containers: [{id, name, state, size}], images: [{id,
 bytes, tags}], volumes: [{name}]}`); `av disk` shows it under the session. When more than
 `AV_FOOTPRINT_CONTAINERS` (default 0: any) of those containers are still running, the stop is
 blocked once per session with their names and `docker stop`; av never stops a container.

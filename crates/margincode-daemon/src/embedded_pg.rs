@@ -26,6 +26,14 @@ impl EmbeddedPg {
     /// stopped first, so call this only after this process owns the daemon's listen address.
     pub async fn start(dir: &Path, install_dir: Option<PathBuf>) -> Result<EmbeddedPg> {
         std::fs::create_dir_all(dir).map_err(|e| failed("create", dir, e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // it holds the server's password; a mounted disk may refuse, and the daemon still runs
+            if let Err(e) = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)) {
+                tracing::warn!(dir = %dir.display(), error = %e, "cannot close it to other users");
+            }
+        }
         let mut settings = Settings::new();
         settings.data_dir = dir.join("data");
         settings.password_file = dir.join("password");
@@ -250,6 +258,23 @@ mod tests {
 
             assert_eq!(set_libstdcxx_aside(dir.path()), set_aside, "{program}");
             assert_eq!(lib.join("libstdc++.so.6").exists(), !set_aside, "{program}");
+        }
+    }
+
+    /// `pg/password` opens the database to anyone who can read it, and initdb's file is 0644.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_the_owner_can_enter_a_new_or_an_existing_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let old = home.path().join("old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for dir in [old, home.path().join("new")] {
+            let no_postgres = home.path().join("none");
+            assert!(EmbeddedPg::start(&dir, Some(no_postgres)).await.is_err());
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{}", dir.display());
         }
     }
 

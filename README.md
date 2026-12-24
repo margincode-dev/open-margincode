@@ -172,8 +172,9 @@ The CLI is `margincode`, with the short alias `av`.
 ## Privacy
 
 Everything (repositories, tasks, records, briefs) stays in the local daemon on `127.0.0.1:7420`
-and its Postgres. **No telemetry.** The installers talk only to GitHub Releases, to download the
-archive and its checksum. Margincode never sees your model keys.
+and its Postgres. **No telemetry.** The installers contact GitHub, for the
+archive and its checksum. Before that, npx gets the installer from npm's registry, and
+`open.margincode.dev/install.sh` sends you to the script on GitHub. Margincode never sees your model keys.
 
 ## About
 

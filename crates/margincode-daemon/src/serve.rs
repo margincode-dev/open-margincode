@@ -9,9 +9,14 @@ use axum::Router;
 use tokio::net::TcpListener;
 
 use crate::{
-    AppState, BACKUP_TICK, Config, EmbedChoice, EmbeddedPg, backup_tick, build_state, router_with,
-    start_backups, sync_repos, worker_tick,
+    AppState, BACKUP_TICK, Config, EmbedChoice, EmbeddedPg, backup_tick, build_state,
+    rebuild_if_lost, router_with, start_backups, sync_repos, worker_tick,
 };
+
+/// How often the vector index is compared with Postgres ([`rebuild_if_lost`]), and how long to
+/// wait after a try that failed.
+const LOST_INDEX_TICK: Duration = Duration::from_secs(600);
+const LOST_INDEX_RETRY: Duration = Duration::from_secs(60);
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -112,11 +117,20 @@ where
     let drain = match state.worker() {
         Some(worker) => {
             tracing::info!(qdrant = ?cfg.qdrant_url, "semantic layer on: outbox worker started");
-            let pool = state.pool().clone();
+            let state = state.clone();
             Some(tokio::spawn(async move {
+                let mut look = tokio::time::Instant::now();
                 loop {
-                    if let Err(e) = worker_tick(&pool, &worker).await {
+                    if let Err(e) = worker_tick(state.pool(), &worker).await {
                         tracing::warn!(error = %e, "outbox drain failed");
+                    }
+                    if look <= tokio::time::Instant::now() {
+                        // an index that does not answer may still be starting
+                        let wait = match rebuild_if_lost(&state).await {
+                            Ok(_) => LOST_INDEX_TICK,
+                            Err(_) => LOST_INDEX_RETRY,
+                        };
+                        look = tokio::time::Instant::now() + wait;
                     }
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }

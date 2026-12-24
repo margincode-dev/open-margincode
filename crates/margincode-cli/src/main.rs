@@ -3500,11 +3500,22 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             )?;
         }
         Cmd::Reindex { repo } => {
-            let r = client.post("/v1/reindex", &json!({ "repo": repo }))?;
+            let mut r = client.post("/v1/reindex", &json!({ "repo": repo, "wait": false }))?;
+            while r["state"] == "running" {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let of = [("repo", repo.as_deref().unwrap_or_default())];
+                r = client.get("/v1/reindex", &of)?;
+            }
+            if let Some(e) = r["error"].as_str() {
+                return Err(CliError::Local(format!("the reindex failed: {e}")));
+            }
             println!(
                 "reindex: {} code files re-extracted, enqueued {}, upserted {}",
                 r["code_files_reindexed"], r["enqueued"], r["upserted"]
             );
+            if let Some(left) = r["left"].as_i64().filter(|n| *n > 0) {
+                println!("{left} still wait: the daemon goes on with them on its own");
+            }
             print_notes(&r);
         }
         Cmd::Status => {

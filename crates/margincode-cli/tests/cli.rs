@@ -1828,6 +1828,40 @@ fn reindex_prints_counts_and_exits_zero() {
     assert!(err(&o).contains("av: note: semantic"), "{}", err(&o));
 }
 
+/// A rebuild of a big workspace takes longer than any request may: the CLI asks and polls.
+#[test]
+fn reindex_polls_until_the_daemon_is_done() {
+    let scratch = TempDir::new().unwrap();
+    let bodies: &'static [&'static str] = &[
+        r#"{"state":"running","left":9}"#,
+        r#"{"state":"running","left":4}"#,
+        r#"{"state":"done","code_files_reindexed":1,"enqueued":9,"upserted":7,"left":2,"degraded":["semantic"]}"#,
+    ];
+    let url = fake_daemon(Fake::SlowInTurn(std::time::Duration::ZERO, bodies));
+    let o = av_with(&url, scratch.path(), &["reindex"]);
+    let stdout = ok(o.clone());
+    assert!(stdout.contains("enqueued 9, upserted 7"), "{stdout}");
+    assert!(
+        stdout.contains("2 still wait"),
+        "the daemon goes on with them: {stdout}"
+    );
+
+    let failed = fake_daemon(Fake::Slow(
+        std::time::Duration::ZERO,
+        r#"{"state":"failed","error":"no space left"}"#,
+    ));
+    let o = av_with(&failed, scratch.path(), &["reindex"]);
+    assert!(!o.status.success() && err(&o).contains("no space left"));
+
+    // a daemon from before 0.0.14 answers when it is done
+    let old = fake_daemon(Fake::Slow(
+        std::time::Duration::ZERO,
+        r#"{"code_files_reindexed":0,"enqueued":3,"upserted":3,"degraded":[]}"#,
+    ));
+    let stdout = ok(av_with(&old, scratch.path(), &["reindex"]));
+    assert!(stdout.contains("enqueued 3, upserted 3"), "{stdout}");
+}
+
 #[test]
 fn reindex_unknown_server_exits_nonzero() {
     let scratch = TempDir::new().unwrap();

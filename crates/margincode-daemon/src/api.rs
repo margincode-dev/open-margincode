@@ -124,7 +124,10 @@ pub(crate) fn routes() -> Router<AppState> {
                 crate::import_notes::MAX_REQUEST_BYTES,
             )),
         )
-        .route("/v1/reindex", post(crate::reindex::reindex))
+        .route(
+            "/v1/reindex",
+            post(crate::reindex::reindex).get(crate::reindex::reindex_job),
+        )
         .route("/v1/tasks", post(start_task).get(list_tasks))
         .route("/v1/tasks/{id}", get(get_task))
         .route(

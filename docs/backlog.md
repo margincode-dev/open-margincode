@@ -38,9 +38,12 @@ deleted by any of them; most hide one, or stop something without saying so. In t
    `(anchor_stale)`.
 10. **A lost or empty Qdrant is not noticed.** The next write makes the collections again, with that
     one point; packs lose the older records found by meaning until someone runs `av reindex`.
-    Embedding failures are only in `outbox.last_error`, never in the log.
+    Embedding failures are only in `outbox.last_error`, never in the log. *Fixed: the daemon
+    compares it with Postgres at its start and every 10 minutes, and rebuilds it. Failures are still
+    not in the log.*
 11. **`av reindex` runs inside its request.** With a slow embedder the CLI gives up after 300 s; the
     worker's advisory lock then stays on a pooled connection, and the queue stands still for a while.
+    *Fixed: it runs on a task of its own, and the CLI polls it.*
 12. **Commits made after the first `av init` or `av login` are not mined.** Only those two call `seed`.
 13. **`av import claude-mem` reads the newest 500** and does not say that there are more. *Fixed:
     it says how many and the `--limit` that reads them.*

@@ -180,6 +180,74 @@ async fn customize_can_watch_for_the_daemons_shutdown() {
     served.unwrap();
 }
 
+/// The vector index is made from Postgres, and a backup leaves it out: one that comes up empty is
+/// filled again without anyone asking.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_daemon_that_starts_on_an_empty_vector_index_fills_it() {
+    use margincode_core::{IntentStore, NewTask, RecordKind, SemanticKind};
+    use margincode_semantic::{Embedder, MemoryIndex, ScriptedEmbedder, VectorIndex};
+    use std::sync::Arc;
+
+    let db = TestDb::new().await;
+    let store = margincode_store::PgStore::connect(&db.url).await.unwrap();
+    let task = NewTask {
+        repo: "demo".into(),
+        title: "Prices".into(),
+        goal: "g".into(),
+        owner_agent: "a".into(),
+    };
+    let task = store.create_task(task).await.unwrap();
+    let note = margincode_core::NewRecord {
+        task_id: task.id,
+        kind: RecordKind::Note,
+        summary: "prices are in cents".into(),
+        body: String::new(),
+        change_id: None,
+        supersedes: None,
+        author_agent: "a".into(),
+        anchors: vec![],
+        draft: false,
+        source: None,
+        outside: None,
+    };
+    store.add_record(note).await.unwrap();
+    store.clear_outbox(None).await.unwrap(); // it was embedded, before the index was lost
+
+    let (embedder, memory) = (ScriptedEmbedder::new(8), MemoryIndex::new());
+    let asked = embedder
+        .embed(&["prices are in cents".into()])
+        .await
+        .unwrap()
+        .remove(0);
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let vectors = memory.clone();
+    let server = serve_with(
+        config(&db, dir.path(), None),
+        listener,
+        move |state: AppState| async move {
+            let state = state.with_index_backend(Arc::new(embedder), Arc::new(vectors));
+            Ok::<_, BoxError>((state, Router::new()))
+        },
+        async move {
+            let _ = stopped.await;
+        },
+    );
+    let client = async move {
+        eventually("the old note to be in the index", async || {
+            let hits = memory.search(SemanticKind::Record, "demo", &asked, 5).await;
+            hits.is_ok_and(|hits| hits.len() == 1)
+        })
+        .await;
+        stop.send(()).unwrap();
+    };
+    let (served, ()) = tokio::time::timeout(HANG, async { tokio::join!(server, client) })
+        .await
+        .expect("daemon stops on the shutdown future");
+    served.unwrap();
+}
+
 #[test]
 fn daemon_version_and_help_exit_without_opening_db_or_port() {
     let run = |args: &[&str]| {

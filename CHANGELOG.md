@@ -19,6 +19,11 @@
   running, and `av up` said only that one was running. It now stops an older daemon that `av up`
   started and starts this version; one it did not start (Docker, a service) it names with its
   version. The warning other commands print about a daemon of another version says what to do.
+- **A lost search index comes back by itself.** When Qdrant lost its data, packs went on without the
+  older notes and nothing said so. The daemon now compares the index with Postgres at its start and
+  every 10 minutes, and rebuilds it. `av reindex` no longer gives up after 5 minutes: the daemon does
+  the work (`POST /v1/reindex` with `"wait": false`, then `GET /v1/reindex`), and goes on when the
+  command is stopped.
 - **Two callers' agents need not share a name.** For extensions: `CallerResolver` has a new method,
   `agent_name(caller, name)`, asked wherever a request names its own agent, before the guard is. The
   name it answers is the one stored, so a daemon that tells people apart can give the second

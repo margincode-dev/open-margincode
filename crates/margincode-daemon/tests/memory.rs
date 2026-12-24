@@ -1052,7 +1052,7 @@ async fn memory_line(e: &Env, session: &str, summary: &str) -> String {
 }
 
 /// Commits `files` in the source checkout (`None` deletes one) and answers the commit.
-fn push(e: &Env, files: &[(&str, Option<&str>)]) -> String {
+pub(crate) fn push(e: &Env, files: &[(&str, Option<&str>)]) -> String {
     for (path, text) in files {
         match text {
             Some(text) => std::fs::write(e.src_path.join(path), text).unwrap(),
@@ -1065,7 +1065,7 @@ fn push(e: &Env, files: &[(&str, Option<&str>)]) -> String {
 }
 
 /// Advances main to `head`, unless the follow a memory pack starts was there first.
-async fn advance(e: &Env, head: &str) {
+pub(crate) async fn advance(e: &Env, head: &str) {
     let body = json!({"remote": e.src_path.to_str().unwrap()});
     let (status, r) = call(&e.app, "POST", "/v1/repos/demo/trunk/advance", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "{r}");

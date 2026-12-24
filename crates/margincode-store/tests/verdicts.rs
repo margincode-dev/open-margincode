@@ -452,6 +452,41 @@ async fn an_old_judged_record_reaches_a_scan_that_newer_judged_ones_would_fill()
     assert_eq!(ids, [old.id, newer[0].id]);
 }
 
+/// A record an agreed `outdated` hides is handed over beside the scan: the caller looks at its
+/// code, and it takes no other record's place.
+#[tokio::test]
+async fn hidden_records_come_after_the_scan_and_take_no_place_in_it() {
+    let (_db, s) = store().await;
+    let judge = async |rec: &Record, kind: &str| {
+        let dream = run(&s).await;
+        let v = s
+            .insert_verdict(verdict(rec, kind, Some(dream)))
+            .await
+            .unwrap();
+        end(&s, dream).await;
+        agree(&s, &v, true).await;
+    };
+    let gone = record(&s, "about a file that is gone").await;
+    let gone_too = record(&s, "about another file that is gone").await;
+    let back = record(&s, "about a file that came back").await;
+    let first = record(&s, "judged first").await;
+    let second = record(&s, "judged second").await;
+    for rec in [&gone, &gone_too, &back] {
+        judge(rec, "outdated").await;
+    }
+    for rec in [&back, &first, &second] {
+        judge(rec, "confirmed").await;
+    }
+    let ids: Vec<RecordId> = s
+        .dream_candidates("demo", "", 2)
+        .await
+        .unwrap()
+        .iter()
+        .map(|c| c.record.id)
+        .collect();
+    assert_eq!(ids, [back.id, first.id, gone.id, gone_too.id]);
+}
+
 #[tokio::test]
 async fn one_conflict_per_record_and_rule_row_until_it_is_retracted() {
     let (_db, s) = store().await;

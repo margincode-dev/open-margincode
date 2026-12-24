@@ -14,9 +14,11 @@ use std::sync::LazyLock;
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use margincode_core::standing::{VerdictKind, standing};
+use margincode_core::standing::{Origin, VerdictKind, hides_record, standing};
 use margincode_core::*;
-use margincode_store::{Dream, NewDream, NewVerdict, PgStore, Promoted, VerdictRow};
+use margincode_store::{
+    Dream, DreamCandidate, NewDream, NewVerdict, PgStore, Promoted, VerdictRow,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -155,7 +157,7 @@ fn clean_area(area: Option<&str>) -> Result<String> {
 }
 
 /// Whether the code a record is anchored to differs from what was hashed when it was written
-/// (or, under a `confirmed` or `disputed` verdict, from what that verdict saw).
+/// (or, under a `confirmed`, `disputed` or `outdated` verdict, from what that verdict saw).
 fn anchors_changed(then: &[Option<String>], now: &[Option<String>]) -> bool {
     then.iter()
         .zip(now)
@@ -163,8 +165,8 @@ fn anchors_changed(then: &[Option<String>], now: &[Option<String>]) -> bool {
 }
 
 /// [`anchors_changed`] against what a verdict saw, when it kept one hash per anchor: there, an
-/// anchor absent then and present now has changed too. A verdict from before disputed ones kept
-/// hashes (`[]`) is measured against what the newest review run that gave the record a line
+/// anchor absent then and present now has changed too. A verdict that kept no hashes (`[]`, from
+/// an older daemon) is measured against what the newest review run that gave the record a line
 /// since saw (`seen`), else against the record's own.
 pub(crate) fn changed_since(
     verdict: Option<&[Option<String>]>,
@@ -194,19 +196,24 @@ pub(crate) fn changed_since(
 /// confirms it, so it is looked at first.
 ///
 /// A record waits behind every record that does not wait, in two cases. Judged: its verdict in
-/// effect is `confirmed` or `disputed`, its anchored code is what that verdict saw (a record
-/// with no anchors: always) and it has not `failed` since. Declined: a review run that finished
-/// (`done`), started after any verdict in effect, and was handed it without writing a verdict
-/// on it has declined it, at the score the record had in that run (the run's `worklist.scores`,
-/// `DreamCandidate.declined_score`), when it left the record out with a reason
+/// effect is `confirmed`, `disputed` or `outdated`, its anchored code is what that verdict saw (a
+/// record with no anchors: always) and it has not `failed` since. Declined: a review run that
+/// finished (`done`), started after any verdict in effect, and was handed it without writing a
+/// verdict on it has declined it, at the score the record had in that run (the run's
+/// `worklist.scores`, `DreamCandidate.declined_score`), when it left the record out with a reason
 /// (`worklist.left_out`), or, a run finished by an `av` that sends no `left_out`, in any case; a
 /// record it never accounted for keeps its place. A declined record waits while its score is no
-/// higher than the highest score it was declined at. Waiting records come looked at longest
-/// ago first (the later of the verdict and the last decline), then by score; the others by
-/// score; ties by id. So runs back to back with a small `limit` reach every record before they
-/// look again at one already judged or declined, and then look again at each in turn: when
-/// only waiting records are left, a run is handed them. Each entry says whether the record has
-/// a verdict in effect (a re-look).
+/// higher than the highest score it was declined at. Waiting records come looked at longest ago
+/// first (the later of the verdict and the last decline), then by score; the others by score; ties
+/// by id. So runs back to back with a small `limit` reach every record before they look again at
+/// one already judged or declined, and then look again at each in turn: when only waiting records
+/// are left, a run is handed them. Each entry says whether the record has a verdict in effect (a
+/// re-look).
+///
+/// A record its verdict hides (`hides_record`) is listed only once its anchored code changed
+/// since, or once more when the verdict kept no hashes and no run has looked since: a wrong
+/// verdict, or one whose code came back, does not hide a record for good. One without anchors
+/// waits its turn like any judged record.
 async fn worklist(
     st: &AppState,
     repo: &str,
@@ -218,8 +225,10 @@ async fn worklist(
     let ids: Vec<RecordId> = candidates.iter().map(|c| c.record.id).collect();
     let origins = st.store.record_origins(&ids).await?;
     let shown = st.pg.records_shown(repo, SHOWN_DAYS).await?;
+    let verdict_on = |c: &DreamCandidate| origins.get(&c.record.id)?.verdict.as_ref();
+    let hidden = |c: &DreamCandidate| hides_record(verdict_on(c), c.record.draft);
     let mut shared: HashMap<(RecordKind, &Anchor), usize> = HashMap::new();
-    for c in &candidates {
+    for c in candidates.iter().filter(|c| !hidden(c)) {
         for a in &c.record.anchors {
             *shared.entry((c.record.kind, a)).or_default() += 1;
         }
@@ -227,10 +236,7 @@ async fn worklist(
     let mut ranked = Vec::with_capacity(candidates.len());
     for c in &candidates {
         let rec = &c.record;
-        let facts = origins.get(&rec.id);
-        let verdict = facts
-            .and_then(|f| f.verdict.as_ref())
-            .filter(|v| matches!(v.kind, VerdictKind::Confirmed | VerdictKind::Disputed));
+        let verdict = verdict_on(c);
         // a verdict in effect has judged a failure of the record's origin that came before it
         let failed = c
             .failed_at
@@ -239,12 +245,19 @@ async fn worklist(
             .packer
             .anchor_hashes_on_main(repo, trunk, &rec.anchors)
             .await;
-        let changed = changed_since(
+        let mut changed = changed_since(
             verdict.map(|v| v.anchor_hashes.as_slice()),
             c.seen_hashes.as_deref(),
             &rec.anchor_hashes,
             &now,
         );
+        if hidden(c) && !now.is_empty() {
+            changed |= c.seen_hashes.is_none()
+                && verdict.is_some_and(|v| v.anchor_hashes.len() != now.len());
+            if !changed {
+                continue;
+            }
+        }
         let clustered = rec
             .anchors
             .iter()
@@ -308,6 +321,39 @@ fn clip(text: String) -> String {
 const DRAFT_NOTE: &str = "written by av from the agent's last message when no record explained its \
                           changes; unchecked";
 
+/// What the `code` entry of an anchor says when `awaited`.
+const NOT_ON_MAIN_YET: &str = "main has no such code yet: it had none when the record was \
+                               written, or the record's task is not merged. That says nothing \
+                               against the record: do not judge it outdated or disputed, leave \
+                               it out with the reason that its code is not on main yet";
+
+/// Per anchor of `rec`, whether it is code that has not reached `main`: `now` (its hash on
+/// `main`) is none, and either the record's task is under way, or `main` had none when the
+/// record was written. A task's record is hashed in the task's workspace, so there a hash does
+/// not say that `main` had the code; an import keeps no hashes and anchors only what `main` has.
+fn awaited(rec: &Record, task: &Task, origin: Option<Origin>, now: &[Option<String>]) -> Vec<bool> {
+    let imported = crate::history::is_holding(task) && !crate::memory::is_memory(task);
+    rec.anchor_hashes
+        .iter()
+        .zip(now)
+        .map(|(then, now)| {
+            now.is_none() && (origin == Some(Origin::Open) || (then.is_none() && !imported))
+        })
+        .collect()
+}
+
+/// The records of a run's `items` (one per record of `ids`) with an anchor that is `awaited`.
+/// Kept on the run: the code may reach `main`, and the record get its hash, while the run looks.
+fn not_on_main_yet(ids: impl Iterator<Item = RecordId>, items: &[Value]) -> Vec<RecordId> {
+    ids.zip(items)
+        .filter(|(_, item)| {
+            let mut code = item["code"].as_array().into_iter().flatten();
+            code.any(|c| !c["not_on_main_yet"].is_null())
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
 /// What a dream is told about one record, word for word from the store and from `main`.
 /// `on_list`: the run's records; another record of the run is named in `others` without its
 /// body, which its own item carries.
@@ -319,28 +365,29 @@ async fn bundle_item(
     on_list: &HashSet<RecordId>,
 ) -> Result<Value> {
     let task = st.store.get_task(rec.task_id).await?;
-    let task = margincode_core::screen::shown_task(&*st.store, task).await?;
     let facts = st.store.record_origins(&[rec.id]).await?;
     let stands = facts
         .get(&rec.id)
         .map(|f| standing(f, rec.kind, rec.created_at));
+    let now = st
+        .packer
+        .anchor_hashes_on_main(repo, trunk, &rec.anchors)
+        .await;
+    let awaited = awaited(rec, &task, stands.map(|s| s.origin), &now);
+    let task = margincode_core::screen::shown_task(&*st.store, task).await?;
     let mut code = vec![];
-    for a in &rec.anchors {
+    for ((a, hash), awaited) in rec.anchors.iter().zip(now).zip(awaited) {
         let text = st.packer.anchored_code_on_main(repo, trunk, a).await;
-        code.push(match a.symbol {
+        let mut entry = match a.symbol {
             Some(_) => json!({"path": a.path, "symbol": a.symbol, "text": text.map(clip)}),
             // a clipped file head rarely holds the line a record is about; `av show` reads it
-            None => {
-                let hash = st
-                    .packer
-                    .anchor_hashes_on_main(repo, trunk, std::slice::from_ref(a))
-                    .await
-                    .pop()
-                    .flatten();
-                json!({"path": a.path, "symbol": null,
-                       "lines": text.map(|t| t.lines().count()), "hash": hash})
-            }
-        });
+            None => json!({"path": a.path, "symbol": null,
+                           "lines": text.map(|t| t.lines().count()), "hash": hash}),
+        };
+        if awaited {
+            entry["not_on_main_yet"] = json!(NOT_ON_MAIN_YET);
+        }
+        code.push(entry);
     }
     let paths: Vec<String> = rec.anchors.iter().map(|a| a.path.clone()).collect();
     let symbols: Vec<String> = rec
@@ -442,8 +489,10 @@ async fn start(
                 .map(|(r, .., now)| (r.id.0.to_string(), json!(now)))
                 .collect();
             let judged_before = ranked.iter().filter(|(_, _, judged, _)| *judged).count();
+            let awaited = not_on_main_yet(ids.iter().copied(), &items);
             let mut worklist = json!({"commit": trunk.0, "records": ids, "scores": scores,
-                                      "hashes": hashes, "judged_before": judged_before});
+                                      "hashes": hashes, "judged_before": judged_before,
+                                      "not_on_main_yet": awaited});
             if b.rules {
                 worklist["rules"] = json!(true);
             }
@@ -477,7 +526,11 @@ async fn start(
                 ids.push(v.id);
                 items.push(item);
             }
-            (json!({"commit": trunk.0, "verdicts": ids}), items)
+            let awaited = not_on_main_yet(chosen.iter().map(|(_, r)| r.id), &items);
+            (
+                json!({"commit": trunk.0, "verdicts": ids, "not_on_main_yet": awaited}),
+                items,
+            )
         }
         other => {
             return Err(AvError::Invalid(format!("mode {other:?} is not review or verify")).into());
@@ -702,6 +755,15 @@ async fn propose_one(
         }
         .into());
     }
+    if matches!(kind, Some(VerdictKind::Outdated | VerdictKind::Disputed))
+        && worklist_ids(d, "not_on_main_yet").contains(&rec.id.0)
+    {
+        return Err(format!(
+            "{} is about code that is not on main yet, so main cannot show that it is \
+             {named_kind}: leave it out, with that reason",
+            rec_handle(rec.id)
+        ));
+    }
     let against = match named_kind {
         "conflict" => Some(conflict_rule(st, d, &rec, item).await?),
         _ => None,
@@ -869,7 +931,7 @@ async fn propose_one(
                 .await
                 .map_err(|e| e.to_string())?;
             let verdict = facts.get(&other.id).and_then(|f| f.verdict.as_ref());
-            if margincode_core::standing::hides_record(verdict, other.draft) {
+            if hides_record(verdict, other.draft) {
                 return Err(format!(
                     "{} is itself hidden by a verdict; name the record that is shown",
                     rec_handle(other.id)
@@ -892,7 +954,7 @@ async fn propose_one(
     }
     // what the verdict saw, as the run's start hashed it (when `main`'s symbol index matched
     // its commit): a later run looks at the record again once that code changes
-    let hashes = if matches!(kind, VerdictKind::Confirmed | VerdictKind::Disputed) {
+    let hashes = if kind != VerdictKind::Duplicate {
         match d.worklist["hashes"].get(rec.id.0.to_string()) {
             Some(at_start) => at_start.clone(),
             None => json!(
@@ -1139,6 +1201,18 @@ async fn review(
                 return Err(AvError::Invalid(
                     "a verify run's review needs a quote of its own as evidence".into(),
                 )
+                .into());
+            }
+            if b.agree
+                && matches!(v.verdict.as_str(), "outdated" | "disputed")
+                && worklist_ids(&d, "not_on_main_yet").contains(&rec.id.0)
+            {
+                return Err(AvError::IllegalState(format!(
+                    "{} is about code that is not on main yet, so main cannot show that it is \
+                     {}: disagree, with a quote of the record",
+                    rec_handle(rec.id),
+                    v.verdict
+                ))
                 .into());
             }
             dream_commit(&d)

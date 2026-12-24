@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **A dream no longer hides a note because its code is not on `main` yet.** A decision written
+  beside new code, in your checkout or in a task, could be judged `outdated` before that code was
+  pushed or merged, and stayed hidden after it was. A dream is now told that the code is on its way,
+  and an `outdated` or `disputed` on such a note is refused.
+- **A note a dream hid is looked at again when its code changes.** Before, `outdated` was for good.
+  Notes that older versions hid are looked at once more, so a wrong verdict can be put right.
+
 ## 0.0.13 (2026-12-24)
 
 `av` keeps what agents write, and installs on more machines. A power cut no longer loses the last notes,

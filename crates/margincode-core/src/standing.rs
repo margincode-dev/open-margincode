@@ -111,8 +111,8 @@ impl VerdictKind {
 }
 
 /// `VerdictKind::hides` for a record, `draft` or not (`Record::draft`): a draft is av's copy of
-/// an agent's closing words that nobody stood behind, so a dispute hides it too. A dream's
-/// worklist leaves out the same drafts in SQL (`PgStore::dream_candidates`).
+/// an agent's closing words that nobody stood behind, so a dispute hides it too.
+/// `PgStore::dream_candidates` counts the same records apart in SQL.
 pub fn hides_record(verdict: Option<&EffectiveVerdict>, draft: bool) -> bool {
     verdict.is_some_and(|v| v.kind.hides() || (draft && v.kind == VerdictKind::Disputed))
 }
@@ -135,9 +135,10 @@ pub struct EffectiveVerdict {
     pub kind: VerdictKind,
     /// Why, in at most 200 characters (always set for `disputed`).
     pub reason: String,
-    /// For `confirmed` (and, from dreams that store them, `disputed`): per anchor of the record,
-    /// the hash of the anchored code the verdict saw. A confirmed record's "changed since
-    /// recorded", and whether a dream looks at a judged record again, are reckoned from these.
+    /// For `confirmed` (and, from dreams that store them, `disputed` and `outdated`): per anchor
+    /// of the record, the hash of the anchored code the verdict saw. A confirmed record's
+    /// "changed since recorded", and whether a dream looks at a judged record again, are reckoned
+    /// from these.
     #[serde(skip)]
     pub anchor_hashes: Vec<Option<String>>,
 }

@@ -1322,22 +1322,21 @@ mod tests {
         );
     }
 
-    /// DREAM.md as it is since it says that what a dream reads is data, adds `suspect` and names
-    /// its reads with no `--repo` or variable (before: `f66dc2ec…`, unchanged from commit
-    /// 8244812 until then): every run is handed it
-    /// byte for byte, then `ITEMS` and the sections it asked for.
+    /// DREAM.md as it is since it says what code that is not on `main` yet, and a hidden record
+    /// that is back, mean (before: `a734be82…`): every run is handed it byte for byte, then
+    /// `ITEMS` and the sections it asked for.
     #[test]
     fn every_run_is_handed_dream_md_as_it_was_then_its_sections() {
         assert_eq!(
             sha_hex(INSTRUCTIONS),
-            "a734be82e75040bca25bb9e1261c99d8c30df3902373d58f11240aed65b74619"
+            "415f86f8879b91878a07da62a65f1ca8ed18903697de087efcc04d63ab899219"
         );
         let plain = instructions(false, false, false);
         assert_eq!(plain, format!("{INSTRUCTIONS}{ITEMS}"));
         // the bench's conflict check pins it too (`margincode_bench::conflict::PLAIN_SHA`)
         assert_eq!(
             sha_hex(&plain),
-            "277b8262ced835748ec0ee9a3eb12853c74e73c8d73c3a1592031f4ba3860660"
+            "dc22c0100813e332145f73540511166e4785d3e5e3d264579118ac10ade1e3f1"
         );
         let promote = instructions(true, false, false);
         assert!(promote.starts_with(&plain), "DREAM.md's own text is kept");

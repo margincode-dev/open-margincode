@@ -18,6 +18,8 @@ mod check_rules;
 mod export;
 #[path = "cli/import_claude_mem.rs"]
 mod import_claude_mem;
+#[path = "cli/prove.rs"]
+mod prove;
 
 /// The one bound on any wait in a test: past it, the test hung.
 const HANG: std::time::Duration = std::time::Duration::from_secs(120);

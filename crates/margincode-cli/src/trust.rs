@@ -68,7 +68,8 @@ pub fn file() -> PathBuf {
     crate::local::av_home().join(FILE)
 }
 
-fn on_terminal() -> bool {
+/// A person can be asked: the answer comes from a terminal and the question goes to one.
+pub fn on_terminal() -> bool {
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
@@ -115,6 +116,13 @@ pub fn approve(url: &str, repo: &str, checks: &[Check]) -> Result<usize> {
         Some((&mut input, &mut output)),
     )?;
     Ok(new)
+}
+
+/// Keeps the yes a person gave to `command` in another question of `av`'s (`av prove --approve`).
+pub fn remember(url: &str, repo: &str, command: &str) -> Result<()> {
+    let file = file();
+    append(&file, &(key(url, repo, command) + "\n"))
+        .map_err(|e| CliError::Local(format!("{}: {e}", file.display())))
 }
 
 /// `av repo trust NAME --show`: every one of `checks` in full, cleaned, with its SHA-256.
@@ -244,6 +252,14 @@ pub fn line(text: &str) -> String {
     let mut cut: String = clean.chars().take(MAX_NAME - 1).collect();
     cut.push('…');
     cut
+}
+
+/// Text of several lines, cleaned, each line after `    | ` so none can pass for `av`'s own.
+pub fn block(text: &str) -> String {
+    clean(text, true)
+        .lines()
+        .map(|l| format!("    | {l}\n"))
+        .collect()
 }
 
 /// What a check that ran printed: `<name> passed|FAILED (`<command>`, exit <code>)`, the name (a

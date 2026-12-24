@@ -2123,6 +2123,60 @@ mines) and answers `{files, notes, already, refused: [{section, reason}], skippe
 reason}], task, mined}`; `mined` is `POST /v1/repos/{name}/history`'s answer, or `null` without
 `mine`. An unknown repo is 404.
 
+### Decision tests (`av prove`, an experiment)
+
+A recorded decision tells the next agent what was chosen; it does not stop one that goes against
+it. `av prove` turns a decision into a test, and shows that the test is about the decision: it
+goes against the decision on purpose, in a copy, and wants to see the test fail. An agent writes
+the test and the patch that breaks the decision. A person reads the patch, not the test, and says
+whether that is what breaking the decision looks like. This is an experiment: it may change or go
+away.
+
+```bash
+av prove --new rec:1a2b3c4d                                   # starts the file for this decision
+av prove .av/decision-tests/1a2b3c4d.patch                    # the two runs; needs no daemon
+av prove --approve .av/decision-tests/1a2b3c4d.patch          # a person, in a terminal
+av prove                                                      # every one of this checkout, for CI
+```
+
+The file is a patch with four lines above it, which git ignores:
+
+```
+Decision: rec:1a2b3c4d A team can have any number of agents
+Paths: src/agents/**
+Test: cargo test --test decisions any_number_of_agents
+Fails with: any_number_of_agents ... FAILED
+
+diff --git a/src/agents/mod.rs b/src/agents/mod.rs
+...
+```
+
+- **Proved** means: `Test` exits 0 on the code as it is without printing the `Fails with` words,
+  and with the patch applied it exits non-zero and prints them. The words are what tells the
+  test's own failure from a patch that does not compile. Anything else is `not proved`, with the
+  reason and the end of the output; `av prove` then exits 1.
+- **The copy.** The checkout is never changed, and the copy is gone afterwards. A cargo project is
+  copied into its own `target/av-prove/`, where the build stays: the first run builds everything,
+  later ones the project's own crates. Any other checkout is copied to a temporary directory.
+  `.git`, `.jj`, `.av-task` and cargo's `target/` are left out, and `node_modules` and `.venv` are
+  links to the checkout's own: a test that reads the project's code through them does not see the
+  break, and is not proved. The patch must apply with `git apply` and cannot reach outside the
+  copy. A file is at most 100 lines and 8000 bytes, so that a person reads all of it.
+- **Approving** needs a terminal (`AV_TRUST_CHECKS` does not stand in for one). It shows the
+  decision as the daemon has it, the patch, the command and the paths, and asks; before a yes
+  nothing runs. After a yes `av` proves the test, then adds a required convention with the
+  decision's summary and handle as its text, `Paths` as its scope and `Test` as its check, and
+  keeps the yes for that command on this machine. From then on it is a check like any other:
+  `av validate` runs it for a change under its paths, approval needs it to pass, and other
+  machines ask before they run it ([below](#check-commands-run-only-once-approved-on-each-machine)).
+  A note, or a decision that another replaced, is refused.
+- **What it does not do.** The check at a merge is the test alone: a change that empties or deletes
+  the test gets past it, and `av prove` in CI is what finds that. When a decision is replaced,
+  remove its convention (`av convention rm N`) and its file by hand. An agent with a real terminal
+  can answer the question.
+
+`GET …/items/rec:…` answers with `record` (`id`, `kind`, `summary`, `superseded_by`) beside `full`.
+
 ### Checking rule files (`av check-rules`)
 
 `av check-rules [PATH]` (default: this directory) reads a checkout's agent rule files and prints,

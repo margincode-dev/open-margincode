@@ -14,6 +14,7 @@ mod login;
 mod notes;
 mod outcomes;
 mod pr_check;
+mod prove;
 mod remote;
 mod rule_check;
 mod runner;
@@ -633,6 +634,25 @@ enum Cmd {
         /// Exit 0 whatever was found, once the check ran.
         #[arg(long)]
         exit_zero: bool,
+    },
+    /// Experiment: a test for a recorded decision, proved to fail when the decision is broken.
+    /// Each file of `.av/decision-tests/` names a decision, a test and a patch that goes against
+    /// the decision. The test must pass on the code as it is and fail with the patch applied;
+    /// both runs are in a copy. With no file, every one of this checkout. Local: no daemon.
+    /// Exit 1 when one is not proved.
+    Prove {
+        #[arg(conflicts_with_all = ["new", "approve"], value_parser = parse_local_path)]
+        files: Vec<PathBuf>,
+        /// Start the file for this decision: an agent then fills it in.
+        #[arg(long, value_name = "REC", conflicts_with = "approve")]
+        new: Option<String>,
+        /// Ask a person, at a terminal, whether the patch is what breaking the decision looks
+        /// like; then prove it and add the test as a required convention's check.
+        #[arg(long, value_name = "FILE", value_parser = parse_local_path)]
+        approve: Option<PathBuf>,
+        /// Default: the repo of the task of this directory.
+        #[arg(long)]
+        repo: Option<String>,
     },
     /// End the current task for good (only its owner can); its records stay searchable.
     Abandon,
@@ -2561,6 +2581,15 @@ fn run(cli: Cli, url_given: bool) -> Result<()> {
     {
         return check_rules(path, *json, *exit_zero);
     }
+    if let Cmd::Prove {
+        files,
+        new: None,
+        approve: None,
+        ..
+    } = &cli.cmd
+    {
+        return prove::run(files);
+    }
     let env_token = client::token(cli.token.as_deref())?;
     // `login` and `logout` manage `credentials.json` directly and must work even when a stored
     // token there is invalid, so the user can sign out or replace it.
@@ -3561,6 +3590,19 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                      (consider `av record --anchor path:Symbol`, or in one call \
                      `av submit --record \"decision: ... @ path:Symbol\"`)"
                 );
+            }
+        }
+        Cmd::Prove {
+            new, approve, repo, ..
+        } => {
+            let repo = repo_for(&cli, &client, repo)?;
+            if let Some(rec) = new {
+                let cwd = std::env::current_dir().map_err(|e| CliError::Local(e.to_string()))?;
+                let root = taskfile::find(&cwd).map_or(cwd, |(dir, _)| dir);
+                prove::new(&client, &repo, &root, rec)?;
+            }
+            if let Some(file) = approve {
+                prove::approve(&client, &repo, person(&cli), file)?;
             }
         }
         Cmd::Validate {

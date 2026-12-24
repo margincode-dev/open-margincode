@@ -1941,7 +1941,7 @@ pub(crate) async fn expand_item(
     q: ExpandQuery,
     memory: bool,
 ) -> Result<Value> {
-    let answer = match q.session.filter(|s| !s.trim().is_empty()) {
+    let mut answer = match q.session.filter(|s| !s.trim().is_empty()) {
         Some(session) => {
             let (p, cap) = (&st.packer, st.expand_cap);
             let e = if memory {
@@ -1965,6 +1965,11 @@ pub(crate) async fn expand_item(
             json!({ "full": full })
         }
     };
+    if let Some(prefix) = item_id.strip_prefix("rec:") {
+        let r = st.store.find_record(prefix).await?;
+        answer["record"] = json!({"id": r.id, "kind": r.kind, "summary": r.summary,
+                                  "superseded_by": r.superseded_by});
+    }
     crate::outcomes::note_expand(st, task, item_id);
     Ok(answer)
 }

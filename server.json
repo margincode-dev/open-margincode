@@ -7,11 +7,11 @@
     "url": "https://github.com/margincode-dev/open-margincode",
     "source": "github"
   },
-  "version": "0.0.13",
+  "version": "0.0.14",
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/margincode-dev/open-margincode:0.0.13",
+      "identifier": "ghcr.io/margincode-dev/open-margincode:0.0.14",
       "runtimeHint": "docker",
       "runtimeArguments": [
         {

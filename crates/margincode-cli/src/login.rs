@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::agents::Agent;
 use crate::client::{CliError, Client, Result};
 use crate::local::{self, real};
+use crate::taskfile;
 
 pub const DEFAULT_URL: &str = "http://127.0.0.1:7420";
 
@@ -199,9 +200,19 @@ fn nearest<'a>(
     })
 }
 
-/// The address bound to `dir` or its nearest ancestor that has one.
+/// The signed-in address the task checkout `dir` is in was made from (`av task start --checkout`).
+fn checkout_login<'a>(creds: &'a Credentials, dir: &Path) -> Option<&'a String> {
+    let url = taskfile::find(dir)?.1.remote?.url?;
+    creds
+        .logins
+        .get_key_value(same_address(&url))
+        .map(|(url, _)| url)
+}
+
+/// The address the task checkout `dir` is in came from, else the one bound to `dir` or its nearest
+/// ancestor that has one.
 fn bound<'a>(creds: &'a Credentials, dir: &Path) -> Option<&'a String> {
-    nearest(&creds.repos, dir).map(|(_, url)| url)
+    checkout_login(creds, dir).or_else(|| nearest(&creds.repos, dir).map(|(_, url)| url))
 }
 
 /// The project named for the git root `root` at the address `url`: by the root's own login, else by

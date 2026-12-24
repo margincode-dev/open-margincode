@@ -37,7 +37,8 @@ where
 
 /// Starts the daemon on `listener` and serves until `shutdown` completes.
 ///
-/// Order: Postgres (lite mode starts its own when `cfg.database_url` is unset), the core state,
+/// Order: Postgres (lite mode starts its own when `cfg.database_url` is unset, starts it again when
+/// it dies, and ends with an error when it cannot), the core state,
 /// the `repos` table sync, then `customize`, which gets the built state and returns it (with any
 /// `with_extension`, `with_merge_guard`, `with_caller_resolver`, `with_usage_sink`, `with_mcp_tools`,
 /// `with_vcs_layer` added, and after any `migrate_extension`) plus extra routes. Those are served through [`router_with`], behind the
@@ -61,18 +62,23 @@ where
 {
     std::fs::create_dir_all(&cfg.store_root)?;
     std::fs::create_dir_all(&cfg.ws_root)?;
-    let (database_url, embedded) = match &cfg.database_url {
-        Some(url) => (url.clone(), None),
-        None => {
-            let pg = EmbeddedPg::start(&cfg.pg_dir, cfg.pg_install_dir.clone()).await?;
-            tracing::info!(dir = %cfg.pg_dir.display(), "lite mode: embedded postgres started");
-            (pg.url().to_owned(), Some(pg))
-        }
-    };
-    let served = serve_state(&cfg, &database_url, listener, customize, shutdown).await;
-    if let Some(pg) = embedded {
-        pg.stop().await?;
+    if let Some(url) = &cfg.database_url {
+        return serve_state(&cfg, url, listener, customize, shutdown).await;
     }
+    let mut pg = EmbeddedPg::start(&cfg.pg_dir, cfg.pg_install_dir.clone()).await?;
+    tracing::info!(dir = %cfg.pg_dir.display(), "lite mode: embedded postgres started");
+    let url = pg.url().to_owned();
+    // a daemon that is stopping leaves the server alone: the next one may be starting its own
+    let (stopping, stopped) = tokio::sync::oneshot::channel::<()>();
+    let shutdown = async move {
+        shutdown.await;
+        let _ = stopping.send(());
+    };
+    let served = tokio::select! {
+        served = serve_state(&cfg, &url, listener, customize, shutdown) => served,
+        e = pg.keep_up(stopped) => return Err(e.into()),
+    };
+    pg.stop().await?;
     served
 }
 

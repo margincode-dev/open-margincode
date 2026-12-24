@@ -22,6 +22,7 @@ deleted by any of them; most hide one, or stop something without saying so. In t
    answers 200, `av up` says `daemon already running`, and every request ends in `500` after 30 s,
    until a restart. The same after an `av down` interrupted while an agent waits for work, then
    `av up`: the old daemon stops the new one's server as it ends.
+   Fixed in #248: the daemon looks every 2 s and starts it again, or ends with an error when it cannot.
 4. **A dream can hide a record about code that is not on `main` yet, for good.** The verdict is
    `outdated`, since the code is not there. When the code lands, the record stays hidden and no later
    dream is handed it, for its verdict holds no hash of the code. `av verdict retract` brings it back.

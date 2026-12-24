@@ -11,7 +11,7 @@ const BUILD_FROM_SOURCE = "cargo build --release -p margincode-cli -p margincode
 const OTHER_ROUTES = `Docker and building from source: https://github.com/${REPO}/blob/main/docs/install.md`;
 
 export const USAGE = `usage: npx margincode@latest install [--for AGENT]... [--dir PATH] [--version TAG] [--no-init]
-       npx margincode@latest start URL CODE [--for AGENT] [--notes-only] [--yes]
+       npx --yes margincode@latest start URL CODE [--for AGENT] [--notes-only] [--yes]
 
 install downloads margincode, av and margincode-daemon from the GitHub release of ${REPO},
 checks their SHA-256, installs them, then runs \`av init\` when the current directory is in a

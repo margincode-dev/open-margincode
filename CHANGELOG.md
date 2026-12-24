@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- **From a board to a working agent in one line.** `npx margincode@latest start URL CODE`, copied
-  from a board that offers it, installs `av`, signs in with the one-time code, sends the project,
-  connects the agent (`--for`, default Claude Code) and starts it with its first job. It shows all
-  of that first and asks once. With `av` installed, `av start URL CODE` does the same.
+- **From a board to a working agent in one line.** The line a board gives you
+  (`curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start URL CODE`, or
+  `npx --yes margincode@latest start URL CODE`) installs `av`, signs in with the one-time code, sends
+  the project, connects the agent (`--for`, default Claude Code) and starts it with its first job. It
+  shows all of that first and asks once. With `av` installed, `av start URL CODE` does the same.
   A tool with no command to open it with (Cursor, say) is connected all the same, and `av` prints
   the first job to paste into it.
 - **Send a project to a daemon on another machine.** `av send` sends the default branch with its

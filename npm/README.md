@@ -53,9 +53,9 @@ no install script, and no network calls besides those two downloads.
 | `--version TAG` | A specific release, such as `release/0.0.13` (or `MARGINCODE_VERSION`) |
 | `--no-init` | Install the binaries only |
 
-`npx margincode@latest start URL CODE`, the line a Margincode board gives you, installs the same
-way and then signs in, sends the project you are in (it shows what, and asks first), connects your
-agent and starts it. Its options are those of `av start`.
+`npx --yes margincode@latest start URL CODE`, with the address and the code of the line a Margincode
+board gives you, installs the same way and then signs in, sends the project you are in (it shows
+what, and asks first), connects your agent and starts it. Its options are those of `av start`.
 
 **Platforms:** Linux x86_64 and arm64 (Ubuntu 22.04, Debian 12, Amazon Linux 2023 and newer; up to
 0.0.12, Ubuntu 24.04), macOS on Apple silicon and (from 0.0.13) Intel, Windows x64

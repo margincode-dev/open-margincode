@@ -212,7 +212,7 @@ test("start without an address and a code prints the usage and installs nothing"
   for (const line of [["start"], ["start", "https://board.example"], ["start", "--help"]]) {
     assert.equal(await main(line, s.ctx(s.repo)), line.includes("--help") ? 0 : 1);
   }
-  assert.ok(s.stderr.join("\n").includes("npx margincode@latest start URL CODE"));
+  assert.ok(s.stderr.join("\n").includes("npx --yes margincode@latest start URL CODE"));
   assert.deepEqual(s.server.requests, []);
 });
 
@@ -246,14 +246,14 @@ test("binaries that do not run on this system replace nothing, and the error say
 });
 
 // scripts/install.sh with a `curl` that copies from the fake release.
-function installSh(s) {
+function installSh(s, args = []) {
   const fake = path.join(s.root, "fake-bin");
   fs.mkdirSync(fake);
   const curl = `#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; url=$1; shift; done\ncp "${s.root}/served/\${url##*/}" "$out"\n`;
   fs.writeFileSync(path.join(fake, "curl"), curl, { mode: 0o755 });
-  const script = new URL("../../scripts/install.sh", import.meta.url).pathname;
-  const env = { PATH: `${fake}:${process.env.PATH}`, HOME: s.home, TMPDIR: s.tmp, MARGINCODE_VERSION: TAG };
-  return spawnSync("sh", [script], { env, encoding: "utf8" });
+  const input = fs.readFileSync(new URL("../../scripts/install.sh", import.meta.url));
+  const env = { PATH: `${fake}:${process.env.PATH}`, HOME: s.home, TMPDIR: s.tmp, MARGINCODE_VERSION: TAG, AV_LOG: s.log };
+  return spawnSync("sh", ["-s", "--", ...args], { input, cwd: s.repo, env, encoding: "utf8" });
 }
 
 test("install.sh installs the three binaries", async (t) => {
@@ -262,6 +262,16 @@ test("install.sh installs the three binaries", async (t) => {
   const { status, stderr } = installSh(s);
   assert.equal(status, 0, stderr);
   assert.deepEqual(fs.readdirSync(s.bin).sort(), ["av", "margincode", "margincode-daemon"]);
+});
+
+test("install.sh start hands the board's line to av start, and says nothing of av init", async (t) => {
+  if (!ownTarget || ownTarget.windows) return t.skip("no fake release for this platform");
+  const s = await setup(t);
+  const { status, stderr } = installSh(s, ["start", "https://board.example", "BCDF-GHJK", "--for", "codex"]);
+  assert.equal(status, 0, stderr);
+  assert.equal(avRuns(s.log), "start https://board.example BCDF-GHJK --for codex\n");
+  assert.deepEqual(fs.readdirSync(s.tmp), []);
+  assert.doesNotMatch(stderr, /av init/);
 });
 
 test("install.sh leaves nothing behind when the binaries do not run on this system", async (t) => {

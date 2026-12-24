@@ -758,11 +758,13 @@ device authorization grant, RFC 8628). All bodies are JSON; `{base}` is the addr
 A board that offers it gives a signed-in person one line to paste in their project's directory:
 
 ```bash
-npx margincode@latest start https://board.example.com CODE --for claude
+curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start https://board.example.com CODE --for claude   # macOS, Linux
+irm https://open.margincode.dev/install.ps1 | iex; av start https://board.example.com CODE --for claude          # Windows (PowerShell)
+npx --yes margincode@latest start https://board.example.com CODE --for claude                                    # Node 18 or newer
 ```
 
-`npx` installs the binaries as `margincode install` does, then runs `av start` with the same
-arguments (with `av` installed already, `av start URL CODE` alone does the rest):
+Each installs the binaries, then runs `av start` with the same arguments (with `av` installed already,
+`av start URL CODE` alone does the rest):
 
 1. It checks this machine first and sends nothing until that passes: the address is `https://` (or
    this machine's own), the directory is in a git repository with a commit that is not a shallow

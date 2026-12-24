@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": "case \"${CLAUDE_PLUGIN_OPTION_SERVER_URL:-http://127.0.0.1:7420}\" in http://127.0.0.1*|http://localhost*|http://\\[::1\\]*) hint=1 ;; *) hint= ;; esac; if command -v av >/dev/null 2>&1; then if [ -n \"$hint\" ]; then AV_HOOK_SETUP_HINT=1 av hook session-start --outside-hook; else av hook session-start --outside-hook; fi; elif [ -n \"$hint\" ]; then echo \"Margincode's Claude Code plugin is installed, but av is not: /margincode:setup installs and sets it up.\"; fi; exit 0",
-            "timeout": 45,
+            "timeout": 65,
             "shell": "bash"
           }
         ]

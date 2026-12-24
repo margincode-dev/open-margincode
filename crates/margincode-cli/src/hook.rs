@@ -10,7 +10,7 @@ use margincode_core::{MAX_SUMMARY_CHARS, fit_summary};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::client::Client;
+use crate::client::{CliError, Client};
 use crate::containers;
 use crate::footprint;
 use crate::taskfile::{self, TaskFile};
@@ -23,6 +23,10 @@ const DEBOUNCE_MS: u64 = 2_000;
 /// 1926 ms; the slowest other call, record, 2133 ms). Healthy hook times alone are in
 /// bench/results/2026-11-28-hooks-fail-open/.
 const SESSION_START_SECS: u64 = 15;
+/// For a daemon elsewhere: a sleeping workspace takes about 15 s to wake up and answer.
+const SESSION_START_AWAY_SECS: u64 = 35;
+/// For a look at a workspace that may have nothing to do with this folder.
+const LOOK_SECS: u64 = 3;
 const PRE_READ_SECS: u64 = 3;
 const POST_EDIT_SECS: u64 = 5;
 /// One small write the daemon answers at once; a mark not sent costs a record its `outside`, not
@@ -403,9 +407,12 @@ fn now_ms() -> u64 {
 /// docker labels that make the task's containers part of its footprint (`$AV_DOCKER_LABELS`)
 /// and, task or not, takes the footprint snapshot the Stop hook compares against (Plan 11).
 /// `outside_hook`: the install that wrote this hook also has `av hook outside`, so the daemon is
-/// told the session is covered (`provenance::outside_of`).
+/// told the session is covered (`provenance::outside_of`). `url_given`: the daemon's address came
+/// from `--url` or `AV_URL`.
+#[allow(clippy::too_many_arguments)]
 pub fn session_start(
     client: &Client,
+    url_given: bool,
     agent: &str,
     budget: u32,
     code: &str,
@@ -416,14 +423,34 @@ pub fn session_start(
     budgeted(
         client,
         "AV_HOOK_SESSION_START_SECS",
-        SESSION_START_SECS,
+        session_start_secs(client.base()),
         false,
-        |c| session_start_in(c, agent, budget, code, map, max_code, outside_hook),
+        |c| {
+            session_start_in(
+                c,
+                url_given,
+                agent,
+                budget,
+                code,
+                map,
+                max_code,
+                outside_hook,
+            )
+        },
     );
 }
 
+fn session_start_secs(base: &str) -> u64 {
+    match crate::local::local_port(base) {
+        Some(_) => SESSION_START_SECS,
+        None => SESSION_START_AWAY_SECS,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn session_start_in(
     client: &Client,
+    url_given: bool,
     agent: &str,
     budget: u32,
     code: &str,
@@ -481,29 +508,36 @@ fn session_start_in(
             // session a Rust task after a Python one
             export_target_dir();
         }
-    } else if let Some((root, repo)) = dir
-        .as_deref()
-        .and_then(|d| crate::local::known_repo(client, d).ok().flatten())
-    {
-        let ledger = session
-            .as_deref()
-            .map(|s| memory_ledger(s, input["source"].as_str()));
-        let who = Who::of(&input);
-        let pack = PackArgs {
-            budget,
-            code,
-            map,
-            max_code,
-            who: &who,
-        };
-        collect_memory_pack(client, &repo, ledger.as_deref(), pack, &mut lines);
-        if let Some(session) = &session {
-            remember_memory_start(client, session, &root, &repo, input["source"].as_str());
+    } else if let Some(dir) = dir.as_deref() {
+        let off = client.given_up().is_some();
+        let via = Via::of(client, url_given, dir);
+        // OpenCode holds the first prompt for this hook, in unrelated folders too
+        let quick = (via == Via::Integration && crate::local::local_port(client.base()).is_none())
+            .then(|| {
+                let left = client.budget_left().unwrap_or_default();
+                client.with_budget(left.min(Duration::from_secs(LOOK_SECS)))
+            });
+        match crate::local::known_repo(quick.as_ref().unwrap_or(client), dir) {
+            Ok(Some((root, repo))) => {
+                let ledger = session
+                    .as_deref()
+                    .map(|s| memory_ledger(s, input["source"].as_str()));
+                let who = Who::of(&input);
+                let pack = PackArgs {
+                    budget,
+                    code,
+                    map,
+                    max_code,
+                    who: &who,
+                };
+                collect_memory_pack(client, &repo, ledger.as_deref(), pack, &mut lines);
+                if let Some(session) = &session {
+                    remember_memory_start(client, session, &root, &repo, input["source"].as_str());
+                }
+            }
+            missing if !off => lines.extend(no_memory(client, dir, via, missing.err())),
+            _ => {}
         }
-    } else if std::env::var_os("AV_HOOK_SETUP_HINT").is_some()
-        && let Some(line) = dir.as_deref().and_then(|d| setup_hint(client, d))
-    {
-        lines.push(line);
     }
     if let Some(line) = dir
         .as_deref()
@@ -532,15 +566,122 @@ fn session_start_in(
     }
 }
 
+/// How a hook outside a task came to its daemon's address. Hooks run in every folder of the
+/// account, and a session in one that has nothing to do with av is told nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Via {
+    /// The login bound to the folder.
+    Login,
+    /// `--url` or `AV_URL`.
+    Given,
+    /// `AV_URL` from OpenCode's config, set by its plugin (`AV_HOOK_TOOL`) in every folder.
+    Integration,
+    /// Nothing names one: the daemon of this machine.
+    Default,
+}
+
+impl Via {
+    fn of(client: &Client, url_given: bool, dir: &Path) -> Via {
+        if crate::login::is_bound_to(dir, client.base()) {
+            Via::Login
+        } else if !url_given {
+            Via::Default
+        } else if std::env::var_os("AV_HOOK_TOOL").is_some() {
+            Via::Integration
+        } else {
+            Via::Given
+        }
+    }
+}
+
+/// Outside a task, in a folder without a project: why its session starts without memory, in one
+/// line for the agent. `failed`: the daemon did not answer or refused; else it has no project of
+/// this folder. `None` where nothing says the folder has to do with av.
+fn no_memory(client: &Client, dir: &Path, via: Via, failed: Option<CliError>) -> Option<String> {
+    let root = crate::local::checkout_root(dir)?;
+    if via != Via::Login
+        && std::env::var_os("AV_HOOK_SETUP_HINT").is_some()
+        && let Some(line) = setup_hint(client, dir)
+    {
+        return Some(line);
+    }
+    let url = client.base();
+    let expected = matches!(via, Via::Login | Via::Given) || crate::local::in_lite_store(url, root);
+    let name = crate::local::project_name(url, root);
+    match failed {
+        Some(e) if expected => {
+            eprintln!("av: hook session-start: {e}");
+            Some(without_memory(client, &e))
+        }
+        None if via == Via::Login => {
+            let address = crate::login::stored(url).map_or_else(|| url.to_owned(), |l| l.issuer);
+            Some(format!(
+                "av: this session starts without memory: {url} has no project named `{name}`. \
+                 Tell the user: `av send` here adds it, and if it is there under another name, \
+                 `av login {address} --name NAME` here connects it."
+            ))
+        }
+        _ if via == Via::Default => {
+            let address = crate::login::workspace_with(root, Duration::from_secs(LOOK_SECS))?;
+            Some(format!(
+                "av: this session starts without memory: your workspace at {address} has a \
+                 project named `{name}`, but this folder is not connected to it. If this is that \
+                 project, tell the user to run `av login {address}` here."
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The line for a session whose project's memory did not load because of `e`: the reason in a few
+/// words and the way out.
+fn without_memory(client: &Client, e: &CliError) -> String {
+    const RETRY: &str = "Tell the user, and run `av context` in a minute to try again.";
+    let url = client.base();
+    let (why, cure) = match e {
+        CliError::Api { status: 401, .. } => {
+            match crate::login::stored(url).filter(|l| client.token() == Some(l.token.trim())) {
+                Some(login) => (
+                    format!("the login for {url} was refused (expired or revoked)"),
+                    format!(
+                        "Tell the user to run `av login {}` here; then `av context` loads it.",
+                        login.issuer
+                    ),
+                ),
+                None => (
+                    format!("{url} refused the token in AV_TOKEN"),
+                    "Tell the user.".to_owned(),
+                ),
+            }
+        }
+        CliError::Api { status, body, .. } => {
+            let said = body["error"].as_str().and_then(|m| m.lines().next());
+            let said: String = said.unwrap_or_default().chars().take(200).collect();
+            let why = if said.is_empty() {
+                format!("{url} answered with HTTP {status}")
+            } else {
+                format!("{url} answered: {said} (HTTP {status})")
+            };
+            (why, RETRY.to_owned())
+        }
+        _ if client.timed_out() => (format!("{url} did not answer in time"), RETRY.to_owned()),
+        CliError::Unreachable { .. } if crate::local::local_port(url).is_some() => (
+            format!("the av daemon on this machine is not running ({url})"),
+            "Tell the user; `av up` starts it, then `av context` loads it.".to_owned(),
+        ),
+        _ => (format!("{url} cannot be reached"), RETRY.to_owned()),
+    };
+    format!("av: this session starts without this project's memory: {why}. {cure}")
+}
+
 /// For the Claude Code plugin's SessionStart hook (`AV_HOOK_SETUP_HINT`), which runs before
 /// `av init` may have: one line when `dir` is in a git repository that no daemon here has. A
 /// daemon on another machine names repositories its own way, so there only its answer counts.
 fn setup_hint(client: &Client, dir: &Path) -> Option<String> {
-    let root = dir.ancestors().find(|d| d.join(".git").exists())?;
+    let root = crate::local::checkout_root(dir)?;
     if client.get_text("/healthz").is_ok() {
         crate::local::local_port(client.base())?;
-        let repos = client.get("/v1/repos", &[]).ok()?;
-        if crate::local::repo_in(&repos, root).is_some() {
+        if crate::local::known_repo(client, root).ok()?.is_some() {
             return None;
         }
     }
@@ -665,7 +806,10 @@ fn collect_memory_pack(
                 lines.push(record_learned());
             }
         }
-        Err(e) => eprintln!("av: hook session-start: {e}"),
+        Err(e) => {
+            eprintln!("av: hook session-start: {e}");
+            lines.push(without_memory(client, &e));
+        }
     }
 }
 
@@ -736,8 +880,9 @@ fn prune_session_files() {
 }
 
 /// What the Stop hook of a session with no task compares against (`memory_nudge`): the
-/// checkout's HEAD and how many records the repo's memory held when the session started. Kept
-/// over a compaction, `/clear` or a resume, so their changes still count.
+/// checkout's HEAD and how many records the repo's memory held when the session started (at its
+/// first read, when the daemon did not answer the start). Kept over a compaction, `/clear` or a
+/// resume, so their changes still count.
 fn remember_memory_start(
     client: &Client,
     session: &str,
@@ -1336,6 +1481,8 @@ fn pre_read_in(client: &Client) {
             let Ok(Some((root, repo))) = crate::local::known_repo(client, &start) else {
                 return;
             };
+            // for a session whose start got no answer, so its stop still asks for records
+            remember_memory_start(client, &session, &root, &repo, None);
             let route = format!("/v1/repos/{}/records/at", crate::urlencode(&repo));
             (root, route, memory_ledger(&session, None))
         }
@@ -1815,14 +1962,15 @@ pub fn stop_timeout_secs() -> u64 {
     stop_timeout_for(env_number("AV_HOOK_WAIT_SECS", DEFAULT_WAIT_SECS))
 }
 
-/// The timeout `av init` gives the hook `sub`, in seconds: its budget on the daemon plus what it
+/// The timeout `av init` gives the hook `sub`, in seconds: its budget on the daemon (at session
+/// start the longer one, since a later `av login` changes the address, not this file) plus what it
 /// does on this machine besides, so the host never cancels a hook that is still within its
 /// budget (a cancelled hook's output is lost) and a hung one stops the agent for less than the
 /// hosts' default 600 s. Session start adds the footprint snapshot (`AV_FOOTPRINT_SECS`);
 /// post-edit a remote checkout's git steps; pre-read starting up.
 pub fn timeout_secs(sub: &str) -> u64 {
     match sub {
-        "session-start" => env_number("AV_HOOK_SESSION_START_SECS", SESSION_START_SECS)
+        "session-start" => env_number("AV_HOOK_SESSION_START_SECS", SESSION_START_AWAY_SECS)
             .saturating_add(env_number("AV_FOOTPRINT_SECS", 20))
             .saturating_add(10),
         "pre-read" => env_number("AV_HOOK_PRE_READ_SECS", PRE_READ_SECS).saturating_add(7),
@@ -2287,6 +2435,13 @@ fn agent_flag_present() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_start_waits_longer_for_a_workspace_that_may_have_to_wake_up() {
+        assert_eq!(session_start_secs("http://127.0.0.1:7420"), 15);
+        assert_eq!(session_start_secs("https://cloud.example.com/o/acme"), 35);
+        assert_eq!(timeout_secs("session-start"), 65, "35 + 20 footprint + 10");
+    }
 
     fn post(tool: &str, tool_input: Value) -> Value {
         json!({"session_id": "cc-1", "hook_event_name": "PostToolUse", "tool_name": tool,

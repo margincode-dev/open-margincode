@@ -51,6 +51,11 @@ pub const GOAL_LEADS: usize = 2;
 /// about 1.42 and may sort below an unchanged record anchored on a seed symbol (1.58 to 2.0 for
 /// a note, decision or attempt just written). See `assemble::lead_goal_matches`.
 pub const GOAL_LEAD_SCORE: f32 = 1.0 + SEED_BONUS;
+/// A session with no task and no focus has nothing to match records against, and the kind weighs
+/// more than the age: from about 20 decisions and dead ends on, a note written a moment ago was
+/// not in the pack. So this many of the newest records lead it, at `GOAL_LEAD_SCORE` before
+/// their `record_factor`. See `assemble::lead_newest`.
+pub const NEWEST_LEADS: usize = 3;
 /// Another task's record that is anchored away from the task's code, or on nothing, stays in
 /// History only when it shares a word with the goal (`relevance::word_matches`) or is
 /// one of this many such records most similar to it. The rest are left out of the pack, not

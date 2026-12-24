@@ -49,7 +49,7 @@ redirects to docs.grok.com/build/agents-window/hooks, and cursor.com/docs/refere
   "version": 1,
   "hooks": {
     "sessionStart": [
-      { "command": "command -v av >/dev/null 2>&1 && AV_AGENT='cursor' av hook session-start; exit 0", "timeout": 45 }
+      { "command": "command -v av >/dev/null 2>&1 && AV_AGENT='cursor' av hook session-start; exit 0", "timeout": 65 }
     ],
     "postToolUse": [
       { "command": "command -v av >/dev/null 2>&1 && AV_AGENT='cursor' av hook post-edit; exit 0", "timeout": 30, "matcher": "Write|Delete" }
@@ -83,6 +83,9 @@ What av relies on, from that documentation:
   logged and the agent goes on (`failClosed` is false by default, and av does not set it). The
   command also ends in `exit 0` and does nothing where `av` is not on `PATH`. `av hook` prints
   `{}` when it has nothing to say.
+- In the user file each command first puts the directory of the `av` that wrote it at the end of
+  `PATH` (`export PATH="$PATH":'<directory>'; …`), since Cursor opened from the desktop may not
+  have it there.
 - `sessionStart` is fire-and-forget: the agent loop does not wait for it. Whether a pack that
   takes long still reaches the first turn is not documented.
 - Cursor caps `stop` follow-ups at `loop_limit`, 5 by default for its own hooks; av does not change
@@ -92,8 +95,8 @@ What av relies on, from that documentation:
   `~/.cursor/hooks.json`. The CLI's changelog (cursor.com/docs/cli/changelog) lists hooks,
   including stop follow-ups, Claude Code's `settings.json` hooks and Claude Code-format answers.
 
-Timeouts: `sessionStart` 45 s (its 15 s budget on the daemon, the 20 s footprint snapshot, 10 s
-spare), `postToolUse` 30 s (5 s on the daemon plus a remote checkout's git steps), `stop` 660 s
+Timeouts: `sessionStart` 65 s (its budget on the daemon, up to 35 s, the 20 s footprint snapshot,
+10 s spare), `postToolUse` 30 s (5 s on the daemon plus a remote checkout's git steps), `stop` 660 s
 (the 600 s wait for work plus 60 s). Each follows `AV_HOOK_*_SECS`, `AV_FOOTPRINT_SECS` and
 `AV_HOOK_WAIT_SECS` when `av init` runs. Cursor's own default is "platform default", not given.
 
@@ -109,7 +112,7 @@ without a `sh` to run them, they do nothing: the command fails, and Cursor goes 
 `av init --for cursor --cursor-project` writes the same three hooks into the repository's
 `.cursor/hooks.json` as well as into `~/.cursor/hooks.json`, by the same rules: other keys and
 hooks kept, an earlier entry of av's replaced (so a second run changes nothing), a `.bak` only of
-a file from before av, the same fail-open commands and timeouts. It is off by default because that
+a file from before av, the same fail-open commands and timeouts, without this machine's path to `av` (below). It is off by default because that
 file is usually committed, so it reaches everyone who clones the repository; a teammate without
 `av` on `PATH` gets hooks that do nothing. `av init` names each file it wrote; when it wrote only
 the user file it prints one line naming this option. Once the file is committed, `av init` keeps

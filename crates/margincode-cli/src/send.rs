@@ -215,6 +215,9 @@ pub fn send(client: &Client, p: &Project, notes_only: bool) -> Result<String> {
         _ => line,
     };
     remember(client, p, follows.then_some(stuck))?;
+    if local::project_name(client.base(), &p.root) != *name {
+        crate::login::choose_name(&p.root, client.base(), name)?;
+    }
     Ok(line)
 }
 

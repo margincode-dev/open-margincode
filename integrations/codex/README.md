@@ -33,10 +33,11 @@ server's own instructions, so for Codex the file is not optional.
 | `PostToolUse` | `apply_patch` | `post-edit` | a checkpoint; notices about other tasks changing the same files (`additionalContext`) |
 | `Stop` | (all) | `stop` | the stop check: `{"decision": "block", "reason": ...}` asks for records, or hands it the next task |
 
-Each command is `command -v av >/dev/null 2>&1 && av hook NAME; exit 0` (Codex runs it with
+Each command is `command -v av >/dev/null 2>&1 && av hook NAME; exit 0`, after an
+`export PATH="$PATH":'<directory of av>';` for a Codex started without it (Codex runs it with
 `$SHELL -lc`), and `commandWindows` is `where av >nul 2>&1 && av hook NAME || exit /b 0` (run with
 `cmd /C`), so a machine without `av` gets nothing and no error. Each has a timeout:
-`SessionStart` 45 s, `PreToolUse` 10 s, `PostToolUse` 30 s, and `Stop` `AV_HOOK_WAIT_SECS` + 60 s
+`SessionStart` 65 s, `PreToolUse` 10 s, `PostToolUse` 30 s, and `Stop` `AV_HOOK_WAIT_SECS` + 60 s
 (660 s by default), because it may wait for work (the reasons are in
 [`../README.md`](../README.md), "Hook timeouts").
 

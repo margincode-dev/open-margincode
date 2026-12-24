@@ -91,13 +91,16 @@ impl PgStore {
         Ok(())
     }
 
-    /// Claims up to `limit` rows in id order. A claimed row stays locked for 60 seconds.
+    /// Claims up to `limit` rows: records and conventions before code chunks, so a note written
+    /// during an import is found by meaning at once, then in id order. A claimed row stays locked
+    /// for 60 seconds. The order has no index: a claim reads the whole queue (about 60 ms for
+    /// 100,000 rows, once a second).
     pub async fn claim_outbox(&self, limit: i64) -> Result<Vec<OutboxRow>> {
         let rows = sqlx::query(
             "WITH picked AS (
                SELECT id FROM outbox
                WHERE locked_until IS NULL OR locked_until < now()
-               ORDER BY id
+               ORDER BY (kind = 'code_chunk'), id
                LIMIT $1
                FOR UPDATE SKIP LOCKED
              )
@@ -118,7 +121,7 @@ impl PgStore {
         for row in &rows {
             out.push(outbox_from_row(row)?);
         }
-        out.sort_by_key(|row| row.id);
+        out.sort_by_key(|row: &OutboxRow| (row.row.kind == SemanticKind::CodeChunk, row.id));
         Ok(out)
     }
 

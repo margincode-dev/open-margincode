@@ -2685,7 +2685,8 @@ impl IntentStore for PgStore {
             return Ok(vec![]);
         }
         // Each term is parsed on its own (so no term can be read as query syntax), its lexemes
-        // joined by OR; a stop word gives an empty query and is left out.
+        // joined by OR; a stop word gives an empty query and is left out. The rank is divided by
+        // 1 + log(length) (`ts_rank`'s 1): a long commit message holds a few words of any query.
         let rows = sqlx::query(&format!(
             "WITH q AS (
                  SELECT string_agg(p::text, ' | ' ORDER BY t)::tsquery AS q
@@ -2698,7 +2699,7 @@ impl IntentStore for PgStore {
              WHERE t.repo = $1 AND r.task_id <> $2 AND {NOT_HELD}
                AND r.tsv @@ q.q
                AND {NOT_SUPERSEDED}
-             ORDER BY ts_rank(r.tsv, q.q) DESC, r.created_at DESC, r.summary COLLATE \"C\", r.id
+             ORDER BY ts_rank(r.tsv, q.q, 1) DESC, r.created_at DESC, r.summary COLLATE \"C\", r.id
              LIMIT $4"
         ))
         .bind(repo)

@@ -46,10 +46,10 @@ The hook's own cap is `AV_HOOK_MAX_CONTINUES` (default 20 continues per session,
 `.av-task`). `Stop` waits up to `AV_HOOK_WAIT_SECS` (default 600; `0` turns the wait off; `av watch` sets `0` for a Grok it starts) for work
 to appear. That wait sends no model tokens. The hook's timeout is the wait plus 60 seconds: a hook
 Grok cancels at its timeout has its output discarded, and Grok's own default for `Stop` is 600
-seconds, the same as the default wait, not above it. `SessionStart` has a timeout of 45 s (its
-15 s budget on the daemon and the 20 s footprint snapshot); without one, Grok's Terminal UI
+seconds, the same as the default wait, not above it. `SessionStart` has a timeout of 65 s (its
+budget on the daemon, up to 35 s, and the 20 s footprint snapshot); without one, Grok's Terminal UI
 documents a 5 s default. When the daemon does not answer, both hooks
-give up within their budgets (15 s and 10 s; "When the daemon does not answer" in
+give up within their budgets (15 s, or 35 s for a daemon elsewhere, and 10 s; "When the daemon does not answer" in
 `docs/reference.md`) and let Grok go on.
 
 ### Folder trust

@@ -271,6 +271,18 @@ async fn records_with_any_word_match_one_term_rank_more_terms_first_and_skip_own
         vec![both.id],
         "the limit cuts the one with fewer words"
     );
+    // a long text that repeats a word is not better than a short one about it
+    let long = "the embedder of the embedder, then a hundred other words ".repeat(20);
+    let long = s
+        .add_record(record(demo.id, "long", &long, None))
+        .await
+        .unwrap();
+    let hits = s
+        .search_records_any_word("demo", own.id, &terms(&["embedder", "backoff"]), 10)
+        .await
+        .unwrap();
+    let ids: Vec<_> = hits.iter().map(|r| r.id).collect();
+    assert_eq!(ids, vec![both.id, one.id, long.id]);
 
     for none in [terms(&[]), terms(&["the"]), terms(&["zebra"])] {
         assert!(
@@ -376,4 +388,40 @@ async fn claim_is_fifo_and_holds_the_row() {
 
     s.complete_outbox(ids[2]).await.unwrap();
     assert_eq!(count(&s, "outbox").await, 0);
+}
+
+#[tokio::test]
+async fn a_new_record_is_claimed_before_the_code_chunks_waiting_ahead_of_it() {
+    let (_db, s) = store().await;
+    let chunk = |i: i64| NewOutbox {
+        kind: SemanticKind::CodeChunk,
+        op: OutboxOp::Upsert,
+        entity_id: i.to_string(),
+        repo: "demo".into(),
+        task_id: None,
+        record_id: None,
+        symbol_id: Some(SymbolId(i)),
+        convention_id: None,
+        path: Some("src/lib.rs".into()),
+        change_id: None,
+        superseded: false,
+        text: Some("fn f() {}".into()),
+    };
+    let chunks: Vec<NewOutbox> = (0..40).map(chunk).collect();
+    PgStore::enqueue_many(s.pool(), &chunks).await.unwrap();
+    let t = s.create_task(task("demo", "Import")).await.unwrap();
+    let rec = s
+        .add_record(record(t.id, "refunds go through billing", "", None))
+        .await
+        .unwrap();
+
+    let first = s.claim_outbox(32).await.unwrap();
+    assert_eq!(first.len(), 32);
+    assert_eq!(first[0].row.record_id, Some(rec.id));
+    let order = |rows: &[OutboxRow]| -> Vec<String> {
+        rows.iter().map(|r| r.row.entity_id.clone()).collect()
+    };
+    let ids = |r: std::ops::Range<i64>| r.map(|i| i.to_string()).collect::<Vec<_>>();
+    assert_eq!(order(&first[1..]), ids(0..31), "then the chunks by id");
+    assert_eq!(order(&s.claim_outbox(32).await.unwrap()), ids(31..40));
 }

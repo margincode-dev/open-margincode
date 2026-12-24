@@ -954,7 +954,7 @@ pub(crate) struct RecordBody {
     body: Option<String>,
     anchors: Option<Vec<Anchor>>,
     pub(crate) agent: String,
-    change_id: Option<ChangeId>,
+    pub(crate) change_id: Option<ChangeId>,
     /// The record this one corrects: the `rec:<hex>` handle a pack prints, a prefix of the id
     /// (6 or more hex characters, hyphens optional) or the full id.
     pub(crate) supersedes: Option<String>,
@@ -1488,6 +1488,8 @@ pub(crate) async fn with_main_health(st: &AppState, task: TaskId, mut pack: Pack
 }
 
 const MAX_SEARCH: usize = 20;
+/// Most records a search answers when none has every word: past the best few they are noise.
+const MAX_SOME_WORDS: usize = 5;
 const MAX_LOG: usize = 200;
 
 #[derive(Deserialize)]
@@ -1497,14 +1499,34 @@ struct SearchQuery {
     limit: Option<usize>,
 }
 
-/// Full-text search over the repo's records; superseded ones are hidden.
+/// The words of a query, and of one like `retry.backoff` or `config/flags.yaml` its parts too.
+fn words_and_parts(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .flat_map(|word| std::iter::once(word).chain(word.split(['.', '/', '_', '-'])))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Full-text search over the repo's records; superseded ones are hidden. When no record has
+/// every word, the best of those with some of them, and `some_words` is true.
 async fn search(
     State(st): State<AppState>,
     Path(repo): Path<String>,
     Query(q): Query<SearchQuery>,
 ) -> ApiResult<Value> {
     let limit = q.limit.unwrap_or(10).clamp(1, MAX_SEARCH);
-    let records = st.store.search_records_fts(&repo, &q.q, limit).await?;
+    let mut records = st.store.search_records_fts(&repo, &q.q, limit).await?;
+    let mut some_words = false;
+    if records.is_empty() {
+        let no_task = TaskId(Uuid::nil());
+        let words = words_and_parts(&q.q);
+        records = st
+            .store
+            .search_records_any_word(&repo, no_task, &words, limit.min(MAX_SOME_WORDS))
+            .await?;
+        some_words = !records.is_empty();
+    }
     let mut homes = HashMap::new();
     for r in &records {
         if let std::collections::hash_map::Entry::Vacant(slot) = homes.entry(r.task_id) {
@@ -1518,7 +1540,7 @@ async fn search(
             hit["home"] = json!(home);
         }
     }
-    Ok(Json(json!({ "records": hits })))
+    Ok(Json(json!({ "records": hits, "some_words": some_words })))
 }
 
 #[derive(Deserialize)]

@@ -481,6 +481,34 @@ fn a_session_never_sends_a_project_kept_for_notes_only() {
     }
 }
 
+/// Sent under a name of its own, a project is that one here: for its sessions, and for the next
+/// `av send`, also when none of its new commits go there.
+#[test]
+fn a_project_sent_under_another_name_is_known_by_it() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    for how in [
+        &["send", "--name", "orders"][..],
+        &["send", "--notes-only", "--name", "notes"],
+    ] {
+        let (home, repo) = (TempDir::new().unwrap(), git_repo());
+        signed_in(&d, home.path(), repo.path());
+        let av = |args: &[&str]| ok(av_signed(home.path(), repo.path(), &[], args));
+        let told = session_starts(home.path(), repo.path());
+        assert!(
+            told.contains("starts without memory") && told.contains("av send"),
+            "{told}"
+        );
+        av(how);
+        av(&["send", "--stop"]);
+        av(&["record", "--kind", "note", "--summary", "ships on Fridays"]);
+        let told = session_starts(home.path(), repo.path());
+        assert!(told.contains("ships on Fridays"), "{told}");
+        let name = how.last().unwrap();
+        let again = av(&["send"]);
+        assert!(again.starts_with(name), "{again}");
+    }
+}
+
 #[test]
 fn what_a_session_sends_never_makes_a_project_that_was_removed_there() {
     let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));

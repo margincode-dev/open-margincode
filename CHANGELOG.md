@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Two projects whose folders have the same name keep their memories apart.** `~/a/app` and
+  `~/b/app` used to share the project `app` without a word. `av init` now adds the second one as
+  `b-app` and says so, and `av login` does not connect a folder to a project of its name that
+  shares no commit with it: it asks for `--name`. Clones, worktrees and moved folders stay the
+  project they are.
+- **A second workspace on one computer.** `av login URL --workspace NAME` signs in to another
+  workspace beside the first, or goes back to one already signed in to. It took an `av logout`, which
+  disconnected every folder. With several stored, `av login` picks the one this folder uses or whose workspace has
+  its project.
 - **Two agents on the same code hear of each other while they work.** Before, a clash was found at
   the merge, after both had done the work. Now an agent that opens a file is told who is changing it,
   which functions, and what for; and an edit that will not merge with another agent's is reported
@@ -18,15 +27,6 @@
   function or file somebody is changing goes behind the others of its priority, and a new task's
   pack names the functions being changed. `overlap_wait_secs` on `POST /v1/backlog/next` holds such
   an item back until the other task is out of the way, at most that long.
-- **Two projects whose folders have the same name keep their memories apart.** `~/a/app` and
-  `~/b/app` used to share the project `app` without a word. `av init` now adds the second one as
-  `b-app` and says so, and `av login` does not connect a folder to a project of its name that
-  shares no commit with it: it asks for `--name`. Clones, worktrees and moved folders stay the
-  project they are.
-- **A second workspace on one computer.** `av login URL --workspace NAME` signs in to another
-  workspace beside the first, or goes back to one already signed in to. It took an `av logout`, which
-  disconnected every folder. With several stored, `av login` picks the one this folder uses or whose workspace has
-  its project.
 - **What was left out is said.** `av import claude-mem` says how many older notes its `--limit`
   left out; `av record --json` that stops at a refused record says which records of the list are
   stored and which are not. `av import claude-mem` in a folder whose project the daemon does not have

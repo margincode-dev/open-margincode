@@ -813,6 +813,9 @@ fn collect_pack(
         Ok(pack) => {
             lines.push(pack["markdown"].as_str().unwrap_or_default().to_owned());
             lines.push(record_first());
+            if !agent_named() {
+                lines.push(KEEP_RULE.to_owned());
+            }
             true
         }
         Err(e) => {
@@ -862,6 +865,7 @@ fn collect_memory_pack(
             if !md.is_empty() {
                 lines.push(md.to_owned());
                 lines.push(record_learned());
+                lines.push(KEEP_RULE.to_owned());
             }
             true
         }
@@ -1048,6 +1052,15 @@ fn memory_nudge(client: &Client, input: &Value, host: Host) -> bool {
 /// confirm it from the code instead of trusting it. The session-start example shows the form.
 const CHECK_ASK: &str = "where it lives, how to check it";
 const CHECK_EXAMPLE: &str = "where: src/app.py:changed_fn; check: pytest -k changed_fn";
+
+/// Said at the start instead of when the person states a rule: a hook on their prompts would have
+/// av read all they type.
+const KEEP_RULE: &str = "av: when the person states a rule for all later work (\"always\", \
+                         \"never\", \"from now on\"), ask once: \"Keep this as a rule for every \
+                         agent here?\" On a yes: `av rule add --title 'the rule in ≤ 60 chars' \
+                         --reason 'why, or said by the person' 'the rule in their words'`. If it \
+                         changes a rule under Constitution, run `av rule amend N` with the same \
+                         arguments instead.";
 
 /// `record_first` for a session with no task: its stop blocks at most once, by `memory_nudge`.
 fn record_learned() -> String {

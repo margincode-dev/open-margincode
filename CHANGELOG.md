@@ -9,6 +9,13 @@
   the current ones), says when each last got notes, and prints the command that repairs each
   fault. It changes nothing and exits `1` when something is broken. For the last part, a session
   start that got notes writes the time to `$AV_HOME/last-notes.json`, by agent and daemon address.
+- **Say a rule once.** "From now on, never push to main" was lost with the session, or ended up as one
+  note among many, next to an older one that said the opposite. Your agent now asks once whether to
+  keep such a rule for every agent on the project. On your yes it goes into the constitution, which
+  every pack shows first, or amends the article it changes. `av rule` is a shorter name for
+  `av constitution`; both now work in a checkout without `--repo`, and a repository holds up to
+  twenty articles instead of ten. `av` does not read what you type: the agent is told at the start
+  of its session.
 - **A project keeps following a branch whose history was rewritten.** `git commit --amend` or a
   rebase, then a forced push, stopped main for good: every advance answered `diverged`, and the
   records were judged against the old code. Main now goes with the rewritten branch, and with a

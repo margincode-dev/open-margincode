@@ -239,7 +239,7 @@ the code and hands any agent a deterministic, token-budgeted context pack built 
   matching files. A `required` convention's line is reserved before the section shares are
   applied, so ranking never drops it; only a budget too small for the reserved lines themselves
   leaves one out, and it is then listed in the footer's omitted items.
-- **Constitution**: up to ten numbered articles a person writes for a repository, which every
+- **Constitution**: up to twenty numbered articles a person writes for a repository, which every
   pack of its tasks carries, whatever they changed (see [The constitution](#the-constitution)).
   Precedence, for agents and reviewers: an article outranks a convention, and a convention
   outranks a record.
@@ -1348,9 +1348,21 @@ av constitution show       # the articles in force, both versions, notes; --repo
 av constitution history    # every amendment of both levels, oldest first
 ```
 
+`av rule` is the same command under a shorter name. Outside a task and without `--repo`, both mean the
+project of the current folder.
+
+**Say a rule once.** At the start of a session the hook tells the agent what to do when the person
+states a rule for all later work ("always", "never", "from now on"): ask once "Keep this as a rule
+for every agent here?", and on a yes add it with `av rule add`, or amend the article it changes, so
+the older rule is replaced and not contradicted. From the next session on, every agent on the project
+has it. `av` does not read what you type; whether a sentence is a rule is the agent's judgement, and
+nothing is kept before your yes. A session started under an agent's name (`AV_AGENT`) in a task is
+not told this, because an agent may not amend the constitution. An agent without hooks can be told the
+same in its instructions file ([agents-instructions.md](../integrations/agents-instructions.md)).
+
 - An article has a title (at most 60 characters, the line packs show), a text (at most 400)
   and an optional check; every amendment needs a reason (1 to 200 characters), kept in the
-  history. A repository holds at most ten articles in force, its organisation's included. A
+  history. A repository holds at most twenty articles in force, its organisation's included. A
   number is never used again: a repeal leaves a gap. The version is the count of amendments,
   one for the repository and one for the organisation; nothing is edited in place or deleted.
 - An article's check gates approval and carried approvals exactly as a required convention's

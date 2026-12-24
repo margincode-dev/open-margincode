@@ -327,8 +327,9 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ConventionCmd,
     },
-    /// The constitution: up to ten numbered articles a person writes, which every pack carries
-    /// and which outrank conventions and records.
+    /// The constitution: up to twenty numbered articles a person writes, which every pack carries
+    /// and which outrank conventions and records. `av rule` is the same command.
+    #[command(visible_alias = "rule")]
     Constitution {
         #[command(subcommand)]
         cmd: ConstitutionCmd,
@@ -2490,6 +2491,10 @@ fn print_rule_notes(r: &Value) {
 
 fn constitution(cli: &Cli, client: &Client, cmd: &ConstitutionCmd) -> Result<()> {
     let base = |repo: &str| format!("/v1/repos/{}/constitution", urlencode(repo));
+    let repo_of = |repo: &Option<String>| match repo_for(cli, client, repo) {
+        Err(CliError::NoTask) => memory_repo(client),
+        r => r,
+    };
     let amended = |r: &Value| {
         let a = &r["amendment"];
         let done = match s(&a["action"]) {
@@ -2501,7 +2506,7 @@ fn constitution(cli: &Cli, client: &Client, cmd: &ConstitutionCmd) -> Result<()>
     };
     match cmd {
         ConstitutionCmd::Show { repo } => {
-            let repo = repo_for(cli, client, repo)?;
+            let repo = repo_of(repo)?;
             let r = client.get(&base(&repo), &[])?;
             let shared = r["articles"]
                 .as_array()
@@ -2535,7 +2540,7 @@ fn constitution(cli: &Cli, client: &Client, cmd: &ConstitutionCmd) -> Result<()>
             reason,
             text,
         } => {
-            let repo = repo_for(cli, client, repo)?;
+            let repo = repo_of(repo)?;
             let r = client.post(
                 &format!("{}/articles", base(&repo)),
                 &json!({"title": title, "text": text, "check": check, "by": person(cli),
@@ -2552,7 +2557,7 @@ fn constitution(cli: &Cli, client: &Client, cmd: &ConstitutionCmd) -> Result<()>
             reason,
             text,
         } => {
-            let repo = repo_for(cli, client, repo)?;
+            let repo = repo_of(repo)?;
             let check = if *no_check {
                 Some("")
             } else {
@@ -2566,7 +2571,7 @@ fn constitution(cli: &Cli, client: &Client, cmd: &ConstitutionCmd) -> Result<()>
             amended(&r);
         }
         ConstitutionCmd::Repeal { n, repo, reason } => {
-            let repo = repo_for(cli, client, repo)?;
+            let repo = repo_of(repo)?;
             let r = client.delete_with(
                 &format!("{}/articles/{n}", base(&repo)),
                 &json!({"by": person(cli), "reason": reason}),
@@ -2574,7 +2579,7 @@ fn constitution(cli: &Cli, client: &Client, cmd: &ConstitutionCmd) -> Result<()>
             amended(&r);
         }
         ConstitutionCmd::History { repo } => {
-            let repo = repo_for(cli, client, repo)?;
+            let repo = repo_of(repo)?;
             let r = client.get(&base(&repo), &[("history", "1")])?;
             for a in r["history"].as_array().into_iter().flatten() {
                 let level = match s(&a["repo"]) {

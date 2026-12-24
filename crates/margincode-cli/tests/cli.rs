@@ -951,6 +951,71 @@ fn a_person_writes_the_constitution_and_an_agent_cannot() {
 }
 
 #[test]
+fn a_rule_the_person_says_is_kept_from_a_checkout_and_a_newer_one_replaces_it() {
+    let (d, _scratch) = memory_only();
+    let start = |session: &str| {
+        let start = serde_json::json!({"session_id": session, "source": "startup", "cwd": d.src});
+        ok(av_stdin(
+            &d,
+            &d.src,
+            &["hook", "session-start"],
+            &start.to_string(),
+        ))
+    };
+    let printed = start("cc-1");
+    let line = printed
+        .lines()
+        .find(|l| l.contains("av rule add"))
+        .unwrap_or_else(|| panic!("{printed}"));
+    assert!(
+        line.contains("ask once") && line.contains("On a yes") && line.contains("av rule amend N"),
+        "{line}"
+    );
+    assert!(line.split_whitespace().count() < 80, "{line}");
+
+    // no task here and no --repo: the checkout's project
+    let rule = |args: &[&str]| ok(av(&d, &d.src, &[&["rule"], args].concat()));
+    let added = rule(&[
+        "add",
+        "--title",
+        "Every change goes through a pull request",
+        "--reason",
+        "said by the person",
+        "Never push to main.",
+    ]);
+    assert!(added.contains("art:1 added (v1)"), "{added}");
+    assert!(start("cc-2").contains("- art:1 Every change goes through a pull request"));
+
+    rule(&[
+        "amend",
+        "1",
+        "--title",
+        "Small fixes go straight to main",
+        "--reason",
+        "said by the person",
+        "Only a new feature needs a pull request.",
+    ]);
+    let printed = start("cc-3");
+    assert!(
+        printed.contains("- art:1 Small fixes go straight to main")
+            && !printed.contains("Every change goes through"),
+        "{printed}"
+    );
+    let shown = rule(&["show"]);
+    assert!(shown.starts_with("constitution of demo: v2 "), "{shown}");
+    assert_eq!(rule(&["history"]).lines().count(), 2);
+}
+
+#[test]
+fn a_task_session_is_told_to_ask_about_rules_unless_it_is_a_named_agents() {
+    let (d, ws, _scratch) = started();
+    let start = |args: &[&str]| ok(av(&d, &ws, &[args, &["hook", "session-start"]].concat()));
+    assert!(start(&[]).contains("av rule add"));
+    // a named agent is refused as the author, and often has no person to ask
+    assert!(!start(&["--agent", "builder"]).contains("av rule add"));
+}
+
+#[test]
 fn a_required_check_scoped_to_every_path_gets_a_hint() {
     let (d, _ws, scratch) = started();
     let add = |scope: &str| {

@@ -10,10 +10,10 @@ use tokio::net::TcpListener;
 
 use crate::{
     AppState, BACKUP_TICK, Config, EmbedChoice, EmbeddedPg, backup_tick, build_state,
-    rebuild_if_lost, router_with, start_backups, sync_repos, worker_tick,
+    refill_if_lost, router_with, start_backups, sync_repos, worker_tick,
 };
 
-/// How often the vector index is compared with Postgres ([`rebuild_if_lost`]), and how long to
+/// How often the vector index is compared with Postgres ([`refill_if_lost`]), and how long to
 /// wait after a try that failed.
 const LOST_INDEX_TICK: Duration = Duration::from_secs(600);
 const LOST_INDEX_RETRY: Duration = Duration::from_secs(60);
@@ -126,7 +126,7 @@ where
                     }
                     if look <= tokio::time::Instant::now() {
                         // an index that does not answer may still be starting
-                        let wait = match rebuild_if_lost(&state).await {
+                        let wait = match refill_if_lost(&state).await {
                             Ok(_) => LOST_INDEX_TICK,
                             Err(_) => LOST_INDEX_RETRY,
                         };

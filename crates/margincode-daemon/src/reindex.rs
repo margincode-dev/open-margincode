@@ -1,5 +1,5 @@
-//! `POST /v1/reindex`, the rebuild of an index that lost its notes, and the worker's tick: all
-//! serialize on one Postgres advisory lock.
+//! `POST /v1/reindex` and the worker's tick, which serialize on one Postgres advisory lock, and the
+//! refill of an index that lost its notes.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -163,10 +163,12 @@ async fn locked_run(st: &AppState, repo: Option<String>) -> Result<ReindexReport
         .map_err(|e| AvError::Index(format!("the reindex stopped: {e}")))?
 }
 
-/// Rebuilds the vector index when it lost its notes: it holds less than half of the records that
-/// Postgres has and no longer queues for it (a volume that was wiped, a restored backup). Packs
-/// would go on without the older notes and nobody would know. Returns whether it did.
-pub async fn rebuild_if_lost(st: &AppState) -> Result<bool> {
+/// Queues everything for the vector index again when it lost its notes: it holds less than half of
+/// the records that Postgres has and no longer queues for it (a volume that was wiped, a restored
+/// backup). Packs would go on without the older notes and nobody would know. It drops nothing, as
+/// [`reindex`] does: nobody asked for it, and another daemon may use the same Qdrant. Returns
+/// whether it did.
+pub async fn refill_if_lost(st: &AppState) -> Result<bool> {
     let Some(vectors) = &st.vectors else {
         return Ok(false);
     };
@@ -175,13 +177,19 @@ pub async fn rebuild_if_lost(st: &AppState) -> Result<bool> {
     if have * 2 >= want {
         return Ok(false);
     }
-    tracing::warn!(have, want, "the search index lost notes: rebuilding it");
-    let report = locked_run(st, None).await?;
-    tracing::info!(
-        upserted = report.upserted,
-        left = report.left,
-        "the search index is rebuilt"
+    let rows = rebuild_rows(st, None).await?;
+    let queued = rows.len();
+    tracing::warn!(
+        have,
+        want,
+        queued,
+        "the search index lost notes: filling it again"
     );
+    let mut tx = st.pg.pool().begin().await.map_err(serr)?;
+    for rows in rows.chunks(1000) {
+        PgStore::enqueue_many(&mut *tx, rows).await?;
+    }
+    tx.commit().await.map_err(serr)?;
     Ok(true)
 }
 

@@ -787,7 +787,7 @@ changing the embedding model, run `margincode reindex` with no `--repo` (it recr
 the new dimension); `margincode reindex --repo NAME` rebuilds one repo. It runs in the daemon: the
 command waits for it, and it goes on when the command is stopped. A daemon whose Qdrant lost its
 records (a wiped volume, a restored backup) sees it at its start or within 10 minutes, says so in
-its log and rebuilds the index by itself. Reindex also brings `main`'s
+its log and fills the index again by itself. Reindex also brings `main`'s
 code index up to date (unchanged files are skipped by content hash); after upgrading past migration
 `0020` (constants became symbols), run it once so existing repos are extracted again. TEI downloads its model on first
 start, which can take minutes; `scripts/smoke.sh` does not wait for it.

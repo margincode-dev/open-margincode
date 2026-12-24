@@ -25,7 +25,7 @@
   released`: until then agents are shown the old record.
 - **A lost search index comes back by itself.** When Qdrant lost its data, packs went on without the
   older notes and nothing said so. The daemon now compares the index with Postgres at its start and
-  every 10 minutes, and rebuilds it. `av reindex` no longer gives up after 5 minutes: the daemon does
+  every 10 minutes, and fills it again. `av reindex` no longer gives up after 5 minutes: the daemon does
   the work (`POST /v1/reindex` with `"wait": false`, then `GET /v1/reindex`), and goes on when the
   command is stopped.
 - **Two callers' agents need not share a name.** For extensions: `CallerResolver` has a new method,

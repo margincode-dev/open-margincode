@@ -39,7 +39,7 @@ deleted by any of them; most hide one, or stop something without saying so. In t
 10. **A lost or empty Qdrant is not noticed.** The next write makes the collections again, with that
     one point; packs lose the older records found by meaning until someone runs `av reindex`.
     Embedding failures are only in `outbox.last_error`, never in the log. *Fixed: the daemon
-    compares it with Postgres at its start and every 10 minutes, and rebuilds it. Failures are still
+    compares it with Postgres at its start and every 10 minutes, and fills it again. Failures are still
     not in the log.*
 11. **`av reindex` runs inside its request.** With a slow embedder the CLI gives up after 300 s; the
     worker's advisory lock then stays on a pooled connection, and the queue stands still for a while.

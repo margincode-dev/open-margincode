@@ -1,5 +1,5 @@
 //! `POST /v1/reindex` runs on its own, whatever its client does, and a daemon whose vector index
-//! lost its notes builds it again (`tests/serve.rs` starts one on an empty index).
+//! lost its notes fills it again (`tests/serve.rs` starts one on an empty index).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::common::{Env, call, env_with, eventually, start_task};
 
 use axum::http::StatusCode;
-use margincode_core::SemanticKind;
-use margincode_daemon::{rebuild_if_lost, worker_tick};
-use margincode_semantic::{Embedder, MemoryIndex, ScriptedEmbedder, VectorIndex};
+use margincode_core::{SemanticHit, SemanticKind};
+use margincode_daemon::{refill_if_lost, worker_tick};
+use margincode_semantic::{Embedder, MemoryIndex, ScriptedEmbedder, UpsertPoint, VectorIndex};
 use serde_json::json;
 use tokio::sync::Semaphore;
 
@@ -107,25 +107,49 @@ async fn a_reindex_asked_not_to_wait_is_polled() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_index_that_lost_its_notes_is_rebuilt_and_no_other() {
+async fn an_index_that_lost_its_notes_is_filled_again_and_no_other() {
     let memory = MemoryIndex::new();
     let vectors = Arc::new(memory.clone());
     let e = env_with(|s| s.with_index_backend(Arc::new(ScriptedEmbedder::new(DIM)), vectors)).await;
     start_task(&e, "Improve greeting").await;
     assert!(
-        !rebuild_if_lost(&e.state).await.unwrap(),
+        !refill_if_lost(&e.state).await.unwrap(),
         "its notes still wait in the queue"
     );
     let worker = e.state.worker().unwrap();
-    while e.store.outbox_count(None).await.unwrap() > 0 {
-        worker.drain_once().await.unwrap();
-    }
+    let drain = async || {
+        while e.store.outbox_count(None).await.unwrap() > 0 {
+            worker.drain_once().await.unwrap();
+        }
+    };
+    drain().await;
     let held = memory.count(SemanticKind::Record).await.unwrap();
     assert!(held > 0);
-    assert!(!rebuild_if_lost(&e.state).await.unwrap(), "it has them all");
+    assert!(!refill_if_lost(&e.state).await.unwrap(), "it has them all");
 
     memory.recreate(DIM).await.unwrap();
-    assert!(rebuild_if_lost(&e.state).await.unwrap());
+    let of_another_daemon = UpsertPoint {
+        entity_id: "chunk:1".into(),
+        vector: vec![1.0; DIM],
+        payload: SemanticHit {
+            kind: SemanticKind::CodeChunk,
+            score: 0.0,
+            repo: "theirs".into(),
+            task_id: None,
+            record_id: None,
+            symbol_id: None,
+            convention_id: None,
+            path: None,
+            change_id: None,
+            superseded: false,
+        },
+    };
+    let chunks = SemanticKind::CodeChunk;
+    memory.upsert(chunks, &[of_another_daemon]).await.unwrap();
+    assert!(refill_if_lost(&e.state).await.unwrap());
+    assert!(!refill_if_lost(&e.state).await.unwrap(), "queued once");
+    drain().await;
     assert_eq!(memory.count(SemanticKind::Record).await.unwrap(), held);
-    assert_eq!(e.store.outbox_count(None).await.unwrap(), 0);
+    let theirs = memory.search(chunks, "theirs", &[1.0; DIM], 5).await;
+    assert_eq!(theirs.unwrap().len(), 1, "a Qdrant two daemons share");
 }

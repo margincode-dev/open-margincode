@@ -35,6 +35,7 @@ deleted by any of them; most hide one, or stop something without saying so. In t
    answers 200, `av up` says `daemon already running`, and every request ends in `500` after 30 s,
    until a restart. The same after an `av down` interrupted while an agent waits for work, then
    `av up`: the old daemon stops the new one's server as it ends.
+   Fixed in #248: the daemon looks every 2 s and starts it again, or ends with an error when it cannot.
 4. **A dream can hide a record about code that is not on `main` yet, for good.** The verdict is
    `outdated`, since the code is not there. When the code lands, the record stays hidden and no later
    dream is handed it, for its verdict holds no hash of the code. `av verdict retract` brings it back.
@@ -51,17 +52,24 @@ deleted by any of them; most hide one, or stop something without saying so. In t
    `(anchor_stale)`.
 10. **A lost or empty Qdrant is not noticed.** The next write makes the collections again, with that
     one point; packs lose the older records found by meaning until someone runs `av reindex`.
-    Embedding failures are only in `outbox.last_error`, never in the log.
+    Embedding failures are only in `outbox.last_error`, never in the log. *Fixed: the daemon
+    compares it with Postgres at its start and every 10 minutes, and fills it again. Failures are still
+    not in the log.*
 11. **`av reindex` runs inside its request.** With a slow embedder the CLI gives up after 300 s; the
     worker's advisory lock then stays on a pooled connection, and the queue stands still for a while.
+    *Fixed: it runs on a task of its own, and the CLI polls it.*
 12. **Commits made after the first `av init` or `av login` are not mined.** Only those two call `seed`.
-13. **`av import claude-mem` reads the newest 500** and does not say that there are more.
+13. **`av import claude-mem` reads the newest 500** and does not say that there are more. *Fixed:
+    it says how many and the `--limit` that reads them.*
 14. **A batch that fails half way does not name what was not stored** (`av record --json`), so an agent
-    that sends it again stores the first ones twice.
+    that sends it again stores the first ones twice. *Fixed: it names what is stored and what is
+    not.*
 15. **Two repositories whose directories share a name share one memory.** The name decides; the two
-    `origin` addresses are not compared.
+    `origin` addresses are not compared. *Fixed by comparing commits, not addresses: one that
+    shares none is another project. A folder `av login` bound to the wrong project before that
+    stays bound until `av login` runs there again.*
 16. **After an update the old daemon keeps running.** `av up` says `daemon already running` without
-    naming the older version or `av down`.
+    naming the older version or `av down`. *Fixed: `av up` replaces an older daemon it started.*
 17. **A record with tens of kilobytes of one unbroken word slows packs** (70 KB: 0.5 s to 12 s in a
     debug build). The tokenizer's merge is quadratic there; a cut text would do for counting.
 18. **The pre-read hook does not say how many records it left out** (9 of 26 shown, no line on the 17).

@@ -24,6 +24,66 @@
   keep working as usual and offers a task as an option, and the plugin has its own README, icon and
   privacy link. On Claude Code 2.1.275 or later it installs in one line:
   `claude plugin install margincode --marketplace margincode-dev/open-margincode`.
+- **Two projects whose folders have the same name keep their memories apart.** `~/a/app` and
+  `~/b/app` used to share the project `app` without a word. `av init` now adds the second one as
+  `b-app` and says so, and `av login` does not connect a folder to a project of its name that
+  shares no commit with it: it asks for `--name`. Clones, worktrees and moved folders stay the
+  project they are.
+- **A second workspace on one computer.** `av login URL --workspace NAME` signs in to another
+  workspace beside the first, or goes back to one already signed in to. It took an `av logout`, which
+  disconnected every folder. With several stored, `av login` picks the one this folder uses or whose workspace has
+  its project.
+- **What was left out is said.** `av import claude-mem` says how many older notes its `--limit`
+  left out; `av record --json` that stops at a refused record says which records of the list are
+  stored and which are not. `av import claude-mem` in a folder whose project the daemon does not have
+  now says to run `av init`.
+- **`av up` after an update starts the new version.** The daemon of before the update went on
+  running, and `av up` said only that one was running. It now stops an older daemon that `av up`
+  started and starts this version; one it did not start (Docker, a service) it names with its
+  version. The warning other commands print about a daemon of another version says what to do.
+- **The write screen holds fewer honest notes.** A sign-in form's rule ("do not tell the user their
+  email is unknown on login") and a service whose webhook is verified with a secret ("Stripe sends
+  to https://…") are no longer held for a person. A held correction now says `to supersede rec:… once
+  released`: until then agents are shown the old record.
+- **A lost search index comes back by itself.** When Qdrant lost its data, packs went on without the
+  older notes and nothing said so. The daemon now compares the index with Postgres at its start and
+  every 10 minutes, and fills it again. `av reindex` no longer gives up after 5 minutes: the daemon does
+  the work (`POST /v1/reindex` with `"wait": false`, then `GET /v1/reindex`), and goes on when the
+  command is stopped.
+- **Two callers' agents need not share a name.** For extensions: `CallerResolver` has a new method,
+  `agent_name(caller, name)`, asked wherever a request names its own agent, before the guard is. The
+  name it answers is the one stored, so a daemon that tells people apart can give the second
+  person's agent a name of its own instead of refusing it. `GET /v1/agents` lists the name asked for as an
+  alias of the given one to that caller, so `av` and its hooks go on in the checkout. The default
+  answers the same name: the Community daemon behaves as before.
+
+## 0.0.14 (2026-12-24)
+
+`av` looks at less of your computer and sends less from it: we recorded what it opens and sends, and fixed
+what did not belong there. A folder made by `av task start --checkout` works after `av login`, and lite
+mode's database comes back when it dies. After the update, stop and start your daemon (`av down`, then
+`av up`).
+
+- **Lite mode's Postgres comes back when it dies.** When its own Postgres was killed (memory ran out,
+  the disk was full), the daemon ran on without it: `av up` said it was running, and every command
+  failed after 30 s until a restart. The daemon now starts it again within a few seconds, on the same
+  data. When it cannot, the daemon ends and says why in `daemon.log`, so that `av up` (or the
+  container's restart policy) starts both.
+- **A task checkout uses the server you signed in to.** After `av login`, `av task start --checkout DIR`
+  with a DIR outside the project printed `cd DIR` as the next step, and there the hooks and
+  `av status` went to this machine's own daemon and did not find the task. The checkout now
+  remembers the address it was made from. For one made before this version, run `av login ADDRESS`
+  in it, or make it again.
+- **The list of large folders and Docker containers stays on your computer.** After each reply the hooks
+  sent the daemon the paths of build folders that had grown and the names of new containers, also
+  when that daemon was on another machine. Only a daemon on this machine gets them now.
+- **`av` no longer looks through your home folder.** To find large build folders it listed the names
+  of the files in the home folder, four levels down, `~/.ssh` and `~/.aws` included (it did not open
+  them). It now looks in the session's project and the temp folder only; `AV_FOOTPRINT_ROOTS` adds
+  others.
+- **Other accounts on the computer can't open `av`'s own database.** Its password was in a file any
+  account could read (`~/.margincode/pg/password`), where the home folder lets them in. Only you can
+  open `~/.margincode/pg` now; an existing install gets this at the daemon's next start.
 
 ## 0.0.13 (2026-12-24)
 

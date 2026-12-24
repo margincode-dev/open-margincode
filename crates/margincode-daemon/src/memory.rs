@@ -95,6 +95,7 @@ pub(crate) async fn post_record(
     refuse_question(b.kind)?;
     memory_kind(b.kind)?;
     margincode_core::check_draft(b.draft, b.kind, b.supersedes.is_some())?;
+    st.own_name(&mut b.agent).await?;
     b.agent = b.agent.trim().to_owned();
     let agent = b.agent.clone();
     if agent.is_empty() {

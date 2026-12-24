@@ -150,6 +150,16 @@ fn header_value(name: &str, raw: Option<&std::ffi::OsStr>) -> Result<Option<Stri
     }
 }
 
+/// Whether version `a` comes before `b`, by their numbers (`0.0.13` before `0.1`); false when
+/// either has none.
+pub(crate) fn older(a: &str, b: &str) -> bool {
+    let numbers = |v: &str| -> Option<Vec<u64>> {
+        let release = v.split(['-', '+']).next()?;
+        release.split('.').map(|n| n.parse().ok()).collect()
+    };
+    matches!((numbers(a), numbers(b)), (Some(a), Some(b)) if a < b)
+}
+
 impl Client {
     pub fn new(base: &str, token: Option<String>, caller: Option<String>) -> Self {
         let overall = overall_timeout();
@@ -398,6 +408,17 @@ impl Client {
         })
     }
 
+    /// The version the daemon states on `/healthz`, empty when it states none; `None` when it does
+    /// not answer.
+    pub fn running_version(&self) -> Option<String> {
+        let ask = || {
+            let req = self.request("GET", "/healthz", Some(Duration::from_secs(2)))?;
+            let resp = req.call().map_err(|e| CliError::Local(e.to_string()))?;
+            Ok(resp.header("x-av-version").unwrap_or_default().to_owned())
+        };
+        self.timed(ask).ok()
+    }
+
     /// `get` of a plain-text body (e.g. `/healthz`), with a short timeout.
     pub fn get_text(&self, path: &str) -> Result<String> {
         self.timed(|| {
@@ -532,8 +553,13 @@ impl Client {
             && !self.warned.replace(true)
         {
             eprintln!(
-                "av: warning: the daemon at {} is version {v} but this av is {VERSION}; some commands may not work until they match",
-                self.base
+                "av: warning: the daemon at {} is version {v} but this av is {VERSION}; some commands may not work until they match: {}",
+                self.base,
+                if older(v, VERSION) {
+                    "run `av up` to restart it as this version"
+                } else {
+                    "update av"
+                }
             );
         }
     }

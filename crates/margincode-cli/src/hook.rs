@@ -474,6 +474,7 @@ fn session_start_in(
     let seen = conversation.and_then(|c| vouched(&home, &c));
     let host = host_of(&input);
     let dir = start_dir(&input);
+    let start = dir.clone();
     let found = dir.as_deref().and_then(taskfile::find);
     let session =
         session_id_of(&input).or_else(|| found.as_ref().map(|(_, tf)| tf.session.clone()));
@@ -562,7 +563,7 @@ fn session_start_in(
         crate::send::follow(client.base(), dir);
     }
     if let Some(session) = session {
-        snapshot_footprint(client, &session, task_ws_root);
+        snapshot_footprint(client, &session, start.as_deref(), task_ws_root);
     }
 }
 
@@ -1155,9 +1156,17 @@ fn env_dir(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn footprint_roots() -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = crate::local::home_dir().into_iter().collect();
-    roots.push(std::env::temp_dir());
+/// The project the session is in and the temp dir, never the home folder: it holds places like
+/// `~/.ssh` that av has no business listing. `AV_FOOTPRINT_ROOTS` adds what the user names.
+fn footprint_roots(dir: Option<&Path>) -> Vec<PathBuf> {
+    let home = crate::local::home_dir();
+    let mut roots: Vec<PathBuf> = dir
+        .and_then(crate::local::checkout_root)
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain([std::env::temp_dir()])
+        .filter(|root| !home.as_ref().is_some_and(|h| h.starts_with(root)))
+        .collect();
     if let Some(more) = std::env::var_os("AV_FOOTPRINT_ROOTS") {
         roots.extend(std::env::split_paths(&more).filter(|p| !p.as_os_str().is_empty()));
     }
@@ -1235,13 +1244,18 @@ fn paths_of(v: &Value) -> Vec<PathBuf> {
 
 /// Saved for the Stop hook; only when the daemon answers and the footprint is on. Docker goes
 /// first, within the same deadline, so a long directory scan cannot crowd it out.
-fn snapshot_footprint(client: &Client, session: &str, task_ws_root: Option<PathBuf>) {
+fn snapshot_footprint(
+    client: &Client,
+    session: &str,
+    dir: Option<&Path>,
+    task_ws_root: Option<PathBuf>,
+) {
     if !footprint_on() || client.get_text("/healthz").is_err() {
         return;
     }
     let deadline = footprint_deadline();
     let ids = containers::docker().and_then(|d| containers::container_ids(&d, deadline));
-    let roots = footprint_roots();
+    let roots = footprint_roots(dir);
     let exclude = footprint_exclude(task_ws_root);
     let scan = footprint::scan(&roots, &exclude, deadline);
     let file = footprint_file(session);
@@ -1275,8 +1289,8 @@ fn snapshot_footprint(client: &Client, session: &str, task_ws_root: Option<PathB
 /// ids). Blocks once per session (the snapshot's `warned`) when the additions reach
 /// `AV_FOOTPRINT_WARN_MB`, and once (`containers_warned`) when more than
 /// `AV_FOOTPRINT_CONTAINERS` (default 0) containers still run, labelled and unlabelled counted
-/// together, naming them, never stopping them. Reports both to the daemon (`GET /v1/disk` shows
-/// them under `outside`). Returns whether it blocked.
+/// together, naming them, never stopping them. Reports both to a daemon on this machine (`GET
+/// /v1/disk` shows them under `outside`), never to one elsewhere. Returns whether it blocked.
 fn footprint_stop(
     client: &Client,
     agent: &str,
@@ -1359,6 +1373,10 @@ fn footprint_stop(
             }
             Err(e) => eprintln!("av: hook stop: cannot update {}: {e}", file.display()),
         }
+    }
+    // folder paths and container names of this machine are not for a daemon on another one
+    if crate::local::local_port(client.base()).is_none() {
+        return blocked;
     }
     let mut body = json!({
         "session": session,

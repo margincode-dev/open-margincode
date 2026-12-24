@@ -43,23 +43,24 @@ In our benchmark, passing one agent's lessons to the next got **30 of 30 runs ac
 
 It downloads `margincode`, `av` and `margincode-daemon` from the GitHub release matching this
 package's version, checks the archive's SHA-256, copies the binaries into `~/.local/bin`, and runs
-`av init` when you are in a git repository. Same binaries as `scripts/install.sh`. No dependencies,
-no install script, and no network calls besides those two downloads.
+`av init` when you are in a git repository. Same binaries as `scripts/install.sh`. No dependencies
+and no install script. It contacts `github.com`, which hands the two downloads to
+`release-assets.githubusercontent.com`, and nothing else; npm itself fetches this package from
+`registry.npmjs.org`.
 
 | Option | |
 |---|---|
 | `--for AGENT` | Connect an agent (repeatable): `claude`, `codex`, `gemini`, `cursor`, `grok`, `antigravity`, `opencode` |
 | `--dir PATH` | Install directory (or `MARGINCODE_INSTALL_DIR`) |
-| `--version TAG` | A specific release, such as `release/0.0.13` (or `MARGINCODE_VERSION`) |
+| `--version TAG` | A specific release, such as `release/0.0.14` (or `MARGINCODE_VERSION`) |
 | `--no-init` | Install the binaries only |
 
 `npx --yes margincode@latest start URL CODE`, with the address and the code of the line a Margincode
 board gives you, installs the same way and then signs in, sends the project you are in (it shows
 what, and asks first), connects your agent and starts it. Its options are those of `av start`.
 
-**Platforms:** Linux x86_64 and arm64 (Ubuntu 22.04, Debian 12, Amazon Linux 2023 and newer; up to
-0.0.12, Ubuntu 24.04), macOS on Apple silicon and (from 0.0.13) Intel, Windows x64
-and Arm (CLI only, into `%LOCALAPPDATA%\margincode\bin`; run the daemon in Docker or WSL). Needs
+**Platforms:** Linux x86_64 and arm64 (Ubuntu 22.04, Debian 12, Amazon Linux 2023 and newer), macOS
+on Apple silicon and Intel, Windows x64 and Arm (CLI only, into `%LOCALAPPDATA%\margincode\bin`; run the daemon in Docker or WSL). Needs
 Node 18.17+ and `tar`. Keep `@latest`, or npx may run an older installed copy.
 
 More: [install guide](https://github.com/margincode-dev/open-margincode/blob/main/docs/install.md) ·

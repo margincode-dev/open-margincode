@@ -239,8 +239,9 @@ pub(crate) async fn submit(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
-    Json(body): Json<SubmitBody>,
+    Json(mut body): Json<SubmitBody>,
 ) -> ApiResult<SubmitReport> {
+    st.own_name(&mut body.agent).await?;
     // held until the transition, so no checkpoint moves the head between the gate and the status
     let _guard = st.lock_task(margincode_core::TaskId(id)).await;
     let mut task = st.store.get_task(TaskId(id)).await?;
@@ -452,6 +453,7 @@ pub(crate) async fn validate(
     headers: HeaderMap,
     Json(mut b): Json<ValidateBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     // the command's output is the program's, not the agent's: blanked, not refused; the
     // command itself (in the summary) stays under the store's refusal
     b.output_tail = st.pg.blank_secrets(&b.output_tail).into_owned();
@@ -1034,6 +1036,7 @@ pub(crate) async fn review(
     ext: axum::http::Extensions,
     Json(mut b): Json<ReviewBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.reviewer).await?;
     b.findings = as_stored(b.findings)?;
     // two reviews of one task never interleave: the second sees the first one's verdict
     let _task_guard = st.lock_task(TaskId(id)).await;
@@ -1264,8 +1267,9 @@ const RECOVERY_DEPTH: usize = 50;
 pub(crate) async fn merge(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(b): Json<AgentBody>,
+    Json(mut b): Json<AgentBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     let _guard = MERGE_LOCK.lock().await;
     // merge snapshots the workspace: no checkpoint of the owner may run alongside
     let _task_guard = st.lock_task(TaskId(id)).await;
@@ -1401,8 +1405,9 @@ pub(crate) struct RevertBody {
 pub(crate) async fn revert(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(b): Json<RevertBody>,
+    Json(mut b): Json<RevertBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     let _guard = MERGE_LOCK.lock().await;
     // the workspace may come back: no reclaim of it may run alongside
     let _task_guard = st.lock_task(TaskId(id)).await;
@@ -1492,8 +1497,9 @@ pub(crate) async fn revert(
 pub(crate) async fn undo(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(b): Json<AgentBody>,
+    Json(mut b): Json<AgentBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     let _guard = MERGE_LOCK.lock().await;
     // the workspace may come back: no reclaim of it may run alongside
     let _task_guard = st.lock_task(TaskId(id)).await;
@@ -1548,8 +1554,9 @@ pub(crate) async fn abandon(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    Json(b): Json<AgentBody>,
+    Json(mut b): Json<AgentBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     let _guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     fence(&st, &task, &headers).await?;
@@ -1628,6 +1635,7 @@ pub(crate) async fn handoff(
     ext: axum::http::Extensions,
     Json(mut b): Json<HandoffBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     // as stored, before the summary is picked and cut
     for text in [
         &mut b.state.done,
@@ -1786,8 +1794,9 @@ pub(crate) async fn claim(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
-    Json(b): Json<ClaimBody>,
+    Json(mut b): Json<ClaimBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     st.may_act_as(&b.agent).await?;
     let named = crate::task_file::names_owner(&ext, &headers);
     let claimed = claim_as(

@@ -66,7 +66,7 @@ not turn a pull request red; git and usage errors still fail. The sample workflo
 
 **From GitHub Actions**: copy [`margincode-pr-check.yml`](margincode-pr-check.yml) to
 `.github/workflows/` and set the secrets `AV_URL` (and `AV_TOKEN`). It installs a set release,
-`npx margincode@$MARGINCODE_PACKAGE_VERSION install --no-init` (`0.0.12`, one line at the top of
+`npx margincode@$MARGINCODE_PACKAGE_VERSION install --no-init` (`0.0.13`, one line at the top of
 the file; never `@latest`, since the job holds `AV_TOKEN`), checks out with `fetch-depth: 0`
 (the merge base must be there) and needs `pull-requests: write`. It also asks for
 `issues: write`; it was not tested without it. The runner must reach the daemon: Margincode

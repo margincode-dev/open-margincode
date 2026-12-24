@@ -22,7 +22,7 @@ start (the line a Margincode board gives you) installs them the same way, then r
 
   --dir PATH      where the binaries go (else MARGINCODE_INSTALL_DIR, else ~/.local/bin;
                   on Windows %LOCALAPPDATA%\\margincode\\bin)
-  --version TAG   a release tag such as release/0.0.13 (else MARGINCODE_VERSION, else the
+  --version TAG   a release tag such as release/0.0.14 (else MARGINCODE_VERSION, else the
                   release of this package's version)`;
 
 class InstallError extends Error {}

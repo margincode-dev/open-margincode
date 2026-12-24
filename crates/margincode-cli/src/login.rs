@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::agents::Agent;
 use crate::client::{CliError, Client, Result};
 use crate::local::{self, real};
+use crate::taskfile;
 
 pub const DEFAULT_URL: &str = "http://127.0.0.1:7420";
 
@@ -52,6 +53,12 @@ pub struct Login {
     pub account: String,
     #[serde(default)]
     pub org: String,
+}
+
+impl Login {
+    fn is_for(&self, workspace: &str) -> bool {
+        self.org.eq_ignore_ascii_case(workspace.trim())
+    }
 }
 
 /// The address and token one `av` run uses, and the stored login the token came from.
@@ -198,9 +205,19 @@ fn nearest<'a, V>(roots: &'a BTreeMap<String, V>, dir: &Path) -> Option<(&'a Str
     })
 }
 
-/// The address bound to `dir` or its nearest ancestor that has one.
+/// The signed-in address the task checkout `dir` is in was made from (`av task start --checkout`).
+fn checkout_login<'a>(creds: &'a Credentials, dir: &Path) -> Option<&'a String> {
+    let url = taskfile::find(dir)?.1.remote?.url?;
+    creds
+        .logins
+        .get_key_value(same_address(&url))
+        .map(|(url, _)| url)
+}
+
+/// The address the task checkout `dir` is in came from, else the one bound to `dir` or its nearest
+/// ancestor that has one.
 fn bound<'a>(creds: &'a Credentials, dir: &Path) -> Option<&'a String> {
-    nearest(&creds.repos, dir).map(|(_, url)| url)
+    checkout_login(creds, dir).or_else(|| nearest(&creds.repos, dir).map(|(_, url)| url))
 }
 
 /// The project named for the git root `root` at the address `url`: by the root's own login, else by
@@ -520,19 +537,31 @@ fn wait_for_token(issuer: &Client, start: &Start) -> Result<Granted> {
     }
 }
 
-/// The one stored login of `issuer` whose token still works (an authorised read on its address).
-fn working_login(creds: &Credentials, issuer: &str) -> Option<(String, Login)> {
-    let mut of_issuer = creds.logins.iter().filter(|(_, l)| l.issuer == issuer);
-    let (url, login) = of_issuer.next()?;
-    if of_issuer.next().is_some() {
-        return None;
+/// The stored login of `issuer` to use for the git root `root`, if its token still works (an
+/// authorised read on its address): the one for `workspace` when that is given, else the one
+/// `root` is bound to, else the only one, or of several the one whose workspace has the project.
+fn working_login(
+    creds: &Credentials,
+    issuer: &str,
+    workspace: Option<&str>,
+    root: Option<&Path>,
+) -> Option<(String, Login)> {
+    let mut logins: Vec<(&String, &Login)> = creds
+        .logins
+        .iter()
+        .filter(|(_, l)| l.issuer == issuer && workspace.is_none_or(|w| l.is_for(w)))
+        .collect();
+    let bound = root.and_then(|root| bound(creds, root));
+    if let Some(one) = logins.iter().find(|(url, _)| Some(*url) == bound) {
+        logins = vec![*one];
     }
-    let token = crate::client::stored_token(&login.token, "the stored token").ok()?;
-    let client = Client::new(url, Some(token), None);
-    client
-        .get("/v1/repos", &[])
-        .ok()
-        .map(|_| (url.clone(), login.clone()))
+    let only = logins.len() == 1;
+    let (url, login) = logins.into_iter().find(|(url, login)| {
+        let repos = crate::client::stored_token(&login.token, "the stored token")
+            .and_then(|token| Client::new(url, Some(token), None).get("/v1/repos", &[]));
+        repos.is_ok_and(|r| only || root.is_some_and(|root| local::repo_in(&r, root).is_some()))
+    })?;
+    Some((url.clone(), login.clone()))
 }
 
 /// Checks what a sign-in at `base` answered and adds it to `creds`: the address `av` uses and
@@ -644,6 +673,8 @@ pub fn redeem(base: &str, code: &str, root: &Path) -> Result<(String, Login)> {
 pub struct LoginArgs<'a> {
     pub address: &'a str,
     pub repo_name: Option<&'a str>,
+    /// The workspace to sign in to; none for the one the folder uses or the one approved.
+    pub workspace: Option<&'a str>,
     pub agents: &'a [Agent],
     pub no_browser: bool,
     pub agent_name: &'a str,
@@ -662,9 +693,13 @@ pub fn login(args: LoginArgs) -> Result<()> {
     }
     let file = path();
     let mut creds = load(&file)?.unwrap_or_default();
-    let (url, login) = match working_login(&creds, &base) {
+    let root = local::git_root().ok().and_then(|r| real(&r));
+    let (url, login) = match working_login(&creds, &base, args.workspace, root.as_deref()) {
         Some(found) => {
             println!("already signed in at {base}");
+            if args.workspace.is_none() {
+                println!("  (for another workspace there: av login {base} --workspace NAME)");
+            }
             found
         }
         None => {
@@ -686,6 +721,9 @@ pub fn login(args: LoginArgs) -> Result<()> {
             if !no_browser {
                 open_browser(open);
             }
+            if let Some(workspace) = args.workspace {
+                println!("Pick the workspace {workspace} there.");
+            }
             println!("Approve it only if you started this login. Waiting...");
             keep(&mut creds, &base, wait_for_token(&issuer, &start)?)?
         }
@@ -694,7 +732,16 @@ pub fn login(args: LoginArgs) -> Result<()> {
         "signed in as {} in {}; av uses {url}",
         login.account, login.org
     );
-    let root = local::git_root().ok().and_then(|r| real(&r));
+    if let Some(wanted) = args.workspace
+        && !login.is_for(wanted)
+    {
+        save(&file, &creds)?;
+        return Err(local(format!(
+            "that is the workspace {}, not {wanted}, so this folder is connected to nothing new. \
+             Run this again and pick {wanted} on the page, or with --workspace {}",
+            login.org, login.org
+        )));
+    }
     let Some(root) = root else {
         save(&file, &creds)?;
         println!("Run `av login {base}` in a git repository to use this login there.");
@@ -702,14 +749,23 @@ pub fn login(args: LoginArgs) -> Result<()> {
     };
     let kept = chosen(&creds, &root, &url).cloned();
     let name = args.repo_name.or(kept.as_deref());
-    bind(&mut creds, &root, &url);
-    save(&file, &creds)?;
-    println!("{} now uses {url}", root.display());
     let client = Client::new(
         &url,
         Some(login.token.clone()),
         crate::client::caller_from_env()?,
     );
+    if name.is_none()
+        && let Err(e) = local::refuse_another_project(&client, &url, &root)
+    {
+        let root_key = root.to_string_lossy();
+        creds.names.remove(root_key.as_ref()); // it named a project at another address
+        creds.repos.remove(root_key.as_ref());
+        save(&file, &creds)?;
+        return Err(e);
+    }
+    bind(&mut creds, &root, &url);
+    save(&file, &creds)?;
+    println!("{} now uses {url}", root.display());
     // `av init` leaves an existing Claude Code entry alone; it may hold another login's token
     if args.agents.contains(&Agent::Claude)
         && let Err(e) = local::claude_mcp_remove(false)

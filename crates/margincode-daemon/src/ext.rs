@@ -4,7 +4,7 @@
 //!
 //! Points: `router_with` (routes), `with_extension` (typed services), `subscribe_events` (with
 //! `events_after` and `last_event_id` to catch up after a lag or a restart), `MergeGuard`,
-//! `CallerResolver` (who sent a request, told to the guard's `check_as`),
+//! `CallerResolver` (who sent a request, told to the guard's `check_as`, and the name its agent goes by),
 //! `with_mcp_tools`, `UsageSink`, `CheckpointHook`, `put_profile`, `put_back` (a person takes a task from its agent), the constitution's reads (`constitution`,
 //! `constitution_history`) and the unguarded rule writes (`amend_constitution`, `amend_shared_constitution`,
 //! `add_convention`, `remove_convention`), and `migrate_extension` then `pool` for the
@@ -96,7 +96,8 @@ pub enum Guarded<'a> {
     /// runs too, after alias resolution), open an MCP session (`initialize`: `X-Av-Agent`, else
     /// `clientInfo.name`, after alias resolution), start a dream under that name
     /// (`POST /v1/repos/{repo}/dreams`) or propose verdicts in a run that name started
-    /// (`POST /v1/dreams/{id}/verdicts`). Asked before anything is written; a refusal
+    /// (`POST /v1/dreams/{id}/verdicts`). `agent` is the name the caller's agent was given
+    /// (`CallerResolver::agent_name`). Asked before anything is written; a refusal
     /// is HTTP 422, and an MCP session is then not opened.
     ActAs { agent: &'a str },
     /// A caller would write the routing profile of `agent` (`ProfileAction`), the name in the
@@ -335,6 +336,18 @@ impl Caller {
 #[async_trait]
 pub trait CallerResolver: Send + Sync {
     async fn resolve(&self, headers: &axum::http::HeaderMap) -> Result<Option<Caller>, String>;
+
+    /// The name an agent of `caller` goes by here when its request calls it `name`: the same, or
+    /// another when two callers' agents would otherwise share one (every `av` that is given no name
+    /// calls itself `agent`). Asked, for a request with a caller, wherever the request names
+    /// its own agent, before the guard is (`Guarded::ActAs`) and before anything is written; the
+    /// answer is the name that is stored. Asked again with a name it gave, it must answer the
+    /// same one: an MCP tool's call passes here a second time. `GET /v1/agents` lists `name` to
+    /// `caller` as an alias of the one it was given. `Err(reason)` is HTTP 422.
+    async fn agent_name(&self, caller: &Caller, name: &str) -> Result<String, String> {
+        let _ = caller;
+        Ok(name.to_owned())
+    }
 }
 
 pub struct NoCaller;

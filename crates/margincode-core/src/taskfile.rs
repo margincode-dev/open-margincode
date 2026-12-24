@@ -166,6 +166,10 @@ pub struct Remote {
     pub base: String,
     /// The checkout's own git commit with exactly that head's files.
     pub commit: String,
+    /// The daemon's address. Followed only when there is a stored login for it: the file may come
+    /// with someone else's repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {

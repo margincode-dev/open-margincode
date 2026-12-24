@@ -166,6 +166,21 @@ impl PgStore {
             .map_err(serr)
     }
 
+    /// How many records the vector index should hold by now: those [`Self::list_records_for_embed`]
+    /// lists without the ones still in the outbox.
+    pub async fn count_embedded_records(&self) -> Result<usize> {
+        let count: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM records r
+             WHERE {NOT_HELD}
+               AND NOT EXISTS (SELECT 1 FROM outbox o
+                               WHERE o.kind = 'record' AND o.record_id = r.id)"
+        ))
+        .fetch_one(self.pool())
+        .await
+        .map_err(serr)?;
+        Ok(count as usize)
+    }
+
     /// Includes superseded records so a rebuild can mark them; held ones wait for their release.
     pub async fn list_records_for_embed(&self, repo: Option<&str>) -> Result<Vec<Record>> {
         let rows = sqlx::query(&format!(

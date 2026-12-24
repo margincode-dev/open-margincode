@@ -1,3 +1,4 @@
+pub mod definitions;
 mod error;
 pub mod hidden;
 pub mod history;

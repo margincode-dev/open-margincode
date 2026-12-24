@@ -102,7 +102,7 @@ async fn repeal_article(
     write(&st, &repo, ArticleChange::Repeal { number: n }, &b).await
 }
 
-async fn known_repo(st: &AppState, repo: &str) -> Result<()> {
+pub(crate) async fn known_repo(st: &AppState, repo: &str) -> Result<()> {
     if st.store.list_repos().await?.iter().any(|r| r.name == repo) {
         Ok(())
     } else {

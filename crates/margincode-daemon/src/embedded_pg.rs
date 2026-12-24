@@ -78,7 +78,9 @@ impl EmbeddedPg {
             // A pid file from a daemon that died without stopping it: stop that server if it still
             // runs; if it does not, Postgres itself removes the stale file on start.
             reap(&pg);
-            let _ = pg.stop().await;
+            if !forget_reused_pid(&pg) {
+                let _ = pg.stop().await;
+            }
         }
         start_server(&mut pg)
             .await
@@ -159,19 +161,62 @@ async fn start_server(pg: &mut PostgreSQL) -> std::result::Result<(), String> {
         .map_err(|e| format!("{e}; {}:\n{}", log.display(), tail(&log, 10)))
 }
 
+fn pid_file(pg: &PostgreSQL) -> PathBuf {
+    pg.settings().data_dir.join("postmaster.pid")
+}
+
+/// The process number in the server's pid file.
+#[cfg(unix)]
+fn server_pid(pg: &PostgreSQL) -> Option<i32> {
+    let file = std::fs::read_to_string(pid_file(pg)).ok()?;
+    let pid = file.lines().next()?.trim().parse().ok()?;
+    (pid > 0).then_some(pid)
+}
+
 /// Reaps a dead server that is this process's child, as it is when the daemon is process 1 of its
 /// container: Postgres does not start while the process its pid file names exists, even dead.
 #[cfg(unix)]
 fn reap(pg: &PostgreSQL) {
-    let pid = std::fs::read_to_string(pg.settings().data_dir.join("postmaster.pid"))
-        .ok()
-        .and_then(|file| file.lines().next()?.trim().parse().ok())
-        .filter(|pid| *pid > 0);
-    if let Some(pid) = pid {
+    if let Some(pid) = server_pid(pg) {
         // SAFETY: waitpid(2) allows a null status; WNOHANG returns at once, and a process that is
         // alive or not a child of this one is left as it is
         unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
     }
+}
+
+/// Removes the pid file when its number is another program's by now, and says whether it did. After
+/// a restart of the machine or the container the numbers start over, and it can even be a thread of
+/// this process. `pg_ctl stop` would interrupt that program and wait a minute for it to end, and
+/// Postgres would not start while it runs.
+#[cfg(unix)]
+fn forget_reused_pid(pg: &PostgreSQL) -> bool {
+    let Some(pid) = server_pid(pg) else {
+        return false;
+    };
+    // SAFETY: kill(2) with signal 0 only asks whether the process is there
+    let alive = unsafe { libc::kill(pid, 0) } == 0;
+    alive && !is_postgres(pid) && std::fs::remove_file(pid_file(pg)).is_ok()
+}
+
+/// Whether the live process `pid` is a Postgres; one that cannot be read counts as one.
+#[cfg(unix)]
+fn is_postgres(pid: i32) -> bool {
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).or_else(|_| {
+        // no /proc on macOS; its `comm` is the program's path
+        std::process::Command::new("ps")
+            .args(["-o", "comm=", "-p", &pid.to_string()])
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    });
+    name.map_or(true, |name| {
+        let name = name.trim();
+        name.is_empty() || Path::new(name).file_name().is_some_and(|n| n == "postgres")
+    })
+}
+
+#[cfg(not(unix))]
+fn forget_reused_pid(_: &PostgreSQL) -> bool {
+    false
 }
 
 #[cfg(not(unix))]

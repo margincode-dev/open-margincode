@@ -19,6 +19,16 @@ pub trait Vcs: Send + Sync {
         base: &ChangeId,
         head: &ChangeId,
     ) -> Result<Vec<String>>;
+    /// The files that moved from `base` to `head`, as (old path, new path). None from a `Vcs` that
+    /// does not look for them.
+    async fn renames(
+        &self,
+        _repo: &str,
+        _base: &ChangeId,
+        _head: &ChangeId,
+    ) -> Result<Vec<(String, String)>> {
+        Ok(vec![])
+    }
     /// `.gitignore`-filtered file list at `change`.
     async fn list_files(&self, repo: &str, change: &ChangeId) -> Result<Vec<String>>;
     async fn read_file(&self, repo: &str, change: &ChangeId, path: &str) -> Result<Vec<u8>>;
@@ -64,9 +74,11 @@ pub trait Vcs: Send + Sync {
     ) -> Result<MergeOutcome> {
         Err(AvError::Vcs("merge is not supported by this Vcs".into()))
     }
-    /// Pushes the trunk ref (as exported to the repo's git dir) to `remote_url`, never forcing;
-    /// returns the pushed commit. `branch` names the remote branch it lands on (`None`: the
-    /// trunk's own name). A rejected (non-fast-forward) or failed push is an error.
+    /// Pushes the trunk ref (as exported to the repo's git dir) to `remote_url`; returns the
+    /// pushed commit. `branch` names the remote branch it lands on (`None`: the trunk's own
+    /// name). A rejected (non-fast-forward) or failed push is an error. Only a branch of another
+    /// name than trunk's, which still is the commit pushed last, is replaced when trunk has left
+    /// that commit (`advance_trunk` to a rewritten history, `undo_merge`).
     async fn push_backup(
         &self,
         _repo: &str,
@@ -78,8 +90,9 @@ pub trait Vcs: Send + Sync {
         ))
     }
     /// Fetches `branch` of `remote_url` into the repo's git dir (a private ref, never a
-    /// local branch) and, when the fetched commit descends from trunk, moves trunk to it (and the
-    /// exported git ref). Equal, behind or diverged changes nothing; see `Advance`.
+    /// local branch) and, when the fetched commit descends from trunk, or trunk holds nothing
+    /// that branch did not have when it was last seen, moves trunk to it (and the exported git
+    /// ref). Else equal, behind or diverged changes nothing; see `Advance`.
     async fn advance_trunk(
         &self,
         _repo: &str,
@@ -505,6 +518,13 @@ pub trait IntentStore: Send + Sync {
         paths: &[String],
         symbols: &[String],
     ) -> Result<Vec<Record>>;
+    /// The paths the file at `path` had on main before, each with the time it moved away: a record
+    /// written on that path until then is about this file.
+    async fn former_paths(
+        &self,
+        repo: &str,
+        path: &str,
+    ) -> Result<Vec<(String, chrono::DateTime<chrono::Utc>)>>;
     /// The newest `limit` decisions, dead ends and notes of `repo`, superseded ones left out:
     /// agents' records first, then drafts and what was mined from git history, so a bulk import
     /// never pushes them out.

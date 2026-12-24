@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- **A project keeps following a branch whose history was rewritten.** `git commit --amend` or a
+  rebase, then a forced push, stopped main for good: every advance answered `diverged`, and the
+  records were judged against the old code. Main now goes with the rewritten branch, and with a
+  branch put back to an older commit, as long as main holds nothing the branch never had; with
+  work merged here it still answers `409` and stays. `POST /v1/repos/{name}/trunk/advance`
+  answers `outcome: "rewritten"` with `from` and `to`, and the `trunk:advanced` event carries
+  `rewritten: true`. Open tasks keep their work and take the new main at `av sync`. A backup
+  branch of its own name, such as `av-main`, goes along when it still holds what was pushed last
+  (after an `undo` too, which it refused before); a branch named as main is never forced.
+- **A stop in the middle of a merge or a pull leaves no hole in the index.** Main had moved and its
+  symbols had not; a later merge, revert or undo then called the index current. Each now finishes
+  what was cut off first, as an advance does. `av reindex` also drops the files main no longer has.
+- **An import cut off by a restart can be finished.** It left the name taken (`repo already
+  exists`) and the project with no index. The same `av repo add` again, same name and same source,
+  now goes on where it stopped; another source, or a project that is whole, is refused as before.
+- **Commits that arrive later become notes too.** Only the first `av init` or `av login` read the
+  git history. In a project whose history was read once, each pull now adds a note for every new
+  commit worth one, by the same rules; a project that never asked for it gets none.
+- **Notes on code in any language are judged by its file.** A note on `app.js:greet` read as if its
+  code had left main from its first minute, and a real change of it was never noticed: `av` reads
+  symbols in Python, TypeScript and Rust only. In any other language such a note now stands for the
+  whole file: no mark while the file is as it was, `changed since recorded` after an edit.
+- **A note anchored with a full path or `./` is shown when its file is read.** The path is stored
+  from the repository's root, for `av` and for MCP clients; a full path outside the project is
+  kept with a warning.
+- **A moved file keeps its notes.** After `git mv` and a push, or a merge, the notes of the file's old
+  path are shown when it is read at its new one, marked only when their code changed. Files that
+  moved before this version are not found.
+- **A dream no longer hides a note because its code is not on `main` yet.** A decision written
+  beside new code, in your checkout or in a task, could be judged `outdated` before that code was
+  pushed or merged, and stayed hidden after it was. A dream is now told that the code is on its way,
+  and an `outdated` or `disputed` on such a note is refused.
+- **A note a dream hid is looked at again when its code changes.** Before, `outdated` was for good.
+  Notes that older versions hid are looked at once more, so a wrong verdict can be put right.
+- **Two notes that say the same are never both hidden.** When a dream judged each a duplicate of the
+  other, or judged the one it kept `outdated` later, agents saw neither. Now one always stays: a
+  duplicate is shown again while the note kept for it is hidden, and `av verdict accept` refuses a
+  duplicate of a note that is no longer shown.
+- **One bad character no longer costs a whole dream.** When the agent's file is not valid JSON (often an
+  unescaped quote mark), or it wrote none, `av dream` hands it the error and asks again, as it does
+  for a refused verdict; before, the run failed and its work was lost.
 - **Two projects whose folders have the same name keep their memories apart.** `~/a/app` and
   `~/b/app` used to share the project `app` without a word. `av init` now adds the second one as
   `b-app` and says so, and `av login` does not connect a folder to a project of its name that

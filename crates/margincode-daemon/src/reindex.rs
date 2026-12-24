@@ -9,6 +9,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use margincode_core::{AvError, NewOutbox, OutboxOp, Result, SemanticKind, TaskId};
+use margincode_index::IndexStats;
 use margincode_store::PgStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -266,11 +267,7 @@ async fn refresh_main(st: &AppState, repo: Option<&str>) -> Result<(usize, Vec<S
     };
     let (mut reindexed, mut degraded) = (0, vec![]);
     for r in repos {
-        let stats = match st.vcs.trunk(&r).await {
-            Ok(trunk) => crate::indexing::index_change(st, &r, "main", &trunk).await,
-            Err(e) => Err(e),
-        };
-        match stats {
+        match refresh_repo(st, &r).await {
             Ok(s) => reindexed += s.parsed + s.cached,
             Err(e) if repo.is_none() => {
                 tracing::warn!(repo = %r, error = %e, "reindex: code index not refreshed");
@@ -280,6 +277,16 @@ async fn refresh_main(st: &AppState, repo: Option<&str>) -> Result<(usize, Vec<S
         }
     }
     Ok((reindexed, degraded))
+}
+
+/// `index_change` of trunk, without the merge lock; then what main moved by in the meantime.
+async fn refresh_repo(st: &AppState, repo: &str) -> Result<IndexStats> {
+    let trunk = st.vcs.trunk(repo).await?;
+    let stats = crate::indexing::index_change(st, repo, "main", &trunk).await?;
+    let _guard = crate::flow::MERGE_LOCK.lock().await;
+    let trunk = st.vcs.trunk(repo).await?;
+    crate::backup::finish_index(st, repo, &trunk).await?;
+    Ok(stats)
 }
 
 /// Every embeddable entity of `repo` (or all repos), as upserts. Code chunks follow the

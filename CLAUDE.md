@@ -87,8 +87,10 @@ The full rules, with the functions that enforce them, are in `docs/architecture.
 - `submit`/`handoff` need an intent plus at least one decision/attempt/note/handoff record.
 - A record the write screen holds (`margincode_core::screen`) reaches no other agent until a
   person releases it (`pg::NOT_HELD`, `Record::held`); nothing is refused.
-- `main` advances only via `merge`, `revert` (adds a commit), or fast-forward from the backup
-  remote.
+- `main` moves only via `merge`, `revert` (adds a commit), `undo` (back over the newest merge), or
+  an advance from a remote it follows: a fast-forward, or to that branch's rewritten history when
+  every commit of main was on the branch when the daemon last saw it (`JjVcs::advance_to`). A
+  commit made here that the remote never had is never dropped (409).
 - The daemon never runs repository commands: validations are attestations reported by clients;
   a remote checkpoint's patch is applied in process (`margincode-vcs::patch`), never `git apply`.
 - Workspace paths returned to clients are host paths (`ws_host_root`), not container paths.

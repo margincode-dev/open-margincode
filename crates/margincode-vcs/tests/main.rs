@@ -2,6 +2,7 @@
 //! file here is a module, so the workspace links one executable per crate instead of one per
 //! file (Plan 12: build output is the disk agents spend).
 
+mod follow;
 mod merge;
 mod merge_fuzz;
 mod patch;

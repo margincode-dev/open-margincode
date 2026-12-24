@@ -8,7 +8,7 @@ use margincode_core::standing::{
     VerdictKind, hides_record, standing, unchecked_draft, without_origin,
 };
 use margincode_core::*;
-use margincode_index::{AnchorResolution, CodeIndex, IndexedSymbol, ScopeView};
+use margincode_index::{AnchorResolution, CodeIndex, IndexedSymbol, ScopeView, is_indexable};
 
 use crate::budget::{Item, Section};
 use crate::lexical;
@@ -2134,7 +2134,7 @@ async fn resolve_anchor(
         AnchorResolution::PathOnly(_) => (true, a.symbol.is_some()),
         AnchorResolution::Stale => match head {
             Some(head) if vcs.read_file(repo, head, &a.path).await.is_ok() => {
-                (true, a.symbol.is_some())
+                (true, a.symbol.is_some() && is_indexable(&a.path))
             }
             _ => (false, true),
         },
@@ -2207,7 +2207,8 @@ impl AnchorCtx<'_> {
 }
 
 /// SHA-256 (hex) of what `a` points at in `change`: the anchored symbol's source lines, or the whole
-/// file for a path anchor. `None` when the file or symbol does not exist there.
+/// file for a path anchor and for a symbol in a language the index does not read. `None` when the
+/// file or symbol does not exist there.
 pub(crate) async fn anchor_hash(
     vcs: &dyn Vcs,
     index: &dyn CodeIndex,
@@ -2235,8 +2236,7 @@ pub(crate) async fn anchored_text(
     }
     let bytes = vcs.read_file(repo, change, &a.path).await.ok()?;
     let text = match &a.symbol {
-        None => bytes,
-        Some(_) => {
+        Some(_) if is_indexable(&a.path) => {
             let AnchorResolution::Symbol(id) =
                 index.resolve(&ScopeView::new(repo, scope), a).await.ok()?
             else {
@@ -2252,6 +2252,7 @@ pub(crate) async fn anchored_text(
                 .join("\n")
                 .into_bytes()
         }
+        _ => bytes,
     };
     Some(text)
 }

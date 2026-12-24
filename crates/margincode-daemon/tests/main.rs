@@ -11,6 +11,7 @@ mod drafts;
 mod dream;
 mod embedded_pg;
 mod export;
+mod follow;
 mod history;
 mod hosts;
 mod import_notes;

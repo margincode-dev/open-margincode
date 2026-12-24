@@ -83,6 +83,12 @@ impl Lang {
     }
 }
 
+/// Whether the index has a parser for `path`'s language. A symbol named in any other file cannot
+/// be resolved, so an anchor on it stands for the whole file.
+pub fn is_indexable(path: &str) -> bool {
+    Lang::for_path(path).is_some()
+}
+
 /// Extracts symbols from one file. Unknown extensions, binary / non-UTF8 files, files over
 /// `MAX_FILE_BYTES` and files that are mostly syntax errors yield `Ok(vec![])`, never an error.
 pub fn extract(path: &str, bytes: &[u8]) -> Result<Vec<Symbol>> {

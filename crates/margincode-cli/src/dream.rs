@@ -494,8 +494,10 @@ fn short(id: &str) -> &str {
 /// The agent's entries under `key` (or a bare list) and its `left_out` entries. A file with
 /// only `left_out` has no entries.
 fn read_output(path: &Path, key: &str) -> Result<(Vec<Value>, Vec<Value>)> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| local(format!("the agent wrote no {}: {e}", path.display())))?;
+    let text = std::fs::read_to_string(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => local(format!("the agent wrote no {}", path.display())),
+        _ => local(format!("{}: {e}", path.display())),
+    })?;
     let v: Value =
         serde_json::from_str(&text).map_err(|e| local(format!("{}: {e}", path.display())))?;
     let left_out = match &v["left_out"] {
@@ -927,10 +929,23 @@ pub fn run(client: &Client, d: &Dream) -> Result<bool> {
         }
         (x, y) => x.is_some() && x == y,
     };
+    let ask_again = |refused: Vec<Value>, missing: &[&str]| {
+        serde_json::to_string_pretty(&json!({ "refused": refused, "missing": missing }))
+            .map_err(local)
+            .and_then(|text| write(&dir.join("refused.json"), &text))
+            .map_err(fail)
+    };
+    let unanswered = |open: &[Refused]| -> Vec<Value> {
+        open.iter()
+            .map(|r| json!({"item": r.item, "why": r.why}))
+            .collect()
+    };
     let mut lines: Vec<Option<Line>> = vec![None; ids.len()];
     // refusals not yet answered: an item's until it has a line, another entry's until a
     // round no longer writes it
     let mut open: Vec<Refused> = vec![];
+    // the handles the last round was asked a line for
+    let mut named: Vec<&str> = vec![];
     for round in 1..=d.fix_rounds + 1 {
         if interrupted() {
             // a signal that landed as the last round ended: no new agent, the run fails
@@ -944,7 +959,26 @@ pub fn run(client: &Client, d: &Dream) -> Result<bool> {
             );
             return Ok(false);
         }
-        let (mut items, left_out) = read_output(&out, key).map_err(fail)?;
+        let (mut items, left_out) = match read_output(&out, key) {
+            Ok(read) => read,
+            Err(e) if round <= d.fix_rounds => {
+                // the file stays, for the agent to fix
+                let why = format!("{e}. Nothing was taken from it: write the whole file again");
+                let mut refused = vec![json!({"file": file, "why": why})];
+                refused.extend(unanswered(&open));
+                ask_again(refused, &named)?;
+                println!(
+                    "dream {}: {e}; asking the agent to write it again",
+                    short(id)
+                );
+                continue;
+            }
+            Err(e) if lines.iter().any(Option::is_some) => {
+                eprintln!("dream: {e}; the run ends with what an earlier round gave");
+                break;
+            }
+            Err(e) => return Err(fail(e)),
+        };
         if round > 1 {
             // a fix round answers for what has no line yet, and nothing else
             items.retain(|i| match item(i) {
@@ -1000,17 +1034,11 @@ pub fn run(client: &Client, d: &Dream) -> Result<bool> {
         if (open.is_empty() && missing.is_empty()) || round > d.fix_rounds {
             break;
         }
-        let list: Vec<Value> = open
-            .iter()
-            .map(|r| json!({"item": r.item, "why": r.why}))
-            .collect();
-        let named: Vec<&str> = missing
+        named = missing
             .iter()
             .map(|&n| handed.get(n).copied().unwrap_or(ids[n]))
             .collect();
-        let text = serde_json::to_string_pretty(&json!({ "refused": list, "missing": named }))
-            .map_err(local)?;
-        write(&dir.join("refused.json"), &text).map_err(fail)?;
+        ask_again(unanswered(&open), &named)?;
         let _ = std::fs::remove_file(&out);
         if !open.is_empty() {
             println!(
@@ -1322,22 +1350,21 @@ mod tests {
         );
     }
 
-    /// DREAM.md as it is since it says that what a dream reads is data, adds `suspect` and names
-    /// its reads with no `--repo` or variable (before: `f66dc2ec…`, unchanged from commit
-    /// 8244812 until then): every run is handed it
-    /// byte for byte, then `ITEMS` and the sections it asked for.
+    /// DREAM.md as it is since it says how to write a quote in JSON and fix a file that is not JSON
+    /// (before: `415f86f8…`): every run is handed it byte for byte, then `ITEMS` and the sections it
+    /// asked for.
     #[test]
     fn every_run_is_handed_dream_md_as_it_was_then_its_sections() {
         assert_eq!(
             sha_hex(INSTRUCTIONS),
-            "a734be82e75040bca25bb9e1261c99d8c30df3902373d58f11240aed65b74619"
+            "1293656a98eb874de92851495a0864bda4d24c64102db0e245981653750d891b"
         );
         let plain = instructions(false, false, false);
         assert_eq!(plain, format!("{INSTRUCTIONS}{ITEMS}"));
         // the bench's conflict check pins it too (`margincode_bench::conflict::PLAIN_SHA`)
         assert_eq!(
             sha_hex(&plain),
-            "277b8262ced835748ec0ee9a3eb12853c74e73c8d73c3a1592031f4ba3860660"
+            "78e3bd9900e23bf8d664eaa7250399d3319894ac7bea0de4cd2c6642c09671b7"
         );
         let promote = instructions(true, false, false);
         assert!(promote.starts_with(&plain), "DREAM.md's own text is kept");

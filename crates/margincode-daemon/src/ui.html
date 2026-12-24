@@ -811,7 +811,9 @@ function approvedAt(t) {
 function evTitle(ev) {
   const p = ev.payload || {};
   const word = s => String(s).replace(/_/g, " ");
-  if (ev.kind === "trunk:advanced") return `main advanced from ${p.branch || "the remote"} to ${short(p.to)}`;
+  if (ev.kind === "trunk:advanced") return p.rewritten
+    ? `main moved with the rewritten ${p.branch || "remote"} to ${short(p.to)}`
+    : `main advanced from ${p.branch || "the remote"} to ${short(p.to)}`;
   if (ev.kind === "checkpoint") return p.touched == null ? "checkpoint" : `checkpoint: ${p.touched} path${p.touched === 1 ? "" : "s"} touched`;
   // an approve keeps the status: say only the kind then
   if (p.from && p.to && p.from !== p.to) return `${word(ev.kind)}: ${word(p.from)} → ${word(p.to)}`;

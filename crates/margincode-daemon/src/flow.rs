@@ -1134,7 +1134,8 @@ pub(crate) async fn review(
         .stamp_foreign(&st, &task)
         .await?;
     let mut findings = vec![];
-    for f in b.findings {
+    for mut f in b.findings {
+        crate::api::own_paths(&st, &task, &mut f.anchors).await?;
         let key = (f.summary, f.body, sorted_anchors(f.anchors));
         if stored.contains(&key) {
             continue;
@@ -1375,7 +1376,9 @@ async fn record_merge(
     crate::backup::spawn_backup(st, &task.repo);
     drop_task_scope(st, task).await;
     let changed = st.vcs.changed_paths(&task.repo, &pre_merge, &main).await?;
+    crate::backup::finish_index(st, &task.repo, &pre_merge).await?;
     let warnings = reindex_changed(st, &task.repo, "main", &main, &changed).await?;
+    crate::backup::note_moves(st, &task.repo, &pre_merge, &main).await;
     let (workspace, build) = crate::disk::reclaim_task(st, task).await;
     Ok(json!({
         "status": status.as_str(),
@@ -1485,7 +1488,9 @@ pub(crate) async fn revert(
     crate::backup::spawn_backup(&st, &task.repo);
     // Restore main's index first so the task overlay diffs against the post-revert tip.
     let changed = st.vcs.changed_paths(&task.repo, &pre, &main).await?;
+    crate::backup::finish_index(&st, &task.repo, &pre).await?;
     reindex_changed(&st, &task.repo, "main", &main, &changed).await?;
+    crate::backup::note_moves(&st, &task.repo, &pre, &main).await;
     if let Err(e) = rebuild_task_overlay(&st, &task).await {
         tracing::warn!(task = %task.slug, error = %e, "rebuilding the reverted task overlay failed");
     }
@@ -1525,7 +1530,9 @@ pub(crate) async fn undo(
     crate::backup::spawn_backup(&st, &task.repo);
     // Restore main's index first so the task overlay diffs against the undone tip.
     let changed = st.vcs.changed_paths(&task.repo, &pre, &merged).await?;
+    crate::backup::finish_index(&st, &task.repo, &merged).await?;
     reindex_changed(&st, &task.repo, "main", &pre, &changed).await?;
+    crate::backup::note_moves(&st, &task.repo, &merged, &pre).await;
     if let Err(e) = rebuild_task_overlay(&st, &task).await {
         tracing::warn!(task = %task.slug, error = %e, "rebuilding the undone task overlay failed");
     }

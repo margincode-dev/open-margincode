@@ -20,10 +20,9 @@
   the login's token into their configuration, which is then readable by its owner only. Before, the
   entry read `AV_TOKEN`, which a login does not set, so Margincode's tools were refused in every
   session started by hand. A token given in `AV_TOKEN` or `--token` is still only named there.
-- **Plugin for Claude Code: ready for memory without tasks.** After installing, the setup skill says to
-  keep working as usual and offers a task as an option, and the plugin has its own README, icon and
-  privacy link. On Claude Code 2.1.275 or later it installs in one line:
-  `claude plugin install margincode --marketplace margincode-dev/open-margincode`.
+- **A second sign-in brings no older notes.** Each `av init`, `av login` or `av start` read 200 more
+  notes from the project's git history, further back every time. What was read before counts now.
+  `av repo mine` still goes further back.
 - **A project keeps following a branch whose history was rewritten.** `git commit --amend` or a
   rebase, then a forced push, stopped main for good: every advance answered `diverged`, and the
   records were judged against the old code. Main now goes with the rewritten branch, and with a

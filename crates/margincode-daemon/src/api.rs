@@ -465,7 +465,7 @@ async fn import(
     crate::build_cache::ensure_logged(st, name).await;
     // mining is no reason for an import to fail: that is logged (`av repo mine` can try again)
     let mined = if mine_history > 0 {
-        match crate::history::mine(st, name, mine_history, None).await {
+        match crate::history::mine(st, name, mine_history, None, true).await {
             Ok(m) => Some(m.records),
             Err(e) => {
                 tracing::warn!(repo = name, error = %e, "mining git history failed");

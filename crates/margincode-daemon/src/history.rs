@@ -132,7 +132,7 @@ pub(crate) fn spawn_mine_after(st: &AppState, repo: &str, from: &ChangeId) {
     let (st, repo, from) = (st.clone(), repo.to_owned(), from.clone());
     tokio::spawn(async move {
         let mined = match history_task(&st, &repo).await {
-            Ok(Some(_)) => mine(&st, &repo, DEFAULT_MINE, Some(&from))
+            Ok(Some(_)) => mine(&st, &repo, DEFAULT_MINE, Some(&from), false)
                 .await
                 .map(|_| ()),
             other => other.map(|_| ()),
@@ -160,12 +160,14 @@ fn after(mut commits: Vec<LogEntry>, from: &ChangeId) -> Vec<LogEntry> {
 }
 
 /// Mines at most `limit` new records from the history of `repo`'s trunk, newest commits first;
-/// with `from`, only from the commits trunk has and `from` has not.
+/// with `from`, only from the commits trunk has and `from` has not. With `in_all`, the commits
+/// mined before count too, so asking again reaches no further back.
 pub(crate) async fn mine(
     st: &AppState,
     repo: &str,
     limit: usize,
     from: Option<&ChangeId>,
+    in_all: bool,
 ) -> Result<Mined> {
     let limit = limit.min(MAX_MINE);
     if limit == 0 {
@@ -201,7 +203,7 @@ pub(crate) async fn mine(
         ..Mined::default()
     };
     for c in commits {
-        if out.records >= limit {
+        if out.records + if in_all { out.already } else { 0 } >= limit {
             break;
         }
         out.scanned += 1;
@@ -274,6 +276,6 @@ pub(crate) async fn post_history(
 ) -> ApiResult<Mined> {
     st.vcs.trunk(&repo).await?; // an unknown repo is 404 before any task is made
     Ok(Json(
-        mine(&st, &repo, b.limit.unwrap_or(DEFAULT_MINE), None).await?,
+        mine(&st, &repo, b.limit.unwrap_or(DEFAULT_MINE), None, false).await?,
     ))
 }

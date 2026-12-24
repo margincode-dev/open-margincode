@@ -108,8 +108,8 @@ enum Cmd {
         #[arg(long, value_name = "FILE", value_parser = parse_local_path)]
         path: Option<PathBuf>,
         /// Cold start: mine at most N records from the repo's git history (newest commits
-        /// first; commits mined before are skipped, so running it again only adds new ones);
-        /// 0 mines nothing.
+        /// first; those mined before count, so running it again only adds newer ones); 0 mines
+        /// nothing.
         #[arg(long, value_name = "N", default_value_t = DEFAULT_MINE_AT_INIT)]
         mine_history: usize,
         /// Do not load the rule files' sections (CLAUDE.md, AGENTS.md, ...) into the memory.

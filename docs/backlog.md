@@ -7,6 +7,36 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-24: what the fixes of following, imports, dreams and anchors left open
+
+Seen by reading the code while the entry below this one was worked on, unless it says otherwise. No
+note is lost by any of them.
+
+1. **Packs, the memory map and dreams do not follow a moved file.** Only the notes of a file being
+   read look at its old paths (`IntentStore::former_paths`). A dream is still told that the code is
+   gone, so it may judge such a note `outdated`; it can be brought back (`av verdict retract`).
+2. **A main put back to an older commit has young notes hashed again.** `memory::settle` takes the
+   first change of a file within a day as the code the note is about. After a rewind that is the
+   older code, so the note reads as current there, and is marked when the newer code comes again.
+3. **A language `av` learns to index later makes its notes read `changed since recorded` once.**
+   Until then they stand for the whole file; the symbol's own hash is another value.
+4. **A symbol in a file over `MAX_FILE_BYTES` reads as gone**, in the languages `av` indexes: the
+   file is left out of the index, and the note does not fall back to the whole file.
+5. **A merge does not hash the notes of its task again.** `settle` sees only what was written without a
+   task, so a task's note is compared with the code as it was in the workspace.
+6. **While a task is open, no dream can call its note on missing code `outdated`**, also when the code
+   was given up. Closing the task (merged or abandoned) ends that.
+7. **`av dream` leaves its run open when only the last call fails.** The error of the final
+   `POST /v1/dreams/{id}/finish` is returned without marking the run failed, as the errors before it
+   do; the next run waits until the daemon calls the old one abandoned.
+8. **An import cut off by a restart is listed as a normal project** until it is asked for again, with an
+   empty memory map and no sign that its index is missing.
+9. **Under `nohup` two tests of the CLI do not pass**, seen in both of two runs of the whole suite:
+   `an_interrupted_dream_ends_its_agent_too` fails and `an_interrupted_watch_ends_its_command_too`
+   never ends. Both send SIGHUP, which `nohup` tells every child to ignore. Run the suite without it.
+
+- **Status.** Open.
+
 ## 2026-12-23: what the check of losing memory before 0.0.13 left open
 
 Each was reproduced on a local daemon (0.0.12 or 0.0.13's code), unless it says otherwise. No record is

@@ -558,7 +558,8 @@ database's locale.
 7420) and waits until it answers (the CLI's default `AV_URL` is `http://127.0.0.1:7420`, not
 `localhost`: on Windows `localhost` is `::1` first, and a refused connection there takes about
 2 s before the CLI tries IPv4); `av down` stops it; `av init` calls `av up` when no daemon
-answers. With no `AV_DATABASE_URL`, the daemon runs its own user-space Postgres 16: release
+answers. When a daemon that `av up` started answers with an older version than this `av` (after an
+update), `av up` stops it and starts this one. With no `AV_DATABASE_URL`, the daemon runs its own user-space Postgres 16: release
 builds carry it inside the binary (feature `bundled-postgres`), source builds download it on first
 start. It syncs each write to the disk (`fsync` on), so a power cut loses no record that was
 answered as stored. Postgres refuses to run as root. Semantic search is off unless you also set `AV_QDRANT_URL`

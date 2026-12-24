@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::agents::{self, Agent};
-use crate::client::{CliError, Client, Result};
+use crate::client::{CliError, Client, Result, VERSION, older};
 
 /// First start may unpack Postgres and run initdb.
 const UP_TIMEOUT: Duration = Duration::from_secs(180);
@@ -83,13 +83,52 @@ fn daemon_bin() -> Result<PathBuf> {
         })
 }
 
+/// Whether the process in `daemon.pid` is the daemon `av up` started: the file stays when the
+/// machine stops, and another program may have the number by then.
+#[cfg(unix)]
+fn started_here() -> bool {
+    let Ok(pid) = std::fs::read_to_string(av_home().join("daemon.pid")) else {
+        return false;
+    };
+    Command::new("ps")
+        .args(["-o", "args=", "-p", pid.trim()])
+        .output()
+        .is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split_whitespace()
+                .any(|arg| arg.ends_with("margincode-daemon"))
+        })
+}
+
+#[cfg(not(unix))]
+fn started_here() -> bool {
+    false
+}
+
+/// Starts the daemon unless one answers. One of an older version that `av up` started is
+/// replaced: after an update of `av` it would otherwise run on until someone stops it.
 pub fn up(client: &Client, url: &str) -> Result<()> {
-    if healthy(client) {
-        println!(
-            "daemon already running at {url} (dashboard: {})",
-            dashboard(url)
-        );
-        return Ok(());
+    if let Some(running) = client.running_version() {
+        let old = older(&running, VERSION);
+        if old && started_here() {
+            println!("the daemon at {url} is version {running}, this av {VERSION}: restarting it");
+            down(client, url)?;
+        } else {
+            println!(
+                "daemon already running at {url} (dashboard: {})",
+                dashboard(url)
+            );
+            if old {
+                eprintln!(
+                    "av: warning: it is version {running} and this av is {VERSION}, and `av up` did not start it: stop it where it was started, then run `av up`"
+                );
+            } else if older(VERSION, &running) {
+                eprintln!(
+                    "av: warning: it is version {running} and this av is {VERSION}: update av"
+                );
+            }
+            return Ok(());
+        }
     }
     let port = local_port(url).ok_or_else(|| {
         local(format!(

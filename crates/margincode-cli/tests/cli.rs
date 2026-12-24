@@ -6410,6 +6410,8 @@ with open(os.environ["FAKE_ENV_OUT"], "w") as f:
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
+        if "FAKE_VERSION" in os.environ:
+            self.send_header("x-av-version", os.environ["FAKE_VERSION"])
         self.end_headers()
         self.wfile.write(b"ok")
     def log_message(self, *a):
@@ -6473,6 +6475,96 @@ fn up_starts_a_background_daemon_and_down_stops_it() {
     assert!(err(&gone).contains("av up"), "{}", err(&gone));
     let none = ok(av_env(&url, home.path(), &env, &["down"]));
     assert!(none.contains("no daemon running"), "{none}");
+}
+
+/// After an update of `av` the daemon of before it still runs: `av up` puts the new one in its
+/// place, but stops only a daemon it started, and never for an older one.
+#[test]
+fn up_replaces_an_older_daemon_it_started() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        println!("skip: python3 not installed");
+        return;
+    }
+    let home = TempDir::new().unwrap();
+    let av_home = home.path().join("av-home");
+    let pid = || std::fs::read_to_string(av_home.join("daemon.pid")).unwrap();
+    let daemon = home.path().join("margincode-daemon");
+    write_script(&daemon, FAKE_DAEMON);
+    let env_out = home.path().join("env.txt");
+    let url = format!("http://127.0.0.1:{}", free_port());
+    let up = |version: &str| {
+        let env = [
+            ("HOME", home.path().to_str().unwrap()),
+            ("AV_HOME", av_home.to_str().unwrap()),
+            ("AV_DAEMON_BIN", daemon.to_str().unwrap()),
+            ("FAKE_ENV_OUT", env_out.to_str().unwrap()),
+            ("FAKE_VERSION", version),
+        ];
+        av_env(&url, home.path(), &env, &["up"])
+    };
+    let ours = env!("CARGO_PKG_VERSION");
+
+    ok(up("0.0.1"));
+    let old = pid();
+    let again = ok(up(ours));
+    assert!(again.contains("stopped (pid"), "{again}");
+    assert!(
+        again.contains(&format!("daemon running at {url}")),
+        "{again}"
+    );
+    assert_ne!(pid(), old);
+    let new = pid();
+    let same = ok(up(ours));
+    assert!(same.contains("already running"), "{same}");
+    assert_eq!(pid(), new);
+
+    // a daemon that states a later version is not stopped for this av
+    ok(av_env(
+        &url,
+        home.path(),
+        &[("AV_HOME", av_home.to_str().unwrap())],
+        &["down"],
+    ));
+    ok(up("999.0.0"));
+    let later = pid();
+    let o = up(ours);
+    assert!(err(&o).contains("update av"), "{}", err(&o));
+    assert!(ok(o).contains("already running"));
+    assert_eq!(pid(), later);
+    ok(av_env(
+        &url,
+        home.path(),
+        &[("AV_HOME", av_home.to_str().unwrap())],
+        &["down"],
+    ));
+}
+
+#[test]
+fn up_says_what_to_do_about_an_older_daemon_it_did_not_start() {
+    let url = canned_daemon("200 OK", "ok", "0.0.1");
+    let home = TempDir::new().unwrap();
+    let av_home = home.path().join("av-home");
+    std::fs::create_dir_all(&av_home).unwrap();
+    let env = [
+        ("HOME", home.path().to_str().unwrap()),
+        ("AV_HOME", av_home.to_str().unwrap()),
+    ];
+    let not_stopped = |o: Output| {
+        let e = err(&o);
+        assert!(
+            e.contains("0.0.1") && e.contains("stop it where it was started"),
+            "{e}"
+        );
+        assert!(ok(o).contains("already running"));
+    };
+    not_stopped(av_env(&url, home.path(), &env, &["up"]));
+    // a pid file left by a daemon that is gone, its number now another program's
+    let mut other = Command::new("sleep").arg("60").spawn().unwrap();
+    std::fs::write(av_home.join("daemon.pid"), other.id().to_string()).unwrap();
+    not_stopped(av_env(&url, home.path(), &env, &["up"]));
+    assert!(other.try_wait().unwrap().is_none(), "it was stopped");
+    other.kill().unwrap();
+    other.wait().unwrap();
 }
 
 #[test]
@@ -8937,6 +9029,10 @@ fn a_daemon_of_another_version_is_warned_about_once() {
         e.contains("0.0.1") && e.contains(env!("CARGO_PKG_VERSION")),
         "{e}"
     );
+    assert!(e.contains("run `av up`"), "{e}");
+    let later = canned_daemon("200 OK", "[]", "999.0.0");
+    let e = err(&av_with(&later, dir.path(), &["repo", "list"]));
+    assert!(e.contains("update av") && !e.contains("av up"), "{e}");
 }
 
 // macOS has no 127.0.0.2 without an alias (see `init_against_a_daemon_on_another_host_...`).

@@ -48,7 +48,7 @@ deleted by any of them; most hide one, or stop something without saying so. In t
 15. **Two repositories whose directories share a name share one memory.** The name decides; the two
     `origin` addresses are not compared.
 16. **After an update the old daemon keeps running.** `av up` says `daemon already running` without
-    naming the older version or `av down`.
+    naming the older version or `av down`. *Fixed: `av up` replaces an older daemon it started.*
 17. **A record with tens of kilobytes of one unbroken word slows packs** (70 KB: 0.5 s to 12 s in a
     debug build). The tokenizer's merge is quadratic there; a cut text would do for counting.
 18. **The pre-read hook does not say how many records it left out** (9 of 26 shown, no line on the 17).

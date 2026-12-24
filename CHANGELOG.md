@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`av up` after an update starts the new version.** The daemon of before the update went on
+  running, and `av up` said only that one was running. It now stops an older daemon that `av up`
+  started and starts this version; one it did not start (Docker, a service) it names with its
+  version. The warning other commands print about a daemon of another version says what to do.
 - **Two callers' agents need not share a name.** For extensions: `CallerResolver` has a new method,
   `agent_name(caller, name)`, asked wherever a request names its own agent, before the guard is. The
   name it answers is the one stored, so a daemon that tells people apart can give the second

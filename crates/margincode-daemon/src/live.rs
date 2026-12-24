@@ -308,7 +308,9 @@ fn tell(path: &str, others: &[Other]) -> String {
             "\nIts lines in this folder are not yours: do not revert, reformat or commit them.",
         );
     }
-    out.push_str("\nStay out of those functions if you can; else fit your change to its version.");
+    out.push_str(
+        "\nStay out of those functions if you can; else look at its version and keep off its lines.",
+    );
     out
 }
 
@@ -563,7 +565,10 @@ async fn with_tasks(
             let lines = clash(&on_main, (&base, &ours), (&their_base, &theirs));
             if !lines.is_empty() {
                 let turn = if *first {
-                    format!("which was first: fit your change to its version now ({see}).")
+                    format!(
+                        "which was first. Look at its version ({see}) and put your change on other \
+                         lines, so that both fit and are right together."
+                    )
                 } else {
                     "which started after you. Carry on: it is told to fit its change to yours."
                         .to_owned()

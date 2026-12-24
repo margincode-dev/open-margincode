@@ -94,6 +94,9 @@
 - **Work for a project that does not exist is refused.** `POST /v1/backlog` (`av post`) and
   `POST /v1/targets` (`av target add`) took any project name. Such work could never start: each
   agent that asked for work took it and put it back. An unknown project is a `404` now.
+- **Lite mode starts at once after a hard stop.** When a machine or a container was cut off, the number
+  Postgres left in its pid file could be another program's after the restart. The daemon asked that
+  program to stop, waited two minutes, and failed to start. It now leaves that program alone.
 
 ## 0.0.14 (2026-12-24)
 

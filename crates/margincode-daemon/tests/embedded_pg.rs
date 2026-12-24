@@ -94,6 +94,40 @@ async fn embedded_postgres_starts_after_a_crash_left_its_pid_file() {
     pg.stop().await.unwrap();
 }
 
+/// After a hard stop of the whole container the numbers start over, and the one in the pid file is
+/// another program's.
+#[cfg(unix)]
+#[tokio::test]
+async fn embedded_postgres_leaves_the_program_alone_that_has_its_old_number() {
+    let Some(install) = install_dir() else {
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("pg");
+    let pg = EmbeddedPg::start(&dir, Some(install.clone().into()))
+        .await
+        .unwrap();
+    kill(&dir);
+    std::mem::forget(pg);
+    let mut other = std::process::Command::new("sleep")
+        .arg("120")
+        .spawn()
+        .unwrap();
+    let file = dir.join("data/postmaster.pid");
+    let left = std::fs::read_to_string(&file).unwrap();
+    let (_, rest) = left.split_once('\n').unwrap();
+    std::fs::write(&file, format!("{}\n{rest}", other.id())).unwrap();
+
+    let started = std::time::Instant::now();
+    let pg = EmbeddedPg::start(&dir, Some(install.into())).await.unwrap();
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    assert!(PgConnection::connect(pg.url()).await.is_ok());
+    pg.stop().await.unwrap();
+    assert!(other.try_wait().unwrap().is_none(), "it was stopped");
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
 #[tokio::test]
 async fn embedded_postgres_syncs_what_it_answers_as_stored_to_the_disk() {
     let Some(install) = install_dir() else {

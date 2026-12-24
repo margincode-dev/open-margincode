@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **A plugin for Hermes Agent.** `hermes plugins install
+  margincode-dev/open-margincode/integrations/hermes --enable`, then tell Hermes "set up Margincode for
+  this repo". Hermes (1.1 or later) starts each session with the decisions and dead ends your other
+  agents recorded, sees them again when it opens a file, and records its own. It works beside the
+  memory plugin you already use. [integrations/hermes](integrations/hermes/README.md)
+
 ## 0.0.13 (2026-12-24)
 
 `av` keeps what agents write, and installs on more machines. A power cut no longer loses the last notes,

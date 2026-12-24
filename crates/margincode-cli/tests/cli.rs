@@ -16,6 +16,9 @@ use tokio::sync::oneshot;
 mod check_rules;
 #[path = "cli/export.rs"]
 mod export;
+#[cfg(unix)]
+#[path = "cli/hermes.rs"]
+mod hermes;
 #[path = "cli/import_claude_mem.rs"]
 mod import_claude_mem;
 

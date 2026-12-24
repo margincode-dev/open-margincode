@@ -561,7 +561,9 @@ database's locale.
 answers. With no `AV_DATABASE_URL`, the daemon runs its own user-space Postgres 16: release
 builds carry it inside the binary (feature `bundled-postgres`), source builds download it on first
 start. It syncs each write to the disk (`fsync` on), so a power cut loses no record that was
-answered as stored. Postgres refuses to run as root. Semantic search is off unless you also set `AV_QDRANT_URL`
+answered as stored. When that Postgres dies (killed for memory, a full disk) the daemon starts it
+again within a few seconds; when it cannot, after about 20 s of trying, the daemon ends with an
+error in `daemon.log`, and `av up` starts both. Postgres refuses to run as root. Semantic search is off unless you also set `AV_QDRANT_URL`
 and an embedder (below); packs then rank by structure and Postgres full-text: code by the goal's
 words, and other tasks' records that share any one of the goal's words come in as well as those
 anchored near the task (not marked degraded).

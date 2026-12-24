@@ -144,6 +144,9 @@ enum Cmd {
         /// Repo name, as for `av init`.
         #[arg(long)]
         name: Option<String>,
+        /// The workspace to use, when you are in more than one.
+        #[arg(long, value_name = "NAME")]
+        workspace: Option<String>,
         /// Agent CLI to wire, as for `av init --for` (repeatable). Default: claude.
         #[arg(long = "for", value_enum)]
         agents: Vec<agents::Agent>,
@@ -1627,6 +1630,32 @@ fn short(id: &str) -> String {
     id.replace('-', "").chars().take(8).collect()
 }
 
+/// For a list of `sent` records that stopped at the one with the index `at`: which are stored and
+/// which are not, since the same list sent again would store the first ones twice.
+fn say_what_is_not_stored(at: usize, sent: usize, e: &CliError) {
+    if sent < 2 {
+        return;
+    }
+    let span = |from: usize, to: usize| match to - from {
+        0 => format!("records[{from}]"),
+        _ => format!("records[{from}] to records[{to}]"),
+    };
+    let mut said = match e {
+        CliError::Api { .. } => format!("records[{at}] was not stored"),
+        _ => format!("records[{at}] may not be stored"),
+    };
+    if at + 1 < sent {
+        said += &format!(", nor sent: {}", span(at + 1, sent - 1));
+    }
+    if at > 0 {
+        said += &format!(
+            "; stored: {}, to leave out when you send the list again",
+            span(0, at - 1)
+        );
+    }
+    eprintln!("av: {said}");
+}
+
 /// `av record` with no task, in a repository the daemon has: to the repo's memory.
 fn record_to_memory(
     cli: &Cli,
@@ -1636,12 +1665,15 @@ fn record_to_memory(
     receipt: &Option<String>,
 ) -> Result<()> {
     let mut memory = String::new();
-    for mut item in items {
+    let sent = items.len();
+    for (i, mut item) in items.into_iter().enumerate() {
         item["agent"] = json!(cli.agent);
         if item["receipt"].is_null() {
             item["receipt"] = json!(receipt);
         }
-        let r = client.post(&format!("/v1/repos/{}/records", urlencode(repo)), &item)?;
+        let r = client
+            .post(&format!("/v1/repos/{}/records", urlencode(repo)), &item)
+            .inspect_err(|e| say_what_is_not_stored(i, sent, e))?;
         println!("{}", recorded_line(&r));
         memory = s(&r["task"]).to_owned();
     }
@@ -2568,6 +2600,7 @@ fn run(cli: Cli, url_given: bool) -> Result<()> {
         Cmd::Login {
             address,
             name,
+            workspace,
             agents,
             no_claude,
             no_browser,
@@ -2577,6 +2610,7 @@ fn run(cli: Cli, url_given: bool) -> Result<()> {
             return login::login(login::LoginArgs {
                 address,
                 repo_name: name.as_deref(),
+                workspace: workspace.as_deref(),
                 agents: &agents_to_wire(agents, *no_claude, None)?,
                 no_browser: *no_browser,
                 agent_name: &cli.agent,
@@ -2987,18 +3021,21 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             // anchors are hashed against the daemon's workspace: send a remote checkout's edits
             remote::push_if_remote(&client, &task, generation_for(&cli, &task)?, &cwd()?)?;
             fit_summaries("records", &mut items);
-            for mut item in items {
+            let sent = items.len();
+            for (i, mut item) in items.into_iter().enumerate() {
                 item["agent"] = json!(cli.agent);
                 item["session"] = json!(session);
                 item["outside_lost"] = json!(hook::outside_unknown(&client, &task, &session));
                 if item["receipt"].is_null() {
                     item["receipt"] = json!(receipt);
                 }
-                let r = client.post_as(
-                    &format!("/v1/tasks/{task}/records"),
-                    &item,
-                    generation_for(&cli, &task)?,
-                )?;
+                let r = client
+                    .post_as(
+                        &format!("/v1/tasks/{task}/records"),
+                        &item,
+                        generation_for(&cli, &task)?,
+                    )
+                    .inspect_err(|e| say_what_is_not_stored(i, sent, e))?;
                 println!("{}", recorded_line(&r));
             }
         }
@@ -3432,10 +3469,17 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             let cwd = std::env::current_dir().map_err(|e| CliError::Local(e.to_string()))?;
             let roots = claude_mem::roots(&cwd);
             let repo = match repo_for(&cli, &client, repo) {
-                Err(CliError::NoTask) => local::known_repo(&client, &roots[0])
-                    .ok()
-                    .flatten()
-                    .map_or_else(|| local::repo_name(&roots[0]), |(_, repo)| repo),
+                Err(CliError::NoTask) => match local::known_repo(&client, &roots[0]) {
+                    Ok(Some((_, repo))) => repo,
+                    Ok(None) if !dry_run => {
+                        return Err(CliError::Local(
+                            "the daemon does not have this folder's project: run `av init` here \
+                             first, or name one with --repo"
+                                .into(),
+                        ));
+                    }
+                    _ => local::repo_name(&roots[0]),
+                },
                 r => r?,
             };
             let db = match db {

@@ -388,26 +388,73 @@ pub(crate) fn main_checkout(root: &Path) -> Option<PathBuf> {
     (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf))?
 }
 
+/// The lines `git ARGS` prints in `dir`; `None` when it fails.
+fn git_lines(dir: &Path, args: &[&str]) -> Option<Vec<String>> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        // a partial clone would ask its remote for each commit it lacks
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    Some(text.lines().map(str::to_owned).collect())
+}
+
+/// Whether none of `commits` is in the git repository at `root`. False when git cannot say.
+fn has_none_of(root: &Path, commits: &[&str]) -> bool {
+    let args = [&["rev-list", "--no-walk", "--ignore-missing"], commits].concat();
+    !commits.is_empty() && git_lines(root, &args).is_some_and(|found| found.is_empty())
+}
+
+/// Whether the repo `repo` of the daemon, named like the git root `root`, was imported from a
+/// checkout on this machine that shares no history with it: not its newest commit, nor its first
+/// one. A checkout that is gone may be this one before it moved.
+fn is_another_project(repo: &Value, root: &Path) -> bool {
+    let Some(source) = repo["git_source"].as_str().map(Path::new) else {
+        return false;
+    };
+    if !source.join(".git").exists() {
+        return false;
+    }
+    let commits: Vec<String> = [
+        &["rev-parse", "HEAD"][..],
+        &["rev-list", "--max-parents=0", "HEAD"],
+    ]
+    .iter()
+    .filter_map(|args| git_lines(source, args))
+    .flatten()
+    .collect();
+    let commits: Vec<&str> = commits.iter().map(String::as_str).collect();
+    has_none_of(root, &commits)
+}
+
+/// The repo of `repos` (`GET /v1/repos`) called `name`.
+fn repo_called<'a>(repos: &'a Value, name: &str) -> Option<&'a Value> {
+    repos.as_array()?.iter().find(|r| r["name"] == name)
+}
+
+/// The repo of `repos` imported from the git root `root`.
+fn imported_from<'a>(repos: &'a Value, root: &Path) -> Option<&'a Value> {
+    let source = root.to_string_lossy();
+    repos
+        .as_array()?
+        .iter()
+        .find(|r| r["git_source"] == source.as_ref())
+}
+
 /// The name of the repository of `repos` (`GET /v1/repos`) that is the git root `root` or, for a
 /// linked worktree, its main checkout: the one imported from it (`git_source`), else the one
-/// named as `repo_name` names it.
+/// named as `repo_name` names it, unless that is another project ([`is_another_project`]).
 pub(crate) fn repo_in(repos: &Value, root: &Path) -> Option<String> {
-    let repos = repos.as_array()?;
     let main = main_checkout(root);
-    let imported = |root: &Path| {
-        let source = root.to_string_lossy();
-        repos
-            .iter()
-            .find(|r| r["git_source"].as_str() == Some(source.as_ref()))
-    };
-    let named = |root: &Path| {
-        let name = repo_name(root);
-        repos
-            .iter()
-            .find(|r| r["name"].as_str() == Some(name.as_str()))
-    };
-    let found = imported(root)
-        .or_else(|| main.as_deref().and_then(imported))
+    let named =
+        |root: &Path| repo_called(repos, &repo_name(root)).filter(|r| !is_another_project(r, root));
+    let found = imported_from(repos, root)
+        .or_else(|| imported_from(repos, &real(root)?))
+        .or_else(|| imported_from(repos, main.as_deref()?))
         .or_else(|| main.as_deref().and_then(named))
         .or_else(|| named(root))?;
     found["name"].as_str().map(str::to_owned)
@@ -419,13 +466,64 @@ pub struct Repo<'a> {
     pub source: Option<&'a str>,
 }
 
+/// The name to add the git root `root` under: that of the repo imported from it, else its
+/// folder's; when another project has that one, with the parent folder's in front, then a number.
+fn name_for(repos: &Value, root: &Path) -> String {
+    if let Some(name) = imported_from(repos, root).and_then(|r| r["name"].as_str()) {
+        return name.to_owned();
+    }
+    let name = repo_name(root);
+    let free = |name: &String| {
+        repo_called(repos, name).is_none_or(|taken| !is_another_project(taken, root))
+    };
+    if free(&name) {
+        return name;
+    }
+    let with_parent = format!("{}-{name}", repo_name(root.parent().unwrap_or(root)));
+    std::iter::once(with_parent)
+        .chain((2..).map(|n| format!("{name}-{n}")))
+        .find(free)
+        .expect("one of the numbers is free")
+}
+
+/// Refuses the project at `url` that has the name of the git root `root` when none of its last
+/// commits is in `root`: two projects whose folders share a name would share one memory. (A
+/// daemon on this machine is asked which checkout it imported instead: [`repo_in`].)
+pub(crate) fn refuse_another_project(client: &Client, url: &str, root: &Path) -> Result<()> {
+    let repo = repo_name(root);
+    let log = match local_port(url) {
+        None => client.get(&format!("/v1/repos/{repo}/log"), &[("limit", "200")]),
+        Some(_) => return Ok(()),
+    };
+    let log = log.unwrap_or_default();
+    let commits: Vec<&str> = log["commits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["change"].as_str())
+        .collect();
+    if has_none_of(root, &commits) {
+        return Err(local(format!(
+            "this folder is not connected: the project `{repo}` at {url} shares no commit with \
+             it, so it looks like another project of the same name. If it is this one, run this \
+             again with --name {repo}. If not, add this one there under another name, then run \
+             this again with --name and that name"
+        )));
+    }
+    Ok(())
+}
+
 /// The repo of `av init` against a daemon on another machine. That daemon reads `git_source` on
 /// its own side, so this directory is never sent as one: the repo is `name`, else the one named
 /// after this git root, when the daemon has it, and none otherwise.
 fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<String>> {
+    let root = git_root().ok();
+    if let (None, Some(root)) = (name, &root) {
+        refuse_another_project(client, url, root)?;
+    }
     let wanted = name
         .map(str::to_owned)
-        .or_else(|| git_root().ok().map(|root| repo_name(&root)));
+        .or_else(|| root.map(|root| repo_name(&root)));
     if let Some(repo) = &wanted
         && client
             .get(&format!("/v1/repos/{repo}/log"), &[("limit", "1")])
@@ -664,7 +762,7 @@ pub fn print_next(client: &Client, url: &str, repo: Option<&str>) {
 }
 
 /// Starts the daemon if this machine's is down, then adds the git repository of this directory
-/// (or `source`) unless the daemon has one of that name.
+/// (or `source`) unless the daemon has it, or one of the name given.
 fn add_repo(
     client: &Client,
     url: &str,
@@ -683,7 +781,18 @@ fn add_repo(
         }
         up(client, url)?;
     }
-    let name = name.map(str::to_owned).unwrap_or_else(|| repo_name(&root));
+    let name = match name {
+        Some(name) => name.to_owned(),
+        None if from_here => {
+            let name = name_for(&client.get("/v1/repos", &[])?, &root);
+            let folder = repo_name(&root);
+            if name != folder {
+                println!("`{folder}` is another project here: this one is `{name}`");
+            }
+            name
+        }
+        None => repo_name(&root),
+    };
     let exists = client
         .get(&format!("/v1/repos/{name}/log"), &[("limit", "1")])
         .is_ok();

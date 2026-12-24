@@ -42,11 +42,15 @@ deleted by any of them; most hide one, or stop something without saying so. In t
 11. **`av reindex` runs inside its request.** With a slow embedder the CLI gives up after 300 s; the
     worker's advisory lock then stays on a pooled connection, and the queue stands still for a while.
 12. **Commits made after the first `av init` or `av login` are not mined.** Only those two call `seed`.
-13. **`av import claude-mem` reads the newest 500** and does not say that there are more.
+13. **`av import claude-mem` reads the newest 500** and does not say that there are more. *Fixed:
+    it says how many and the `--limit` that reads them.*
 14. **A batch that fails half way does not name what was not stored** (`av record --json`), so an agent
-    that sends it again stores the first ones twice.
+    that sends it again stores the first ones twice. *Fixed: it names what is stored and what is
+    not.*
 15. **Two repositories whose directories share a name share one memory.** The name decides; the two
-    `origin` addresses are not compared.
+    `origin` addresses are not compared. *Fixed by comparing commits, not addresses: one that
+    shares none is another project. A folder `av login` bound to the wrong project before that
+    stays bound until `av login` runs there again.*
 16. **After an update the old daemon keeps running.** `av up` says `daemon already running` without
     naming the older version or `av down`. *Fixed: `av up` replaces an older daemon it started.*
 17. **A record with tens of kilobytes of one unbroken word slows packs** (70 KB: 0.5 s to 12 s in a

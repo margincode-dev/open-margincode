@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Two projects whose folders have the same name keep their memories apart.** `~/a/app` and
+  `~/b/app` used to share the project `app` without a word. `av init` now adds the second one as
+  `b-app` and says so, and `av login` does not connect a folder to a project of its name that
+  shares no commit with it: it asks for `--name`. Clones, worktrees and moved folders stay the
+  project they are.
+- **A second workspace on one computer.** `av login URL --workspace NAME` signs in to another
+  workspace beside the first, or goes back to one already signed in to. It took an `av logout`, which
+  disconnected every folder. With several stored, `av login` picks the one this folder uses or whose workspace has
+  its project.
+- **What was left out is said.** `av import claude-mem` says how many older notes its `--limit`
+  left out; `av record --json` that stops at a refused record says which records of the list are
+  stored and which are not. `av import claude-mem` in a folder whose project the daemon does not have
+  now says to run `av init`.
 - **`av up` after an update starts the new version.** The daemon of before the update went on
   running, and `av up` said only that one was running. It now stops an older daemon that `av up`
   started and starts this version; one it did not start (Docker, a service) it names with its

@@ -375,6 +375,22 @@ pub fn run(client: &Client, r: Run) -> Result<()> {
         )));
     }
     let items: Vec<Value> = found.iter().map(|o| item(o, &r.roots)).collect();
+    let all = projects(&c)?
+        .iter()
+        .find(|(p, _)| p == r.project)
+        .map_or(0, |(_, n)| *n as usize);
+    let left_out = match all.saturating_sub(found.len()) {
+        0 => String::new(),
+        n => format!(
+            "{n} older notes were not read (--limit {limit}): pass --limit {} to read {}\n",
+            all.min(MAX_LIMIT),
+            if all > MAX_LIMIT {
+                "the most it takes"
+            } else {
+                "all"
+            }
+        ),
+    };
     if r.dry_run {
         println!(
             "would import {} notes from claude-mem project {} into {} (newest first; nothing sent):",
@@ -392,6 +408,7 @@ pub fn run(client: &Client, r: Run) -> Result<()> {
                 if anchored { "" } else { "  (no file named)" }
             );
         }
+        print!("{left_out}");
         return Ok(());
     }
     let (mut imported, mut already, mut unanchored) = (0, 0, 0);
@@ -420,6 +437,7 @@ pub fn run(client: &Client, r: Run) -> Result<()> {
             f["reason"].as_str().unwrap_or_default()
         );
     }
+    print!("{left_out}");
     Ok(())
 }
 

@@ -107,7 +107,7 @@ fn project(client: &Client, target: &Target, cwd: &Path) -> Check {
             ),
             (None, Some(issuer)) => not_connected(issuer),
             (None, None) => Check::Broken(
-                format!("the daemon at {url} does not have this project"),
+                format!("{url} does not have this project"),
                 "av init".into(),
             ),
         },
@@ -130,11 +130,11 @@ fn no_answer(target: &Target, e: &CliError) -> Check {
         ),
         (CliError::Api { status: 401, .. }, None, _) => Check::Broken(
             format!("{url} did not take the key in AV_TOKEN, or there is none"),
-            "Set AV_TOKEN to the key that daemon was started with.".into(),
+            "Set AV_TOKEN to the key av was started with there.".into(),
         ),
         (CliError::Unreachable { .. }, _, Some(issuer)) => not_connected(issuer),
         (CliError::Unreachable { .. }, ..) if local::local_port(url).is_some() => Check::Broken(
-            format!("the av daemon on this computer is not running ({url})"),
+            format!("av is not running on this computer ({url})"),
             "av up".into(),
         ),
         (CliError::Unreachable { .. }, ..) => Check::Broken(

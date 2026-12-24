@@ -752,7 +752,12 @@ fn recorded(r: &Value) -> String {
         said.push_str(&format!(" in the memory of {repo}"));
     }
     if r["supersedes"].is_string() {
-        said.push_str(&format!(", supersedes rec:{}", short(&r["supersedes"])));
+        let old = short(&r["supersedes"]);
+        said.push_str(&if r["held"].is_string() {
+            format!(", to supersede rec:{old} once released")
+        } else {
+            format!(", supersedes rec:{old}")
+        });
     }
     for w in r["warnings"].as_array().into_iter().flatten() {
         said.push_str(&format!("\nwarning: {}", w.as_str().unwrap_or_default()));

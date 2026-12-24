@@ -19,6 +19,10 @@
   running, and `av up` said only that one was running. It now stops an older daemon that `av up`
   started and starts this version; one it did not start (Docker, a service) it names with its
   version. The warning other commands print about a daemon of another version says what to do.
+- **The write screen holds fewer honest notes.** A sign-in form's rule ("do not tell the user their
+  email is unknown on login") and a service whose webhook is verified with a secret ("Stripe sends
+  to https://…") are no longer held for a person. A held correction now says `to supersede rec:… once
+  released`: until then agents are shown the old record.
 - **A lost search index comes back by itself.** When Qdrant lost its data, packs went on without the
   older notes and nothing said so. The daemon now compares the index with Postgres at its start and
   every 10 minutes, and rebuilds it. `av reindex` no longer gives up after 5 minutes: the daemon does

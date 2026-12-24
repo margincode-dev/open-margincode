@@ -1501,11 +1501,15 @@ fn shown_goal(t: &Value) -> &str {
 }
 
 /// What `av record` prints for one stored record: its handle and kind, and the record it
-/// superseded when it corrected one.
+/// superseded when it corrected one. A held correction leaves the old one shown until its release.
 fn recorded_line(r: &Value) -> String {
     let mut line = format!("recorded rec:{} ({})", short(s(&r["id"])), s(&r["kind"]));
     if let Some(old) = r["supersedes"].as_str() {
-        line.push_str(&format!(", supersedes rec:{}", short(old)));
+        line.push_str(&if r["held"].is_string() {
+            format!(", to supersede rec:{} once released", short(old))
+        } else {
+            format!(", supersedes rec:{}", short(old))
+        });
     }
     line.push_str(&warning_lines(r));
     if let Some(held) = r["held"].as_str() {

@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.0.14 (2026-12-24)
+
+`av` looks at less of your computer and sends less from it: we recorded what it opens and sends, and fixed
+what did not belong there. A folder made by `av task start --checkout` works after `av login`, and lite
+mode's database comes back when it dies. After the update, stop and start your daemon (`av down`, then
+`av up`).
 
 - **Lite mode's Postgres comes back when it dies.** When its own Postgres was killed (memory ran out,
   the disk was full), the daemon ran on without it: `av up` said it was running, and every command

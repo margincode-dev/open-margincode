@@ -52,7 +52,7 @@ and no install script. It contacts `github.com`, which hands the two downloads t
 |---|---|
 | `--for AGENT` | Connect an agent (repeatable): `claude`, `codex`, `gemini`, `cursor`, `grok`, `antigravity`, `opencode` |
 | `--dir PATH` | Install directory (or `MARGINCODE_INSTALL_DIR`) |
-| `--version TAG` | A specific release, such as `release/0.0.13` (or `MARGINCODE_VERSION`) |
+| `--version TAG` | A specific release, such as `release/0.0.14` (or `MARGINCODE_VERSION`) |
 | `--no-init` | Install the binaries only |
 
 **Platforms:** Linux x86_64 and arm64 (Ubuntu 22.04, Debian 12, Amazon Linux 2023 and newer), macOS

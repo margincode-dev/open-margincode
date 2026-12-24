@@ -27,7 +27,9 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.13:** the installers cover older Linux, Windows in one line and Intel macOS; Cursor and
+**New in 0.0.14:** a task checkout outside the project uses the login it was made with; the list of large
+folders and Docker containers goes to a daemon on this machine only, and the home folder is no longer
+looked through; lite mode starts its own Postgres again when it dies. **In 0.0.13:** the installers cover older Linux, Windows in one line and Intel macOS; Cursor and
 Antigravity get their memory from `av login`; git worktrees share the main checkout's memory.
 **In 0.0.12:** documentation only: the README and the npm page are rewritten. **In 0.0.11:** each record's `source` and `outside` (migration 0042) and the Claude Code
 outside hook (`av hook outside`, `POST /v1/tasks/{id}/outside`), the dream's `suspect` verdict

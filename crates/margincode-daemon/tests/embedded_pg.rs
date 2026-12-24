@@ -9,7 +9,7 @@ use sqlx::{Connection, PgConnection};
 
 /// The installation to start lite mode's Postgres from, or `None` after a line straight to stderr:
 /// the test harness keeps a passing test's output, and a skip must be seen.
-fn install_dir() -> Option<std::ffi::OsString> {
+pub fn install_dir() -> Option<std::ffi::OsString> {
     let dir = std::env::var_os("AV_TEST_PG_INSTALL_DIR").filter(|v| !v.is_empty() && v != "none");
     let why = match dir {
         Some(dir) if !margincode_testutil::is_root() => return Some(dir),
@@ -22,6 +22,16 @@ fn install_dir() -> Option<std::ffi::OsString> {
         "SKIPPED embedded_pg: {why}; lite mode's Postgres was NOT started"
     );
     None
+}
+
+/// Kills the server whose data is under `dir`, as the kernel does when memory runs out.
+pub fn kill(dir: &std::path::Path) {
+    let pid_file = std::fs::read_to_string(dir.join("data/postmaster.pid")).unwrap();
+    let killed = std::process::Command::new("kill")
+        .args(["-9", pid_file.lines().next().unwrap().trim()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
 }
 
 #[tokio::test]
@@ -69,13 +79,7 @@ async fn embedded_postgres_starts_after_a_crash_left_its_pid_file() {
     let pg = EmbeddedPg::start(&dir, Some(install.clone().into()))
         .await
         .unwrap();
-    let pid_file = std::fs::read_to_string(dir.join("data/postmaster.pid")).unwrap();
-    let pid = pid_file.lines().next().unwrap().trim().to_owned();
-    let killed = std::process::Command::new("kill")
-        .args(["-9", &pid])
-        .status()
-        .unwrap();
-    assert!(killed.success());
+    kill(&dir);
     std::mem::forget(pg); // a crashed daemon runs no destructor either
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 

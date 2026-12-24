@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Lite mode's Postgres comes back when it dies.** When its own Postgres was killed (memory ran out,
+  the disk was full), the daemon ran on without it: `av up` said it was running, and every command
+  failed after 30 s until a restart. The daemon now starts it again within a few seconds, on the same
+  data. When it cannot, the daemon ends and says why in `daemon.log`, so that `av up` (or the
+  container's restart policy) starts both.
+
 ## 0.0.13 (2026-12-24)
 
 `av` keeps what agents write, and installs on more machines. A power cut no longer loses the last notes,

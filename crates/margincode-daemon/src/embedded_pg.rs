@@ -69,16 +69,12 @@ impl EmbeddedPg {
         if pg.status() == Status::Started {
             // A pid file from a daemon that died without stopping it: stop that server if it still
             // runs; if it does not, Postgres itself removes the stale file on start.
+            reap(&pg);
             let _ = pg.stop().await;
         }
-        if let Err(e) = pg.start().await {
-            let log = dir.join("data/start.log");
-            return Err(failed(
-                "start",
-                dir,
-                format!("{e}; {}:\n{}", log.display(), tail(&log, 10)),
-            ));
-        }
+        start_server(&mut pg)
+            .await
+            .map_err(|e| failed("start", dir, e))?;
         if !pg
             .database_exists(DATABASE)
             .await
@@ -92,6 +88,49 @@ impl EmbeddedPg {
         Ok(EmbeddedPg { pg, url })
     }
 
+    /// Watches the server until `stopping` and starts it again when it dies (killed for memory, a
+    /// full disk): on the same port, so this process's pools find it by themselves. Returns only
+    /// when it could not be started again.
+    pub(crate) async fn keep_up(&mut self, stopping: impl Future) -> AvError {
+        tokio::select! {
+            e = self.watch() => return e,
+            _ = stopping => {}
+        }
+        std::future::pending().await
+    }
+
+    async fn watch(&mut self) -> AvError {
+        let mut failures = 0;
+        loop {
+            // each look costs the server about 2 ms of processor time
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if self.listens().await {
+                failures = 0;
+                continue;
+            }
+            tracing::error!("lite mode: the embedded postgres is gone; starting it again");
+            reap(&self.pg);
+            match start_server(&mut self.pg).await {
+                Ok(()) => tracing::info!("lite mode: the embedded postgres is back"),
+                // a query still running in the dead server holds its memory, and no new one starts
+                Err(e) if failures < 10 => {
+                    failures += 1;
+                    tracing::warn!(error = %e, "lite mode: the embedded postgres did not start");
+                }
+                Err(e) => return failed("start again", &self.pg.settings().data_dir, e),
+            }
+        }
+    }
+
+    /// Whether anything listens on the server's port, as it does while it recovers from a crash.
+    async fn listens(&self) -> bool {
+        let to = ("127.0.0.1", self.pg.settings().port);
+        !matches!(
+            tokio::net::TcpStream::connect(to).await,
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused
+        )
+    }
+
     pub fn url(&self) -> &str {
         &self.url
     }
@@ -103,6 +142,32 @@ impl EmbeddedPg {
             .map_err(|e| AvError::Store(format!("stop embedded postgres: {e}")))
     }
 }
+
+/// Starts the server; the error ends with its log's last lines.
+async fn start_server(pg: &mut PostgreSQL) -> std::result::Result<(), String> {
+    let log = pg.settings().data_dir.join("start.log");
+    pg.start()
+        .await
+        .map_err(|e| format!("{e}; {}:\n{}", log.display(), tail(&log, 10)))
+}
+
+/// Reaps a dead server that is this process's child, as it is when the daemon is process 1 of its
+/// container: Postgres does not start while the process its pid file names exists, even dead.
+#[cfg(unix)]
+fn reap(pg: &PostgreSQL) {
+    let pid = std::fs::read_to_string(pg.settings().data_dir.join("postmaster.pid"))
+        .ok()
+        .and_then(|file| file.lines().next()?.trim().parse().ok())
+        .filter(|pid| *pid > 0);
+    if let Some(pid) = pid {
+        // SAFETY: waitpid(2) allows a null status; WNOHANG returns at once, and a process that is
+        // alive or not a child of this one is left as it is
+        unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+    }
+}
+
+#[cfg(not(unix))]
+fn reap(_: &PostgreSQL) {}
 
 fn failed(what: &str, dir: &Path, e: impl std::fmt::Display) -> AvError {
     AvError::Store(failure(what, dir, e, running_as_root()))

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **A project keeps following a branch whose history was rewritten.** `git commit --amend` or a
+  rebase, then a forced push, stopped main for good: every advance answered `diverged`, and the
+  records were judged against the old code. Main now goes with the rewritten branch, and with a
+  branch put back to an older commit, as long as main holds nothing the branch never had; with
+  work merged here it still answers `409` and stays. `POST /v1/repos/{name}/trunk/advance`
+  answers `outcome: "rewritten"` with `from` and `to`, and the `trunk:advanced` event carries
+  `rewritten: true`. Open tasks keep their work and take the new main at `av sync`. A backup
+  branch of its own name, such as `av-main`, goes along when it still holds what was pushed last
+  (after an `undo` too, which it refused before); a branch named as main is never forced.
+
 ## 0.0.13 (2026-12-24)
 
 `av` keeps what agents write, and installs on more machines. A power cut no longer loses the last notes,

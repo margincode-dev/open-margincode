@@ -1207,7 +1207,9 @@ enum RepoCmd {
         push: bool,
     },
     /// Advance main from a remote branch: fetch it and fast-forward main to it when it descends
-    /// from main. Default: the backup remote's `main`. Diverged histories change nothing.
+    /// from main. Default: the backup remote's `main`. After a forced push there, main goes with
+    /// the rewritten history while it holds no work the remote never had; else diverged
+    /// histories change nothing.
     Advance {
         name: String,
         /// Remote URL or path (default: the backup remote).
@@ -1351,6 +1353,11 @@ fn advance_line(r: &Value) -> String {
     let c = |v: &Value| s(v).chars().take(12).collect::<String>();
     match s(&r["outcome"]) {
         "fast_forwarded" => format!("main fast-forwarded {} -> {}", c(&r["from"]), c(&r["to"])),
+        "rewritten" => format!(
+            "main moved with the remote's rewritten history {} -> {}",
+            c(&r["from"]),
+            c(&r["to"])
+        ),
         "up_to_date" => format!("main up to date at {}", c(&r["head"])),
         "ahead" => format!(
             "main ({}) is ahead of the remote ({}): nothing to take",

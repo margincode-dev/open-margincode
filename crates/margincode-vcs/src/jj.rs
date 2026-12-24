@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use futures::{AsyncReadExt as _, StreamExt as _};
-use jj_lib::backend::{MergedTreeValue, MergedTreeValueExt as _, TreeValue};
+use jj_lib::backend::{CommitId, MergedTreeValue, MergedTreeValueExt as _, TreeValue};
 use jj_lib::commit::Commit;
 use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
 use jj_lib::conflict_labels::ConflictLabels;
@@ -337,6 +337,25 @@ fn branch_ref(git_dir: &Path, branch: &str) -> Result<String> {
     Ok(full)
 }
 
+/// The ref of a repo's git dir that keeps, for `branch` of the remote `url`, the last commit
+/// both that branch and trunk were known to have (`seen`).
+fn seen_ref(url: &str, branch: &str) -> String {
+    use sha1::{Digest, Sha1};
+    let url = without_credentials(url.trim());
+    let url = margincode_core::local_remote(&url).unwrap_or(&url);
+    let key = Sha1::digest(format!("{url}\n{branch}"));
+    format!("refs/av/seen/{key:x}")
+}
+
+fn seen(git_dir: &Path, url: &str, branch: &str) -> Option<String> {
+    let name = seen_ref(url, branch);
+    git_cmd(git_dir, &["rev-parse", "--verify", "--quiet", &name]).ok()
+}
+
+fn set_seen(git_dir: &Path, url: &str, branch: &str, commit: &str) -> Result<()> {
+    git_cmd(git_dir, &["update-ref", &seen_ref(url, branch), commit]).map(drop)
+}
+
 /// `git_cmd` for network operations, killed after `timeout`.
 fn git_cmd_timeout(dir: &Path, args: &[&str], timeout: std::time::Duration) -> Result<String> {
     let mut child = git_command(dir)
@@ -441,7 +460,7 @@ impl Inner {
     }
 
     fn commit(&self, store: &Arc<Store>, change: &ChangeId) -> Result<Commit> {
-        let id = jj_lib::backend::CommitId::try_from_hex(&change.0)
+        let id = CommitId::try_from_hex(&change.0)
             .ok_or_else(|| AvError::Invalid(format!("bad change id {}", change.0)))?;
         store.get_commit(&id).map_err(verr)
     }
@@ -535,7 +554,9 @@ impl Inner {
         block_on(git::import_refs(tx.repo_mut(), &opts)).map_err(verr)?;
         block_on(tx.repo_mut().rebase_descendants()).map_err(verr)?;
         let repo_ro = block_on(tx.commit("import git refs")).map_err(verr)?;
-        Ok(ChangeId(self.trunk_commit(repo, &repo_ro)?.id().hex()))
+        let head = self.trunk_commit(repo, &repo_ro)?.id().hex();
+        set_seen(&git_dir, &source.to_string_lossy(), &trunk, &head)?;
+        Ok(ChangeId(head))
     }
 
     fn trunk_name(&self, repo: &str) -> Result<String> {
@@ -1252,10 +1273,25 @@ impl Inner {
         // no `+` and no --force: a remote that moved elsewhere rejects the push
         let program = remote_program(kind, "receive-pack");
         let refspec = format!("{refname}:{target}");
-        let mut args = vec!["push", "--porcelain"];
-        args.extend(program.as_deref());
-        args.extend(["--", url, &refspec]);
-        git_cmd_timeout(&git_dir, &args, PUSH_TIMEOUT)?;
+        let push = |lease: Option<&str>| {
+            let mut args = vec!["push", "--porcelain"];
+            args.extend(program.as_deref());
+            args.extend(lease);
+            args.extend(["--", url, &refspec]);
+            git_cmd_timeout(&git_dir, &args, PUSH_TIMEOUT)
+        };
+        let branch = branch.unwrap_or(&name);
+        if let Err(e) = push(None) {
+            // a branch of the backup's own that still is what was pushed last, and trunk has
+            // left that commit: trunk followed a rewritten history, or a merge was undone
+            let seen = seen(&git_dir, url, branch).filter(|seen| {
+                let on_trunk = ["merge-base", "--is-ancestor", seen, &refname];
+                branch != name && git_cmd(&git_dir, &on_trunk).is_err()
+            });
+            let Some(seen) = seen else { return Err(e) };
+            push(Some(&format!("--force-with-lease={target}:{seen}")))?;
+        }
+        set_seen(&git_dir, url, branch, &pushed)?;
         Ok(ChangeId(pushed))
     }
 
@@ -1284,16 +1320,46 @@ impl Inner {
     }
 
     /// Moves trunk to `to` (a commit `fetch_advance` brought into the git dir) when it descends
-    /// from trunk. The commit enters jj as jj's git import brings a new head in
-    /// (`import_head_commits`, then `add_head`); no operation is committed unless trunk moves.
-    fn advance_to(&self, repo: &str, branch: &str, to: ChangeId) -> Result<Advance> {
+    /// from trunk, or when all of trunk was on the remote branch when that was last seen
+    /// (`seen`): the branch was rewritten since, and trunk has no work of its own to lose. The
+    /// commit enters jj as jj's git import brings a new head in (`import_head_commits`, then
+    /// `add_head`); no operation is committed unless trunk moves. Commits trunk leaves stay in
+    /// the store (jj keeps a ref to each head), so tasks based on them and records naming them
+    /// go on.
+    fn advance_to(&self, repo: &str, url: &str, branch: &str, to: ChangeId) -> Result<Advance> {
+        let git_dir = self.repo_dir(repo).join("git");
+        let last_seen = seen(&git_dir, url, branch);
+        let outcome = self.advance_from(repo, branch, last_seen.as_deref(), to)?;
+        let (Advance::FastForwarded { to: on_trunk, .. }
+        | Advance::Rewritten { to: on_trunk, .. }
+        | Advance::UpToDate { head: on_trunk }
+        | Advance::Ahead {
+            remote: on_trunk, ..
+        }) = &outcome
+        else {
+            return Ok(outcome);
+        };
+        if last_seen.as_ref() != Some(&on_trunk.0) {
+            set_seen(&git_dir, url, branch, &on_trunk.0)?;
+        }
+        Ok(outcome)
+    }
+
+    /// `advance_to`, given what was last seen of the branch and leaving that as it is.
+    fn advance_from(
+        &self,
+        repo: &str,
+        branch: &str,
+        last_seen: Option<&str>,
+        to: ChangeId,
+    ) -> Result<Advance> {
         let (_ws, ro) = self.load_main(repo)?;
         let trunk = self.trunk_commit(repo, &ro)?;
         let from = ChangeId(trunk.id().hex());
         if from == to {
             return Ok(Advance::UpToDate { head: from });
         }
-        let id = jj_lib::backend::CommitId::try_from_hex(&to.0)
+        let id = CommitId::try_from_hex(&to.0)
             .ok_or_else(|| AvError::Vcs(format!("git gave a bad commit id {}", to.0)))?;
         git::get_git_backend(ro.store())
             .map_err(verr)?
@@ -1303,21 +1369,28 @@ impl Inner {
         let mut tx = ro.start_transaction();
         block_on(tx.repo_mut().add_head(&remote)).map_err(verr)?;
         let index = tx.repo().index();
-        if block_on(index.is_ancestor(remote.id(), trunk.id())).map_err(verr)? {
-            return Ok(Advance::Ahead {
-                trunk: from,
-                remote: to,
-            });
-        }
-        if !block_on(index.is_ancestor(trunk.id(), remote.id())).map_err(verr)? {
-            return Ok(Advance::Diverged {
-                trunk: from,
-                remote: to,
+        let on = |a: &CommitId, b: &CommitId| block_on(index.is_ancestor(a, b)).map_err(verr);
+        let forward = on(trunk.id(), remote.id())?;
+        let was_seen = match last_seen.and_then(CommitId::try_from_hex) {
+            Some(seen) => block_on(index.has_id(&seen)).map_err(verr)? && on(trunk.id(), &seen)?,
+            None => false,
+        };
+        if !forward && !was_seen {
+            let behind = on(remote.id(), trunk.id())?;
+            let (trunk, remote) = (from, to);
+            return Ok(if behind {
+                Advance::Ahead { trunk, remote }
+            } else {
+                Advance::Diverged { trunk, remote }
             });
         }
         let ro = block_on(tx.commit(format!("av advance: import {branch}"))).map_err(verr)?;
         self.move_trunk(repo, &ro, &remote, &format!("av advance from {branch}"))?;
-        Ok(Advance::FastForwarded { from, to })
+        Ok(if forward {
+            Advance::FastForwarded { from, to }
+        } else {
+            Advance::Rewritten { from, to }
+        })
     }
 
     fn trunk_log(&self, repo: &str, limit: usize) -> Result<Vec<LogEntry>> {
@@ -1692,8 +1765,9 @@ impl Vcs for JjVcs {
         let to = self
             .read(repo, move |i| i.fetch_advance(&name, &url, &b))
             .await?;
-        let (name, b) = (repo.to_owned(), branch.to_owned());
-        self.run(repo, move |i| i.advance_to(&name, &b, to)).await
+        let (name, url, b) = (repo.to_owned(), remote_url.to_owned(), branch.to_owned());
+        self.run(repo, move |i| i.advance_to(&name, &url, &b, to))
+            .await
     }
 
     async fn trunk_log(&self, repo: &str, limit: usize) -> Result<Vec<LogEntry>> {

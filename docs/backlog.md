@@ -18,6 +18,7 @@ deleted by any of them; most hide one, or stop something without saying so. In t
 2. **Rewritten history stops the following of a remote for good.** `git commit --amend`, then
    `push -f`: every `trunk/advance` answers `409`, also when `main` here holds no work of its own.
    Guess at a fix: when trunk is the remote head fetched last time, or an ancestor of it, move it.
+   Fixed after 0.0.13 ("A project keeps following a branch whose history was rewritten").
 3. **Lite mode's Postgres gone, the daemon stays.** After its server process is killed, `/healthz`
    answers 200, `av up` says `daemon already running`, and every request ends in `500` after 30 s,
    until a restart. The same after an `av down` interrupted while an agent waits for work, then

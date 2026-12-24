@@ -508,7 +508,7 @@ Several agents work against one daemon at once:
   the outbox keeps the work, and the worker catches up when the service returns.
 - An index write and its outbox row commit together, so Qdrant can lag but never miss an entity.
 - Backup remote down or rejecting the push: the merge still succeeds. The push runs in the
-  background (60 s timeout, no credential prompts, never forced); a failure is stored and retried
+  background (60 s timeout, no credential prompts, not forced); a failure is stored and retried
   after 1 s, 2 s, 4 s … up to 5 min, and `margincode status` / `margincode repo backup` show it. Credentials are the
   daemon's own: the host's in lite mode; in the Docker stack, a key you mount for it (SSH) or a path
   on a mount (see [Getting main to GitHub (self-hosted)](#getting-main-to-github-self-hosted)).
@@ -522,8 +522,12 @@ Several agents work against one daemon at once:
   nothing. The daemon's own pushes after a merge, an undo, a revert or an advance, and their
   retries, are not asked about. Without an extension nothing is asked.
   By default main is pushed to a branch of the same name; `margincode repo backup NAME --remote URL
-  --branch av-main` pushes it to `refs/heads/av-main` instead (still never forced), for example to
-  open a pull request from it. Setting only `--remote` goes back to the trunk's name.
+  --branch av-main` pushes it to `refs/heads/av-main` instead, for example to
+  open a pull request from it. Setting only `--remote` goes back to the trunk's name. A push is
+  not forced, with one exception: a branch of another name than main's that still holds exactly
+  the commit pushed last is replaced once main has left that commit (an `undo`, or a remote's
+  rewritten history, below). A branch of main's own name is never forced: after such a move its
+  push fails, and says so, until someone resets that branch.
 - Main coming back from the remote (Plan 15). When main is pushed to a branch such as `av-main`
   and pull requests are merged on the remote, `av repo advance NAME` (`POST
   /v1/repos/{name}/trunk/advance`, body `{remote?, branch?}`; defaults: the backup remote and
@@ -531,11 +535,19 @@ Several agents work against one daemon at once:
   branch; 120 s timeout, no credential prompts) and, when it descends from main, fast-forwards
   main to it: main's index, the lean-build config and the backup follow, as after a merge, and the
   feed gets a `trunk:advanced` event (`{from, to, remote, branch}`, the remote without any
-  credentials in its URL). When the daemon stopped after main moved and before its index did, the
-  next advance indexes what is missing, whatever its answer. Answers: `200` `{outcome: "fast_forwarded", from, to}`, `{outcome:
-  "up_to_date", head}` or `{outcome: "ahead", trunk, remote}` (the remote is behind main: nothing
+  credentials in its URL). When the branch was rewritten (`git commit --amend` or a rebase, then
+  a forced push) or put back to an older commit, main goes with it as long as it holds nothing of
+  its own: every commit on main was on that branch when the daemon last looked, at the import, an
+  advance or a push there. The event then also says `rewritten: true`. The commits main leaves stay in the
+  daemon's store: a record that names one still opens, and a task based on one keeps its
+  workspace and takes the new main at `av sync`. When the daemon stopped after main moved and
+  before its index did, the next advance indexes what is missing, whatever its answer. Answers:
+  `200` `{outcome: "fast_forwarded", from, to}`, `{outcome: "rewritten", from, to}` (main moved,
+  and is no descendant of `from`), `{outcome: "up_to_date", head}` or `{outcome: "ahead", trunk,
+  remote}` (the remote is behind main: nothing
   to take); `409` `{outcome: "diverged", trunk, remote, error}` when neither contains the other
-  (main is unchanged; a squash merge on the remote does this); `400` with no remote to use. `av
+  and main holds work of its own (main is unchanged; a squash merge on the remote does this);
+  `400` with no remote to use. `av
   repo backup NAME --remote URL --advance` (`advance: true` in the backup body; left out = off,
   like `--branch`) makes every backup push advance from the remote's `main` first; an advance
   that fails or finds the histories diverged is logged and the push goes on.
@@ -2055,8 +2067,8 @@ is taken as the code the record is about; the change after it, or a first one la
 flags the record `changed since recorded`. They reach tasks' packs and the pre-read hook in a task like any record. A
 dream's verdict acts on them as on another task's record (a disputed one is marked, a disputed
 draft hidden). Main follows your checkout: each memory pack starts, at most once a minute per
-repo, a fast-forward of main from the branch the repo was imported from (the source's `HEAD`
-then), when the repo's `git_source` is a path on the daemon's machine (on Windows a drive path
+repo, an advance of main from the branch the repo was imported from (the source's `HEAD`
+then; an amended or rebased branch too), when the repo's `git_source` is a path on the daemon's machine (on Windows a drive path
 such as `C:\src\app` too). It runs in the
 background, so the pack answers with main as it was and the next pack reads the new main; a
 diverged checkout (main has merges the checkout lacks) or a failure is logged and leaves main as

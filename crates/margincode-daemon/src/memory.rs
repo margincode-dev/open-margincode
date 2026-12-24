@@ -202,7 +202,7 @@ pub(crate) async fn expand(
 
 /// Without tasks main only moves when someone advances it, while the person commits in the
 /// checkout the repo was imported from. So a memory pack starts, at most once per
-/// `follow_interval`, a background fast-forward of trunk from that checkout's trunk branch:
+/// `follow_interval`, a background advance of trunk from that checkout's trunk branch:
 /// the next pack reads the new main. Only a source on this machine (`local_remote`: a path, a
 /// Windows drive or `file://`): a repo imported from a network URL keeps its main. The daemon's
 /// own advance, as before a backup push, so the guard is not asked. A diverged checkout or a
@@ -242,7 +242,7 @@ async fn follow_checkout(st: &AppState, repo: &str) {
     let (st, repo) = (st.clone(), repo.to_owned());
     tokio::spawn(async move {
         match crate::backup::advance_trunk(&st, &repo, &source, &branch).await {
-            Ok(Advance::FastForwarded { .. }) => {
+            Ok(Advance::FastForwarded { .. } | Advance::Rewritten { .. }) => {
                 crate::backup::spawn_backup(&st, &repo);
                 if let Err(e) = follow_after_advance(&st, &repo).await {
                     tracing::warn!(%repo, error = %e, "memory did not follow the advance");

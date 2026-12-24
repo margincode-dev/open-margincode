@@ -621,12 +621,16 @@ pub struct BackupState {
 }
 
 /// Result of advancing trunk from a remote branch (`Vcs::advance_trunk`). Only
-/// `FastForwarded` changes anything.
+/// `FastForwarded` and `Rewritten` change anything.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Advance {
     /// The remote branch descended from trunk; trunk now points at it.
     FastForwarded { from: ChangeId, to: ChangeId },
+    /// The remote branch was rewritten (an amend or a rebase, then a forced push) or put back to
+    /// an older commit, and trunk held nothing the branch did not have before: trunk now points
+    /// at it, and commits up to `from` may be on trunk no more.
+    Rewritten { from: ChangeId, to: ChangeId },
     /// The remote branch is trunk.
     UpToDate { head: ChangeId },
     /// The remote branch is behind trunk (an ancestor of it): nothing to take.

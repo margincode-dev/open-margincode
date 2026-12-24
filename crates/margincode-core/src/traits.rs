@@ -64,9 +64,11 @@ pub trait Vcs: Send + Sync {
     ) -> Result<MergeOutcome> {
         Err(AvError::Vcs("merge is not supported by this Vcs".into()))
     }
-    /// Pushes the trunk ref (as exported to the repo's git dir) to `remote_url`, never forcing;
-    /// returns the pushed commit. `branch` names the remote branch it lands on (`None`: the
-    /// trunk's own name). A rejected (non-fast-forward) or failed push is an error.
+    /// Pushes the trunk ref (as exported to the repo's git dir) to `remote_url`; returns the
+    /// pushed commit. `branch` names the remote branch it lands on (`None`: the trunk's own
+    /// name). A rejected (non-fast-forward) or failed push is an error. Only a branch of another
+    /// name than trunk's, which still is the commit pushed last, is replaced when trunk has left
+    /// that commit (`advance_trunk` to a rewritten history, `undo_merge`).
     async fn push_backup(
         &self,
         _repo: &str,
@@ -78,8 +80,9 @@ pub trait Vcs: Send + Sync {
         ))
     }
     /// Fetches `branch` of `remote_url` into the repo's git dir (a private ref, never a
-    /// local branch) and, when the fetched commit descends from trunk, moves trunk to it (and the
-    /// exported git ref). Equal, behind or diverged changes nothing; see `Advance`.
+    /// local branch) and, when the fetched commit descends from trunk, or trunk holds nothing
+    /// that branch did not have when it was last seen, moves trunk to it (and the exported git
+    /// ref). Else equal, behind or diverged changes nothing; see `Advance`.
     async fn advance_trunk(
         &self,
         _repo: &str,

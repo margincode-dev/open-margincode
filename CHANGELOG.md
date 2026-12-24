@@ -44,6 +44,34 @@
   unescaped quote mark), or it wrote none, `av dream` hands it the error and asks again, as it does
   for a refused verdict; before, the run failed and its work was lost.
 
+## 0.0.14 (2026-12-24)
+
+`av` looks at less of your computer and sends less from it: we recorded what it opens and sends, and fixed
+what did not belong there. A folder made by `av task start --checkout` works after `av login`, and lite
+mode's database comes back when it dies. After the update, stop and start your daemon (`av down`, then
+`av up`).
+
+- **Lite mode's Postgres comes back when it dies.** When its own Postgres was killed (memory ran out,
+  the disk was full), the daemon ran on without it: `av up` said it was running, and every command
+  failed after 30 s until a restart. The daemon now starts it again within a few seconds, on the same
+  data. When it cannot, the daemon ends and says why in `daemon.log`, so that `av up` (or the
+  container's restart policy) starts both.
+- **A task checkout uses the server you signed in to.** After `av login`, `av task start --checkout DIR`
+  with a DIR outside the project printed `cd DIR` as the next step, and there the hooks and
+  `av status` went to this machine's own daemon and did not find the task. The checkout now
+  remembers the address it was made from. For one made before this version, run `av login ADDRESS`
+  in it, or make it again.
+- **The list of large folders and Docker containers stays on your computer.** After each reply the hooks
+  sent the daemon the paths of build folders that had grown and the names of new containers, also
+  when that daemon was on another machine. Only a daemon on this machine gets them now.
+- **`av` no longer looks through your home folder.** To find large build folders it listed the names
+  of the files in the home folder, four levels down, `~/.ssh` and `~/.aws` included (it did not open
+  them). It now looks in the session's project and the temp folder only; `AV_FOOTPRINT_ROOTS` adds
+  others.
+- **Other accounts on the computer can't open `av`'s own database.** Its password was in a file any
+  account could read (`~/.margincode/pg/password`), where the home folder lets them in. Only you can
+  open `~/.margincode/pg` now; an existing install gets this at the daemon's next start.
+
 ## 0.0.13 (2026-12-24)
 
 `av` keeps what agents write, and installs on more machines. A power cut no longer loses the last notes,

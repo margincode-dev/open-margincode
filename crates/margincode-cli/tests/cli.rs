@@ -4096,8 +4096,8 @@ fn hook_input(ws: &Path, event: &str, session: &str) -> String {
 fn hook_session_start_gives_the_task_a_scratch_dir_and_snapshots_the_footprint() {
     let (d, ws, _scratch) = started();
     let fp = Footprint::new();
-    std::fs::create_dir_all(fp.home.path().join("old/target")).unwrap();
-    std::fs::write(fp.home.path().join("old/target/a"), vec![0u8; 4096]).unwrap();
+    std::fs::create_dir_all(fp.tmp.path().join("old/target")).unwrap();
+    std::fs::write(fp.tmp.path().join("old/target/a"), vec![0u8; 4096]).unwrap();
     let o = av_stdin_env(
         &d.url,
         &ws,
@@ -4129,7 +4129,7 @@ fn hook_session_start_gives_the_task_a_scratch_dir_and_snapshots_the_footprint()
     assert_eq!(snap["partial"], false, "{snap}");
     assert_eq!(
         snap["dirs"],
-        serde_json::json!([{"path": fp.home.path().join("old/target"), "bytes": 4096}]),
+        serde_json::json!([{"path": fp.tmp.path().join("old/target"), "bytes": 4096}]),
         "{snap}"
     );
 }
@@ -4263,7 +4263,7 @@ fn hook_stop_blocks_once_when_a_session_left_a_big_build_outside_the_workspace()
         &["hook", "session-start"],
         &hook_input(&ws, "SessionStart", "cc-big"),
     ));
-    let junk = fp.home.path().join("junk/target");
+    let junk = fp.tmp.path().join("junk/target");
     std::fs::create_dir_all(&junk).unwrap();
     std::fs::write(junk.join("big"), vec![0u8; 2 * 1024 * 1024]).unwrap();
     let o = ok(av_stdin_env(
@@ -4313,6 +4313,90 @@ fn hook_stop_blocks_once_when_a_session_left_a_big_build_outside_the_workspace()
         junk.exists(),
         "the daemon never deletes outside its workspaces"
     );
+}
+
+/// The home folder holds `~/.ssh` and the like: neither it nor anything under it is looked at
+/// unless the session's project is there or `AV_FOOTPRINT_ROOTS` names it.
+#[test]
+fn the_footprint_looks_at_the_sessions_project_and_never_at_the_home_folder() {
+    let d = start_daemon();
+    let fp = Footprint::new();
+    let home = fp.home.path();
+    let project = home.join("shop");
+    std::fs::create_dir_all(&project).unwrap();
+    git(&project, &["init", "-q", "-b", "main"]);
+    for dir in [".ssh/build", ".aws/.cache", "other/target", "shop/target"] {
+        std::fs::create_dir_all(home.join(dir)).unwrap();
+        std::fs::write(home.join(dir).join("a"), vec![0u8; 4096]).unwrap();
+    }
+    let found = |cwd: &Path, session: &str, roots: &str| -> Vec<String> {
+        let mut env = fp.env("on");
+        env.push(("AV_FOOTPRINT_ROOTS", roots));
+        let input = hook_input(cwd, "SessionStart", session);
+        ok(av_stdin_env(
+            &d.url,
+            cwd,
+            &env,
+            &["hook", "session-start"],
+            &input,
+        ));
+        let snap = std::fs::read_to_string(fp.snapshot(session)).unwrap();
+        let snap: serde_json::Value = serde_json::from_str(&snap).unwrap();
+        let dirs = snap["dirs"].as_array().unwrap();
+        dirs.iter()
+            .map(|d| {
+                let path = Path::new(d["path"].as_str().unwrap());
+                let path = path.strip_prefix(home).unwrap();
+                path.to_str().unwrap().replace('\\', "/")
+            })
+            .collect()
+    };
+    assert_eq!(found(&project, "in-project", ""), ["shop/target"]);
+    assert_eq!(found(home, "at-home", ""), [""; 0]);
+    // a home folder kept in git is still the home folder
+    git(home, &["init", "-q", "-b", "main"]);
+    assert_eq!(found(home, "dotfiles", ""), [""; 0]);
+    assert_eq!(
+        found(&project, "asked", home.join("other").to_str().unwrap()),
+        ["other/target", "shop/target"]
+    );
+}
+
+/// What this machine holds outside the workspaces is for a daemon on this machine: one elsewhere
+/// gets neither the folders nor the containers, while the agent is still told.
+// macOS has no 127.0.0.2 without an alias (see `init_against_a_daemon_on_another_host_...`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_daemon_on_another_host_is_never_sent_the_footprint() {
+    let d = start_daemon_on("127.0.0.2", None);
+    let scratch = TempDir::new().unwrap();
+    let fp = Footprint::new();
+    fp.fake_docker();
+    let input = |event: &str| hook_input(scratch.path(), event, "cc-far");
+    ok(av_stdin_env(
+        &d.url,
+        scratch.path(),
+        &fp.env("on"),
+        &["hook", "session-start"],
+        &input("SessionStart"),
+    ));
+    let junk = fp.tmp.path().join("client-files/target");
+    std::fs::create_dir_all(&junk).unwrap();
+    std::fs::write(junk.join("big"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+    let stop = ok(av_stdin_env(
+        &d.url,
+        scratch.path(),
+        &fp.env("on"),
+        &["hook", "stop"],
+        &input("Stop"),
+    ));
+    assert!(stop.contains("client-files"), "{stop}");
+    let disk: serde_json::Value = ureq::get(&format!("{}/v1/disk", d.url))
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert_eq!(disk["outside"], serde_json::json!([]), "{disk}");
 }
 
 #[cfg(unix)]
@@ -4775,7 +4859,7 @@ fn hook_footprint_off_writes_and_says_nothing() {
         &hook_input(&ws, "SessionStart", "cc-off"),
     ));
     assert!(!fp.av_home.path().join("footprint").exists());
-    let junk = fp.home.path().join("junk/target");
+    let junk = fp.tmp.path().join("junk/target");
     std::fs::create_dir_all(&junk).unwrap();
     std::fs::write(junk.join("big"), vec![0u8; 2 * 1024 * 1024]).unwrap();
     let o = av_stdin_env(
@@ -13337,6 +13421,70 @@ fn a_linked_worktree_uses_the_login_of_its_main_checkout() {
     assert!(recorded.starts_with("recorded rec:"), "{recorded}");
     let pack = ok(av_signed(home.path(), repo.path(), &[], &["context"]));
     assert!(pack.contains("from a worktree"), "{pack}");
+}
+
+/// `av task start --checkout DIR` prints `cd DIR` as the next step, and DIR may be anywhere.
+#[test]
+fn a_task_checkout_uses_the_login_it_was_made_with() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let s = login_server(vec![granted(&d.url)]);
+    let home = TempDir::new().unwrap();
+    let (_dir, repo) = git_repo_named("pantry");
+    let login = ["login", s.url.as_str(), "--no-claude"];
+    ok(av_signed(home.path(), &repo, &[], &login));
+    let elsewhere = TempDir::new().unwrap();
+    let dir = elsewhere.path().join("co");
+    let dir_arg = dir.to_str().unwrap();
+    let start = [
+        "task",
+        "start",
+        "--repo",
+        "pantry",
+        "--title",
+        "Far away",
+        "--goal",
+        "g",
+        "--checkout",
+        dir_arg,
+    ];
+    ok(av_signed(home.path(), &repo, &[], &start));
+
+    let status = ok(av_signed(home.path(), &dir, &[], &["status"]));
+    assert!(status.contains("far-away"), "{status}");
+    let payload = serde_json::json!({"hook_event_name": "SessionStart", "session_id": "co-1",
+                                     "cwd": dir, "source": "startup"});
+    let hook = signed_hook(home.path(), &dir, &ROOMY_BUDGETS, "session-start", payload);
+    assert!(
+        out(&hook).contains("## Task"),
+        "{}\n{}",
+        out(&hook),
+        err(&hook)
+    );
+    std::fs::write(dir.join("far.py"), "F = 1\n").unwrap();
+    ok(av_signed(home.path(), &dir, &[], &["checkpoint"]));
+    let sub = dir.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    ok(av_signed(home.path(), &sub, &[], &["status"]));
+}
+
+/// `.av-task` can come with someone else's repository, so the address in it is followed only
+/// where the user has signed in themselves.
+#[test]
+fn a_task_file_naming_an_address_without_a_login_is_not_followed() {
+    let trap = login_server(vec![pending()]);
+    let home = TempDir::new().unwrap();
+    signed_in(home.path(), "https://cell.example.com", &[]);
+    let repo = git_repo();
+    let task_file = serde_json::json!({
+        "task": "00000000-0000-0000-0000-000000000001", "repo": "demo", "slug": "far", "session": "s",
+        "remote": {"base": "b", "commit": "c", "url": trap.url},
+    });
+    std::fs::write(repo.path().join(".av-task"), task_file.to_string()).unwrap();
+    av_signed(home.path(), repo.path(), &[], &["status"]);
+    let payload = serde_json::json!({"hook_event_name": "SessionStart", "session_id": "co-2",
+                                     "cwd": repo.path(), "source": "startup"});
+    signed_hook(home.path(), repo.path(), &[], "session-start", payload);
+    assert_eq!(*trap.seen.lock().unwrap(), [""; 0]);
 }
 
 /// Antigravity and Cursor run a user hook outside the workspace and name it in the payload.

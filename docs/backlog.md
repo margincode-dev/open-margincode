@@ -27,10 +27,13 @@ deleted by any of them; most hide one, or stop something without saying so. In t
 4. **A dream can hide a record about code that is not on `main` yet, for good.** The verdict is
    `outdated`, since the code is not there. When the code lands, the record stays hidden and no later
    dream is handed it, for its verdict holds no hash of the code. `av verdict retract` brings it back.
+   Fixed after 0.0.13 ("A dream no longer hides a note because its code is not on `main` yet").
 5. **Two records named duplicates of each other are both hidden.** A verdict's canonical record is
    checked when it is proposed, not when it is agreed to.
+   Fixed after 0.0.13 ("Two notes that say the same are never both hidden").
 6. **One bad character in the dream agent's JSON throws the run away.** `read_output` fails before the
    round that would let the agent correct it.
+   Fixed after 0.0.13 ("One bad character no longer costs a whole dream").
 7. **An anchor the repository cannot match is stored without a word.** An absolute path, `./app.py`, a
    path relative to a subdirectory, or a file `main` lacks: the note is in the session's pack and in
    search, but not shown when its file is read.

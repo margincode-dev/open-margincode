@@ -30,6 +30,19 @@
 - **A moved file keeps its notes.** After `git mv` and a push, or a merge, the notes of the file's old
   path are shown when it is read at its new one, marked only when their code changed. Files that
   moved before this version are not found.
+- **A dream no longer hides a note because its code is not on `main` yet.** A decision written
+  beside new code, in your checkout or in a task, could be judged `outdated` before that code was
+  pushed or merged, and stayed hidden after it was. A dream is now told that the code is on its way,
+  and an `outdated` or `disputed` on such a note is refused.
+- **A note a dream hid is looked at again when its code changes.** Before, `outdated` was for good.
+  Notes that older versions hid are looked at once more, so a wrong verdict can be put right.
+- **Two notes that say the same are never both hidden.** When a dream judged each a duplicate of the
+  other, or judged the one it kept `outdated` later, agents saw neither. Now one always stays: a
+  duplicate is shown again while the note kept for it is hidden, and `av verdict accept` refuses a
+  duplicate of a note that is no longer shown.
+- **One bad character no longer costs a whole dream.** When the agent's file is not valid JSON (often an
+  unescaped quote mark), or it wrote none, `av dream` hands it the error and asks again, as it does
+  for a refused verdict; before, the run failed and its work was lost.
 
 ## 0.0.13 (2026-12-24)
 

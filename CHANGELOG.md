@@ -7,12 +7,13 @@
   which functions, and what for; and an edit that will not merge with another agent's is reported
   with the lines, right after it is made or at the next `av validate`, `av submit` or stop. The agent
   that came first carries on, the later one is asked to fit around it. Agents in different functions
-  of one file hear nothing after an edit.
-  Nothing is locked, no model is called, and an agent nobody overlaps reads nothing new.
+  of one file hear nothing after an edit. Nothing is locked, no model is called, and an agent nobody
+  overlaps reads nothing new.
 - **It works in one ordinary folder too, without tasks.** Two sessions in the same checkout are told
   which functions the other one just changed, so neither takes the other's half-done lines for a
-  mistake and reverts them. The hooks send the file's path and the names of the functions, never
-  the code. No new hook to install; for OpenCode run `av init --for opencode` again.
+  mistake and reverts them. The hooks send the daemon the file's path, the names of the functions and
+  a hash that stands for the folder, never the code. No new hook to install; for OpenCode run `av init
+  --for opencode` again.
 - **`av next` gives out work that overlaps nobody first.** A queued item whose goal names a
   function or file somebody is changing goes behind the others of its priority, and a new task's
   pack names the functions being changed. `overlap_wait_secs` on `POST /v1/backlog/next` holds such

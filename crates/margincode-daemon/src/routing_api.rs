@@ -292,14 +292,24 @@ struct PostBacklog {
     from_agent: bool,
 }
 
+/// An unknown repo is `NotFound`. A blank one passes: the store refuses it as malformed.
+async fn named_repo(st: &AppState, repo: &str) -> margincode_core::Result<()> {
+    match repo.trim() {
+        "" => Ok(()),
+        repo => crate::constitution::known_repo(st, repo).await,
+    }
+}
+
 /// Posts a backlog item, queued or proposed. A post is an agent's when `from_agent` is set (every
 /// post through the MCP tool) or `posted_by` names an agent profile (by name or alias). In a repo
 /// whose `agent_posts` is `propose`, an agent's post is proposed whatever it asked; anyone's
-/// `propose: true` is always honoured.
+/// `propose: true` is always honoured. An unknown repo is 404: every `next` would take the item, make no
+/// workspace and put it back.
 async fn post_backlog(
     State(st): State<AppState>,
     Json(b): Json<PostBacklog>,
 ) -> ApiResult<routing::BacklogEntry> {
+    named_repo(&st, &b.repo).await?;
     let mut posted_by = b
         .posted_by
         .map(|p| p.trim().to_owned())
@@ -495,6 +505,7 @@ struct PostTarget {
 }
 
 async fn post_target(State(st): State<AppState>, Json(b): Json<PostTarget>) -> ApiResult<Target> {
+    named_repo(&st, &b.repo).await?;
     let mut created_by = b.created_by.unwrap_or_else(|| "user".into());
     st.own_name(&mut created_by).await?;
     Ok(Json(

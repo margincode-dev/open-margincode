@@ -2780,7 +2780,8 @@ repo's tasks), `GET /v1/agents/{name}/timeline` (`?repo=`, `?limit=` up to 500, 
 `GET /v1/repos/{name}/import`, `GET /v1/disk`, `GET /v1/attention` and `/healthz`.
 Targets are written with `POST /v1/targets`, `PUT /v1/targets/{id or slug}` (`{status, repo}`) and
 `PUT /v1/backlog/{id}/target` (`{target}`, null to unlink); a proposed backlog item is accepted
-with `POST /v1/backlog/{id}/accept` (`{by}`).
+with `POST /v1/backlog/{id}/accept` (`{by}`). A backlog item or a target for a project the daemon does
+not have is a `404`.
 
 ### Needs attention (`GET /v1/attention`)
 

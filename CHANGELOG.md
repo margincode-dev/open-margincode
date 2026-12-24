@@ -91,6 +91,9 @@
   person's agent a name of its own instead of refusing it. `GET /v1/agents` lists the name asked for as an
   alias of the given one to that caller, so `av` and its hooks go on in the checkout. The default
   answers the same name: the Community daemon behaves as before.
+- **Work for a project that does not exist is refused.** `POST /v1/backlog` (`av post`) and
+  `POST /v1/targets` (`av target add`) took any project name. Such work could never start: each
+  agent that asked for work took it and put it back. An unknown project is a `404` now.
 
 ## 0.0.14 (2026-12-24)
 

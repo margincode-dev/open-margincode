@@ -404,12 +404,18 @@ async fn list_backlog(
         .map(|t| t.0)
         .collect();
     let statuses = st.pg.task_statuses(&task_ids).await?;
+    let overlaps = st.overlapping_backlog();
     let items: Vec<Value> = items
         .iter()
         .map(|e| {
             let mut v = json!(e);
             v["best_agent"] = json!(routing::rank(&e.item, &profiles).first());
             v["task_status"] = json!(e.task_id.and_then(|t| statuses.get(&t.0)));
+            if let Some(task) = overlaps.get(&e.item.id)
+                && e.state == BacklogState::Queued
+            {
+                v["overlaps"] = json!(task);
+            }
             v
         })
         .collect();
@@ -550,6 +556,11 @@ struct NextBody {
     /// tasks are left as they are for every other call. At most `MAX_SKIP_TASKS`.
     #[serde(default)]
     skip_tasks: Vec<Uuid>,
+    /// Hold back a queued item that would change what an unmerged task changes (`overlap.rs`) until
+    /// that task is merged, abandoned or quiet, or the item waited this many seconds. Without it
+    /// such an item is only offered after the others of its priority.
+    #[serde(default)]
+    overlap_wait_secs: u64,
     /// The caller works in its own checkout (`av next --checkout`): the pack or bundle names it
     /// instead of the daemon's workspace path.
     #[serde(default)]
@@ -583,6 +594,17 @@ impl Choice {
             | Choice::Handoff(_)
             | Choice::Abandoned(_)
             | Choice::Backlog(_) => Take::Work,
+        }
+    }
+
+    pub(crate) fn priority(&self) -> i32 {
+        match self {
+            Choice::Review { .. } => i32::MAX,
+            Choice::Returned(i)
+            | Choice::Conflicted(i)
+            | Choice::Handoff(i)
+            | Choice::Abandoned(i)
+            | Choice::Backlog(i) => i.priority,
         }
     }
 
@@ -1048,10 +1070,16 @@ async fn next(
             choices.retain(|c| c.task_id().is_none_or(|t| !b.skip_tasks.contains(&t)));
         }
         let (choices, full) = within_limit(&st, &agent, &profiles, choices).await?;
+        let wait = Duration::from_secs(b.overlap_wait_secs);
+        let (choices, waits) =
+            crate::overlap::order(&st, choices, (!wait.is_zero()).then_some(wait)).await?;
         let nothing = |key: &str| {
             let mut v = json!({ key: null, "queued": queued });
             if let Some((open, max)) = full {
                 v["at_capacity"] = json!({ "open": open, "max": max });
+            }
+            if !waits.is_empty() {
+                v["overlapping"] = json!(waits);
             }
             v
         };

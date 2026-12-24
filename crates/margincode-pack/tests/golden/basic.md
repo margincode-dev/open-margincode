@@ -39,7 +39,7 @@ def format_name(n):
 - conv:1 (app/**/*.py) use type hints everywhere
 
 ## Live work
-- ⚠ live:refactor-greeter also touches app/greeter.py (owner claude; "Refactor greeter")
+- ⚠ live:refactor-greeter also touches app/greeter.py (Greeter, Greeter.hello, Greeter.goodbye) (owner claude; "Refactor greeter")
 
 ---
 tokens: N

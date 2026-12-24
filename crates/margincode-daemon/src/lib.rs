@@ -21,11 +21,13 @@ mod held;
 mod history;
 mod import_notes;
 mod indexing;
+mod live;
 mod mcp;
 mod memory;
 mod memory_graph;
 mod office;
 mod outcomes;
+mod overlap;
 mod provenance;
 mod questions;
 mod reindex;
@@ -121,6 +123,8 @@ pub struct AppState {
     /// What sessions reported adding outside any task workspace (`POST /v1/footprint`), newest
     /// first, one per session, in memory only.
     pub(crate) footprints: disk::Footprints,
+    /// Edits of sessions without a task, and what was said about live work (`live.rs`).
+    pub(crate) live: Arc<Mutex<live::Live>>,
     /// Open MCP sessions (`/mcp`), by `Mcp-Session-Id`.
     pub(crate) mcp: mcp::Sessions,
     task_locks: Arc<Mutex<HashMap<TaskId, Arc<tokio::sync::Mutex<()>>>>>,
@@ -138,6 +142,7 @@ pub struct AppState {
     pub(crate) exports: export::Running,
     /// Reviews offered by `next`, by task: who was offered it and until when.
     pub(crate) reviews: routing_api::Reviews,
+    pub(crate) overlaps: overlap::Waiting,
     pub(crate) max_wait: std::time::Duration,
     pub(crate) wait_tick: std::time::Duration,
     /// How often a memory pack may start bringing its repo's trunk up to the checkout it was
@@ -208,6 +213,7 @@ impl AppState {
             dream_suspect_max: DREAM_SUSPECT_MAX,
             ask_level: margincode_core::question::AskLevel::Balanced,
             footprints: Arc::default(),
+            live: Arc::default(),
             mcp: Arc::default(),
             task_locks: Arc::default(),
             guard: Arc::new(AllowAll),
@@ -219,6 +225,7 @@ impl AppState {
             reindexes: Arc::default(),
             exports: Arc::default(),
             reviews: Arc::default(),
+            overlaps: Arc::default(),
             max_wait: std::time::Duration::from_secs(routing_api::MAX_WAIT_SECS),
             wait_tick: routing_api::WAIT_TICK,
             follow_interval: memory::FOLLOW_INTERVAL,
@@ -327,6 +334,16 @@ impl AppState {
         self.store.put_profile(profile).await?;
         self.work_changed();
         Ok(())
+    }
+
+    /// The queued backlog items that would change what an unmerged task changes, by id, with that
+    /// task's slug, as `next` last saw them.
+    pub fn overlapping_backlog(&self) -> HashMap<uuid::Uuid, String> {
+        let overlaps = self.overlaps.lock().unwrap_or_else(|e| e.into_inner());
+        overlaps
+            .iter()
+            .map(|(id, (_, task))| (*id, task.clone()))
+            .collect()
     }
 
     /// Amends `repo`'s own constitution, as `POST`, `PUT` and `DELETE

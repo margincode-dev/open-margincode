@@ -484,6 +484,9 @@ pub trait IntentStore: Send + Sync {
         paths: &[String],
         exclude: TaskId,
     ) -> Result<Vec<Task>>;
+    /// Every task of `repo` in flight (as `live_tasks_touching`), oldest first, with the paths its
+    /// last `set_head` touched, sorted.
+    async fn live_tasks(&self, repo: &str) -> Result<Vec<(Task, Vec<String>)>>;
     /// Rejects summaries over 200 chars.
     async fn add_record(&self, r: NewRecord) -> Result<Record> {
         self.add_record_with(r, &[], None).await

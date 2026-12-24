@@ -1,3 +1,4 @@
+pub mod clash;
 mod jj;
 pub mod patch;
 /// `.av/sparse`'s rules, public so another `Vcs` (Margincode Cloud's engine) leaves the same

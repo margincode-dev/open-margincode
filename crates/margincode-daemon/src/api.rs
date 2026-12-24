@@ -215,6 +215,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(crate::dream::routes())
         .merge(crate::constitution::routes())
         .merge(crate::outcomes::routes())
+        .merge(crate::live::routes())
         .merge(crate::questions::routes())
         .merge(crate::held::routes())
 }
@@ -867,6 +868,9 @@ pub(crate) struct RecordsAtQuery {
     /// The agent tool asking (`claude-code`, `codex`, ...), noted with the session.
     pub(crate) tool: Option<String>,
     pub(crate) model: Option<String>,
+    /// Without a task: which agent asks and in which checkout (`live::EditsBody`).
+    pub(crate) by: Option<String>,
+    pub(crate) checkout: Option<String>,
 }
 
 /// What other tasks recorded about one file: for a hook to show an agent as it opens the file, so the why
@@ -878,7 +882,12 @@ async fn records_at(
 ) -> ApiResult<margincode_pack::RecordsAt> {
     let session = q.session.as_deref().filter(|s| !s.trim().is_empty());
     let path = q.path.trim().trim_start_matches("./");
-    let answer = st.packer.records_at(task_id(id), path, session).await?;
+    let mut answer = st.packer.records_at(task_id(id), path, session).await?;
+    if let Some(session) = session {
+        let task = st.store.get_task(task_id(id)).await?;
+        let reader = crate::live::Reader::Task(&task);
+        crate::live::before_edit(&st, &task.repo, path, reader, session, &mut answer).await;
+    }
     // without a session it is not an agent opening the file (`av notes` asks for each changed one)
     if let Some(seen) = Seen::of(session, q.tool.as_deref(), q.model.as_deref()) {
         crate::outcomes::note_read(&st, task_id(id), path, false);
@@ -911,8 +920,7 @@ async fn checkpoint(
     }
     let (head, changed, warnings) = snapshot_and_index(&st, &task).await?;
     let answer = json!({ "head_change": head, "changed": changed, "warnings": warnings });
-    let answer =
-        crate::ext::with_hook(st.checkpoint_hook.as_ref(), &task, &head, &changed, answer).await;
+    let answer = crate::live::after_checkpoint(&st, &task, &head, &changed, answer).await;
     Ok(Json(answer).into_response())
 }
 

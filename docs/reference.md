@@ -2117,8 +2117,9 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   decisions and dead ends when the checkout has uncommitted changes or a commit since the session
   started and the repo's memory gained no record since then (another session's counts too); never
   twice, never when the daemon is down or git does not answer, never on a stop another Stop hook
-  blocked (`stop_hook_active`), off with `AV_HOOK_MEMORY_NUDGE=0`. `post-edit` does
-  nothing outside a task.
+  blocked (`stop_hook_active`), off with `AV_HOOK_MEMORY_NUDGE=0`. `post-edit` reports which
+  functions the session changed, so another session in that code hears of it (see "Two agents on
+  the same code").
 - MCP: `record` and `get_context` take `repo` when no task of that repository is open (with no
   `task_id`): a task the agent has open in another repository is left alone, and `record` answers
   `… in the memory of demo`. `expand` of a `rec:` id needs no task.
@@ -2502,6 +2503,42 @@ each CLI a name of your own (`av --agent ana-opencode init --for opencode`): two
 `opencode` are one agent to the daemon. Set a profile under that same name.
 
 The reserve window, review order and `--max-open` are in the next section.
+
+### Two agents on the same code
+
+Each task has its own workspace, so two agents never overwrite each other. What can be lost is work:
+both change one function, and the second finds out at the merge. So `av` says it earlier. Nothing is
+locked and nothing is refused; it is a line of text to the agent.
+
+- **When a task starts**, its pack has a `live:` line for each unmerged task that changes a file this
+  one changed or its goal names, with the functions being changed.
+- **Before an edit or a read** (the `pre-read` hook, and MCP `records_at`), one line in front of the
+  file's records: who is changing it, which functions, and the task's title.
+- **After an edit in a task** (the checkpoint's `notices`), when the change will not merge with
+  another task's, or with what is on `main` now: the lines, whose they are and what for. The merge is
+  tried in memory the way jj will do it. The older task, or the one past `open`, goes first and is
+  told to carry on; the other is asked to fit around it. A change to a function another task is
+  changing that would still merge is told to the later one only. The hook checkpoints at most every
+  two seconds, so what the last edits meet is told by `av validate`, `av submit` or the Stop hook,
+  whichever comes next.
+- **After an edit without a task**, the `post-edit` hook sends the file's path and the names of the
+  functions to `POST /v1/repos/{name}/edits`, with a hash that tells this folder from another (a
+  random id kept in `$AV_HOME/machine`, hashed with the folder's path). No code, no prompt. Another
+  session in the same folder is told those lines are not its own, so it does not revert, reformat or
+  commit them, and that the other's tests may fail until it is done; one in another checkout hears
+  only of the same function. These are kept in memory for 30 minutes.
+
+Each is said once per session, and again when it grows or comes back. An open task whose lease ran out
+counts as nobody's work. Not seen: files a plain session changes with shell commands, and two changes
+that merge and are wrong together, which is what tests are for. Cursor and Antigravity have no hook
+before an edit, so there a session hears of it after.
+
+**Queued work.** A backlog item overlaps when its goal names a function an unmerged task changes or
+names, or, when it names no function the index knows, such a file. `next` offers it after the others
+of its priority. With `overlap_wait_secs` in the body of `POST /v1/backlog/next` it is held back
+instead, until that task is merged, abandoned or quiet, or the item has waited that long; the empty
+answer then lists it in `overlapping` (`backlog_id`, `title`, `task`), and `GET /v1/backlog` gives the
+item `overlaps`, the task's slug. A goal that names no file or function never waits.
 
 ### Several agents, several subscriptions
 

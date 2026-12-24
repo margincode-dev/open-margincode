@@ -177,7 +177,12 @@ pub(crate) async fn records_at(
     }
     let session = q.session.as_deref().filter(|s| !s.trim().is_empty());
     let path = q.path.trim().trim_start_matches("./");
-    let answer = st.packer.memory_records_at(task.id, path, session).await?;
+    let mut answer = st.packer.memory_records_at(task.id, path, session).await?;
+    if let (Some(session), Some(by)) = (session, q.by.as_deref()) {
+        let checkout = q.checkout.as_deref().unwrap_or_default();
+        let reader = crate::live::Reader::Session { by, checkout };
+        crate::live::before_edit(&st, &repo, path, reader, session, &mut answer).await;
+    }
     if let Some(seen) = crate::sessions::Seen::of(session, q.tool.as_deref(), q.model.as_deref()) {
         crate::outcomes::note_read(&st, task.id, path, false);
         seen.note(&st, task.id, Some((path, &answer.shown)));

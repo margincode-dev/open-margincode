@@ -7,6 +7,7 @@ mod crates_scope;
 mod diff_check;
 mod disk;
 mod dream;
+mod edited;
 mod footprint;
 mod hook;
 mod local;
@@ -1533,6 +1534,13 @@ fn print_held(r: &Value) {
     }
 }
 
+/// What an answer says about others on the same code, on stdout: agents read stderr as a failure.
+pub(crate) fn print_notices(answer: &Value) {
+    if let Some(notices) = hook::notices_text(answer) {
+        println!("{notices}");
+    }
+}
+
 /// A task's goal from `GET /v1/tasks/{id}`, or the daemon's stand-in while a person holds it
 /// (`av held` lists it).
 fn shown_goal(t: &Value) -> &str {
@@ -2997,6 +3005,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 s(&r["head_change"]).chars().take(12).collect::<String>()
             );
             println!("changed ({}): {}", changed.len(), changed.join(", "));
+            print_notices(&r);
             for w in r["warnings"]
                 .as_array()
                 .into_iter()
@@ -3656,6 +3665,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 println!("recorded {recorded}{}", warning_lines(&r));
             }
             print_held(&r);
+            print_notices(&r);
             if let Some(next) = r["next"].as_str().filter(|n| !n.is_empty()) {
                 println!("{next}");
             }
@@ -3686,9 +3696,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             // Checkpoint first, so the checks that apply follow the files as they are now. A named
             // agent that does not own the task (a reviewer) attests the head as it is instead.
             match not_owner {
-                None => {
-                    remote::checkpoint_task(&client, &task, generation, &root)?;
-                }
+                None => print_notices(&remote::checkpoint_task(&client, &task, generation, &root)?),
                 // a remote checkout's files reach the daemon only by a checkpoint: without one the
                 // command would run on a tree the head it is recorded at may not hold
                 Some(owner) if found.as_ref().is_some_and(|(_, tf)| tf.remote.is_some()) => {

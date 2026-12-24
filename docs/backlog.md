@@ -1495,3 +1495,13 @@ deleted by any of them; most hide one, or stop something without saying so. In t
 - **Guess.** The snapshot walks every widened file on disk; a path that a sparse pattern already
   covers could skip the walk.
 - **Status.** Open.
+
+## 2026-12-24: a timing test failed once beside two other suites
+
+- **Where.** `rule_check::tests::many_long_wildcard_gitignore_lines_stop_at_the_byte_cap_fast`
+  (`crates/margincode-cli/src/rule_check.rs`), on a 4-core Linux container running three test
+  programs at a time.
+- **Seen.** It took 8.6 s and failed its time limit. The program it is in passed three times in a row
+  on the idle machine, in about 2 s each.
+- **Guess.** The machine was busy; the limit is on wall-clock time.
+- **Status.** Open.

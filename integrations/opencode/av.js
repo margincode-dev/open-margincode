@@ -199,7 +199,7 @@ export default {
           const out =
             event.tool === "read"
               ? await avHook("pre-read", { session_id: event.sessionID, cwd: dir, tool_input, hook_event_name: "PreToolUse" })
-              : await avHook("post-edit", { cwd: dir, tool_input });
+              : await avHook("post-edit", { session_id: event.sessionID, cwd: dir, tool_input });
           const text = additionalContext(out);
           if (text) event.result.content = [...contentOf(event.result), { type: "text", text }];
         } catch (e) {

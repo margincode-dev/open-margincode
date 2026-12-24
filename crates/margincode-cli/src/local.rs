@@ -110,7 +110,7 @@ fn started_here() -> bool {
 pub fn up(client: &Client, url: &str) -> Result<()> {
     if let Some(running) = client.running_version() {
         let old = older(&running, VERSION);
-        if old && started_here() {
+        if old && local_port(url).is_some() && started_here() {
             println!("the daemon at {url} is version {running}, this av {VERSION}: restarting it");
             down(client, url)?;
         } else {

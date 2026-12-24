@@ -6526,7 +6526,7 @@ fn up_replaces_an_older_daemon_it_started() {
     write_script(&daemon, FAKE_DAEMON);
     let env_out = home.path().join("env.txt");
     let url = format!("http://127.0.0.1:{}", free_port());
-    let up = |version: &str| {
+    let up_at = |url: &str, version: &str| {
         let env = [
             ("HOME", home.path().to_str().unwrap()),
             ("AV_HOME", av_home.to_str().unwrap()),
@@ -6534,12 +6534,17 @@ fn up_replaces_an_older_daemon_it_started() {
             ("FAKE_ENV_OUT", env_out.to_str().unwrap()),
             ("FAKE_VERSION", version),
         ];
-        av_env(&url, home.path(), &env, &["up"])
+        av_env(url, home.path(), &env, &["up"])
     };
+    let up = |version: &str| up_at(&url, version);
     let ours = env!("CARGO_PKG_VERSION");
 
     ok(up("0.0.1"));
     let old = pid();
+    // an address that is not this machine's to `av`: the older daemon there is not the one here
+    let elsewhere = up_at(&url.replace("127.0.0.1", "127.1"), ours);
+    assert!(ok(elsewhere).contains("already running"));
+    assert_eq!(pid(), old, "the daemon here was stopped");
     let again = ok(up(ours));
     assert!(again.contains("stopped (pid"), "{again}");
     assert!(

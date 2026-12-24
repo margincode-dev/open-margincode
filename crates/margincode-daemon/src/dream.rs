@@ -1528,6 +1528,7 @@ async fn left_out_of(st: &AppState, d: &Dream, entries: &[Value]) -> Result<Valu
             .unwrap_or("")
             .trim()
             .chars()
+            .filter(|c| *c != '\0') // Postgres keeps none in its JSON
             .take(MAX_SUMMARY_CHARS)
             .collect();
         let named = e[if review { "record" } else { "verdict" }].as_str();

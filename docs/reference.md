@@ -1674,16 +1674,21 @@ only for what the code cannot show about a record (in a verify run, to disagree 
 that is partly wrong rather than leave it out), and to give an item it has not looked at no
 line at all, so that the item keeps its place. The CLI posts it and prints the daemon's answer per entry. What the daemon
 refused is written to `refused.json` and the agent is run once more to correct it
-(`--fix-rounds N`, default 1; `0` never); an item with neither an entry the daemon took nor a
+(`--fix-rounds N`, default 1; `0` never). When the agent wrote no file, or one that cannot be
+read (one unescaped `"` breaks the JSON), nothing of that round is posted and the same round asks
+for the whole file again: its entry in `refused.json` has `file` and `why`, the parser's message,
+and the broken file stays for the agent to correct. An item with neither an entry the daemon took nor a
 `left_out` line with a reason is not accounted for, and the same round asks for a line on it
 (`missing` in `refused.json`, by handle). A fix round posts only entries for items that still
 have no line, named in any form the daemon reads. At the end `av dream` prints how many were
 proposed, refused (a refusal counts until its item has a line, also when a later round drops
 the item), left out and not accounted for, and sends the left-out list when it finishes the run;
 `av dream show <run id>` lists it. With nothing to look at
-no agent is started. A command that fails, runs past `--timeout` (seconds, default 1800; keep it
-under the run's lease) or writes no file ends the run as failed: nothing of that round is
-posted, `av dream` exits non-zero, and the area is free for the next run. `--area P` and
+no agent is started. A command that fails or runs past `--timeout` (seconds, default 1800; keep it
+under the run's lease) ends the run as failed: nothing of that round is
+posted, `av dream` exits non-zero, and the area is free for the next run. So does a file that is
+missing or cannot be read in the last round, unless an earlier round gave an item a line: then the
+run ends as done with what it has. `--area P` and
 `--limit N` are the route's; `--max-agents N` (or `AV_MAX_AGENTS`) waits for one of the host's
 agent slots, the ones `av watch` uses, so a dream never runs beside more agents than the host
 has room for. `av verdict accept|reject` is a second look by name, a person's or an agent's; the

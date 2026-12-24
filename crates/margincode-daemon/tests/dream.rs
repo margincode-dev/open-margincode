@@ -1265,6 +1265,29 @@ async fn finish_left_out(e: &Env, d: &Value, left_out: Value) -> Value {
     ended["dream"]["worklist"]["left_out"].clone()
 }
 
+/// Postgres keeps no NUL in its JSON.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nul_in_a_reason_does_not_keep_the_run_from_ending() {
+    let e = env().await;
+    let rec = remember_on(&e, "greetings are plain", json!([])).await;
+    let d = start_dream(&e, "review", "").await;
+    let bad = propose(
+        &e,
+        &d,
+        json!({"record": handle(&rec), "verdict": "disputed", "reason": "it\u{0}s wrong",
+               "evidence": [code_quote()]}),
+    )
+    .await;
+    assert_eq!(bad["accepted"], false, "{bad}");
+    let kept = finish_left_out(
+        &e,
+        &d,
+        json!([{"record": handle(&rec), "reason": "can\u{0}not tell"}]),
+    )
+    .await;
+    assert_eq!(kept[rec["id"].as_str().unwrap()], "cannot tell", "{kept}");
+}
+
 /// Merges a task that writes `text` to `main`'s `app/greeter.py`.
 async fn merge_greeter(e: &Env, title: &str, text: &str) {
     let t = start_task(e, title).await;

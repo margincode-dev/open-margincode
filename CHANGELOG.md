@@ -12,6 +12,9 @@
   other, or judged the one it kept `outdated` later, agents saw neither. Now one always stays: a
   duplicate is shown again while the note kept for it is hidden, and `av verdict accept` refuses a
   duplicate of a note that is no longer shown.
+- **One bad character no longer costs a whole dream.** When the agent's file is not valid JSON (often an
+  unescaped quote mark), or it wrote none, `av dream` hands it the error and asks again, as it does
+  for a refused verdict; before, the run failed and its work was lost.
 
 ## 0.0.13 (2026-12-24)
 

@@ -34,7 +34,8 @@ Every verdict and every review carries `evidence`, a list of:
 - `{"event": ID}`: an event id from the item's `task.events`.
 
 A quote is copied exactly, white space included, keeps to one line where it can, and has at
-least 12 characters that are not white space. Quote the line that decides the matter.
+least 12 characters that are not white space. Quote the line that decides the matter. In the
+JSON you write, a `"` inside a string is `\"` and a `\` is `\\`.
 
 ## Judging a record
 
@@ -141,4 +142,6 @@ Every review needs at least one quote of its own, whether you agree or not.
 
 If `refused.json` is in this directory, this is a second round: it lists what the daemon
 refused and why (usually a quote that is not in the file word for word). Fix those entries, or
-drop them, and write the output file again with only the corrected ones.
+drop them, and write the output file again with only the corrected ones. An entry with `file` is
+about the whole file: it could not be read (usually it is not valid JSON), and nothing in it was
+taken. Write that file again with every line you had, not only the corrected ones.

@@ -205,6 +205,10 @@ pub(crate) async fn advance_trunk(
             .add_event(repo, "trunk:advanced", None, payload)
             .await?;
     }
+    // not a rewritten history: its commits are the ones mined before, under new ids
+    if let Advance::FastForwarded { from, .. } = &outcome {
+        crate::history::spawn_mine_after(st, repo, from);
+    }
     let (Advance::FastForwarded { to: main, .. }
     | Advance::Rewritten { to: main, .. }
     | Advance::UpToDate { head: main }

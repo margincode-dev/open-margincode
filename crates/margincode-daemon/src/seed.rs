@@ -435,7 +435,7 @@ pub(crate) async fn post_seed(
         seed_rules(&st, &repo, &mut out).await?;
     }
     if let Some(n) = b.mine {
-        out.mined = Some(mine(&st, &repo, n).await?);
+        out.mined = Some(mine(&st, &repo, n, None).await?);
     }
     Ok(Json(out))
 }

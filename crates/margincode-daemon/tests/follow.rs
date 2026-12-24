@@ -308,3 +308,55 @@ async fn an_import_indexes_last_so_a_stop_while_it_mines_can_be_finished_too() {
     let mined = seen.iter().position(|c| *c == "history").unwrap();
     assert!(seen[mined..].contains(&"read_files"), "{seen:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_mines_its_commits_when_the_history_was_mined_before() {
+    let e = env().await;
+    // a commit of its own with `message` and what follows it, pulled in one advance
+    let pull = async |messages: &[&str]| {
+        for message in messages {
+            std::fs::write(e.src_path.join("app/util.py"), format!("# {message}\n")).unwrap();
+            git(&e.src_path, &["commit", "-qam", message]);
+        }
+        let (status, r) = advance(&e).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+        assert_eq!(r["outcome"], "fast_forwarded", "{r}");
+    };
+    let notes = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT summary FROM records WHERE author_agent = 'git' ORDER BY 1")
+            .fetch_all(e.store.pool())
+            .await
+            .unwrap()
+    };
+    // nobody mined this project: its pulls stay out of the notes
+    pull(&["Badges print names in upper case"]).await;
+    pull(&["Cache the names per process"]).await;
+    let body = json!({"limit": 1});
+    let (status, r) = call(&e.app, "POST", "/v1/repos/demo/history", Some(body)).await;
+    assert_eq!((status, &r["records"]), (StatusCode::OK, &json!(1)), "{r}");
+
+    pull(&["Drop the cache: names change at night", "wip"]).await;
+    let mined = async |n: usize| {
+        eventually("the pull's commits to be mined", async || {
+            notes().await.len() >= n
+        })
+        .await;
+    };
+    mined(2).await;
+    pull(&[
+        "Read names from the staff list",
+        "Sort the staff list by surname",
+    ])
+    .await;
+    mined(4).await;
+    assert_eq!(
+        notes().await,
+        [
+            "Cache the names per process",
+            "Drop the cache: names change at night",
+            "Read names from the staff list",
+            "Sort the staff list by surname",
+        ],
+        "each once, and nothing older than the pulls"
+    );
+}

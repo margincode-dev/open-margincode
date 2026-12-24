@@ -7,16 +7,18 @@
 //! `MINED_AUTHOR` (`git`), with the commit as its `change_id`, the subject as its summary, the
 //! rest of the message as its body and the files the commit touched as its anchors. They belong
 //! to one task per repo, `git-history` (owned by `git`, status merged, no workspace), so no table
-//! changes. A commit already mined is skipped, so mining again adds only what is new.
+//! changes. A commit already mined is skipped, so mining again adds only what is new. Once a repo
+//! was mined, each fast-forward of its main mines what it brought (`spawn_mine_after`).
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use axum::Json;
 use axum::extract::{Path, State};
 use margincode_core::history::{self, MINED_AUTHOR};
 use margincode_core::{
-    Anchor, AvError, MAX_SUMMARY_CHARS, NewRecord, NewTask, RecordKind, Result, Task, TaskStatus,
+    Anchor, AvError, ChangeId, LogEntry, MAX_SUMMARY_CHARS, NewRecord, NewTask, RecordKind, Result,
+    Task, TaskStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -124,8 +126,47 @@ pub(crate) async fn ensure_holding_task(
     st.store.get_task(t.id).await
 }
 
-/// Mines at most `limit` new records from the history of `repo`'s trunk, newest commits first.
-pub(crate) async fn mine(st: &AppState, repo: &str, limit: usize) -> Result<Mined> {
+/// Mines what a fast-forward from `from` brought, in the background, when a person had this
+/// repo's history mined before (then its task exists). A failure is logged.
+pub(crate) fn spawn_mine_after(st: &AppState, repo: &str, from: &ChangeId) {
+    let (st, repo, from) = (st.clone(), repo.to_owned(), from.clone());
+    tokio::spawn(async move {
+        let mined = match history_task(&st, &repo).await {
+            Ok(Some(_)) => mine(&st, &repo, DEFAULT_MINE, Some(&from))
+                .await
+                .map(|_| ()),
+            other => other.map(|_| ()),
+        };
+        if let Err(e) = mined {
+            tracing::warn!(%repo, error = %e, "mining the new commits failed");
+        }
+    });
+}
+
+/// Drops `from` and its ancestors from `commits`, as far as `commits` goes back.
+fn after(mut commits: Vec<LogEntry>, from: &ChangeId) -> Vec<LogEntry> {
+    let parents: HashMap<&ChangeId, &[ChangeId]> = commits
+        .iter()
+        .map(|c| (&c.change, &c.parents[..]))
+        .collect();
+    let mut old = HashSet::new();
+    let mut next = vec![from.clone()];
+    while let Some(c) = next.pop() {
+        next.extend(parents.get(&c).into_iter().copied().flatten().cloned());
+        old.insert(c);
+    }
+    commits.retain(|c| !old.contains(&c.change));
+    commits
+}
+
+/// Mines at most `limit` new records from the history of `repo`'s trunk, newest commits first;
+/// with `from`, only from the commits trunk has and `from` has not.
+pub(crate) async fn mine(
+    st: &AppState,
+    repo: &str,
+    limit: usize,
+    from: Option<&ChangeId>,
+) -> Result<Mined> {
     let limit = limit.min(MAX_MINE);
     if limit == 0 {
         return Ok(Mined::default());
@@ -148,10 +189,13 @@ pub(crate) async fn mine(st: &AppState, repo: &str, limit: usize) -> Result<Mine
         .into_iter()
         .filter_map(|r| r.change_id.map(|c| c.0))
         .collect();
-    let commits = st
+    let mut commits = st
         .vcs
         .history(repo, limit.saturating_mul(SCAN_FACTOR))
         .await?;
+    if let Some(from) = from {
+        commits = after(commits, from);
+    }
     let mut out = Mined {
         task: Some(format!("{repo}/{}", task.slug)),
         ..Mined::default()
@@ -230,6 +274,6 @@ pub(crate) async fn post_history(
 ) -> ApiResult<Mined> {
     st.vcs.trunk(&repo).await?; // an unknown repo is 404 before any task is made
     Ok(Json(
-        mine(&st, &repo, b.limit.unwrap_or(DEFAULT_MINE)).await?,
+        mine(&st, &repo, b.limit.unwrap_or(DEFAULT_MINE), None).await?,
     ))
 }

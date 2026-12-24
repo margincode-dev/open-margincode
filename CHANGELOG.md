@@ -17,6 +17,9 @@
 - **An import cut off by a restart can be finished.** It left the name taken (`repo already
   exists`) and the project with no index. The same `av repo add` again, same name and same source,
   now goes on where it stopped; another source, or a project that is whole, is refused as before.
+- **Commits that arrive later become notes too.** Only the first `av init` or `av login` read the
+  git history. In a project whose history was read once, each pull now adds a note for every new
+  commit worth one, by the same rules; a project that never asked for it gets none.
 
 ## 0.0.13 (2026-12-24)
 

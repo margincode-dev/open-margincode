@@ -2250,7 +2250,10 @@ the subject is its summary, the rest of the message its body (with `Mined from g
 <sha>`), the commit its `change_id`, and the files the commit touched its anchors. They belong to
 one task per repo, `<repo>/git-history`, owned by `git` and merged from the start (it has no
 workspace and is never offered as work). A commit mined before is skipped, so mining again only
-adds what is new; `N` counts records written, not commits looked at. The rules are
+adds what is new; `N` counts records written, not commits looked at. Once a project's history was
+mined, the commits each pull brings to main are mined too, by the same rules and in the background
+(at most 500 records a pull); a project nobody mined stays without them. Commits of a rewritten
+history are left out, since most were mined before under their old ids: `av repo mine` takes them. The rules are
 `margincode_core::history`, which `margincode-bench mine` shares. `git` is reserved for these records:
 an agent using that name would have its records ranked as mined ones.
 

@@ -44,6 +44,7 @@ deleted by any of them; most hide one, or stop something without saying so. In t
 11. **`av reindex` runs inside its request.** With a slow embedder the CLI gives up after 300 s; the
     worker's advisory lock then stays on a pooled connection, and the queue stands still for a while.
 12. **Commits made after the first `av init` or `av login` are not mined.** Only those two call `seed`.
+    Fixed after 0.0.13 ("Commits that arrive later become notes too").
 13. **`av import claude-mem` reads the newest 500** and does not say that there are more.
 14. **A batch that fails half way does not name what was not stored** (`av record --json`), so an agent
     that sends it again stores the first ones twice.

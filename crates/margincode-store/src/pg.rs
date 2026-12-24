@@ -514,6 +514,33 @@ impl PgStore {
         rows.iter().map(task_from_row).collect()
     }
 
+    /// Takes an open or conflicted task from its agent, whatever its lease, for the next one:
+    /// `handed_off`, owned by `r`'s author under a new generation, so the agent's later writes are
+    /// refused, with `r` as the handoff record. No agent is kept from it, the last one neither.
+    pub async fn put_back(&self, r: NewRecord) -> Result<Task> {
+        use margincode_core::lifecycle::{Event, next};
+        let r = r.as_stored()?;
+        r.validate()?;
+        self.check_record(&r)?;
+        let from = self.get_task(r.task_id).await?.status;
+        let to = next(from, Event::PutBack)?;
+        let mut tx = self.pool.begin().await.map_err(serr)?;
+        set_status_reporting(&mut tx, r.task_id, from, to, Event::PutBack).await?;
+        sqlx::query(
+            "UPDATE tasks SET owner_agent = $2, generation = generation + 1, lease_expires = NULL,
+                    needs = '{}', prefer = NULL, needs_set_at = now()
+             WHERE id = $1",
+        )
+        .bind(r.task_id.0)
+        .bind(&r.author_agent)
+        .execute(&mut *tx)
+        .await
+        .map_err(serr)?;
+        insert_record(&mut tx, &r, &[], None, self.task_records_max).await?;
+        tx.commit().await.map_err(serr)?;
+        self.get_task(r.task_id).await
+    }
+
     /// Deletes the ledgers and expand totals of sessions that wrote nothing for `idle`; returns
     /// how many sessions were removed.
     pub async fn prune_sessions(&self, idle: std::time::Duration) -> Result<u64> {

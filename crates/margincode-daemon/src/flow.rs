@@ -1732,6 +1732,42 @@ pub(crate) async fn handoff(
     Ok(Json(out))
 }
 
+/// `AppState::put_back`.
+pub(crate) async fn put_back(st: &AppState, id: TaskId, by: &str) -> Result<Task> {
+    let _guard = st.lock_task(id).await;
+    let task = st.store.get_task(id).await?;
+    let state = HandoffState {
+        remaining: format!(
+            "Go on from the code and the notes {} left.",
+            task.owner_agent
+        ),
+        broken: match task.status {
+            TaskStatus::Conflicted => "It clashes with changes merged since: sync it first.".into(),
+            _ => String::new(),
+        },
+        ..Default::default()
+    };
+    let summary = format!(
+        "{by} took {} off this task: any agent may take it",
+        task.owner_agent
+    );
+    st.pg
+        .put_back(NewRecord {
+            task_id: id,
+            kind: RecordKind::Handoff,
+            summary: summary.chars().take(200).collect(),
+            body: serde_json::to_string(&state).map_err(|e| AvError::Store(e.to_string()))?,
+            change_id: Some(task.head_change),
+            supersedes: None,
+            author_agent: by.to_owned(),
+            anchors: vec![],
+            draft: false,
+            source: None,
+            outside: None,
+        })
+        .await
+}
+
 #[derive(Deserialize)]
 pub(crate) struct ClaimBody {
     agent: String,

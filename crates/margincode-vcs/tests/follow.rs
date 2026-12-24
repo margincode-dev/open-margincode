@@ -299,3 +299,26 @@ async fn the_backups_own_branch_goes_back_with_an_undo() {
     assert_eq!(push().await.unwrap(), e.first);
     assert_eq!(git(remote.path(), &["rev-parse", "av-main"]), e.first.0);
 }
+
+#[tokio::test]
+async fn an_import_stopped_in_its_clone_does_not_keep_the_name() {
+    let e = env().await;
+    let half = e._store.path().join("half");
+    std::fs::create_dir_all(half.join("main")).unwrap();
+    std::fs::create_dir_all(half.join("git/objects")).unwrap();
+    let src = src_path(&e.src);
+    assert_eq!(e.vcs.init_repo("half", &src).await.unwrap(), e.first);
+    let other = e._store.path().join("other");
+    std::fs::create_dir_all(other.join("cache")).unwrap();
+    let taken = e.vcs.init_repo("other", &src).await.unwrap_err();
+    assert!(taken.to_string().ends_with("already exists"), "{taken}");
+    assert!(other.join("cache").exists());
+    for name in ["half", "demo"] {
+        let again = e.vcs.init_repo(name, &src).await.unwrap_err().to_string();
+        assert!(
+            again.ends_with(&format!("repo {name} already exists")),
+            "{again}"
+        );
+        assert_eq!(e.vcs.trunk(name).await.unwrap(), e.first, "left as it was");
+    }
+}

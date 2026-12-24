@@ -410,22 +410,33 @@ fn visible_source(src: &std::path::Path) -> Result<()> {
     )))
 }
 
+/// Main of `name` when an import of it from `source` stopped before main's index was whole: the
+/// same import again goes on from there.
+async fn cut_off(st: &AppState, name: &str, source: Option<&str>) -> Result<Option<ChangeId>> {
+    let mut repos = st.store.list_repos().await?.into_iter();
+    let same =
+        repos.any(|r| r.name == name && source.is_some() && r.git_source.as_deref() == source);
+    if !same || st.index.scope_change(name, "main").await?.is_some() {
+        return Ok(None);
+    }
+    Ok(st.vcs.trunk(name).await.ok())
+}
+
 async fn import(
     st: &AppState,
     name: &str,
     src: &std::path::Path,
     mine_history: usize,
 ) -> Result<(ChangeId, usize, Option<usize>)> {
-    let main = st.vcs.init_repo(name, src).await?;
-    // the path as imported: init_repo has checked it is an existing directory
     let source = src.canonicalize().ok();
-    st.store
-        .register_repo(name, source.as_deref().and_then(|p| p.to_str()))
-        .await?;
+    let source = source.as_deref().and_then(|p| p.to_str());
+    let main = match cut_off(st, name, source).await? {
+        Some(main) => main,
+        None => st.vcs.init_repo(name, src).await?,
+    };
+    st.store.register_repo(name, source).await?;
     crate::build_cache::ensure_logged(st, name).await;
-    let stats = index_change(st, name, "main", &main).await?;
-    // the repo is imported and indexed whatever mining does: a failure is logged, not fatal
-    // (`av repo mine` can try again)
+    // mining is no reason for an import to fail: that is logged (`av repo mine` can try again)
     let mined = if mine_history > 0 {
         match crate::history::mine(st, name, mine_history).await {
             Ok(m) => Some(m.records),
@@ -437,6 +448,8 @@ async fn import(
     } else {
         None
     };
+    // last: main's index is what says that the import is whole (`cut_off`)
+    let stats = index_change(st, name, "main", &main).await?;
     Ok((main, stats.parsed + stats.cached, mined))
 }
 
@@ -450,7 +463,8 @@ fn import_job(st: &AppState, name: &str) -> Result<ImportJob> {
 }
 
 /// The state of a repo's import: `running`, `done` (with `main_change` and `indexed_files`) or
-/// `failed` (with `error`; the half-made repo is gone, so the same name can be imported again).
+/// `failed` (with `error`; the same import can be sent again, and goes on where it stopped when
+/// the copy was made).
 async fn get_import(State(st): State<AppState>, Path(name): Path<String>) -> ApiResult<ImportJob> {
     Ok(Json(import_job(&st, &name)?))
 }

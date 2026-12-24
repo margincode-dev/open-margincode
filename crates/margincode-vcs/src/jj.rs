@@ -337,6 +337,15 @@ fn branch_ref(git_dir: &Path, branch: &str) -> Result<String> {
     Ok(full)
 }
 
+/// Whether `dir` is what an import leaves when the daemon stops in it: `trunk`, without which
+/// nothing works on a repo, is written last.
+fn half_imported(dir: &Path) -> bool {
+    !dir.join("trunk").exists()
+        && std::fs::read_dir(dir).is_ok_and(|mut entries| {
+            entries.all(|e| e.is_ok_and(|e| e.file_name() == "main" || e.file_name() == "git"))
+        })
+}
+
 /// The ref of a repo's git dir that keeps, for `branch` of the remote `url`, the last commit
 /// both that branch and trunk were known to have (`seen`).
 fn seen_ref(url: &str, branch: &str) -> String {
@@ -505,7 +514,10 @@ impl Inner {
             })?;
         let dir = self.repo_dir(repo);
         if dir.exists() {
-            return Err(AvError::Invalid(format!("repo {repo} already exists")));
+            if !half_imported(&dir) {
+                return Err(AvError::Invalid(format!("repo {repo} already exists")));
+            }
+            std::fs::remove_dir_all(&dir).map_err(verr)?;
         }
         let result = self.init_repo_in(&dir, repo, &source);
         // the import wrote through its own store; open the shared loader fresh afterwards
@@ -537,7 +549,6 @@ impl Inner {
             ],
         )?;
         let trunk = git_cmd(&git_dir, &["symbolic-ref", "--short", "HEAD"])?;
-        std::fs::write(dir.join("trunk"), &trunk).map_err(verr)?;
 
         let (_ws, repo_ro) = block_on(Workspace::init_external_git(
             &settings(self.exec_bit, self.author.as_ref())?,
@@ -554,6 +565,7 @@ impl Inner {
         block_on(git::import_refs(tx.repo_mut(), &opts)).map_err(verr)?;
         block_on(tx.repo_mut().rebase_descendants()).map_err(verr)?;
         let repo_ro = block_on(tx.commit("import git refs")).map_err(verr)?;
+        std::fs::write(dir.join("trunk"), &trunk).map_err(verr)?;
         let head = self.trunk_commit(repo, &repo_ro)?.id().hex();
         set_seen(&git_dir, &source.to_string_lossy(), &trunk, &head)?;
         Ok(ChangeId(head))

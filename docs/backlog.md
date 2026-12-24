@@ -15,6 +15,7 @@ deleted by any of them; most hide one, or stop something without saying so. In t
 1. **An import cut half way can never be finished.** Killed during `POST /v1/repos`, the daemon keeps
    the repository's store without its index; a second import answers `repo ... already exists`, and
    nothing deletes or renames a repository.
+   Fixed after 0.0.13 ("An import cut off by a restart can be finished").
 2. **Rewritten history stops the following of a remote for good.** `git commit --amend`, then
    `push -f`: every `trunk/advance` answers `409`, also when `main` here holds no work of its own.
    Guess at a fix: when trunk is the remote head fetched last time, or an ancestor of it, move it.

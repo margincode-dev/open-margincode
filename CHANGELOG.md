@@ -14,6 +14,9 @@
 - **A stop in the middle of a merge or a pull leaves no hole in the index.** Main had moved and its
   symbols had not; a later merge, revert or undo then called the index current. Each now finishes
   what was cut off first, as an advance does. `av reindex` also drops the files main no longer has.
+- **An import cut off by a restart can be finished.** It left the name taken (`repo already
+  exists`) and the project with no index. The same `av repo add` again, same name and same source,
+  now goes on where it stopped; another source, or a project that is whole, is refused as before.
 
 ## 0.0.13 (2026-12-24)
 

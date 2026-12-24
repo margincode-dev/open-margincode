@@ -1097,7 +1097,9 @@ The path given to `repo add` is read by the daemon, not the client: the daemon c
 the Docker stack (`deploy/docker-compose.yml`) the daemon sees only the `/import` mount, which is the
 host's `AV_IMPORT_ROOT` (default `~/projects`, read-only), so put the repo under it and pass
 `/import/<dir>`. A path the daemon cannot see (missing, or a directory that is not a git repository)
-is refused at once with `400` and that hint, before any import starts.
+is refused at once with `400` and that hint, before any import starts. An import the daemon was
+stopped in is finished by the same `av repo add` again (same name, same path); a name whose import
+is whole, or another path, is refused with `repo NAME already exists`.
 
 ### Correcting a record
 

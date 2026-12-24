@@ -1,6 +1,8 @@
 //! Main goes with a remote whose history was rewritten (`Advance::Rewritten`): the route's
 //! answer, the feed, the index, the records and the backup.
 
+use std::sync::Mutex;
+
 use crate::common::*;
 
 const UPPER: &str = "def format_name(n):\n    return n.upper()\n";
@@ -241,4 +243,68 @@ async fn a_reindex_drops_the_files_main_no_longer_has() {
     let (status, r) = call(&e.app, "POST", "/v1/reindex", Some(json!({"repo": "demo"}))).await;
     assert_eq!(status, StatusCode::OK, "{r}");
     assert_eq!(indexed(&e).await, all);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_cut_off_by_a_restart_is_finished_by_the_same_import() {
+    let e = env().await;
+    let other = TempDir::new().unwrap();
+    let src = e.src_path.to_str().unwrap();
+    git(other.path(), &["clone", "-q", src, "."]);
+    let import = async |source: &std::path::Path| {
+        let body = json!({"name": "demo", "git_source": source, "mine_history": 10});
+        call(&e.app, "POST", "/v1/repos", Some(body)).await
+    };
+    let refused = json!({"error": "invalid input: repo demo already exists"});
+    let all = indexed(&e).await;
+    let first = trunk(&e).await;
+    commit(&e, &[("app/util.py", Some(UPPER))], false);
+    assert_eq!(
+        import(&e.src_path).await,
+        (StatusCode::BAD_REQUEST, refused.clone())
+    );
+
+    // stopped while it was indexing
+    for table in ["symbols", "index_files", "index_scopes"] {
+        let gone = format!("DELETE FROM {table} WHERE repo = 'demo'");
+        sqlx::query(&gone).execute(e.store.pool()).await.unwrap();
+    }
+    let (status, r) = import(other.path()).await;
+    assert_eq!(
+        (status, &r),
+        (StatusCode::BAD_REQUEST, &refused),
+        "another source"
+    );
+    assert!(indexed(&e).await.is_empty());
+    let (status, r) = import(&e.src_path).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(r["state"], "done", "{r}");
+    assert_eq!(r["main_change"], first.as_str(), "{r}");
+    assert_eq!(r["indexed_files"], 2, "{r}");
+    assert!(r["mined_records"].is_u64(), "{r}");
+    assert_eq!(indexed(&e).await, all);
+    assert_eq!(
+        import(&e.src_path).await,
+        (StatusCode::BAD_REQUEST, refused)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_indexes_last_so_a_stop_while_it_mines_can_be_finished_too() {
+    let seen: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let calls = seen.clone();
+    let wrap = move |inner| -> Arc<dyn margincode_core::Vcs> {
+        Arc::new(CountingVcs {
+            seen: calls,
+            ..CountingVcs::new(inner)
+        })
+    };
+    let e = env_with_vcs(wrap, |s| s).await;
+    seen.lock().unwrap().clear();
+    let body = json!({"name": "two", "git_source": e.src_path, "mine_history": 10});
+    let (status, r) = call(&e.app, "POST", "/v1/repos", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let seen = seen.lock().unwrap();
+    let mined = seen.iter().position(|c| *c == "history").unwrap();
+    assert!(seen[mined..].contains(&"read_files"), "{seen:?}");
 }

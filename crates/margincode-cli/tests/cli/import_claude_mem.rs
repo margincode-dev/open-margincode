@@ -256,11 +256,21 @@ fn newest_first_up_to_the_limit_and_paged_past_500() {
     c.execute_batch("COMMIT").unwrap();
     drop(c);
     let db = path.to_str().unwrap();
-    ok(av(
+    let printed = ok(av(
         &d,
         &ws,
         &["import", "claude-mem", "--db", db, "--limit", "2"],
     ));
+    assert!(
+        printed.contains("518 older notes") && printed.contains("--limit 520"),
+        "{printed}"
+    );
+    let dry = ok(av(
+        &d,
+        &ws,
+        &["import", "claude-mem", "--db", db, "--dry-run"],
+    ));
+    assert!(dry.contains("20 older notes"), "{dry}");
     let mut got: Vec<String> = records(&d)
         .iter()
         .map(|r| r["summary"].as_str().unwrap().to_owned())
@@ -273,6 +283,7 @@ fn newest_first_up_to_the_limit_and_paged_past_500() {
         &["import", "claude-mem", "--db", db, "--limit", "600"],
     ));
     assert!(printed.contains("imported 518"), "{printed}");
+    assert!(!printed.contains("older notes"), "all were read: {printed}");
     assert_eq!(records(&d).len(), 520);
 }
 

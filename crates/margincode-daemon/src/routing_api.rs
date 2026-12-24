@@ -44,6 +44,21 @@ async fn list_agents(State(st): State<AppState>) -> ApiResult<Value> {
     for p in st.store.list_profiles().await? {
         agents.push(with_ask_level(&st, &p).await?);
     }
+    // `av` lets a checkout's owner go on under every name listed for it here
+    for (given, asked) in st.given_names() {
+        match agents.iter_mut().find(|a| a["name"] == given) {
+            Some(a) => {
+                if let Some(aliases) = a["aliases"].as_array_mut() {
+                    aliases.push(json!(asked));
+                }
+            }
+            None => agents.push(json!({
+                "name": given, "aliases": [asked], "best": [], "can": [],
+                "cost_rank": default_cost_rank(), "max_open": null, "managed_by": null,
+                "paused": false, "ask_level": null,
+            })),
+        }
+    }
     Ok(Json(json!({ "agents": agents })))
 }
 
@@ -229,8 +244,10 @@ async fn post_usage(
     Path(name): Path<String>,
     Json(b): Json<UsageBody>,
 ) -> ApiResult<Value> {
+    let mut agent = name.trim().to_owned();
+    st.own_name(&mut agent).await?;
     let report = crate::UsageReport {
-        agent: name.trim().to_owned(),
+        agent,
         task_id: b.task_id,
         session: b.session,
         model: b.model,
@@ -283,11 +300,12 @@ async fn post_backlog(
     State(st): State<AppState>,
     Json(b): Json<PostBacklog>,
 ) -> ApiResult<routing::BacklogEntry> {
-    let posted_by = b
+    let mut posted_by = b
         .posted_by
         .map(|p| p.trim().to_owned())
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| "user".into());
+    st.own_name(&mut posted_by).await?;
     let mut propose = b.propose;
     if !propose && st.store.repo_settings(b.repo.trim()).await?.agent_posts == AgentPosts::Propose {
         propose = b.from_agent
@@ -477,6 +495,8 @@ struct PostTarget {
 }
 
 async fn post_target(State(st): State<AppState>, Json(b): Json<PostTarget>) -> ApiResult<Target> {
+    let mut created_by = b.created_by.unwrap_or_else(|| "user".into());
+    st.own_name(&mut created_by).await?;
     Ok(Json(
         st.store
             .add_target(NewTarget {
@@ -484,7 +504,7 @@ async fn post_target(State(st): State<AppState>, Json(b): Json<PostTarget>) -> A
                 title: b.title,
                 detail: b.detail,
                 due: b.due,
-                created_by: b.created_by.unwrap_or_else(|| "user".into()),
+                created_by,
             })
             .await?,
     ))
@@ -1024,9 +1044,10 @@ async fn next(
         .into());
     }
     let profiles = st.store.list_profiles().await?;
-    let agent = routing::resolve(&profiles, &agent)
+    let mut agent = routing::resolve(&profiles, &agent)
         .map(|p| p.name.clone())
         .unwrap_or(agent);
+    st.own_name(&mut agent).await?;
     st.may_act_as(&agent).await?;
 
     let deadline = Instant::now() + Duration::from_secs(b.wait_secs.unwrap_or(0)).min(st.max_wait);

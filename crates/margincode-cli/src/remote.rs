@@ -443,7 +443,7 @@ pub fn push_if_remote(
 ) -> Result<bool> {
     match taskfile::find(cwd) {
         Some((dir, tf)) if tf.task == task && tf.remote.is_some() => {
-            checkpoint(client, &dir, generation)?;
+            crate::print_notices(&checkpoint(client, &dir, generation)?);
             Ok(true)
         }
         _ => Ok(false),

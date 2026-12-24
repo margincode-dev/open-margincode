@@ -191,6 +191,25 @@ async fn a_clash_is_told_at_the_edit_that_makes_it_and_the_first_has_right_of_wa
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_submit_tells_a_clash_no_checkpoint_told() {
+    let e = env().await;
+    let a = start_as(&e, "Make hello polite", "codex").await;
+    let b = start_as(&e, "Translate greetings", "claude").await;
+    edit(&e, &a, &greeter("'Dear ' + name", None)).await;
+    record_decision(&e, &b).await;
+    std::fs::write(
+        ws_dir(&e, &b).join(GREETER),
+        greeter("'Hola ' + name", None),
+    )
+    .unwrap();
+    let (status, body) = submit(&e, &b).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let told = notices(&body);
+    assert_eq!(told.len(), 1, "{body}");
+    assert!(told[0].contains("make-hello-polite"), "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn different_functions_of_one_file_say_nothing_after_an_edit() {
     let e = env().await;
     let long = |hello: &str, bye: &str| {

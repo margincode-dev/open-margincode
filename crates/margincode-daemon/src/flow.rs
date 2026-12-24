@@ -213,6 +213,9 @@ pub(crate) struct SubmitReport {
     /// One line for each that is held for a person (`held_lines`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     held: Vec<String>,
+    /// What no checkpoint told its agent yet about other work on the same code (`live.rs`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notices: Vec<String>,
     next: &'static str,
 }
 
@@ -319,6 +322,7 @@ pub(crate) async fn submit(
     let unrecorded = gate(&st, &task, "submitting").await?;
     let status = st.store.transition(task.id, Event::Submit).await?;
     carry_approval(&st, &st.store.get_task(task.id).await?).await?;
+    let notices = crate::live::notices(&st, &task, &head, &changed).await;
     Ok(Json(SubmitReport {
         status: status.as_str().to_owned(),
         head: head.0,
@@ -327,6 +331,7 @@ pub(crate) async fn submit(
         recorded,
         warnings,
         held: held_lines(&written),
+        notices,
         next: NEXT_IN_REVIEW,
     }))
 }

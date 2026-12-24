@@ -5,8 +5,9 @@
 - **Two agents on the same code hear of each other while they work.** Before, a clash was found at
   the merge, after both had done the work. Now an agent that opens a file is told who is changing it,
   which functions, and what for; and an edit that will not merge with another agent's is reported
-  right after it is made, with the lines. The agent that came first carries on, the later one is
-  asked to fit around it. Agents in different functions of one file hear nothing after an edit.
+  with the lines, right after it is made or at the next `av validate`, `av submit` or stop. The agent
+  that came first carries on, the later one is asked to fit around it. Agents in different functions
+  of one file hear nothing after an edit.
   Nothing is locked, no model is called, and an agent nobody overlaps reads nothing new.
 - **It works in one ordinary folder too, without tasks.** Two sessions in the same checkout are told
   which functions the other one just changed, so neither takes the other's half-done lines for a

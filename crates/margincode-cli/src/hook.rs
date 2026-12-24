@@ -1988,7 +1988,8 @@ fn checkout_id(root: &Path) -> String {
         .collect()
 }
 
-fn notices_text(answer: &Value) -> Option<String> {
+/// What a checkpoint's or a submit's answer has for the agent about others on the same code.
+pub fn notices_text(answer: &Value) -> Option<String> {
     let lines: Vec<&str> = answer["notices"]
         .as_array()?
         .iter()
@@ -2184,10 +2185,13 @@ fn nudge_to_record(
         taskfile::Claim::Holds(generation) => generation,
         taskfile::Claim::TakenBy(_) => return false,
     };
-    if let Err(e) = crate::remote::checkpoint_task(client, &tf.task, generation, dir) {
-        eprintln!("av: hook stop: checkpoint failed: {e}");
-        return false;
-    }
+    let notices = match crate::remote::checkpoint_task(client, &tf.task, generation, dir) {
+        Ok(answer) => notices_text(&answer),
+        Err(e) => {
+            eprintln!("av: hook stop: checkpoint failed: {e}");
+            return false;
+        }
+    };
     let r = match client.get(&format!("/v1/tasks/{}/unrecorded", tf.task), &[]) {
         Ok(r) => r,
         Err(e) => {
@@ -2200,7 +2204,10 @@ fn nudge_to_record(
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     if r["status"] != "open" || syms.is_empty() {
-        return false;
+        if let Some(notices) = &notices {
+            print_stop_continue(host, notices);
+        }
+        return notices.is_some();
     }
     let words = last_message(input)
         .filter(|_| drafts_on())
@@ -2217,13 +2224,14 @@ fn nudge_to_record(
     if syms.len() > NUDGE_SYMBOLS {
         names.push_str(&format!(" and {} more", syms.len() - NUDGE_SYMBOLS));
     }
-    let reason = format!(
+    let mut reason = notices.map(|n| n + "\n").unwrap_or_default();
+    reason.push_str(&format!(
         "av: no record explains your changes to {names}. Record why in one call so the next \
          agent does not redo or undo it: `av record --json -` with [{{kind, summary, anchors}}] \
          (summary ≤ {MAX_SUMMARY_CHARS} chars, rest in body: {CHECK_ASK}; kind attempt for a dead end), or \
          `av submit --record \"decision: ... @ path:Symbol\"` if done. Then end your turn in a \
          line; do not recap. If nothing is worth recording, say so and stop."
-    );
+    ));
     print_stop_continue(host, &reason);
     true
 }

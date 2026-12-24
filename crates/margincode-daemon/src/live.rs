@@ -305,7 +305,8 @@ fn tell(path: &str, others: &[Other]) -> String {
     }
     if others.iter().any(|o| o.same_folder) {
         out.push_str(
-            "\nIts lines in this folder are not yours: do not revert, reformat or commit them.",
+            "\nIts lines in this folder are not yours: do not revert, reformat or commit them. Its \
+             tests may fail until it is done.",
         );
     }
     out.push_str(
@@ -425,16 +426,27 @@ pub(crate) async fn after_checkpoint(
     changed: &[String],
     mut answer: Value,
 ) -> Value {
-    match met(st, task, head, changed).await {
-        Ok(found) => {
-            let notices = live(st).told(&task.id.to_string(), found);
-            if !notices.is_empty() {
-                answer["notices"] = json!(notices);
-            }
-        }
-        Err(e) => tracing::warn!(task = %task.id, error = %e, "live work not compared"),
+    let notices = notices(st, task, head, changed).await;
+    if !notices.is_empty() {
+        answer["notices"] = json!(notices);
     }
     crate::ext::with_hook(st.checkpoint_hook.as_ref(), task, head, changed, answer).await
+}
+
+/// What the task's agent did not hear yet about its changes at `head`.
+pub(crate) async fn notices(
+    st: &AppState,
+    task: &Task,
+    head: &ChangeId,
+    changed: &[String],
+) -> Vec<String> {
+    match met(st, task, head, changed).await {
+        Ok(found) => live(st).told(&task.id.to_string(), found),
+        Err(e) => {
+            tracing::warn!(task = %task.id, error = %e, "live work not compared");
+            vec![]
+        }
+    }
 }
 
 /// `lines 5-6 (Greeter.hello)`.
@@ -567,7 +579,9 @@ async fn with_tasks(
                 let turn = if *first {
                     format!(
                         "which was first. Look at its version ({see}) and put your change on other \
-                         lines, so that both fit and are right together."
+                         lines, so that both fit and are right together. If that would bend the \
+                         code, leave it and say so in a note: you settle it with `av sync` once \
+                         the other is merged."
                     )
                 } else {
                     "which started after you. Carry on: it is told to fit its change to yours."

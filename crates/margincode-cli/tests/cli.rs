@@ -3553,6 +3553,86 @@ fn hook_pre_read_outside_a_task_shows_the_memory_once_per_conversation() {
     }
 }
 
+/// The last edits of an agent fall inside post-edit's debounce, so what they clash with is said by
+/// whatever checkpoints next.
+#[test]
+fn a_clash_no_edit_told_is_told_by_validate_submit_and_the_stop_hook() {
+    let (d, ws, scratch) = started();
+    let hello =
+        |text: &str| format!("class Greeter:\n    def hello(self, name):\n        {text}\n");
+    std::fs::write(ws.join("app/greeter.py"), hello("return 'Dear ' + name")).unwrap();
+    ok(av(&d, &ws, &["checkpoint"]));
+    let second = |slug: &str| {
+        let args = [
+            "task", "start", "--repo", "demo", "--title", slug, "--goal", "greet",
+        ];
+        ok(av(&d, scratch.path(), &args));
+        let ws = d.ws.join("demo").join(slug);
+        std::fs::write(ws.join("app/greeter.py"), hello("return 'Hola ' + name")).unwrap();
+        ws
+    };
+    let clash = "will not merge with task improve-greeting";
+
+    let ws = second("by-validate");
+    let said = ok(av(&d, &ws, &["validate", "--", "true"]));
+    assert!(said.contains(clash), "{said}");
+
+    let ws = second("by-submit");
+    let said = ok(av(
+        &d,
+        &ws,
+        &["submit", "--record", "decision: say Hola @ app/greeter.py"],
+    ));
+    assert!(said.contains(clash), "{said}");
+
+    let ws = second("by-stop");
+    let stop = |active| {
+        ok(av_stdin(
+            &d,
+            &ws,
+            &["hook", "stop"],
+            &stop_input(&ws, "s", active),
+        ))
+    };
+    let said: serde_json::Value = serde_json::from_str(&stop(false)).unwrap();
+    let reason = said["reason"].as_str().unwrap();
+    assert!(
+        reason.contains(clash) && reason.contains("av record"),
+        "{reason}"
+    );
+
+    // recorded, so there is nothing else to say
+    let ws = second("by-stop-recorded");
+    ok(av(
+        &d,
+        &ws,
+        &[
+            "record",
+            "--kind",
+            "decision",
+            "--summary",
+            "Hola",
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+    let stop = || {
+        ok(av_stdin(
+            &d,
+            &ws,
+            &["hook", "stop"],
+            &stop_input(&ws, "t", false),
+        ))
+    };
+    let said: serde_json::Value = serde_json::from_str(&stop()).unwrap();
+    let reason = said["reason"].as_str().unwrap();
+    assert!(
+        reason.contains(clash) && !reason.contains("av record"),
+        "{reason}"
+    );
+    assert_eq!(stop(), "", "once");
+}
+
 /// Two conversations in one ordinary folder, no task: each hears what the other is changing.
 #[test]
 fn hooks_outside_a_task_tell_two_sessions_in_one_folder_of_each_other() {

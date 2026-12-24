@@ -2436,11 +2436,13 @@ locked and nothing is refused; it is a line of text to the agent.
   another task's, or with what is on `main` now: the lines, whose they are and what for. The merge is
   tried in memory the way jj will do it. The older task, or the one past `open`, goes first and is
   told to carry on; the other is asked to fit around it. A change to a function another task is
-  changing that would still merge is told to the later one only.
+  changing that would still merge is told to the later one only. The hook checkpoints at most every
+  two seconds, so what the last edits meet is told by `av validate`, `av submit` or the Stop hook,
+  whichever comes next.
 - **After an edit without a task**, the `post-edit` hook sends the file's path and the names of the
   functions to `POST /v1/repos/{name}/edits` (no code, no prompt). Another session in the same
-  folder is told those lines are not its own, so it does not revert, reformat or commit them; one in
-  another checkout hears only of the same function. These are kept in memory for 30 minutes.
+  folder is told those lines are not its own, so it does not revert, reformat or commit them, and
+  that the other's tests may fail until it is done; one in another checkout hears only of the same function. These are kept in memory for 30 minutes.
 
 Each is said once per session, and again when it grows or comes back. An open task whose lease ran out
 counts as nobody's work. Not seen: files a plain session changes with shell commands, and two changes

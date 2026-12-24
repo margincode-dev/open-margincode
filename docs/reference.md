@@ -215,6 +215,12 @@ the code and hands any agent a deterministic, token-budgeted context pack built 
   the file (`pg.rs:create_task`) is stored as that symbol, and one that ends several or none is
   stored as given, covering no symbol, with a `warning:` line in the answer (`warnings` in the
   JSON of a record or a submit).
+  A symbol in a language the index does not read (any but `.py`, `.ts`, `.tsx` and `.rs`) stands
+  for its whole file: it is marked once the file changed, or is gone. The path is stored from the
+  repository's root: a full path below the checkout, `./x` and, in `av`, a path from the folder it
+  runs in (`app.py` in `web/`) are turned into it. A full path of another machine is, when a
+  folder named as the project is in it and the rest is a file of the project; any other full path
+  is kept with a warning.
 - **A record says where it comes from.** Another task's record is printed with what became of
   that task, unless it merged: `- rec:… decision, reverted: …`, `…, abandoned: …`, `…, open: …`
   (in packs, in the pre-read hook's answer and in `av expand`). A claim of work whose merge was
@@ -1856,8 +1862,8 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   start, and, before such a run, with what it was recorded against. Each item carries the
   record with its standing, its task (goal, status, lifecycle events), the anchored code on
   `main` now, the other live records on the same anchors and earlier verdicts, word for word.
-  A symbol anchor's `code` is its lines (clipped at 6000 characters); an anchor with no symbol
-  is a whole file and gives its `lines` (a count) and `hash` (the anchored content hash, as
+  A symbol anchor's `code` is its lines (clipped at 6000 characters); an anchor with no symbol,
+  or on a symbol of a language the index does not read, is a whole file (`symbol` null) and gives its `lines` (a count) and `hash` (the anchored content hash, as
   stored with records) instead of its text, which the agent reads with `av show`. `others` is
   at most 8 records, those of the record's kind first, then those on one of its own anchors; an
   `others` entry that is itself an item of the run has no `body`, since its item carries it.

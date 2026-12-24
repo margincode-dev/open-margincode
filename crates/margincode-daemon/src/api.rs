@@ -17,7 +17,7 @@ use crate::AppState;
 use crate::error::ApiResult;
 use crate::flow::fence;
 use crate::indexing::{
-    index_change, init_task_overlay, overlay_needs_reconcile, reconcile_task_overlay,
+    index_change, init_task_overlay, overlay_head, overlay_needs_reconcile, reconcile_task_overlay,
     update_overlay_changed,
 };
 use crate::sessions::Seen;
@@ -1155,7 +1155,8 @@ pub(crate) async fn write_record(
     if let (true, Some(old)) = (anchors.is_empty(), &old) {
         anchors = old.anchors.clone();
     }
-    let warnings = qualify_anchors(st, task, &mut anchors).await?;
+    let mut warnings = own_paths(st, task, &mut anchors).await?;
+    warnings.extend(qualify_anchors(st, task, &mut anchors).await?);
     let hashes = st.packer.anchor_hashes(task.id, &anchors).await?;
     let stamp = writer
         .stamp(st, task, b.session.as_deref(), b.draft, b.outside_lost)
@@ -1193,6 +1194,64 @@ pub(crate) async fn write_record(
         }
     }
     Ok((record, warnings))
+}
+
+/// Names each anchor's file as the repository does: `./` goes, and so does what a full path has in
+/// front of it (agents' own file tools use full paths): the root of the task's workspace or of the
+/// checkout the repo was imported from, else, for a checkout elsewhere, all up to a folder named
+/// as the repo, when the rest is a file of it. Answers the full paths that are left as given.
+pub(crate) async fn own_paths(
+    st: &AppState,
+    task: &Task,
+    anchors: &mut [Anchor],
+) -> Result<Vec<String>> {
+    let mut warnings = vec![];
+    for a in anchors {
+        let mut path = a.path.replace('\\', "/");
+        while let Some(rest) = path.strip_prefix("./") {
+            path = rest.to_owned();
+        }
+        if path.starts_with('/') || path.get(1..3) == Some(":/") {
+            match below_root(st, task, &path).await? {
+                Some(own) => path = own,
+                None => warnings.push(format!(
+                    "anchor `{path}`: this path is not in the project; the record is kept, but \
+                     reading the file will not show it (name the file from the repository's root, \
+                     e.g. `src/app.py`)"
+                )),
+            }
+        }
+        a.path = path;
+    }
+    Ok(warnings)
+}
+
+async fn below_root(st: &AppState, task: &Task, path: &str) -> Result<Option<String>> {
+    let mut repos = st.store.list_repos().await?.into_iter();
+    let source = repos
+        .find(|r| r.name == task.repo)
+        .and_then(|r| r.git_source);
+    let workspace = task.workspace_path.to_string_lossy();
+    for root in [Some(&*workspace), source.as_deref()].into_iter().flatten() {
+        if let Some(rest) = path.strip_prefix(root).and_then(|r| r.strip_prefix('/'))
+            && !root.is_empty()
+        {
+            return Ok(Some(rest.to_owned()));
+        }
+    }
+    let folder = format!("/{}/", task.repo);
+    for (at, _) in path.match_indices(&folder) {
+        let rest = &path[at + folder.len()..];
+        if st
+            .vcs
+            .read_file(&task.repo, overlay_head(task), rest)
+            .await
+            .is_ok()
+        {
+            return Ok(Some(rest.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 /// An anchor names a symbol by its qualified name (`PgStore.create_task`), and `unrecorded` and

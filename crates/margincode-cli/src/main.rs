@@ -1436,13 +1436,49 @@ enum RemoteCmd {
     Pull,
 }
 
-/// `path` or `path:symbol` -> anchor JSON.
+/// `path` or `path:symbol` -> anchor JSON, the path as the repository names it (`in_checkout`).
 fn parse_anchor(s: &str) -> Value {
-    match s.split_once(':') {
-        Some((path, symbol)) if !symbol.is_empty() => json!({"path": path, "symbol": symbol}),
-        Some((path, _)) => json!({"path": path, "symbol": null}),
-        None => json!({"path": s, "symbol": null}),
+    // the first colon that is not a Windows drive's
+    let drive = matches!(s.as_bytes(), [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic());
+    let from = if drive { 2 } else { 0 };
+    let (path, symbol) = match s[from..].find(':') {
+        Some(at) => (&s[..from + at], Some(&s[from + at + 1..])),
+        None => (s, None),
+    };
+    json!({"path": in_checkout(path), "symbol": symbol.filter(|s| !s.is_empty())})
+}
+
+/// `path` from the root of the task's workspace or the git checkout `av` runs in (`repo_path`).
+fn in_checkout(path: &str) -> String {
+    let own = || {
+        let here = cwd().ok()?;
+        let root = match taskfile::find(&here) {
+            Some((dir, _)) => dir,
+            None => local::checkout_root(&here)?.to_owned(),
+        };
+        repo_path(path, &root, &here)
+    };
+    own().unwrap_or_else(|| path.to_owned())
+}
+
+/// `path` from `root`, for a full path below it, `./x` and `../x` from `here`, and a path that is
+/// a file from `here` and not from `root` (`app.py` in `web/`); `None` for any other, which is
+/// taken as it is.
+fn repo_path(path: &str, root: &Path, here: &Path) -> Option<String> {
+    let given = local_path(path);
+    let from_here = given.is_absolute() || given.starts_with(".") || given.starts_with("..");
+    let full = here.join(&given);
+    if !from_here && (root.join(&given).exists() || !full.exists()) {
+        return None;
     }
+    // the folder resolved, as `root` is, but not the file: a link has records of its own
+    let full = match (full.parent().map(Path::canonicalize), full.file_name()) {
+        (Some(Ok(dir)), Some(name)) => dir.join(name),
+        _ => full,
+    };
+    let own = full.strip_prefix(root.canonicalize().ok()?).ok()?;
+    let own = own.to_str()?.replace('\\', "/");
+    (!own.is_empty()).then_some(own)
 }
 
 /// `KIND: SUMMARY @ path[:Symbol]` -> record JSON (the anchor is optional).
@@ -1582,9 +1618,14 @@ fn read_record_items(src: &str) -> Result<Vec<Value>> {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|a| match a.as_str() {
-                    Some(text) => parse_anchor(text),
-                    None => a.clone(),
+                .map(|a| match (a.as_str(), a["path"].as_str()) {
+                    (Some(text), _) => parse_anchor(text),
+                    (None, Some(path)) => {
+                        let mut a = a.clone();
+                        a["path"] = json!(in_checkout(path));
+                        a
+                    }
+                    (None, None) => a.clone(),
                 })
                 .collect();
             item["anchors"] = Value::Array(anchors);
@@ -5144,6 +5185,39 @@ mod tests {
         assert_eq!(
             parse_anchor("a.py:"),
             json!({"path": "a.py", "symbol": null})
+        );
+    }
+
+    #[test]
+    fn an_anchor_is_named_from_the_root_of_the_checkout() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        let web = root.join("web");
+        std::fs::create_dir(&web).unwrap();
+        for f in ["README.md", "web/README.md", "web/app.py"] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        let named = |path: &str, here: &Path| repo_path(path, root, here);
+        let full = |path: &str| root.join(path).to_str().unwrap().to_owned();
+        for (path, here, own) in [
+            (full("web/app.py").as_str(), root, Some("web/app.py")),
+            (&full("web/new.py"), &web, Some("web/new.py")),
+            ("./README.md", root, Some("README.md")),
+            ("./README.md", &web, Some("web/README.md")),
+            ("../README.md", &web, Some("README.md")),
+            ("app.py", &web, Some("web/app.py")),
+            // as given: from the root already, both there, nowhere, outside
+            ("web/app.py", &web, None),
+            ("README.md", &web, None),
+            ("gone.py", &web, None),
+            ("/elsewhere/app.py", root, None),
+            ("../../app.py", &web, None),
+        ] {
+            assert_eq!(named(path, here).as_deref(), own, "{path} in {here:?}");
+        }
+        assert_eq!(
+            parse_anchor(r"C:\work\app.py:total"),
+            json!({"path": r"C:\work\app.py", "symbol": "total"})
         );
     }
 

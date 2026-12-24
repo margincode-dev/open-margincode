@@ -1131,7 +1131,8 @@ pub(crate) async fn review(
         .stamp_foreign(&st, &task)
         .await?;
     let mut findings = vec![];
-    for f in b.findings {
+    for mut f in b.findings {
+        crate::api::own_paths(&st, &task, &mut f.anchors).await?;
         let key = (f.summary, f.body, sorted_anchors(f.anchors));
         if stored.contains(&key) {
             continue;

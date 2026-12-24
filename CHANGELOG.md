@@ -20,6 +20,13 @@
 - **Commits that arrive later become notes too.** Only the first `av init` or `av login` read the
   git history. In a project whose history was read once, each pull now adds a note for every new
   commit worth one, by the same rules; a project that never asked for it gets none.
+- **Notes on code in any language are judged by its file.** A note on `app.js:greet` read as if its
+  code had left main from its first minute, and a real change of it was never noticed: `av` reads
+  symbols in Python, TypeScript and Rust only. In any other language such a note now stands for the
+  whole file: no mark while the file is as it was, `changed since recorded` after an edit.
+- **A note anchored with a full path or `./` is shown when its file is read.** The path is stored
+  from the repository's root, for `av` and for MCP clients; a full path outside the project is
+  kept with a warning.
 
 ## 0.0.13 (2026-12-24)
 

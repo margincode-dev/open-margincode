@@ -360,3 +360,110 @@ async fn a_pull_mines_its_commits_when_the_history_was_mined_before() {
         "each once, and nothing older than the pulls"
     );
 }
+
+/// The marks `records/at` gives the record of `summary` on `path`: (stale, changed).
+async fn marks(e: &Env, path: &str, summary: &str) -> (Value, Value) {
+    let uri = format!("/v1/repos/demo/records/at?path={path}");
+    let (status, r) = call(&e.app, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let mut items = r["items"].as_array().unwrap().iter();
+    let i = items.find(|i| i["summary"] == summary);
+    let i = i.unwrap_or_else(|| panic!("no {summary}: {r}"));
+    (i["stale"].clone(), i["changed"].clone())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_symbol_in_a_language_the_index_does_not_read_is_judged_by_its_file() {
+    let e = env().await;
+    let greet = |text: &str| format!("function greet() {{ return '{text}' }}\n");
+    commit(&e, &[("app.js", Some(&greet("hi")))], false);
+    advance(&e).await;
+    let summary = "greet answers in lower case";
+    let body = json!({"kind": "decision", "summary": summary, "agent": "claude",
+                      "anchors": [{"path": "app.js", "symbol": "greet"}]});
+    let (status, r) = call(&e.app, "POST", "/v1/repos/demo/records", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let state = async || {
+        let (_, map) = call(&e.app, "GET", "/v1/repos/demo/memory", None).await;
+        map["records"][0]["state"].clone()
+    };
+    let none = (json!(false), json!(false));
+    assert_eq!(marks(&e, "app.js", summary).await, none);
+    let line = memory_line(&e, "j-1", summary).await;
+    assert!(
+        !line.contains("anchor_stale") && !line.contains("changed"),
+        "{line}"
+    );
+    assert_eq!(state().await, "current");
+    // a dream is handed the whole file it is, not the head of it as the symbol's lines
+    let dream = json!({"agent": "dreamer", "mode": "review"});
+    let (_, d) = call(&e.app, "POST", "/v1/repos/demo/dreams", Some(dream)).await;
+    let code = &d["items"][0]["code"][0];
+    assert_eq!(code["lines"], 1, "{d}");
+    assert_eq!(code["symbol"], Value::Null, "{d}");
+    let end = format!("/v1/dreams/{}/finish", d["dream"]["id"].as_str().unwrap());
+    call(&e.app, "POST", &end, Some(json!({"agent": "dreamer"}))).await;
+
+    // the first push is taken as the record's own code, the next one is an edit
+    commit(&e, &[("app.js", Some(&greet("hello")))], false);
+    advance(&e).await;
+    assert_eq!(marks(&e, "app.js", summary).await, none);
+    commit(&e, &[("app.js", Some(&greet("good day")))], false);
+    advance(&e).await;
+    assert_eq!(
+        marks(&e, "app.js", summary).await,
+        (json!(false), json!(true))
+    );
+    let line = memory_line(&e, "j-2", summary).await;
+    assert!(line.contains("changed since recorded"), "{line}");
+    assert_eq!(state().await, "code_changed");
+
+    // a file that is gone is still gone
+    commit(&e, &[("app.js", None)], false);
+    advance(&e).await;
+    assert_eq!(marks(&e, "app.js", summary).await.0, json!(true));
+    assert_eq!(state().await, "anchor_gone");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_anchor_is_stored_as_the_repository_names_its_file() {
+    let e = env().await;
+    let src = e.src_path.canonicalize().unwrap();
+    let record = async |path: &str| {
+        let body = json!({"kind": "note", "summary": "names", "agent": "claude",
+                          "anchors": [{"path": path, "symbol": "format_name"}]});
+        let (status, r) = call(&e.app, "POST", "/v1/repos/demo/records", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+        r
+    };
+    for path in [
+        "app/util.py",
+        "./app/util.py",
+        &format!("{}/app/util.py", src.display()),
+        // another machine's checkout, in a folder named as the project
+        "/home/demo/work/demo/app/util.py",
+        r"C:\work\demo\app\util.py",
+    ] {
+        let r = record(path).await;
+        assert_eq!(r["anchors"][0]["path"], "app/util.py", "{path}: {r}");
+        assert!(r["anchor_hashes"][0].is_string(), "{path}: {r}");
+        assert_eq!(r["warnings"], json!([]), "{path}: {r}");
+    }
+    let r = record("/etc/util.py").await;
+    assert_eq!(r["anchors"][0]["path"], "/etc/util.py", "{r}");
+    let warning = r["warnings"][0].as_str().unwrap_or_default();
+    assert!(warning.contains("/etc/util.py"), "{r}");
+
+    // in a task the full path is the one of its workspace
+    let t = start_task(&e, "Names").await;
+    let full = format!(
+        "{}/app/util.py",
+        t["task"]["workspace_path"].as_str().unwrap()
+    );
+    let body = json!({"kind": "note", "summary": "names", "agent": "claude",
+                      "anchors": [{"path": full, "symbol": null}]});
+    let uri = format!("/v1/tasks/{}/records", id(&t));
+    let (status, r) = call(&e.app, "POST", &uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(r["anchors"][0]["path"], "app/util.py", "{r}");
+}

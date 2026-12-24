@@ -3,18 +3,12 @@
 use std::collections::HashSet;
 
 use margincode_core::{AvError, ChangeId, Result, Task};
-use margincode_index::{IndexStats, MAX_FILE_BYTES};
+use margincode_index::{IndexStats, MAX_FILE_BYTES, is_indexable};
 
 use crate::AppState;
 
-const INDEXABLE_EXTS: [&str; 4] = ["py", "ts", "tsx", "rs"];
 /// Files read (in one VCS call) and indexed (in one index transaction) at a time.
 pub(crate) const BATCH_FILES: usize = 200;
-
-pub(crate) fn is_indexable(path: &str) -> bool {
-    path.rsplit_once('.')
-        .is_some_and(|(_, ext)| INDEXABLE_EXTS.contains(&ext))
-}
 
 /// Indexes every indexable file of `change` into `(repo, scope)`, drops the paths `change` no
 /// longer has, then records the scope as reflecting `change`. Used for `main` (and tests); task scopes use overlays instead.

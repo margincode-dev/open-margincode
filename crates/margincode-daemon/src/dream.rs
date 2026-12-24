@@ -16,6 +16,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use margincode_core::standing::{VerdictKind, standing};
 use margincode_core::*;
+use margincode_index::is_indexable;
 use margincode_store::{Dream, NewDream, NewVerdict, PgStore, Promoted, VerdictRow};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -328,9 +329,11 @@ async fn bundle_item(
     for a in &rec.anchors {
         let text = st.packer.anchored_code_on_main(repo, trunk, a).await;
         code.push(match a.symbol {
-            Some(_) => json!({"path": a.path, "symbol": a.symbol, "text": text.map(clip)}),
+            Some(_) if is_indexable(&a.path) => {
+                json!({"path": a.path, "symbol": a.symbol, "text": text.map(clip)})
+            }
             // a clipped file head rarely holds the line a record is about; `av show` reads it
-            None => {
+            _ => {
                 let hash = st
                     .packer
                     .anchor_hashes_on_main(repo, trunk, std::slice::from_ref(a))

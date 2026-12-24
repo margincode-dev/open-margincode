@@ -34,8 +34,10 @@ deleted by any of them; most hide one, or stop something without saying so. In t
 7. **An anchor the repository cannot match is stored without a word.** An absolute path, `./app.py`, a
    path relative to a subdirectory, or a file `main` lacks: the note is in the session's pack and in
    search, but not shown when its file is read.
+   Fixed after 0.0.13 for all but a file `main` lacks ("Notes on code in any language").
 8. **Only `.py`, `.ts`, `.tsx` and `.rs` symbols are indexed**, so an anchor on a symbol of any other
    language reads `(anchor_stale)` from its first minute, and a change of that code is never noticed.
+   Fixed after 0.0.13 ("Notes on code in any language").
 9. **A moved file's records are not shown when it is read** at its new path. They stay in packs, as
    `(anchor_stale)`.
 10. **A lost or empty Qdrant is not noticed.** The next write makes the collections again, with that

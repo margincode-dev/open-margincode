@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **`av prove`, an experiment: a test for a decision, shown to work.** An agent writes a test for a
+  recorded decision and a small patch that goes against it. `av prove` runs the test twice in a copy
+  and accepts it only if it passes today and fails with the patch. `av prove --approve` shows a
+  person the decision and the patch; after a yes the test is a required check, so a change that
+  breaks the decision is not approved.
+
 ## 0.0.13 (2026-12-24)
 
 `av` keeps what agents write, and installs on more machines. A power cut no longer loses the last notes,

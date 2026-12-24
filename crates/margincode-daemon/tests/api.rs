@@ -662,6 +662,33 @@ async fn expand_with_session_is_charged_and_capped() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// `av prove` turns a decision into a test: it must know a decision from a note, and a replaced one.
+#[tokio::test(flavor = "multi_thread")]
+async fn expanding_a_record_names_its_kind_and_what_replaced_it() {
+    let e = env().await;
+    let t = start_task(&e, "Improve greeting").await;
+    let records = format!("/v1/tasks/{}/records", id(&t));
+    let add = async |body: Value| call(&e.app, "POST", &records, Some(body)).await.1;
+    let old =
+        add(json!({"kind": "decision", "summary": "Greet in capitals", "agent": "ana"})).await;
+    let new = add(
+        json!({"kind": "decision", "summary": "Greet by name", "agent": "ana",
+                         "supersedes": old["id"]}),
+    )
+    .await;
+    let handle = |r: &Value| format!("rec:{}", &r["id"].as_str().unwrap().replace('-', "")[..8]);
+    let expand = async |r: &Value| {
+        let url = format!("/v1/repos/demo/items/{}", handle(r));
+        call(&e.app, "GET", &url, None).await.1["record"].clone()
+    };
+    assert_eq!(
+        expand(&new).await,
+        json!({"id": new["id"], "kind": "decision", "summary": "Greet by name",
+               "superseded_by": null})
+    );
+    assert_eq!(expand(&old).await["superseded_by"], new["id"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn submit_refused_when_nothing_changed() {
     let e = env().await;

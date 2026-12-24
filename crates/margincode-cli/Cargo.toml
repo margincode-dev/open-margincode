@@ -24,6 +24,7 @@ serde_json.workspace = true
 sha2 = "0.10"
 ureq = { version = "2", features = ["json"] }
 uuid.workspace = true
+tempfile = "3"
 toml_edit = "0.22"
 rusqlite = { version = "0.32", features = ["bundled"] }
 
@@ -37,7 +38,6 @@ margincode-store = { path = "../margincode-store" }
 margincode-testutil = { path = "../margincode-testutil" }
 margincode-vcs = { path = "../margincode-vcs" }
 axum.workspace = true
-tempfile = "3"
 tokio.workspace = true
 
 # cargo-binstall: fetch the release archive instead of compiling (names as release.yml builds them).

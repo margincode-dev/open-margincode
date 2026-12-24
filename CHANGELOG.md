@@ -27,6 +27,9 @@
 - **A note anchored with a full path or `./` is shown when its file is read.** The path is stored
   from the repository's root, for `av` and for MCP clients; a full path outside the project is
   kept with a warning.
+- **A moved file keeps its notes.** After `git mv` and a push, or a merge, the notes of the file's old
+  path are shown when it is read at its new one, marked only when their code changed. Files that
+  moved before this version are not found.
 
 ## 0.0.13 (2026-12-24)
 

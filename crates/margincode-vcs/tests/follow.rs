@@ -322,3 +322,33 @@ async fn an_import_stopped_in_its_clone_does_not_keep_the_name() {
         assert_eq!(e.vcs.trunk(name).await.unwrap(), e.first, "left as it was");
     }
 }
+
+#[tokio::test]
+async fn renames_are_the_files_gone_from_one_place_and_found_at_another() {
+    let e = env().await;
+    let p = e.src.path();
+    let lines = |n: usize| -> String { (0..n).map(|i| format!("line_{i} = {i}\n")).collect() };
+    std::fs::write(p.join("b.py"), lines(20)).unwrap();
+    std::fs::write(p.join("c.py"), lines(8)).unwrap();
+    git(p, &["add", "-A"]);
+    git(p, &["commit", "-qm", "two more"]);
+    e.advance().await;
+    let from = e.trunk().await;
+
+    std::fs::create_dir(p.join("lib")).unwrap();
+    git(p, &["mv", "a.py", "lib/a.py"]);
+    std::fs::remove_file(p.join("b.py")).unwrap();
+    std::fs::write(p.join("lib/b.py"), format!("{}last = 1\n", lines(18))).unwrap();
+    // a copy, and a file that is new
+    std::fs::copy(p.join("c.py"), p.join("lib/c.py")).unwrap();
+    std::fs::write(p.join("lib/new.py"), "import os\n").unwrap();
+    git(p, &["add", "-A"]);
+    git(p, &["commit", "-qm", "move"]);
+    e.advance().await;
+    let to = e.trunk().await;
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    let mut moved = e.vcs.renames("demo", &from, &to).await.unwrap();
+    moved.sort();
+    assert_eq!(moved, [pair("a.py", "lib/a.py"), pair("b.py", "lib/b.py")]);
+    assert_eq!(e.vcs.renames("demo", &to, &to).await.unwrap(), []);
+}

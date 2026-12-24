@@ -467,3 +467,82 @@ async fn an_anchor_is_stored_as_the_repository_names_its_file() {
     assert_eq!(status, StatusCode::OK, "{r}");
     assert_eq!(r["anchors"][0]["path"], "app/util.py", "{r}");
 }
+
+/// The summaries `records/at` shows for `path`.
+async fn shown_at(e: &Env, path: &str) -> Vec<String> {
+    let uri = format!("/v1/repos/demo/records/at?path={path}");
+    let (status, r) = call(&e.app, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let items = r["items"].as_array().cloned().unwrap_or_default();
+    let summaries = items
+        .iter()
+        .map(|i| i["summary"].as_str().unwrap().to_owned());
+    summaries.collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moved_files_records_are_shown_at_its_new_place() {
+    let e = env().await;
+    let rest: String = (0..9).map(|i| format!("LIMIT_{i} = {i}\n")).collect();
+    let text = format!("def format_name(n):\n    return n.title()\n\n{rest}");
+    commit(&e, &[("app/util.py", Some(&text))], false);
+    advance(&e).await;
+    let summary = "names are title case";
+    remember(&e, summary).await;
+    // a line more on the way: a move with an edit is a move still
+    let moved = format!("{text}LAST = 9\n");
+    std::fs::create_dir(e.src_path.join("lib")).unwrap();
+    commit(
+        &e,
+        &[("app/util.py", None), ("lib/names.py", Some(&moved))],
+        false,
+    );
+    advance(&e).await;
+    let none = (json!(false), json!(false));
+    assert_eq!(marks(&e, "lib/names.py", summary).await, none);
+
+    // another file at the old place, and what is recorded there from now on, are not the moved one
+    commit(&e, &[("app/util.py", Some(STRIP))], false);
+    advance(&e).await;
+    remember(&e, "names are stripped here").await;
+    assert_eq!(shown_at(&e, "lib/names.py").await, [summary]);
+
+    // and once more, by a task's merge, with a change of the code the record is about
+    let t = start_task(&e, "Move the names").await;
+    let ws = ws_dir(&e, &t);
+    std::fs::remove_file(ws.join("lib/names.py")).unwrap();
+    std::fs::write(
+        ws.join("app/names.py"),
+        moved.replace(".title()", ".upper()"),
+    )
+    .unwrap();
+    let post = async |op: &str, body: Value| {
+        let uri = format!("/v1/tasks/{}/{op}", id(&t));
+        let (status, r) = call(&e.app, "POST", &uri, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{op}: {r}");
+    };
+    post(
+        "records",
+        json!({"kind": "note", "summary": "moved", "agent": "claude"}),
+    )
+    .await;
+    post("submit", json!({"agent": "claude"})).await;
+    let ran = json!({"agent": "claude", "command": "pytest", "exit_code": 0});
+    post("validate", ran).await;
+    post("review", json!({"reviewer": "codex", "verdict": "approve"})).await;
+    post("merge", json!({"agent": "merger"})).await;
+    assert_eq!(
+        marks(&e, "app/names.py", summary).await,
+        (json!(false), json!(true))
+    );
+
+    // the record itself is as it was written
+    let path: String = sqlx::query_scalar(
+        "SELECT path FROM anchors a JOIN records r ON r.id = a.record_id WHERE r.summary = $1",
+    )
+    .bind(summary)
+    .fetch_one(e.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(path, "app/util.py");
+}

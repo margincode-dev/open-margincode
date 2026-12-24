@@ -15,7 +15,7 @@
 //! `ChangeId` carries the jj *commit id* hex in v1 (immutable reads); stable
 //! change-id semantics are deferred to Plan 3.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -887,6 +887,39 @@ impl Inner {
         })
     }
 
+    /// jj's copy records (git's rename detection, at least half the same) whose source is gone.
+    fn renames(
+        &self,
+        repo: &str,
+        base: &ChangeId,
+        head: &ChangeId,
+    ) -> Result<Vec<(String, String)>> {
+        let store = self.store(repo)?;
+        let (b, h) = (self.commit(&store, base)?, self.commit(&store, head)?);
+        block_on(async {
+            let mut stream = b.tree().diff_stream(&h.tree(), &EverythingMatcher);
+            let mut gone = HashSet::new();
+            while let Some(entry) = stream.next().await {
+                if entry.values.map_err(verr)?.after.is_absent() {
+                    gone.insert(entry.path);
+                }
+            }
+            if gone.is_empty() {
+                return Ok(vec![]);
+            }
+            let mut copies = store.get_copy_records(None, b.id(), h.id()).map_err(verr)?;
+            let name = |p: &RepoPath| p.as_internal_file_string().to_owned();
+            let mut moved = vec![];
+            while let Some(c) = copies.next().await {
+                let c = c.map_err(verr)?;
+                if gone.contains(&c.source) {
+                    moved.push((name(&c.source), name(&c.target)));
+                }
+            }
+            Ok(moved)
+        })
+    }
+
     fn list_files(&self, repo: &str, change: &ChangeId) -> Result<Vec<String>> {
         let store = self.store(repo)?;
         let tree = self.commit(&store, change)?.tree();
@@ -1433,7 +1466,7 @@ impl Inner {
         let (_ws, ro) = self.load_main(repo)?;
         let root = ro.store().root_commit_id().clone();
         let key = |c: &Commit| (c.committer().timestamp.timestamp.0, c.id().hex());
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut heap = std::collections::BinaryHeap::new();
         let trunk = self.trunk_commit(repo, &ro)?;
         seen.insert(trunk.id().clone());
@@ -1681,6 +1714,16 @@ impl Vcs for JjVcs {
         let (name, b, h) = (repo.to_owned(), base.clone(), head.clone());
         self.read(repo, move |i| i.changed_paths(&name, &b, &h))
             .await
+    }
+
+    async fn renames(
+        &self,
+        repo: &str,
+        base: &ChangeId,
+        head: &ChangeId,
+    ) -> Result<Vec<(String, String)>> {
+        let (name, b, h) = (repo.to_owned(), base.clone(), head.clone());
+        self.read(repo, move |i| i.renames(&name, &b, &h)).await
     }
 
     async fn list_files(&self, repo: &str, change: &ChangeId) -> Result<Vec<String>> {

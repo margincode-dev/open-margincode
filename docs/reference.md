@@ -221,6 +221,9 @@ the code and hands any agent a deterministic, token-budgeted context pack built 
   runs in (`app.py` in `web/`) are turned into it. A full path of another machine is, when a
   folder named as the project is in it and the rest is a file of the project; any other full path
   is kept with a warning.
+  A file that moves on `main` keeps its records: reading it at its new path shows those written on
+  the old one before the move (git's rename detection, at least half the same). A pack still says
+  that the old path is gone.
 - **A record says where it comes from.** Another task's record is printed with what became of
   that task, unless it merged: `- rec:… decision, reverted: …`, `…, abandoned: …`, `…, open: …`
   (in packs, in the pre-read hook's answer and in `av expand`). A claim of work whose merge was

@@ -838,6 +838,32 @@ pub(crate) const NOT_SUPERSEDED: &str =
     "NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id
                    AND (n.held_reason IS NULL OR n.released_at IS NOT NULL))";
 
+impl PgStore {
+    /// Keeps that the files of `moves` (old path, new path) moved in main's `change`, once.
+    pub async fn add_moves(
+        &self,
+        repo: &str,
+        change: &ChangeId,
+        moves: &[(String, String)],
+    ) -> Result<()> {
+        let (old, new): (Vec<&str>, Vec<&str>) =
+            moves.iter().map(|(o, n)| (o.as_str(), n.as_str())).unzip();
+        sqlx::query(
+            "INSERT INTO file_moves (repo, old_path, new_path, change_id)
+             SELECT $1, o, n, $4 FROM unnest($2::text[], $3::text[]) AS m (o, n)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(repo)
+        .bind(old)
+        .bind(new)
+        .bind(&change.0)
+        .execute(&self.pool)
+        .await
+        .map_err(serr)?;
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl IntentStore for PgStore {
     async fn add_verdict(
@@ -2152,6 +2178,28 @@ impl IntentStore for PgStore {
         .await
         .map_err(serr)?;
         self.hydrate_records(rows).await
+    }
+
+    async fn former_paths(
+        &self,
+        repo: &str,
+        path: &str,
+    ) -> Result<Vec<(String, chrono::DateTime<chrono::Utc>)>> {
+        // each step goes back in time, so a file that moved there and back ends the walk
+        sqlx::query_as(
+            "WITH RECURSIVE former (path, until) AS (
+               SELECT $2::text, 'infinity'::timestamptz
+               UNION
+               SELECT m.old_path, m.moved_at FROM file_moves m JOIN former f
+                 ON m.repo = $1 AND m.new_path = f.path AND m.moved_at < f.until
+             )
+             SELECT path, max(until) FROM former WHERE until < 'infinity' GROUP BY path",
+        )
+        .bind(repo)
+        .bind(path)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)
     }
 
     async fn recent_records(&self, repo: &str, limit: usize) -> Result<Vec<Record>> {

@@ -255,7 +255,23 @@ async fn catch_up(
         }
     }
     crate::memory::settle(st, repo, from, main, &changed).await?;
+    if let Some(from) = from {
+        note_moves(st, repo, from, main).await;
+    }
     st.index.set_scope_change(repo, "main", main).await
+}
+
+/// Keeps which files moved between two mains, so that a file read at its new place shows the
+/// records of its old one. A failure is logged: main has moved, and only those records are missed.
+pub(crate) async fn note_moves(st: &AppState, repo: &str, from: &ChangeId, to: &ChangeId) {
+    let kept = match st.vcs.renames(repo, from, to).await {
+        Ok(moves) if moves.is_empty() => Ok(()),
+        Ok(moves) => st.pg.add_moves(repo, to, &moves).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = kept {
+        tracing::warn!(%repo, error = %e, "looking for moved files failed");
+    }
 }
 
 #[derive(Deserialize, Default)]

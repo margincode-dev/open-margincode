@@ -40,6 +40,8 @@ deleted by any of them; most hide one, or stop something without saying so. In t
    Fixed after 0.0.13 ("Notes on code in any language").
 9. **A moved file's records are not shown when it is read** at its new path. They stay in packs, as
    `(anchor_stale)`.
+   Fixed after 0.0.13 for reading the file ("A moved file keeps its notes"). Open: packs, the
+   memory map and dreams still take the code as gone, so a dream may call such a record outdated.
 10. **A lost or empty Qdrant is not noticed.** The next write makes the collections again, with that
     one point; packs lose the older records found by meaning until someone runs `av reindex`.
     Embedding failures are only in `outbox.last_error`, never in the log.

@@ -19,6 +19,16 @@ pub trait Vcs: Send + Sync {
         base: &ChangeId,
         head: &ChangeId,
     ) -> Result<Vec<String>>;
+    /// The files that moved from `base` to `head`, as (old path, new path). None from a `Vcs` that
+    /// does not look for them.
+    async fn renames(
+        &self,
+        _repo: &str,
+        _base: &ChangeId,
+        _head: &ChangeId,
+    ) -> Result<Vec<(String, String)>> {
+        Ok(vec![])
+    }
     /// `.gitignore`-filtered file list at `change`.
     async fn list_files(&self, repo: &str, change: &ChangeId) -> Result<Vec<String>>;
     async fn read_file(&self, repo: &str, change: &ChangeId, path: &str) -> Result<Vec<u8>>;
@@ -508,6 +518,13 @@ pub trait IntentStore: Send + Sync {
         paths: &[String],
         symbols: &[String],
     ) -> Result<Vec<Record>>;
+    /// The paths the file at `path` had on main before, each with the time it moved away: a record
+    /// written on that path until then is about this file.
+    async fn former_paths(
+        &self,
+        repo: &str,
+        path: &str,
+    ) -> Result<Vec<(String, chrono::DateTime<chrono::Utc>)>>;
     /// The newest `limit` decisions, dead ends and notes of `repo`, superseded ones left out:
     /// agents' records first, then drafts and what was mined from git history, so a bulk import
     /// never pushes them out.

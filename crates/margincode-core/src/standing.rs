@@ -47,7 +47,8 @@ impl Origin {
 pub struct OriginFacts {
     pub status: TaskStatus,
     pub reverted_at: Option<DateTime<Utc>>,
-    /// The newest verdict on the record that a second look confirmed and nothing retracted.
+    /// The newest verdict on the record that a second look confirmed and nothing retracted. A
+    /// `duplicate` only while the record it names is not hidden itself; else none.
     pub verdict: Option<EffectiveVerdict>,
     /// The agreed `conflict` verdicts whose rule is still in force, read beside `verdict` and
     /// never in its place: organisation articles first, then the repository's, then conventions.

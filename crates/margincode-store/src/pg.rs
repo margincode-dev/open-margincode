@@ -2180,6 +2180,7 @@ impl IntentStore for PgStore {
         }
         let ids: Vec<Uuid> = ids.iter().map(|id| id.0).collect();
         let state = crate::dreams::VERDICT_STATE;
+        let counts = crate::dreams::verdict_counts();
         let rows = sqlx::query(&format!(
             "SELECT r.id, t.status,
                     (SELECT max(e.at) FROM events e
@@ -2187,11 +2188,13 @@ impl IntentStore for PgStore {
                     ev.id AS verdict_id, ev.verdict, ev.reason, ev.anchor_hashes, ov.overruled
              FROM records r JOIN tasks t ON t.id = r.task_id
              LEFT JOIN LATERAL (
-               SELECT v.id, v.verdict, v.reason, v.anchor_hashes FROM record_verdicts v
+               SELECT v.id, v.record_id, v.verdict, v.canonical, v.created_at, v.reason,
+                      v.anchor_hashes
+               FROM record_verdicts v
                WHERE v.record_id = r.id AND v.verdict NOT IN ('promote', 'conflict', 'suspect')
                  AND ({state}) = 'effective'
                ORDER BY v.created_at DESC, v.id LIMIT 1
-             ) ev ON true
+             ) ev ON {counts}
              LEFT JOIN LATERAL (
                SELECT jsonb_agg(jsonb_build_object(
                         'id', v.id, 'reason', v.reason,

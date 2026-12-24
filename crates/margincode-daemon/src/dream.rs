@@ -1230,6 +1230,9 @@ async fn review(
         ))
         .into());
     }
+    if b.agree {
+        canonical_is_shown(&st, &v).await?;
+    }
     let action = crate::Guarded::MemoryWrite {
         repo: &repo,
         action: crate::MemoryAction::VerdictReview {
@@ -1274,6 +1277,28 @@ async fn review(
         ));
     }
     Ok(Json(json!({"verdict": verdict_json(&v)})))
+}
+
+/// Refuses agreement to a `duplicate` whose canonical record agents are no longer shown (it was
+/// when the verdict was proposed): both would be gone.
+async fn canonical_is_shown(st: &AppState, v: &VerdictRow) -> Result<()> {
+    let Some(id) = v.canonical else {
+        return Ok(());
+    };
+    let kept = st.store.get_record(id).await?;
+    let facts = st.store.record_origins(&[id]).await?;
+    let verdict = facts.get(&id).and_then(|f| f.verdict.as_ref());
+    if kept.superseded_by.is_some() || kept.held() || hides_record(verdict, kept.draft) {
+        return Err(AvError::IllegalState(format!(
+            "{} would leave out {} for {}, which is itself not shown to agents now (hidden by a \
+             verdict, superseded or held for a person): disagree with it, so that one of them \
+             stays",
+            vd_handle(v.id),
+            rec_handle(v.record_id),
+            rec_handle(id)
+        )));
+    }
+    Ok(())
 }
 
 /// The daemon's rules for a review of a `promote` or a `conflict`, by another agent or a

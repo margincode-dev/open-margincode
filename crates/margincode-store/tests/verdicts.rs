@@ -452,6 +452,35 @@ async fn an_old_judged_record_reaches_a_scan_that_newer_judged_ones_would_fill()
     assert_eq!(ids, [old.id, newer[0].id]);
 }
 
+/// Agreed one after the other by an older daemon, or by two reviews at once.
+#[tokio::test]
+async fn a_ring_of_duplicates_never_hides_every_one_of_them() {
+    let (_db, s) = store().await;
+    let ring = async |n: usize| {
+        let mut said = vec![];
+        for i in 0..n {
+            said.push(record(&s, &format!("said {i} of {n}")).await);
+        }
+        for i in 0..n {
+            let dup = s
+                .insert_verdict(NewVerdict {
+                    canonical: Some(said[(i + 1) % n].id),
+                    ..verdict(&said[i], "duplicate", None)
+                })
+                .await
+                .unwrap();
+            agree(&s, &dup, true).await;
+        }
+        let mut shown = vec![];
+        for rec in &said {
+            shown.push(facts(&s, rec).await.verdict.is_none());
+        }
+        shown
+    };
+    assert_eq!(ring(2).await, [false, true], "the first verdict holds");
+    assert_eq!(ring(3).await, [true, true, true]);
+}
+
 /// A record an agreed `outdated` hides is handed over beside the scan: the caller looks at its
 /// code, and it takes no other record's place.
 #[tokio::test]

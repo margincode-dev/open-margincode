@@ -1843,7 +1843,7 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   its anchored code on `main` differs from what the verdict saw: it was changed, or it came back.
   A new `confirmed` shows the record again, `outdated` keeps it hidden. A verdict an older daemon
   accepted without hashes is looked at once more. A hidden record with no anchors waits its turn
-  as any judged record. A `duplicate` is not on the list.
+  as any judged record. A `duplicate` is not on the list while its canonical record is shown.
 - Each item carries the
   record with its standing, its task (goal, status, lifecycle events), the anchored code on
   `main` now, the other live records on the same anchors and earlier verdicts, word for word.
@@ -1878,7 +1878,7 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
 |---|---|---|
 | `confirmed` | a quote of the code | "changed since recorded" is reckoned from the code the verdict saw, so the mark is cleared until that code changes again |
 | `disputed` | a `reason` (≤ 200 characters) and a quote of code or an event | the record ranks at 0.3 and its line ends `(disputed: <reason>, vd:…)`. It is shown: a disputed decision is a dead end worth a warning |
-| `duplicate` | `canonical`, a live record of the same kind sharing an anchor, and a quote from each of the two | left out of packs and the pre-read hook's answer; the canonical record is shown |
+| `duplicate` | `canonical`, a live record of the same kind sharing an anchor, and a quote from each of the two | left out of packs and the pre-read hook's answer; the canonical record is shown. While the canonical record is itself hidden by a verdict, the duplicate is shown again, as a record without a verdict |
 | `outdated` | a quote of code or an event; for `outdated` and `disputed`, code that is not still on its way to `main` (`not_on_main_yet`, above) | left out of packs and the pre-read hook's answer, until a later look finds that it holds again |
 | `conflict` | a run started with `rules` (`av dream --conflicts`); a record that is not an `attempt`; `against`, a rule in force that covers the record (the daemon works this out again; it does not trust the list it sent); a `reason` (≤ 200 characters); a `record` quote of the record and a `rule` quote of that rule; no other conflict of the record against the same rule row that is waiting, accepted or rejected | only an acceptance by a person, by name, gives it effect (as for `promote`, below): the record is still shown, ranks at 0.3 (with a `disputed` too, still 0.3) and its line ends `(overruled by art:2: <reason>, vd:…)`, after any `(disputed: …)`; a short line says `(overruled by art:2)`. Against several rules, the organisation's articles come first, then this repository's, then conventions: two are shown, then `+N more`. Packs, the pre-read hook's answer and `av expand rec:…` say it; record lists and search add `overruled: [{id, handle, rule, reason}]`. It never hides a record, and a later `confirmed` does not clear it. It lapses by itself when the rule is amended, repealed or removed |
 | `suspect` | a `reason` (≤ 200 characters) and a `record` quote of the record itself (the words that make it suspect; a quote of code or of another record does not count) | **none waits for a second look**: the record is held for a person at once ([Records held for a person](#records-held-for-a-person)), unless a person released it before (the verdict is stored and listed, the record stays shown), it is held already, or the run has held `AV_DREAM_SUSPECT_MAX` records (default 5; then it is stored and listed for a person, not applied). The answer's entry says `hold`: `held`, `released`, `already held` or `cap`. Reviewed by name only (never by a verify run): accepting one holds its record, with no cap and also when a person released it before (that release is cleared; the answer's `hold` is `held` or `already held`); rejecting changes no hold, `av release` does. Retracting it, or `av dream undo` of its run, takes its hold back unless a person released the record meanwhile; when another `suspect` of the record stands, the hold passes to it and the record stays held |
@@ -1944,6 +1944,17 @@ accepted; `av convention list` ends a promoted one with `(from vd:…)`.
   review runs' lists until a review agrees or disagrees. Without `dream` the reviewer is a person. A verdict is
   reviewed once (`409` after); it is `effective` when the review agrees and `rejected` when not.
   A `conflict` whose rule's row is no longer in force is `lapsed` instead, and is not reviewed.
+  Agreeing to a `duplicate` is refused (`422`), in a run and by name, when its canonical record is
+  no longer shown: hidden by a verdict, superseded or held since the proposal. Disagree with it,
+  so that one of the two stays.
+- **A duplicate never leaves both out.** An agreed `duplicate` counts only while its canonical
+  record is not hidden by that record's own newest verdict in effect. When the canonical record
+  becomes `outdated` (or a duplicate itself, or a disputed draft), the duplicate is shown again and
+  a run may judge it again; when that verdict is taken back, the duplicate is hidden again. Of two
+  records that name each other, which an older daemon could accept, the older verdict counts. A
+  superseded or held canonical record keeps its duplicate hidden: the newer record, or the person
+  who releases it, speaks for both. This is read each time, not written, so `av verdict list` still
+  calls such a verdict `effective`.
 - **Taking it back.** `POST /v1/verdicts/{id}/retract` `{by}` writes a `retracted` row that names
   the verdict, whatever its state; `POST /v1/dreams/{id}/undo` `{by}` retracts everything a
   review run wrote. Packs are then what they were before, byte for byte.

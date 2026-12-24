@@ -8,6 +8,10 @@
   and an `outdated` or `disputed` on such a note is refused.
 - **A note a dream hid is looked at again when its code changes.** Before, `outdated` was for good.
   Notes that older versions hid are looked at once more, so a wrong verdict can be put right.
+- **Two notes that say the same are never both hidden.** When a dream judged each a duplicate of the
+  other, or judged the one it kept `outdated` later, agents saw neither. Now one always stays: a
+  duplicate is shown again while the note kept for it is hidden, and `av verdict accept` refuses a
+  duplicate of a note that is no longer shown.
 
 ## 0.0.13 (2026-12-24)
 

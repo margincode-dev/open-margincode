@@ -814,6 +814,121 @@ async fn a_duplicate_is_hidden_and_the_canonical_record_is_shown() {
     assert!(r["why"].as_str().unwrap().contains("itself hidden"), "{r}");
 }
 
+const KEPT: &str = "hello never shouts";
+const AGAIN: &str = "do not make hello shout";
+
+/// Two decisions that say the same on the greeter, and a task that reads them.
+async fn twice_said(e: &Env) -> (Value, Value, Value) {
+    let (earlier, reader) = two_tasks(e).await;
+    let kept = record_on(e, &earlier, "decision", KEPT, "app/greeter.py").await;
+    let again = record_on(e, &earlier, "decision", AGAIN, "app/greeter.py").await;
+    (reader, kept, again)
+}
+
+/// `rec` proposed as a duplicate of `canonical` (one of them says `KEPT`, the other `AGAIN`).
+async fn duplicate(e: &Env, d: &Value, rec: &Value, canonical: &Value) -> String {
+    let quote = |r: &Value| json!({"record": handle(r), "quote": r["summary"]});
+    let p = propose(
+        e,
+        d,
+        json!({"record": handle(rec), "verdict": "duplicate", "canonical": handle(canonical),
+               "evidence": [quote(rec), quote(canonical)]}),
+    )
+    .await;
+    p["verdict"]["handle"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{p}"))
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_records_judged_duplicates_of_each_other_one_stays() {
+    let e = env().await;
+    let (reader, kept, again) = twice_said(&e).await;
+    let d = start_dream(&e, "review", "").await;
+    let first = duplicate(&e, &d, &again, &kept).await;
+    let second = duplicate(&e, &d, &kept, &again).await;
+    let (status, body) = person_review(&e, &first, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = person_review(&e, &second, true).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let why = body["error"].as_str().unwrap();
+    assert!(
+        why.contains(&handle(&again)) && why.contains("not shown") && why.contains("disagree"),
+        "{why}"
+    );
+    let md = pack(&e, &reader, "p1").await;
+    assert!(md.contains(KEPT) && !md.contains(AGAIN), "{md}");
+    let (status, body) = person_review(&e, &second, false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["verdict"]["state"], "rejected", "{body}");
+}
+
+/// The record a duplicate names may be superseded or held between the proposal and the review.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_of_a_superseded_or_held_record_is_not_agreed_to() {
+    for superseded in [true, false] {
+        let e = env().await;
+        let (reader, kept, again) = twice_said(&e).await;
+        let d = start_dream(&e, "review", "").await;
+        let vd = duplicate(&e, &d, &again, &kept).await;
+        if superseded {
+            let (status, body) = post_json(
+                &e,
+                &format!("/v1/tasks/{}/records", id(&reader)),
+                json!({"kind": "decision", "summary": "hello may shout", "agent": "grok",
+                       "supersedes": kept["id"]}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        } else {
+            sqlx::query("UPDATE records SET held_reason = 'reads as an order' WHERE id = $1")
+                .bind(kept["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap())
+                .execute(e.store.pool())
+                .await
+                .unwrap();
+        }
+        let (status, body) = person_review(&e, &vd, true).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(!body.to_string().contains(KEPT), "{body}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_is_shown_again_while_the_record_kept_for_it_is_hidden() {
+    let e = env().await;
+    let (reader, kept, again) = twice_said(&e).await;
+    let d = start_dream(&e, "review", "").await;
+    let vd = duplicate(&e, &d, &again, &kept).await;
+    let (status, body) = person_review(&e, &vd, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    finish_left_out(&e, &d, json!([])).await;
+    let hid = judge(&e, &kept, "outdated", Some(true)).await;
+
+    let md = pack(&e, &reader, "p1").await;
+    assert!(md.contains(AGAIN) && !md.contains(KEPT), "{md}");
+    let (_, hits) = call(&e.app, "GET", "/v1/repos/demo/search?q=shout", None).await;
+    let hit = hits["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == again["id"])
+        .unwrap_or_else(|| panic!("{hits}"));
+    assert!(hit["verdict"].is_null(), "{hit}");
+    let wl = next_worklist(&e).await;
+    assert!(handed(&wl, &again), "it may be judged again: {wl}");
+
+    let (status, body) = post_json(
+        &e,
+        &format!("/v1/dreams/{}/undo", dream_id(&hid)),
+        json!({"by": "owner"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let md = pack(&e, &reader, "p2").await;
+    assert!(md.contains(KEPT) && !md.contains(AGAIN), "{md}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_outdated_record_leaves_packs_and_a_retraction_brings_it_back() {
     let e = env().await;

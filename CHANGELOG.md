@@ -19,6 +19,9 @@
   of the files in the home folder, four levels down, `~/.ssh` and `~/.aws` included (it did not open
   them). It now looks in the session's project and the temp folder only; `AV_FOOTPRINT_ROOTS` adds
   others.
+- **Other accounts on the computer can't open `av`'s own database.** Its password was in a file any
+  account could read (`~/.margincode/pg/password`), where the home folder lets them in. Only you can
+  open `~/.margincode/pg` now; an existing install gets this at the daemon's next start.
 
 ## 0.0.13 (2026-12-24)
 

@@ -402,8 +402,9 @@ async fn bundle_item(
 async fn start(
     State(st): State<AppState>,
     Path(repo): Path<String>,
-    Json(b): Json<StartBody>,
+    Json(mut b): Json<StartBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     let trunk = st.vcs.trunk(&repo).await?;
     let mode = b.mode.as_deref().unwrap_or("review");
     let area = clean_area(b.area.as_deref())?;
@@ -1089,8 +1090,9 @@ struct ReviewBody {
 async fn review(
     State(st): State<AppState>,
     Path(id): Path<String>,
-    Json(b): Json<ReviewBody>,
+    Json(mut b): Json<ReviewBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.reviewer).await?;
     let v = st.pg.find_verdict(&id).await?;
     let rec = st.store.get_record(v.record_id).await?;
     let repo = repo_of(&st, &rec).await?;
@@ -1329,8 +1331,9 @@ async fn retract_one(
 async fn retract(
     State(st): State<AppState>,
     Path(id): Path<String>,
-    Json(b): Json<ByBody>,
+    Json(mut b): Json<ByBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.by).await?;
     let v = st.pg.find_verdict(&id).await?;
     if v.state == "retraction" || v.state == "retracted" {
         return Err(AvError::Conflict(format!("{} is already retracted", vd_handle(v.id))).into());
@@ -1474,8 +1477,9 @@ async fn finish(
 async fn undo(
     State(st): State<AppState>,
     Path(id): Path<String>,
-    Json(b): Json<ByBody>,
+    Json(mut b): Json<ByBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.by).await?;
     let d = st.pg.find_dream(&id).await?;
     if d.mode != "review" {
         return Err(AvError::IllegalState(

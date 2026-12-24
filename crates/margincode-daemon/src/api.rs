@@ -124,7 +124,10 @@ pub(crate) fn routes() -> Router<AppState> {
                 crate::import_notes::MAX_REQUEST_BYTES,
             )),
         )
-        .route("/v1/reindex", post(crate::reindex::reindex))
+        .route(
+            "/v1/reindex",
+            post(crate::reindex::reindex).get(crate::reindex::reindex_job),
+        )
         .route("/v1/tasks", post(start_task).get(list_tasks))
         .route("/v1/tasks/{id}", get(get_task))
         .route(
@@ -501,8 +504,9 @@ pub(crate) async fn pause_before_pack(st: &AppState) {
 async fn start_task(
     State(st): State<AppState>,
     ext: axum::http::Extensions,
-    Json(req): Json<StartTask>,
+    Json(mut req): Json<StartTask>,
 ) -> ApiResult<Started> {
+    st.own_name(&mut req.agent).await?;
     st.may_act_as(&req.agent).await?;
     // Wait for a turn before anything is written: a client that gives up while queued leaves
     // nothing behind. Then the task is made on a task of its own, so a client that leaves during
@@ -1231,8 +1235,9 @@ async fn add_record(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
-    Json(b): Json<RecordBody>,
+    Json(mut b): Json<RecordBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     refuse_question(b.kind)?;
     margincode_core::check_draft(b.draft, b.kind, b.supersedes.is_some())?;
     let _guard = st.lock_task(task_id(id)).await;

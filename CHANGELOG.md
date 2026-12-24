@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Two callers' agents need not share a name.** For extensions: `CallerResolver` has a new method,
+  `agent_name(caller, name)`, asked wherever a request names its own agent, before the guard is. The
+  name it answers is the one stored, so a daemon that tells people apart can give the second
+  person's agent a name of its own instead of refusing it. `GET /v1/agents` lists the name asked for as an
+  alias of the given one to that caller, so `av` and its hooks go on in the checkout. The default
+  answers the same name: the Community daemon behaves as before.
+
 ## 0.0.13 (2026-12-24)
 
 `av` keeps what agents write, and installs on more machines. A power cut no longer loses the last notes,

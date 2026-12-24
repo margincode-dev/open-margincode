@@ -322,6 +322,9 @@ async fn post_footprint(
     if f.session.trim().is_empty() {
         return Err(AvError::Invalid("session must not be blank".into()).into());
     }
+    if let Some(agent) = &mut f.agent {
+        st.own_name(agent).await?;
+    }
     f.total_bytes = f.added.iter().map(|a| a.bytes).sum();
     f.at = Utc::now();
     f.slug = None;

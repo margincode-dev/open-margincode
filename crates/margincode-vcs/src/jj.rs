@@ -1341,14 +1341,22 @@ impl Inner {
     }
 
     /// Fetches `branch` of `remote_url` into `refs/av/advance/<branch>` of the repo's git dir and
-    /// returns the commit fetched. Touches no jj state (only that private ref), so it runs
-    /// without the per-repo lock: a slow remote never holds up snapshots.
-    fn fetch_advance(&self, repo: &str, remote_url: &str, branch: &str) -> Result<ChangeId> {
+    /// returns the commit fetched and what was last seen of the branch (`seen`) before that: a
+    /// push that lands while the fetch runs makes the fetched commit old, not the branch
+    /// rewritten. Touches no jj state (only that private ref), so it runs without the per-repo
+    /// lock: a slow remote never holds up snapshots.
+    fn fetch_advance(
+        &self,
+        repo: &str,
+        remote_url: &str,
+        branch: &str,
+    ) -> Result<(ChangeId, Option<String>)> {
         let (url, kind) = remote_arg(remote_url)?;
         // an unknown repo is NotFound before any git runs
         self.loader(repo)?;
         let git_dir = self.repo_dir(repo).join("git");
         let source = branch_ref(&git_dir, branch)?;
+        let last_seen = seen(&git_dir, remote_url, branch);
         let local = format!("refs/av/advance/{branch}");
         // a private ref (forced: it only ever mirrors the remote), never a local branch
         let program = remote_program(kind, "upload-pack");
@@ -1361,19 +1369,23 @@ impl Inner {
             &git_dir,
             &["rev-parse", "--verify", &format!("{local}^{{commit}}")],
         )?;
-        Ok(ChangeId(fetched))
+        Ok((ChangeId(fetched), last_seen))
     }
 
     /// Moves trunk to `to` (a commit `fetch_advance` brought into the git dir) when it descends
-    /// from trunk, or when all of trunk was on the remote branch when that was last seen
-    /// (`seen`): the branch was rewritten since, and trunk has no work of its own to lose. The
+    /// from trunk, or when all of trunk was on the remote branch when that was `last_seen` (as
+    /// `fetch_advance` answers both): the branch was rewritten since, and trunk has no work of its own to lose. The
     /// commit enters jj as jj's git import brings a new head in (`import_head_commits`, then
     /// `add_head`); no operation is committed unless trunk moves. Commits trunk leaves stay in
     /// the store (jj keeps a ref to each head), so tasks based on them and records naming them
     /// go on.
-    fn advance_to(&self, repo: &str, url: &str, branch: &str, to: ChangeId) -> Result<Advance> {
-        let git_dir = self.repo_dir(repo).join("git");
-        let last_seen = seen(&git_dir, url, branch);
+    fn advance_to(
+        &self,
+        repo: &str,
+        url: &str,
+        branch: &str,
+        (to, last_seen): (ChangeId, Option<String>),
+    ) -> Result<Advance> {
         let outcome = self.advance_from(repo, branch, last_seen.as_deref(), to)?;
         let (Advance::FastForwarded { to: on_trunk, .. }
         | Advance::Rewritten { to: on_trunk, .. }
@@ -1385,12 +1397,12 @@ impl Inner {
             return Ok(outcome);
         };
         if last_seen.as_ref() != Some(&on_trunk.0) {
-            set_seen(&git_dir, url, branch, &on_trunk.0)?;
+            set_seen(&self.repo_dir(repo).join("git"), url, branch, &on_trunk.0)?;
         }
         Ok(outcome)
     }
 
-    /// `advance_to`, given what was last seen of the branch and leaving that as it is.
+    /// `advance_to`, which leaves what was seen of the branch as it is.
     fn advance_from(
         &self,
         repo: &str,
@@ -1817,11 +1829,11 @@ impl Vcs for JjVcs {
     async fn advance_trunk(&self, repo: &str, remote_url: &str, branch: &str) -> Result<Advance> {
         let (name, url, b) = (repo.to_owned(), remote_url.to_owned(), branch.to_owned());
         // the network part without the per-repo lock, as `push_backup`
-        let to = self
+        let fetched = self
             .read(repo, move |i| i.fetch_advance(&name, &url, &b))
             .await?;
         let (name, url, b) = (repo.to_owned(), remote_url.to_owned(), branch.to_owned());
-        self.run(repo, move |i| i.advance_to(&name, &url, &b, to))
+        self.run(repo, move |i| i.advance_to(&name, &url, &b, fetched))
             .await
     }
 
@@ -1931,5 +1943,43 @@ impl Vcs for JjVcs {
     async fn resolve_commit(&self, repo: &str, id: &str) -> Result<ChangeId> {
         let (name, id) = (repo.to_owned(), id.to_owned());
         self.read(repo, move |i| i.resolve_commit(&name, &id)).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A merge's push lands between the fetch of an advance and the rest of it.
+    #[tokio::test]
+    async fn a_push_that_lands_during_a_fetch_does_not_take_trunk_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let git = |args: &[&str]| git_cmd(dir.path(), args).unwrap();
+        git(&["init", "-q", "-b", "main", "src"]);
+        std::fs::write(at("src/a.py"), "a = 1\n").unwrap();
+        git(&["-C", "src", "add", "-A"]);
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        git(&[&["-C", "src"], &who[..], &["commit", "-qm", "init"]].concat());
+        git(&["clone", "-q", "--bare", "src", "remote.git"]);
+        let url = at("remote.git").to_str().unwrap().to_owned();
+
+        let vcs = JjVcs::new(at("store"), at("ws"));
+        let first = vcs.init_repo("demo", &at("src")).await.unwrap();
+        vcs.push_backup("demo", &url, None).await.unwrap();
+        let fetched = vcs.inner.fetch_advance("demo", &url, "main").unwrap();
+        assert_eq!(fetched.0, first);
+
+        vcs.create_workspace("demo", "t1").await.unwrap();
+        std::fs::write(at("ws/demo/t1/b.py"), "b = 1\n").unwrap();
+        let head = vcs.snapshot("demo", "t1").await.unwrap();
+        vcs.merge_task("demo", "t1", &head, "t1").await.unwrap();
+        let merged = vcs.push_backup("demo", &url, None).await.unwrap();
+        assert_ne!(merged, first);
+
+        let outcome = vcs.inner.advance_to("demo", &url, "main", fetched);
+        let (trunk, remote) = (merged.clone(), first);
+        assert_eq!(outcome.unwrap(), Advance::Ahead { trunk, remote });
+        assert_eq!(vcs.trunk("demo").await.unwrap(), merged);
     }
 }

@@ -167,3 +167,78 @@ async fn a_task_started_before_the_rewrite_is_submitted_and_merged_after_it() {
     let (_, log) = call(&e.app, "GET", "/v1/repos/demo/log?limit=2", None).await;
     assert_eq!(log["commits"][1]["change"], amended.as_str(), "{log}");
 }
+
+/// Main's index as a pass that was cut off leaves it: main has `app/greeter.py`, the index does
+/// not, and holds a file main no longer has; `forgotten`, it does not say which commit it holds.
+async fn cut_off(e: &Env, holds: &str, forgotten: bool) {
+    let run = async |sql: &str| {
+        let q = sqlx::query(sql).execute(e.store.pool()).await;
+        q.unwrap();
+    };
+    run("DELETE FROM symbols WHERE scope = 'main' AND path = 'app/greeter.py'").await;
+    run("DELETE FROM index_files WHERE scope = 'main' AND path = 'app/greeter.py'").await;
+    if forgotten {
+        run("INSERT INTO index_files (repo, scope, path, content_hash)
+             VALUES ('demo', 'main', 'app/gone.py', 'x')")
+        .await;
+        run(
+            "INSERT INTO symbols (repo, scope, path, qname, name, kind, signature, start_line, end_line)
+             VALUES ('demo', 'main', 'app/gone.py', 'gone', 'gone', 'function', 'def gone()', 1, 2)",
+        )
+        .await;
+        run("DELETE FROM index_scopes WHERE scope = 'main'").await;
+    } else {
+        run(&format!(
+            "UPDATE index_scopes SET change_id = '{holds}' WHERE scope = 'main'"
+        ))
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_a_revert_and_an_undo_finish_an_index_that_was_cut_off() {
+    let e = env().await;
+    // the commit before `app/greeter.py`
+    let greeter = std::fs::read_to_string(e.src_path.join("app/greeter.py")).unwrap();
+    let bare = commit(&e, &[("app/greeter.py", None)], false);
+    advance(&e).await;
+    commit(&e, &[("app/greeter.py", Some(&greeter))], false);
+    advance(&e).await;
+    let all = indexed(&e).await;
+    assert!(
+        all.iter().any(|s| s.starts_with("app/greeter.py")),
+        "{all:?}"
+    );
+
+    let last = async |op: &str, agent: &str| {
+        let (_, tasks) = call(&e.app, "GET", "/v1/tasks?repo=demo", None).await;
+        // newest first
+        let mut tasks = tasks["tasks"].as_array().unwrap().iter();
+        let t = tasks.find(|t| t["status"] == "merged").unwrap();
+        let uri = format!("/v1/tasks/{}/{op}", t["id"].as_str().unwrap());
+        let (status, r) = call(&e.app, "POST", &uri, Some(json!({"agent": agent}))).await;
+        assert_eq!(status, StatusCode::OK, "{op}: {r}");
+    };
+    for (i, forgotten) in [false, true].into_iter().enumerate() {
+        cut_off(&e, &bare, forgotten).await;
+        merge_change(&e, &format!("Upper {i}"), "app/util.py", UPPER).await;
+        assert_eq!(indexed(&e).await, all, "merge, forgotten: {forgotten}");
+        cut_off(&e, &bare, forgotten).await;
+        last("revert", "merger").await;
+        assert_eq!(indexed(&e).await, all, "revert, forgotten: {forgotten}");
+        merge_change(&e, &format!("Strip {i}"), "app/util.py", STRIP).await;
+        cut_off(&e, &bare, forgotten).await;
+        last("undo", "merger").await;
+        assert_eq!(indexed(&e).await, all, "undo, forgotten: {forgotten}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reindex_drops_the_files_main_no_longer_has() {
+    let e = env().await;
+    let all = indexed(&e).await;
+    cut_off(&e, "", true).await;
+    let (status, r) = call(&e.app, "POST", "/v1/reindex", Some(json!({"repo": "demo"}))).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(indexed(&e).await, all);
+}

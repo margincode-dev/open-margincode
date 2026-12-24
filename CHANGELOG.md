@@ -11,6 +11,9 @@
   `rewritten: true`. Open tasks keep their work and take the new main at `av sync`. A backup
   branch of its own name, such as `av-main`, goes along when it still holds what was pushed last
   (after an `undo` too, which it refused before); a branch named as main is never forced.
+- **A stop in the middle of a merge or a pull leaves no hole in the index.** Main had moved and its
+  symbols had not; a later merge, revert or undo then called the index current. Each now finishes
+  what was cut off first, as an advance does. `av reindex` also drops the files main no longer has.
 
 ## 0.0.13 (2026-12-24)
 

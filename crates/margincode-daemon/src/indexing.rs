@@ -16,8 +16,8 @@ pub(crate) fn is_indexable(path: &str) -> bool {
         .is_some_and(|(_, ext)| INDEXABLE_EXTS.contains(&ext))
 }
 
-/// Indexes every indexable file of `change` into `(repo, scope)`, then records the scope as
-/// reflecting `change`. Used for `main` (and tests); task scopes use overlays instead.
+/// Indexes every indexable file of `change` into `(repo, scope)`, drops the paths `change` no
+/// longer has, then records the scope as reflecting `change`. Used for `main` (and tests); task scopes use overlays instead.
 pub(crate) async fn index_change(
     state: &AppState,
     repo: &str,
@@ -49,6 +49,12 @@ pub(crate) async fn index_change(
         total.unchanged += stats.unchanged;
         total.skipped += stats.skipped;
         total.failed += stats.failed;
+    }
+    let files: HashSet<String> = files.into_iter().collect();
+    let mut gone = state.index.overlay_paths(repo, scope).await?;
+    gone.retain(|p| !files.contains(p));
+    if !gone.is_empty() {
+        state.index.remove_paths(repo, scope, &gone).await?;
     }
     state.index.set_scope_change(repo, scope, change).await?;
     Ok(total)

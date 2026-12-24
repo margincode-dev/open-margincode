@@ -784,7 +784,8 @@ packs still return and carry the note `semantic`: they used Postgres full-text i
 daemon with no semantic layer does (a pack waits 150 ms for the semantic search). After
 changing the embedding model, run `margincode reindex` with no `--repo` (it recreates the collections at
 the new dimension); `margincode reindex --repo NAME` rebuilds one repo. Reindex also brings `main`'s
-code index up to date (unchanged files are skipped by content hash); after upgrading past migration
+code index up to date (unchanged files are skipped by content hash, files `main` no longer has are
+dropped); after upgrading past migration
 `0020` (constants became symbols), run it once so existing repos are extracted again. TEI downloads its model on first
 start, which can take minutes; `scripts/smoke.sh` does not wait for it.
 

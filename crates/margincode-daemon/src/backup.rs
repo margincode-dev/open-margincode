@@ -184,9 +184,7 @@ pub const ADVANCE_BRANCH: &str = "main";
 /// Advances `repo`'s trunk from `branch` of `remote` (`Vcs::advance_trunk`) under the merge
 /// lock. When trunk moved it does for main what a merge does: a `trunk:advanced` event (with
 /// `rewritten: true` when that was no fast-forward), and main's index and the lean-build config
-/// brought to the new trunk. A daemon that stopped in between left the index at another commit
-/// than main: whatever the outcome, that is finished here (one query when there is nothing to
-/// finish).
+/// brought to the new trunk, whatever the outcome (`finish_index`).
 pub(crate) async fn advance_trunk(
     st: &AppState,
     repo: &str,
@@ -212,12 +210,19 @@ pub(crate) async fn advance_trunk(
     | Advance::UpToDate { head: main }
     | Advance::Ahead { trunk: main, .. }
     | Advance::Diverged { trunk: main, .. }) = &outcome;
+    finish_index(st, repo, main).await?;
+    Ok(outcome)
+}
+
+/// Brings main's index to `main`, under the merge lock. A daemon that stopped between a move of
+/// main and its index left the index at another commit; one query when it did not.
+pub(crate) async fn finish_index(st: &AppState, repo: &str, main: &ChangeId) -> Result<()> {
     let indexed = st.index.scope_change(repo, "main").await?;
     if indexed.as_ref() != Some(main) {
         catch_up(st, repo, indexed.as_ref(), main).await?;
         crate::build_cache::ensure_logged(st, repo).await;
     }
-    Ok(outcome)
+    Ok(())
 }
 
 /// Brings main's index from the commit it holds (`from`) to `main`, and the memory records whose

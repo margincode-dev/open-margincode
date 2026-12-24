@@ -1,19 +1,51 @@
 # Changelog
 
-## Unreleased
-
-- **Plugin for Claude Code: ready for memory without tasks.** After installing, the setup skill says to
-  keep working as usual and offers a task as an option, and the plugin has its own README, icon and
-  privacy link. On Claude Code 2.1.275 or later it installs in one line:
-  `claude plugin install margincode --marketplace margincode-dev/open-margincode`.
-
 ## 0.0.13 (2026-12-24)
 
-`av` installs on more machines, and Cursor and Antigravity remember. The install works on older Linux,
-on Windows in one line and on Intel Macs. After `av login`, sessions in Cursor and Antigravity start
-with the project's memory; in 0.0.12 they started without it and said nothing. Run `av login` again for
-Cursor once you have updated.
+`av` keeps what agents write, and installs on more machines. A power cut no longer loses the last notes,
+and a session that has to start without memory says so. Cursor, Antigravity and OpenCode sessions start
+with the project's memory; in 0.0.12 they started without it and said nothing. The install works on older
+Linux, on Windows in one line and on Intel Macs. After the update, stop and start your daemon (`av down`,
+then `av up`) and run `av login`, or `av init`, once more: that puts the new hooks in place.
 
+- **Lite mode's own Postgres writes safely.** It ran with `fsync` off, so a power cut or a system
+  crash could lose the last notes, or leave a database that did not start. It now syncs each write
+  to the disk. An existing database gets this at the daemon's next start (`av down`, then `av up`).
+- **A session that starts without memory says so, and why.** When the workspace does not answer,
+  refuses the login, or has no project under the folder's name, the session-start hook tells the
+  agent in one line, with what to do (`av login …`, `av up`, `av context`); before, it said nothing.
+  In a folder that is not connected, while a workspace you are signed in to has a project of its
+  name, it names the `av login` to run. A folder that has nothing to do with av still hears
+  nothing. The hook now waits up to 35 s (it was 15) for a daemon on another machine, so a sleeping
+  workspace has time to wake up, and such a session is still asked for its records at the end. Run
+  `av login` or `av init` again to get the longer hook limit too; Codex then asks to trust the hooks
+  again.
+- **OpenCode sessions get the project's memory.** Outside an `av` task the plugin threw the
+  session-start pack away and left the notes on a file out when it was read; both now reach the
+  model. Run `av login --for opencode` or `av init --for opencode` again to get the new plugin.
+- **Hooks find `av` when the agent's `PATH` lacks it.** An agent opened from the desktop, or a
+  terminal without the installer's `export PATH=…` line, ran none of av's hooks and said nothing.
+  On macOS and Linux the hooks that `av login` and `av init` write for Claude Code, Codex, Grok
+  Build, Cursor and Antigravity now carry the directory of `av`. Run either again to replace the
+  old ones.
+- **`av login --name NAME` works in a folder of another name.** The name is now kept with the
+  folder's login, so the hooks, `av record` and `av context` use that project there and in its git
+  worktrees. Before, it changed nothing: they went by the folder's name, and found no project or,
+  when another project had that name, the wrong one.
+- **In a folder that is not connected, `av` names the login to run.** With a login stored and no
+  daemon on this machine, `av record`, `av context` and the other commands said only to start one
+  with `av up`; they now add the `av login …` that connects the folder.
+- **No version warning about a server you cannot update.** `av` warned on every command when a
+  server elsewhere ran another version. It now warns only for a daemon on this machine; a command
+  that a server is too old for still says so.
+- **MCP connects again by itself after a restart of the daemon.** A session the daemon no longer
+  knows is now refused as MCP clients expect it (`404`, code `-32001`, `Session not found`), so an
+  agent such as Claude Code opens a new one instead of failing every tool until it is restarted.
+- **A note for one project never lands in another's task.** The MCP tools `record` and
+  `get_context` given `repo` used the agent's one open task even when it was in another project.
+  They now use a task of the named project, else that project's memory, and `record` answers which
+  memory kept the note. A `repo` the daemon does not have is now refused there, also with a task
+  open.
 - **`av init` ends with one next step.** The last lines of `av init` and `av login` now say to
   restart the agent and ask it what it remembers about the project; tasks come below, as optional.
   Outside a git repository, the error says how to fix it: go to the project's folder, or run
@@ -45,6 +77,10 @@ Cursor once you have updated.
 - **Intel macOS builds.** Releases now include `x86_64-apple-darwin` (CLI and daemon);
   `install.sh`, npm and cargo-binstall pick it up, and the Homebrew formula with the release that
   first has it.
+- **Plugin for Claude Code: ready for memory without tasks.** After installing, the setup skill says to
+  keep working as usual and offers a task as an option, and the plugin has its own README, icon and
+  privacy link. On Claude Code 2.1.275 or later it installs in one line:
+  `claude plugin install margincode --marketplace margincode-dev/open-margincode`.
 - **A short one-line install.** `curl -fsSL https://open.margincode.dev/install.sh | sh` (the
   site redirects to `scripts/install.sh` on `main`); the README lists every install route in one place.
 - **Embeddings from any OpenAI-compatible endpoint.** `AV_EMBED_PROVIDER=openai` with
@@ -57,6 +93,29 @@ Cursor once you have updated.
   left out, not listed in the footer. A pack of 600 tokens or more with no record for History or
   Conflicts says `Nothing known here: no recorded decision or dead end fits this task.` instead of
   leaving the section out. Packer version 24.
+- **A task's pack keeps its memory when semantic search is late or down.** The pack then takes in
+  the records that share any word with the goal, as it does with no semantic layer; before, a
+  record needed every word of the goal, so the pack mostly had none and said `Nothing known here`.
+  It no longer says that when semantic search did not answer.
+- **The newest notes come first at session start.** A session with no task now opens with the 3
+  newest records an agent or a person wrote, whatever their kind, then the ranking as before.
+  Before, a note written today was missing once a project had about 30 records, because decisions
+  and dead ends rank above notes. When the pack cannot list everything it left out, its last line
+  now names `av search`. Packer version 25.
+- **`av search` finds notes when not every word matches.** When no record has every word of the
+  query, `av search` and MCP `search_history` say so and show the best 5 that have some of them;
+  before, they said that nothing matches. The route's answer has a new field, `some_words`.
+- **New notes are searchable by meaning during an import.** The embedding queue now takes records
+  and conventions before code, so a note written while a repository is being imported no longer
+  waits for all of its code.
+- **A push no longer marks the notes written with its code as changed.** An agent records while it
+  writes the code, before `main` has it. The first change that following a checkout or a remote
+  brings to a note's file within a day is now taken as the code the note is about; the next one
+  marks it `(changed since recorded)`. A note about a file `main` did not have yet is marked too
+  once that file changes again; before, it never was.
+- **An advance of `main` that was cut off is finished by the next one.** When the daemon stopped
+  after `main` moved and before its code index did, the index stayed behind for good, deleted
+  files included. The next advance now indexes what is missing.
 - **Agents are asked to say where a fact lives and how to check it.** The session-start line's
   example record now has a body (`where: src/app.py:changed_fn; check: pytest -k changed_fn`),
   and the Stop hook's requests, the MCP `record` tool's description and `av record --body`'s help

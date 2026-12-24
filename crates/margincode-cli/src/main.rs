@@ -2601,10 +2601,10 @@ fn run(cli: Cli, url_given: bool) -> Result<()> {
         workspace.or(here).as_deref(),
     )?;
     let (url, token) = (target.url.clone(), target.token.clone());
-    run_cmd(cli, url, token).map_err(|e| target.explain(e))
+    run_cmd(cli, url, url_given, token).map_err(|e| target.explain(e))
 }
 
-fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
+fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Result<()> {
     let client = Client::new(&url, token.clone(), client::caller_from_env()?);
     match &cli.cmd {
         Cmd::Up => local::up(&client, &url)?,
@@ -3432,7 +3432,10 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             let cwd = std::env::current_dir().map_err(|e| CliError::Local(e.to_string()))?;
             let roots = claude_mem::roots(&cwd);
             let repo = match repo_for(&cli, &client, repo) {
-                Err(CliError::NoTask) => local::repo_name(&roots[0]),
+                Err(CliError::NoTask) => local::known_repo(&client, &roots[0])
+                    .ok()
+                    .flatten()
+                    .map_or_else(|| local::repo_name(&roots[0]), |(_, repo)| repo),
                 r => r?,
             };
             let db = match db {
@@ -3851,6 +3854,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 outside_hook,
             } => hook::session_start(
                 &client,
+                url_given,
                 &hook::hook_agent(&cli.agent),
                 *budget,
                 code,
@@ -3876,6 +3880,9 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             let hits = r["records"].as_array().cloned().unwrap_or_default();
             if hits.is_empty() {
                 println!("no records match {query:?} in {repo}");
+            }
+            if r["some_words"] == true {
+                println!("no record in {repo} has all of these words; these have some:");
             }
             for h in hits {
                 let home = match h["home"].as_str() {

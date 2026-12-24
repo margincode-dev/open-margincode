@@ -601,7 +601,7 @@ pub trait IntentStore: Send + Sync {
         limit: usize,
     ) -> Result<Vec<Record>>;
     /// Full-text over `records.tsv` for any one of `terms` (`search_records_fts` needs all of its
-    /// words), best `ts_rank` first, ties as there. Leaves out `task`'s own records, superseded
+    /// words), best `ts_rank` for its length first, ties as there. Leaves out `task`'s own records, superseded
     /// records and other repos. No term with a lexeme returns an empty vec.
     async fn search_records_any_word(
         &self,

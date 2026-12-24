@@ -442,7 +442,7 @@ fn render_bundle(
         let note = (hint && *group == "records" && !items.is_empty()).then_some(CORRECT_HINT);
         push_section_noted(&mut out, heading, note, &items, true);
     }
-    push_footer(&mut out, omitted, omitted_total, tokens, budget);
+    push_footer(&mut out, omitted, omitted_total, tokens, budget, "");
     out
 }
 

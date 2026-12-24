@@ -476,8 +476,9 @@ The daemon can also run on the host (`cargo run -p margincode-daemon`) against t
   anchors and hashes, any cited receipt and an outbox row in one transaction.
 - **Context**: gather candidates (Postgres, the index, jj file reads, and semantic search if it is
   configured), score, fit the budget, render, update the session ledger, store the receipt.
-- **Outbox worker**: every second, claims up to 32 outbox rows (`FOR UPDATE SKIP LOCKED`, one
-  worker per database via an advisory lock), embeds runs of upserts in one call, and writes them
+- **Outbox worker**: every second, claims up to 32 outbox rows, records and conventions before
+  code, so that a note written during an import does not wait for it (`FOR UPDATE SKIP LOCKED`,
+  one worker per database via an advisory lock), embeds runs of upserts in one call, and writes them
   to Qdrant. A failed row is retried with backoff and never blocks the others.
 
 ### Concurrency
@@ -530,7 +531,8 @@ Several agents work against one daemon at once:
   branch; 120 s timeout, no credential prompts) and, when it descends from main, fast-forwards
   main to it: main's index, the lean-build config and the backup follow, as after a merge, and the
   feed gets a `trunk:advanced` event (`{from, to, remote, branch}`, the remote without any
-  credentials in its URL). Answers: `200` `{outcome: "fast_forwarded", from, to}`, `{outcome:
+  credentials in its URL). When the daemon stopped after main moved and before its index did, the
+  next advance indexes what is missing, whatever its answer. Answers: `200` `{outcome: "fast_forwarded", from, to}`, `{outcome:
   "up_to_date", head}` or `{outcome: "ahead", trunk, remote}` (the remote is behind main: nothing
   to take); `409` `{outcome: "diverged", trunk, remote, error}` when neither contains the other
   (main is unchanged; a squash merge on the remote does this); `400` with no remote to use. `av
@@ -558,7 +560,8 @@ database's locale.
 2 s before the CLI tries IPv4); `av down` stops it; `av init` calls `av up` when no daemon
 answers. With no `AV_DATABASE_URL`, the daemon runs its own user-space Postgres 16: release
 builds carry it inside the binary (feature `bundled-postgres`), source builds download it on first
-start. Postgres refuses to run as root. Semantic search is off unless you also set `AV_QDRANT_URL`
+start. It syncs each write to the disk (`fsync` on), so a power cut loses no record that was
+answered as stored. Postgres refuses to run as root. Semantic search is off unless you also set `AV_QDRANT_URL`
 and an embedder (below); packs then rank by structure and Postgres full-text: code by the goal's
 words, and other tasks' records that share any one of the goal's words come in as well as those
 anchored near the task (not marked degraded).
@@ -606,6 +609,11 @@ file that was there and holds nothing of av's yet (no `av hook` command, no `X-A
 the first time `av init` changes it, and never written over, however often `av init` runs again.
 A file av made from nothing gets no `.bak`, nor does a hooks file git tracks (the repository's
 `.cursor/hooks.json` once committed): git holds its earlier version.
+
+On macOS and Linux the hook commands `av init` writes put the directory of this `av` at the end of
+`PATH` first (`export PATH="$PATH":'<directory>'; command -v av …`), so they also run for an agent
+started without it, for example from the desktop. The repository's `.cursor/hooks.json` gets no
+such path, and on Windows the installer sets the user's `PATH`.
 
 `av uninstall [--for AGENT]... [--cursor-project] [--path FILE] [--dry-run]` undoes the agent wiring of `av init`
 (and of `integrations/claude-code/install.sh`), entry by entry, with no daemon: the hook entries
@@ -659,6 +667,9 @@ does (`--name`, `--for` and `--no-claude` as there). Unlike `av init`, it replac
 Claude Code already has (`claude mcp remove`, then `add`), so the entry holds this login's
 address and token; the other agents' entries are rewritten by `av init` anyway. When the daemon
 has repositories but none named like this directory, it lists them and says to pass `--name`.
+The name given there is kept with the binding: the hooks, `av record`, `av context` and the other
+commands then use that project in this folder and in its linked worktrees, whatever the folder is
+called, and a later `av login` without `--name` keeps it. `av logout` forgets it.
 Outside a repository it stores the login and
 says to run it again in one. When exactly one stored login of the same address still works (an
 authorised `GET /v1/repos` on its address), `av login` reuses it and opens no browser: a second
@@ -693,7 +704,8 @@ from `av logout` is left to show.
     "<address av uses>": { "issuer": "<address given to av login>", "token": "...",
                            "expires_at": "...", "account": "...", "org": "..." }
   },
-  "repos": { "<git root>": "<address av uses>" }
+  "repos": { "<git root>": "<address av uses>" },
+  "names": { "<git root>": "<project given with --name>" }
 }
 ```
 
@@ -715,7 +727,9 @@ environment. An agent CLI that reads its MCP server's token from `AV_TOKEN` (Cod
 Gemini, the `mcp-json` file) still needs that variable, and `av login` says so when it
 wires one; Claude Code, Cursor, Antigravity and OpenCode get
 the token written into their own configuration, as with `av init`. When a stored token is refused
-(`401`), the message says to run `av login` with the address it was signed in at.
+(`401`), the message says to run `av login` with the address it was signed in at. In a git repository
+no login is bound to, `av` goes to the daemon of this machine; when none answers there and a login
+is stored, the error adds the `av login` that connects this folder.
 
 The sign-in protocol, for a server that wants to offer it (the field names are those of the OAuth
 device authorization grant, RFC 8628). All bodies are JSON; `{base}` is the address given to
@@ -754,7 +768,8 @@ outbox drained every second, and context packs then also rank by semantic simila
 `qwen3-embedding` one (the default when running the daemon on the host; `ollama pull
 embeddinggemma-2`), otherwise `AV_EMBED_URL` (TEI in compose). The
 container has no `ollama` CLI, so in compose it uses TEI. If Qdrant or the embedder is unreachable,
-packs still return and carry the note `semantic`: they used Postgres full-text instead. After
+packs still return and carry the note `semantic`: they used Postgres full-text instead, as a
+daemon with no semantic layer does (a pack waits 150 ms for the semantic search). After
 changing the embedding model, run `margincode reindex` with no `--repo` (it recreates the collections at
 the new dimension); `margincode reindex --repo NAME` rebuilds one repo. Reindex also brings `main`'s
 code index up to date (unchanged files are skipped by content hash); after upgrading past migration
@@ -2005,10 +2020,16 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   ranks it, its Workspace line `your own checkout`. Without `--focus` its candidates are the
   repo's newest decisions, dead ends and notes from anywhere (this memory, merged and open tasks,
   notes mined from git history, imported drafts marked unchecked; as many as a pack's word lookup
-  takes), superseded ones left out and hidden or disputed ones as in a task's pack; `--focus`
-  steers it like a task's. `--fresh` starts a new session, `--session`/`AV_SESSION` or not.
+  takes), superseded ones left out and hidden or disputed ones as in a task's pack. The 3 newest
+  an agent or a person wrote come first, whatever their kind (not mined notes, imports, rule-file
+  notes or drafts, nor a disputed record or one of abandoned or reverted work), and when the list
+  of what did not fit is cut, its last line names `av search`. `--focus` steers the pack like a
+  task's. `--fresh` starts a new session, `--session`/`AV_SESSION` or not.
 - `av expand <id>` shows a `rec:` or `sym:` id the memory pack or the `pre-read` hook named.
-- `av search` searches the repo's records. Each line ends with the record's home: `(memory)`,
+- `av search` searches the repo's records for every word of the query. When no record has them
+  all, it says so and shows the (at most 5) best of those with some of the words, where a word like
+  `config/flags.yaml` also counts by its parts; the route (`GET /v1/repos/{name}/search`) then
+  answers `"some_words": true`, and MCP `search_history` says it too. Each line ends with the record's home: `(memory)`,
   `(git history)`, `(rule file)` or `(claude-mem import)` for those merged holding tasks (the
   route's `home` field), else `(task <id>)`.
 - The `session-start` hook prints that pack and one line asking the agent to record what the next
@@ -2020,15 +2041,18 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   twice, never when the daemon is down or git does not answer, never on a stop another Stop hook
   blocked (`stop_hook_active`), off with `AV_HOOK_MEMORY_NUDGE=0`. `post-edit` does
   nothing outside a task.
-- MCP: `record` and `get_context` take `repo` when the session has no task (with no `task_id`,
-  and the agent owning no open task); `expand` of a `rec:` id needs no task.
+- MCP: `record` and `get_context` take `repo` when no task of that repository is open (with no
+  `task_id`): a task the agent has open in another repository is left alone, and `record` answers
+  `… in the memory of demo`. `expand` of a `rec:` id needs no task.
 
 The repository is found from the nearest git root: the one imported from it (`git_source`), else
 the one with the name `av init` gives it; in a directory the daemon lacks, everything behaves as
 before (`av record` fails with "no task", the hooks say nothing). The records live on one task
 per repo, `<repo>/memory`, owned by `memory`, merged from the start, no workspace (it shows in task lists, like `git-history`). They
-are anchored, hashed and read at main, so a record is flagged `changed since recorded` once main
-changes its code, and they reach tasks' packs and the pre-read hook in a task like any record. A
+are anchored, hashed and read at main. An agent records while it writes the code, before main has
+it, so the first change an advance of main brings to an anchor's file within a day of the record
+is taken as the code the record is about; the change after it, or a first one later than that,
+flags the record `changed since recorded`. They reach tasks' packs and the pre-read hook in a task like any record. A
 dream's verdict acts on them as on another task's record (a disputed one is marked, a disputed
 draft hidden). Main follows your checkout: each memory pack starts, at most once a minute per
 repo, a fast-forward of main from the branch the repo was imported from (the source's `HEAD`
@@ -3524,7 +3548,8 @@ opens with a warning naming the culprit merge.
   remembers the task it started or claimed (and the claim generation its writes carry). A session that holds
   no task (the task was started by the CLI, as in a checkout made by `av checkout` or `av next --checkout`)
   and was opened with an `X-Av-Agent` header uses the one open task that agent owns, as if `task_id` named
-  it; when the agent owns several, the refusal names them, and it never uses a task another name owns. The agent name is the
+  it; when the agent owns several, the refusal names them, and it never uses a task another name owns.
+  `record` and `get_context` given `repo` look only at tasks of that repository. The agent name is the
   client's name, or an `X-Av-Agent` header. Checked with Claude Code 2.1.308: `claude mcp list` shows `av`
   connected against a locally started daemon.
   Each tool in `tools/list` has a `title` and MCP `annotations` (`readOnlyHint`, `openWorldHint`,
@@ -3560,7 +3585,7 @@ opens with a warning naming the culprit merge.
   `.claude-plugin/marketplace.json`) runs the same four hooks as below from its
   `hooks/hooks.json`, with `av init`'s matchers, timeouts and `"shell": "bash"` (a test keeps
   the two in step), each a no-op when `av` is not on `PATH`. Its timeouts are fixed at the
-  defaults (session start 45 s, pre-read 10 s, post-edit 30 s, stop 660 s, the default wait plus
+  defaults (session start 65 s, pre-read 10 s, post-edit 30 s, stop 660 s, the default wait plus
   60 s); with a longer `AV_HOOK_WAIT_SECS` or budget, Claude Code cancels the hook first.
   `"shell": "bash"` runs the command in sh on macOS and Linux and in Git Bash on Windows, where
   Claude Code would otherwise use PowerShell without Git Bash. When the plugin and
@@ -3644,7 +3669,8 @@ opens with a warning naming the culprit merge.
   so run it again after changing the wait: `AV_HOOK_WAIT_SECS=120 integrations/claude-code/install.sh`.
 
   **When the daemon does not answer.** Each hook waits on the daemon for at most its budget, all its
-  requests together: `session-start` 15 s (`AV_HOOK_SESSION_START_SECS`), `pre-read` 3 s
+  requests together: `session-start` 15 s, or 35 s for a daemon on another machine, which may be a
+  workspace that has to wake up (`AV_HOOK_SESSION_START_SECS`), `pre-read` 3 s
   (`AV_HOOK_PRE_READ_SECS`), `post-edit` 5 s (`AV_HOOK_POST_EDIT_SECS`) and `stop` 10 s
   (`AV_HOOK_STOP_SECS`), whole seconds; `0` makes the hook ask the daemon nothing. Within the
   budget, connecting is still capped at 5 s, as for every command, but the 300 s per request of
@@ -3656,7 +3682,13 @@ opens with a warning naming the culprit merge.
   hook's budget covers what it asks before the wait for work, and starts over for each later look
   at the backlog, so the wait itself is not cut short. Past the budget, or on a refused connection,
   an HTTP error or a wrong token, the hook exits 0 with nothing from the daemon on stdout and a line
-  on stderr for each step that failed, and the agent's tool call goes on. A hook that gave up
+  on stderr for each step that failed, and the agent's tool call goes on. `session-start` outside a
+  task also tells the agent, in one line, that the session starts without the project's memory, why,
+  and what the user can do. It says so where av is meant to work: in a folder with an `av login`,
+  with an address in `AV_URL`, or in a repository whose store is under `$AV_HOME/store` (lite mode).
+  It also says when the workspace has no project under this folder's name and, in a folder that is
+  not connected, when a workspace you are signed in to has one (it asks each for its list of
+  projects, 3 s at most in all). In any other folder it says nothing. A hook that gave up
   because the daemon did not answer in time writes `hooks-unreachable.json` (the daemon's URL and
   the time) into av's home: for the next 30 s the `pre-read` and `post-edit` hooks of every session
   on the machine send that daemon nothing, so a hung daemon costs one budget per 30 s instead of
@@ -3723,8 +3755,8 @@ opens with a warning naming the culprit merge.
   OpenCode server picks up the change by itself. It also writes the plugin `plugins/av.js` beside
   that file (and prints `OpenCode plugin: <path>`), which runs the four hooks: on a session's first
   prompt (and the first after a compaction) `session-start` puts the pack as the session's
-  instruction entry `av-pack`; after `read` OpenCode hands the model other tasks' records with the
-  file (`pre-read`); after `edit`, `write` and `patch` it checkpoints (`post-edit`); when the session
+  instruction entry `av-pack` (outside a task, the repository's memory); after `read` OpenCode hands
+  the model the records about the file with it (`pre-read`); after `edit`, `write` and `patch` it checkpoints (`post-edit`); when the session
   goes idle, `stop` asks once for records and offers queued work as a message that continues the
   session. The idle hook holds the next prompt while it runs, so the wait for work is 1 s unless
   the OpenCode server's environment sets `AV_HOOK_WAIT_SECS`; an interrupt ends it with nothing sent.

@@ -7,6 +7,69 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-23: what the check of losing memory before 0.0.13 left open
+
+Each was reproduced on a local daemon (0.0.12 or 0.0.13's code), unless it says otherwise. No record is
+deleted by any of them; most hide one, or stop something without saying so. In the order to take them.
+
+1. **An import cut half way can never be finished.** Killed during `POST /v1/repos`, the daemon keeps
+   the repository's store without its index; a second import answers `repo ... already exists`, and
+   nothing deletes or renames a repository.
+2. **Rewritten history stops the following of a remote for good.** `git commit --amend`, then
+   `push -f`: every `trunk/advance` answers `409`, also when `main` here holds no work of its own.
+   Guess at a fix: when trunk is the remote head fetched last time, or an ancestor of it, move it.
+3. **Lite mode's Postgres gone, the daemon stays.** After its server process is killed, `/healthz`
+   answers 200, `av up` says `daemon already running`, and every request ends in `500` after 30 s,
+   until a restart. The same after an `av down` interrupted while an agent waits for work, then
+   `av up`: the old daemon stops the new one's server as it ends.
+4. **A dream can hide a record about code that is not on `main` yet, for good.** The verdict is
+   `outdated`, since the code is not there. When the code lands, the record stays hidden and no later
+   dream is handed it, for its verdict holds no hash of the code. `av verdict retract` brings it back.
+5. **Two records named duplicates of each other are both hidden.** A verdict's canonical record is
+   checked when it is proposed, not when it is agreed to.
+6. **One bad character in the dream agent's JSON throws the run away.** `read_output` fails before the
+   round that would let the agent correct it.
+7. **An anchor the repository cannot match is stored without a word.** An absolute path, `./app.py`, a
+   path relative to a subdirectory, or a file `main` lacks: the note is in the session's pack and in
+   search, but not shown when its file is read.
+8. **Only `.py`, `.ts`, `.tsx` and `.rs` symbols are indexed**, so an anchor on a symbol of any other
+   language reads `(anchor_stale)` from its first minute, and a change of that code is never noticed.
+9. **A moved file's records are not shown when it is read** at its new path. They stay in packs, as
+   `(anchor_stale)`.
+10. **A lost or empty Qdrant is not noticed.** The next write makes the collections again, with that
+    one point; packs lose the older records found by meaning until someone runs `av reindex`.
+    Embedding failures are only in `outbox.last_error`, never in the log.
+11. **`av reindex` runs inside its request.** With a slow embedder the CLI gives up after 300 s; the
+    worker's advisory lock then stays on a pooled connection, and the queue stands still for a while.
+12. **Commits made after the first `av init` or `av login` are not mined.** Only those two call `seed`.
+13. **`av import claude-mem` reads the newest 500** and does not say that there are more.
+14. **A batch that fails half way does not name what was not stored** (`av record --json`), so an agent
+    that sends it again stores the first ones twice.
+15. **Two repositories whose directories share a name share one memory.** The name decides; the two
+    `origin` addresses are not compared.
+16. **After an update the old daemon keeps running.** `av up` says `daemon already running` without
+    naming the older version or `av down`.
+17. **A record with tens of kilobytes of one unbroken word slows packs** (70 KB: 0.5 s to 12 s in a
+    debug build). The tokenizer's merge is quadratic there; a cut text would do for counting.
+18. **The pre-read hook does not say how many records it left out** (9 of 26 shown, no line on the 17).
+
+- **Status.** Open.
+
+## 2026-12-23: the daemon guesses which code a note without a task is about
+
+- **Where.** `memory::settle` (`crates/margincode-daemon/src/memory.rs`), called when an advance
+  moves main.
+- **Seen.** A record is hashed at main, not at the code in the agent's checkout, which the daemon
+  never sees. `settle` takes the first change main brings to the file within a day as that code. By
+  reading: a record about code that main already had, which someone else changes within the day, is
+  not marked by that change (the next one marks it); one whose own push comes after somebody
+  else's change to the same file, or more than a day later, is still marked by its own push. And a
+  record written in the seconds between main moving and its index following can be hashed over the
+  wrong lines, as before.
+- **Guess.** `av record` runs in the checkout: if it sent the hash of the anchored code there, the
+  daemon could compare instead of guessing. MCP callers have no such place to read from.
+- **Status.** Open.
+
 ## 2026-12-17: a verdict on one record can quote another record's held words
 
 - **Where.** The verdict routes (`GET /v1/repos/{repo}/verdicts`, `GET /v1/verdicts/{id}`,
@@ -164,7 +227,13 @@ the suspected cause, marked as a guess; the status.
   `av search capped` and `av search retry` do find it.
 - **Ruled out.** Nothing; the cause was not checked.
 - **Guess.** Full-text tokenising keeps `retry.backoff` as one token.
-- **Status.** Open.
+- **2026-12-23.** The guess is right: `backoff` and `retry.backoff` are different lexemes, and so are
+  `billing.py` and `src/billing.py`. When no record has every word, a search now answers records
+  with some of the words, so `av search "why is the retry backoff capped"` finds it (44 of 52
+  queries over 20 notes, 30 before); `av search backoff` still does not. Splitting the records'
+  text at `.`, `/`, `_` and `-` as well finds 48 of the 52: a second `tsvector` column (a
+  migration), or computed in that second search only (about 0.06 s per 1,000 records).
+- **Status.** Open for a single word that a record has only inside a dotted name or a path.
 
 ## 2026-12-12: a handoff record appears in the pack as raw JSON, empty fields included
 

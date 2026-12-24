@@ -23,6 +23,7 @@ mod outcomes;
 mod private;
 mod provenance;
 mod questions;
+mod reindex;
 mod remote;
 mod repo_rules;
 mod routing;

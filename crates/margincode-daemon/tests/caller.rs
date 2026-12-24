@@ -846,3 +846,302 @@ async fn without_a_resolver_the_guard_is_told_no_caller() {
     );
     assert_eq!(margincode_daemon::current_caller(), None);
 }
+
+/// `HeaderKey`, where every name but `ana`'s own is taken: another caller's agent goes by
+/// `<name>-<caller>`, and asking again under that name changes nothing.
+struct Renames;
+
+#[async_trait::async_trait]
+impl CallerResolver for Renames {
+    async fn resolve(&self, headers: &HeaderMap) -> Result<Option<Caller>, String> {
+        HeaderKey.resolve(headers).await
+    }
+
+    async fn agent_name(&self, caller: &Caller, name: &str) -> Result<String, String> {
+        if name == "nobody" {
+            return Err("no such agent".into());
+        }
+        let own = format!("-{}", caller.id);
+        Ok(if caller.id == "ana" || name.ends_with(&own) {
+            name.to_owned()
+        } else {
+            format!("{name}{own}")
+        })
+    }
+}
+
+/// The names a renamed agent's requests carry are the ones it was given, on every route that
+/// names its own agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_goes_by_the_name_its_caller_is_given_on_every_route() {
+    let sink = Arc::new(Reports::default());
+    let usage = sink.clone();
+    let e = env_with(move |s| {
+        s.with_caller_resolver(Arc::new(Renames))
+            .with_usage_sink(usage)
+    })
+    .await;
+    let (_, anas) = start_as(&e, "ana", "cursor").await;
+    assert_eq!(anas["task"]["owner_agent"], "cursor", "{anas}");
+    let (status, bobs) = start_as(&e, "bob", "cursor").await;
+    assert_eq!(status, StatusCode::OK, "{bobs}");
+    assert_eq!(bobs["task"]["owner_agent"], "cursor-bob", "{bobs}");
+    let task = format!("/v1/tasks/{}", id(&bobs));
+
+    // another caller's task stays another's: the name it is owned by is not this caller's
+    let (status, body) = as_key(
+        &e,
+        "bob",
+        "POST",
+        &format!("/v1/tasks/{}/abandon", id(&anas)),
+        json!({"agent": "cursor"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    let note = json!({"kind": "note", "summary": "names are upper case", "agent": "cursor"});
+    for route in [
+        format!("{task}/records"),
+        "/v1/repos/demo/records".to_owned(),
+    ] {
+        let (status, rec) = as_key(&e, "bob", "POST", &route, note.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{route}: {rec}");
+        assert_eq!(rec["author_agent"], "cursor-bob", "{route}: {rec}");
+    }
+    let (status, asked) = as_key(
+        &e,
+        "bob",
+        "POST",
+        &format!("{task}/questions"),
+        json!({"question": "Upper or title case?", "options": ["upper", "title"],
+               "recommended": "upper", "why": "shorter", "depends": "the greeting",
+               "undo": "workspace", "agent": "cursor"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+
+    std::fs::write(
+        ws_dir(&e, &bobs).join("app/util.py"),
+        "def format_name(n):\n    return n.upper()\n",
+    )
+    .unwrap();
+    for (route, body) in [
+        (
+            "submit",
+            json!({"agent": "cursor", "records": [{"kind": "decision", "summary": "upper case",
+                   "anchors": [{"path": "app/util.py"}]}]}),
+        ),
+        (
+            "validate",
+            json!({"agent": "cursor", "command": "pytest", "exit_code": 0}),
+        ),
+    ] {
+        let (status, body) = as_key(&e, "bob", "POST", &format!("{task}/{route}"), body).await;
+        assert_eq!(status, StatusCode::OK, "{route}: {body}");
+    }
+    // the owner under the name it asked for is still the owner
+    let review = json!({"reviewer": "cursor", "verdict": "approve"});
+    let (status, body) = as_key(&e, "bob", "POST", &format!("{task}/review"), review.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = as_key(&e, "cat", "POST", &format!("{task}/review"), review).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for route in ["merge", "undo"] {
+        let (status, body) = as_key(
+            &e,
+            "cat",
+            "POST",
+            &format!("{task}/{route}"),
+            json!({"agent": "cursor"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{route}: {body}");
+    }
+    let (_, shown) = call(&e.app, "GET", &format!("{task}/records"), None).await;
+    let mut authors: Vec<&str> = shown["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["author_agent"].as_str().unwrap())
+        .collect();
+    authors.sort_unstable();
+    authors.dedup();
+    assert_eq!(authors, ["cursor-bob", "cursor-cat"], "{shown}");
+
+    let (status, next) = as_key(
+        &e,
+        "bob",
+        "POST",
+        "/v1/backlog",
+        json!({"repo": "demo", "title": "Cache packs", "goal": "Cache them",
+               "posted_by": "cursor"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{next}");
+    assert_eq!(next["posted_by"], "cursor-bob", "{next}");
+    let (status, next) = as_key(
+        &e,
+        "bob",
+        "POST",
+        "/v1/backlog/next",
+        json!({"agent": "cursor", "session": "s-2", "take": ["work"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{next}");
+    assert_eq!(next["task"]["owner_agent"], "cursor-bob", "{next}");
+    let taken = format!("/v1/tasks/{}", next["task"]["id"].as_str().unwrap());
+    let (status, body) = as_key(&e, "bob", "POST", &format!("{taken}/records"), note.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = as_key(
+        &e,
+        "bob",
+        "POST",
+        &format!("{taken}/handoff"),
+        json!({"agent": "cursor", "done": "half", "remaining": "the rest"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = as_key(
+        &e,
+        "cat",
+        "POST",
+        &format!("{taken}/claim"),
+        json!({"agent": "cursor"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["task"]["owner_agent"], "cursor-cat", "{body}");
+    let (status, body) = as_key(
+        &e,
+        "cat",
+        "POST",
+        &format!("{taken}/abandon"),
+        json!({"agent": "cursor"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, target) = as_key(
+        &e,
+        "bob",
+        "POST",
+        "/v1/targets",
+        json!({"repo": "demo", "title": "Faster", "created_by": "cursor"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{target}");
+    assert_eq!(target["created_by"], "cursor-bob", "{target}");
+    let (status, body) = as_key(
+        &e,
+        "bob",
+        "POST",
+        "/v1/agents/cursor/usage",
+        json!({"input_tokens": 5}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(*sink.0.lock().unwrap(), ["cursor-bob"]);
+
+    let (status, d) = as_key(
+        &e,
+        "bob",
+        "POST",
+        "/v1/repos/demo/dreams",
+        json!({"agent": "cursor"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    assert_eq!(d["dream"]["agent"], "cursor-bob", "{d}");
+
+    let (status, body) = start_as(&e, "bob", "nobody").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("no such agent"),
+        "{body}"
+    );
+}
+
+/// The agent names a usage sink was told.
+#[derive(Default)]
+struct Reports(Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl margincode_daemon::UsageSink for Reports {
+    async fn report(&self, report: margincode_daemon::UsageReport) -> Result<(), String> {
+        self.0.lock().unwrap().push(report.agent);
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_session_works_under_the_name_its_caller_is_given() {
+    let e = env_with(|s| s.with_caller_resolver(Arc::new(Renames))).await;
+    let (status, sid, body) = mcp(&e, &[(KEY, "bob")], initialize()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let headers = [(KEY, "bob"), ("mcp-session-id", sid.as_deref().unwrap())];
+    let (_, _, body) = mcp(
+        &e,
+        &headers,
+        tool_call(
+            "start_task",
+            json!({"repo": "demo", "title": "Upper names", "goal": "Upper case names"}),
+        ),
+    )
+    .await;
+    assert_ne!(body["result"]["isError"], true, "{body}");
+    let (_, _, body) = mcp(
+        &e,
+        &headers,
+        tool_call("record", json!({"kind": "note", "summary": "upper case"})),
+    )
+    .await;
+    assert_ne!(body["result"]["isError"], true, "{body}");
+    let (_, tasks) = call(&e.app, "GET", "/v1/tasks?repo=demo", None).await;
+    assert_eq!(
+        tasks["tasks"][0]["owner_agent"], "claude-code-bob",
+        "{tasks}"
+    );
+    let task = tasks["tasks"][0]["id"].as_str().unwrap();
+    let (_, shown) = call(&e.app, "GET", &format!("/v1/tasks/{task}/records"), None).await;
+    assert!(
+        shown["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["author_agent"] == "claude-code-bob"),
+        "{shown}"
+    );
+}
+
+/// `av` writes the owner of a task into its checkout with the other names `GET /v1/agents` lists
+/// for it, and its hooks stop at a file that names another agent: the name the caller asked for
+/// must be one of them, for that caller only.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_given_name_is_listed_with_the_name_asked_for_as_its_alias() {
+    let e = env_with(|s| s.with_caller_resolver(Arc::new(Renames))).await;
+    let listed = |key: &'static str| {
+        let app = e.app.clone();
+        async move {
+            let (_, v) = call_with(&app, "GET", "/v1/agents", None, &[(KEY, key)]).await;
+            v["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| (a["name"].clone(), a["aliases"].clone()))
+                .collect::<Vec<_>>()
+        }
+    };
+    start_as(&e, "ana", "cursor").await;
+    start_as(&e, "bob", "cursor").await;
+    assert_eq!(listed("ana").await, []);
+    let given = [(json!("cursor-bob"), json!(["cursor"]))];
+    assert_eq!(listed("bob").await, given);
+
+    // a profile under the given name keeps its own aliases and is listed once
+    let put = json!({"aliases": ["bobs"]});
+    let (status, body) = as_key(&e, "bob", "PUT", "/v1/agents/cursor-bob", put).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let given = [(json!("cursor-bob"), json!(["bobs", "cursor"]))];
+    assert_eq!(listed("bob").await, given);
+    let own = [(json!("cursor-bob"), json!(["bobs"]))];
+    assert_eq!(listed("ana").await, own);
+}

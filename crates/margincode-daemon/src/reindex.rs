@@ -1,20 +1,24 @@
-//! `POST /v1/reindex` and the worker's tick: both serialize on one Postgres advisory lock.
+//! `POST /v1/reindex` and the worker's tick, which serialize on one Postgres advisory lock, and the
+//! refill of an index that lost its notes.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
 use margincode_core::{AvError, NewOutbox, OutboxOp, Result, SemanticKind, TaskId};
 use margincode_index::IndexStats;
 use margincode_store::PgStore;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::Postgres;
 
 use crate::AppState;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::worker::{DrainStats, OutboxWorker};
 
 pub const SEMANTIC_LOCK_KEY: i64 = 7_420_002;
@@ -47,12 +51,28 @@ pub async fn worker_tick(pool: &PgPool, worker: &OutboxWorker) -> Result<Option<
     result.map(Some)
 }
 
+/// The last reindex asked for with `wait: false`, by repo (`""` for all of them).
+pub(crate) type Reindexes = Arc<Mutex<HashMap<String, ReindexJob>>>;
+
+#[derive(Clone, Serialize)]
+pub(crate) struct ReindexJob {
+    /// `running`, `done` or `failed`.
+    state: &'static str,
+    #[serde(flatten)]
+    report: Option<ReindexReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
 #[derive(Deserialize, Default)]
 pub(crate) struct ReindexRequest {
     repo: Option<String>,
+    /// `false`: answer `202` at once; the client polls `GET /v1/reindex`. The reindex runs on a
+    /// task of its own either way, so a client that goes away does not stop it.
+    wait: Option<bool>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct ReindexReport {
     repo: Option<String>,
     /// Files of main whose symbols were extracted again; unchanged files are skipped by content
@@ -60,25 +80,118 @@ pub(crate) struct ReindexReport {
     code_files_reindexed: usize,
     enqueued: usize,
     upserted: usize,
+    /// Rows left for the worker, which goes on with them (an embedder that refuses for a while).
+    left: i64,
     degraded: Vec<String>,
 }
 
 pub(crate) async fn reindex(
     State(st): State<AppState>,
     body: Option<Json<ReindexRequest>>,
-) -> ApiResult<ReindexReport> {
-    let repo = body
-        .and_then(|Json(b)| b.repo)
-        .filter(|r| !r.trim().is_empty());
-    let mut conn = st.pg.pool().acquire().await.map_err(serr)?;
-    sqlx::query("SELECT pg_advisory_lock($1)")
-        .bind(SEMANTIC_LOCK_KEY)
-        .execute(&mut *conn)
-        .await
-        .map_err(serr)?;
-    let result = run(&st, repo.as_deref()).await;
-    unlock(&mut conn).await;
-    Ok(Json(result?))
+) -> std::result::Result<(StatusCode, Json<Value>), ApiError> {
+    let Json(ask) = body.unwrap_or_default();
+    let repo = ask.repo.filter(|r| !r.trim().is_empty());
+    if ask.wait.unwrap_or(true) {
+        let report = locked_run(&st, repo).await?;
+        return Ok((StatusCode::OK, Json(json!(report))));
+    }
+    let key = repo.clone().unwrap_or_default();
+    let running = ReindexJob {
+        state: "running",
+        report: None,
+        error: None,
+    };
+    let last = jobs(&st).insert(key.clone(), running.clone());
+    if last.is_none_or(|job| job.state != "running") {
+        tokio::spawn(async move {
+            let (state, report, error) = match locked_run(&st, repo).await {
+                Ok(report) => ("done", Some(report), None),
+                Err(e) => ("failed", None, Some(e.to_string())),
+            };
+            let job = ReindexJob {
+                state,
+                report,
+                error,
+            };
+            jobs(&st).insert(key, job);
+        });
+    }
+    Ok((StatusCode::ACCEPTED, Json(json!(running))))
+}
+
+fn jobs(st: &AppState) -> std::sync::MutexGuard<'_, HashMap<String, ReindexJob>> {
+    st.reindexes.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Deserialize)]
+pub(crate) struct JobQuery {
+    #[serde(default)]
+    repo: String,
+}
+
+/// The last reindex of `repo` (or of all) asked for with `wait: false`, while it runs with how
+/// many rows are left. In memory: a daemon that started since knows none.
+pub(crate) async fn reindex_job(
+    State(st): State<AppState>,
+    Query(q): Query<JobQuery>,
+) -> ApiResult<Value> {
+    let job = jobs(&st).get(&q.repo).cloned();
+    let job = job.ok_or_else(|| AvError::NotFound("no reindex since the daemon started".into()))?;
+    let mut answer = json!(job);
+    if job.state == "running" {
+        let repo = Some(q.repo.as_str()).filter(|r| !r.is_empty());
+        answer["left"] = json!(st.pg.outbox_count(repo).await?);
+    }
+    Ok(Json(answer))
+}
+
+/// [`run`] under the lock, on a task of its own: a caller that is dropped would leave the lock on
+/// a pooled connection and the work half done.
+async fn locked_run(st: &AppState, repo: Option<String>) -> Result<ReindexReport> {
+    let st = st.clone();
+    let run = tokio::spawn(async move {
+        let mut conn = st.pg.pool().acquire().await.map_err(serr)?;
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(SEMANTIC_LOCK_KEY)
+            .execute(&mut *conn)
+            .await
+            .map_err(serr)?;
+        let result = run(&st, repo.as_deref()).await;
+        unlock(&mut conn).await;
+        result
+    });
+    run.await
+        .map_err(|e| AvError::Index(format!("the reindex stopped: {e}")))?
+}
+
+/// Queues everything for the vector index again when it lost its notes: it holds less than half of
+/// the records that Postgres has and no longer queues for it (a volume that was wiped, a restored
+/// backup). Packs would go on without the older notes and nobody would know. It drops nothing, as
+/// [`reindex`] does: nobody asked for it, and another daemon may use the same Qdrant. Returns
+/// whether it did.
+pub async fn refill_if_lost(st: &AppState) -> Result<bool> {
+    let Some(vectors) = &st.vectors else {
+        return Ok(false);
+    };
+    let want = st.pg.count_embedded_records().await?;
+    let have = vectors.count(SemanticKind::Record).await?;
+    if have * 2 >= want {
+        return Ok(false);
+    }
+    let rows = rebuild_rows(st, None).await?;
+    let queued = rows.len();
+    tracing::warn!(
+        have,
+        want,
+        queued,
+        "the search index lost notes: filling it again"
+    );
+    let mut tx = st.pg.pool().begin().await.map_err(serr)?;
+    for rows in rows.chunks(1000) {
+        PgStore::enqueue_many(&mut *tx, rows).await?;
+    }
+    tx.commit().await.map_err(serr)?;
+    Ok(true)
 }
 
 async fn run(st: &AppState, repo: Option<&str>) -> Result<ReindexReport> {
@@ -91,8 +204,8 @@ async fn run(st: &AppState, repo: Option<&str>) -> Result<ReindexReport> {
         .execute(&mut *tx)
         .await
         .map_err(serr)?;
-    for row in &rows {
-        PgStore::enqueue(&mut *tx, row).await?;
+    for rows in rows.chunks(1000) {
+        PgStore::enqueue_many(&mut *tx, rows).await?;
     }
     tx.commit().await.map_err(serr)?;
 
@@ -101,6 +214,7 @@ async fn run(st: &AppState, repo: Option<&str>) -> Result<ReindexReport> {
         code_files_reindexed,
         enqueued,
         upserted: 0,
+        left: enqueued as i64,
         degraded: code_degraded,
     };
     let (Some(embedder), Some(vectors), Some(worker)) =
@@ -126,12 +240,13 @@ async fn run(st: &AppState, repo: Option<&str>) -> Result<ReindexReport> {
     loop {
         let stats = worker.drain_once().await?;
         report.upserted += stats.done;
+        report.left = st.pg.outbox_count(repo).await?;
         // Stop when nothing more can be claimed now (failed rows wait for their backoff).
-        if stats.done == 0 || st.pg.outbox_count(repo).await? == 0 {
+        if stats.done == 0 || report.left == 0 {
             break;
         }
     }
-    if st.pg.outbox_count(repo).await? > 0 {
+    if report.left > 0 {
         report.degraded.push("semantic".into());
     }
     Ok(report)

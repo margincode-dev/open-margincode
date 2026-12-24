@@ -61,7 +61,7 @@ pub use ext::{
     MemoryAction, MergeGuard, NoCaller, NoCheckpointHook, NoUsage, ProfileAction, RuleChange,
     RuleKind, ToolAnnotations, ToolHandler, UsageReport, UsageSink, current_caller,
 };
-pub use reindex::{SEMANTIC_LOCK_KEY, worker_tick};
+pub use reindex::{SEMANTIC_LOCK_KEY, refill_if_lost, worker_tick};
 pub use remote::MAX_PATCH_BYTES;
 pub use serve::{BoxError, run_with, serve_with, shutdown_signal};
 pub use wiring::{Config, build_state, embed_authorization};
@@ -126,11 +126,15 @@ pub struct AppState {
     task_locks: Arc<Mutex<HashMap<TaskId, Arc<tokio::sync::Mutex<()>>>>>,
     guard: Arc<dyn MergeGuard>,
     pub(crate) callers: Arc<dyn ext::CallerResolver>,
+    /// Agent names callers were given in place of the ones they asked for (`own_name`), in memory:
+    /// `av` reads them (`GET /v1/agents`) right after the request that was given one.
+    given_names: Arc<Mutex<Vec<GivenName>>>,
     pub(crate) checkpoint_hook: Arc<dyn ext::CheckpointHook>,
     /// Limits concurrent task-start index copies: each holds a pooled connection, so a burst
     /// would take every connection and other requests would fail with `pool timed out`.
     pub(crate) starts: Arc<tokio::sync::Semaphore>,
     pub(crate) imports: api::Imports,
+    pub(crate) reindexes: reindex::Reindexes,
     pub(crate) exports: export::Running,
     /// Reviews offered by `next`, by task: who was offered it and until when.
     pub(crate) reviews: routing_api::Reviews,
@@ -149,6 +153,13 @@ pub struct AppState {
     events: ext::EventFeed,
     shutdown: Arc<tokio::sync::watch::Sender<bool>>,
     reclaim_passes: Arc<tokio::sync::watch::Sender<u64>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct GivenName {
+    caller: Caller,
+    given: String,
+    asked: String,
 }
 
 /// `AV_DREAM_SUSPECT_MAX` when unset.
@@ -201,9 +212,11 @@ impl AppState {
             task_locks: Arc::default(),
             guard: Arc::new(AllowAll),
             callers: Arc::new(ext::NoCaller),
+            given_names: Arc::default(),
             checkpoint_hook: Arc::new(ext::NoCheckpointHook),
             starts: Arc::new(tokio::sync::Semaphore::new(starts)),
             imports: Arc::default(),
+            reindexes: Arc::default(),
             exports: Arc::default(),
             reviews: Arc::default(),
             max_wait: std::time::Duration::from_secs(routing_api::MAX_WAIT_SECS),
@@ -417,6 +430,45 @@ impl AppState {
         self.guard
             .check_as(action, ext::current_caller().as_ref())
             .await
+    }
+
+    /// Makes `name`, what this request calls its own agent, the name that agent goes by
+    /// (`CallerResolver::agent_name`). Every route whose body names its own agent calls this
+    /// before it uses the name.
+    pub(crate) async fn own_name(&self, name: &mut String) -> margincode_core::Result<()> {
+        let Some(caller) = ext::current_caller() else {
+            return Ok(());
+        };
+        let given = self
+            .callers
+            .agent_name(&caller, name)
+            .await
+            .map_err(margincode_core::AvError::IllegalState)?;
+        if given != *name {
+            let asked = std::mem::replace(name, given.clone());
+            let entry = GivenName {
+                caller,
+                given,
+                asked: asked.trim().to_owned(),
+            };
+            let mut all = self.given_names.lock().unwrap_or_else(|e| e.into_inner());
+            if !all.contains(&entry) {
+                all.push(entry);
+            }
+        }
+        Ok(())
+    }
+
+    /// The names the caller of this request was given, each with the one it asked for.
+    pub(crate) fn given_names(&self) -> Vec<(String, String)> {
+        let Some(caller) = ext::current_caller() else {
+            return vec![];
+        };
+        let all = self.given_names.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter()
+            .filter(|g| g.caller == caller)
+            .map(|g| (g.given.clone(), g.asked.clone()))
+            .collect()
     }
 
     /// Asks the guard whether the caller may act as `agent` (`Guarded::ActAs`); a refusal is

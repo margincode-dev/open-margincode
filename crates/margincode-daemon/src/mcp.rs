@@ -752,7 +752,12 @@ fn recorded(r: &Value) -> String {
         said.push_str(&format!(" in the memory of {repo}"));
     }
     if r["supersedes"].is_string() {
-        said.push_str(&format!(", supersedes rec:{}", short(&r["supersedes"])));
+        let old = short(&r["supersedes"]);
+        said.push_str(&if r["held"].is_string() {
+            format!(", to supersede rec:{old} once released")
+        } else {
+            format!(", supersedes rec:{old}")
+        });
     }
     for w in r["warnings"].as_array().into_iter().flatten() {
         said.push_str(&format!("\nwarning: {}", w.as_str().unwrap_or_default()));
@@ -1794,12 +1799,15 @@ async fn initialize(
         .unwrap_or("mcp")
         .to_owned();
     // Resolve profile aliases (`av agent set --alias`) so routing, ownership and fencing use one name.
-    let agent = match st.store.list_profiles().await {
+    let mut agent = match st.store.list_profiles().await {
         Ok(profiles) => margincode_core::routing::resolve(&profiles, &agent)
             .map(|p| p.name.clone())
             .unwrap_or(agent),
         Err(_) => agent,
     };
+    st.own_name(&mut agent)
+        .await
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, invalid(e.to_string())))?;
     st.may_act_as(&agent)
         .await
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, invalid(e.to_string())))?;

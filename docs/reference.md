@@ -581,7 +581,8 @@ database's locale.
 7420) and waits until it answers (the CLI's default `AV_URL` is `http://127.0.0.1:7420`, not
 `localhost`: on Windows `localhost` is `::1` first, and a refused connection there takes about
 2 s before the CLI tries IPv4); `av down` stops it; `av init` calls `av up` when no daemon
-answers. With no `AV_DATABASE_URL`, the daemon runs its own user-space Postgres 16: release
+answers. When a daemon that `av up` started answers with an older version than this `av` (after an
+update), `av up` stops it and starts this one. With no `AV_DATABASE_URL`, the daemon runs its own user-space Postgres 16: release
 builds carry it inside the binary (feature `bundled-postgres`), source builds download it on first
 start. It syncs each write to the disk (`fsync` on), so a power cut loses no record that was
 answered as stored. When that Postgres dies (killed for memory, a full disk) the daemon starts it
@@ -614,11 +615,16 @@ anchored near the task (not marked degraded).
 directory (as an import job it polls, so size is no problem) and wires the named agent CLIs
 (default: Claude Code). `--for mcp-json` also needs `--path FILE`. `--source PATH` imports PATH
 as the daemon sees it instead of this directory's git root: a daemon in Docker reads its own
-mounts, so give it `/import/NAME`. A repo already added is left as it is. When `AV_URL` is a
+mounts, so give it `/import/NAME`. A repo already added is left as it is. When the daemon has a
+repo of this folder's name that was imported from another checkout on this machine, one that shares no commit with
+this one, that is another project: `av init` says so and adds this one with the parent folder's
+name in front (`client-b-app`), and until then the hooks and `av` find no project here. Another
+clone of the same project, or its folder after a move, is that project. When `AV_URL` is a
 daemon on another machine (any host but `localhost`, `127.0.0.1` or `[::1]`), `av init` runs in
 any directory and sends no path of this machine: it wires the agent CLIs, and its repo is
 `--name`, else the one named after this directory's git root when the daemon has it. With
-neither it says `no repo added` and lists the daemon's repos; a `--name` the daemon does not have
+neither it says `no repo added` and lists the daemon's repos; when none of the last 200 commits of the repo
+named after the directory is in this checkout, it is an error that asks for `--name`; a `--name` the daemon does not have
 is an error that lists them; `--source PATH` still adds PATH as the daemon sees it.
 `--claude-plugin` leaves Claude Code's hooks to the margincode plugin: it writes none into
 `~/.claude/settings.json` and takes out av's that are there (keeping `settings.json.bak`), so
@@ -670,7 +676,7 @@ A daemon someone else runs for a team can offer a sign-in, so a member needs no 
 hand. In the repository:
 
 ```bash
-av login https://daemon.example.com [--name NAME] [--for AGENT]... [--no-claude] [--no-browser]
+av login https://daemon.example.com [--name NAME] [--workspace NAME] [--for AGENT]... [--no-claude] [--no-browser]
 av logout [URL]
 ```
 
@@ -692,13 +698,20 @@ does (`--name`, `--for` and `--no-claude` as there). Unlike `av init`, it replac
 Claude Code already has (`claude mcp remove`, then `add`), so the entry holds this login's
 address and token; the other agents' entries are rewritten by `av init` anyway. When the daemon
 has repositories but none named like this directory, it lists them and says to pass `--name`.
+When it has one of that name and none of its last 200 commits is in this checkout, that looks like
+another project: the login is stored, the folder is not bound (nor stays bound), and the error
+says to pass `--name` with that name if it is the same one after all, or the name of its own.
 The name given there is kept with the binding: the hooks, `av record`, `av context` and the other
 commands then use that project in this folder and in its linked worktrees, whatever the folder is
 called, and a later `av login` without `--name` keeps it. `av logout` forgets it.
 Outside a repository it stores the login and
-says to run it again in one. When exactly one stored login of the same address still works (an
+says to run it again in one. When a stored login of the same address still works (an
 authorised `GET /v1/repos` on its address), `av login` reuses it and opens no browser: a second
-repository is bound in a second. A denied or expired code stops it with a message,
+repository is bound in a second. For someone in several workspaces there, `--workspace NAME` (the
+name `av login` prints after "signed in as ... in") uses the stored login for that one, or signs in
+to it beside the others; approving another one on the page is an error, and nothing is bound.
+Without it, of several stored logins `av login` takes the one this repository is bound to, else
+the one whose workspace has its project, else it signs in again. A denied or expired code stops it with a message,
 and nothing is stored. An address without sign-in (a Community daemon answers `404`, or `401`
 when it was started with a token; a server can also have sign-in switched off) gets a message
 saying so, and that a daemon started with a token takes it in `AV_TOKEN`.
@@ -798,7 +811,10 @@ container has no `ollama` CLI, so in compose it uses TEI. If Qdrant or the embed
 packs still return and carry the note `semantic`: they used Postgres full-text instead, as a
 daemon with no semantic layer does (a pack waits 150 ms for the semantic search). After
 changing the embedding model, run `margincode reindex` with no `--repo` (it recreates the collections at
-the new dimension); `margincode reindex --repo NAME` rebuilds one repo. Reindex also brings `main`'s
+the new dimension); `margincode reindex --repo NAME` rebuilds one repo. It runs in the daemon: the
+command waits for it, and it goes on when the command is stopped. A daemon whose Qdrant lost its
+records (a wiped volume, a restored backup) sees it at its start or within 10 minutes, says so in
+its log and fills the index again by itself. Reindex also brings `main`'s
 code index up to date (unchanged files are skipped by content hash, files `main` no longer has are
 dropped); after upgrading past migration
 `0020` (constants became symbols), run it once so existing repos are extracted again. TEI downloads its model on first
@@ -1128,7 +1144,9 @@ av record --kind note --summary "os.replace overwrites on Windows too; os.rename
 
 `--supersedes` takes the `rec:…` id that a pack, the pre-read hook and `av search` print. A
 prefix of the id (6 or more hex characters) or the full id works too, with or without the id's
-hyphens; a prefix two records share is refused. Each entry of `av record --json` may carry
+hyphens; a prefix two records share is refused. The records of one `av record --json` are sent one
+by one: when one is refused, the command stops and says which of the list is stored and which is
+not, so that only the rest is sent again. Each entry of `av record --json` may carry
 `"supersedes": "rec:…"`, the MCP `record` tool has the same `supersedes` argument, and so has the
 body of `POST /v1/tasks/{id}/records` (and each of `submit`'s inline `records`, in the API and in
 the MCP tool).
@@ -2333,10 +2351,11 @@ av import claude-mem --project my-app --repo myrepo --limit 2000 --db ~/backup/c
   `claude-mem.db-wal`) are not read; the command says so when that file is not empty, and a run
   after claude-mem's worker stopped includes them.
 - **Which notes.** `--project` is claude-mem's project name, by default the repo's name (the
-  task's repo, `--repo`, or this directory's name, as `av init` names it). When no note has that
+  task's repo, `--repo`, or the one this directory holds). When no note has that
   project, the command lists the projects in the file with their counts and exits non-zero.
   Newest first, at most `--limit` (default 500, from 1 to 5,000), sent at most 500 and about 4 MiB
-  per request.
+  per request; when the file has more, the last line says how many were not read and the
+  `--limit` that reads them.
 - **What each becomes.** One `note` with `draft: true` by the agent `claude-mem`, on one task
   per repo, `<repo>/claude-mem-import` (owned by `claude-mem`, merged from the start, no
   workspace; if an agent's task already has that slug, ours gets a suffix). Summary: the
@@ -3095,7 +3114,7 @@ With `AV_TOKEN` set neither is checked. Agent names (`--agent`, `AV_AGENT`)
 are self-asserted: "the reviewer is not the owner", "only the owner hands off" and claim fencing prevent accidents
 between cooperating agents, not impersonation. A daemon built on Margincode can tell callers apart
 (an extension's `CallerResolver` names the caller of each request from its headers and refuses one
-it does not know with `401`; its `MergeGuard` is then told the caller beside the name, and is asked
+it does not know with `401`, and may give a caller's agent another name than it asked for; its `MergeGuard` is then told the caller beside the name, and is asked
 before a name is taken: a task start, a claim, `next`, and an MCP session's `initialize`, `422`
 when it refuses; `av` sends `AV_CALLER` as `X-Av-Caller` for such a resolver); the Community daemon alone has no callers. Repository names are restricted to a single path component,
 `margincode repo add` only accepts an existing local directory. A backup remote (set with `av repo backup` or named to `av repo advance`) is a path, a `file://`, `http(s)://`, `ssh://` or `git://` URL, or `[user@]host:path`; one that looks like a git option, or that runs a program (`ext::`, any other `helper::address`, any other scheme), is refused with `400`. The git the daemon runs for a clone, a backup push or an advance fetch gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_SSH_VARIANT`, `SSH_AUTH_SOCK`, the CA variables (`GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`, `SSL_CERT_FILE`, `SSL_CERT_DIR`) and the proxy variables of the daemon's environment, and runs no hooks: neither the store's nor, for a remote that is a path on the daemon's machine, the remote repository's (its `core.alternateRefsCommand` and a checked-out branch's `updateInstead` are off too). A git setting given only through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n` in the daemon's environment no longer reaches it; put it in the global config instead.

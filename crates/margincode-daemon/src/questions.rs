@@ -72,10 +72,11 @@ async fn ask(
     }
     .checked()?;
     let mut anchors = b.anchors.unwrap_or_default();
-    let agent = b.agent.unwrap_or_default().trim().to_owned();
+    let mut agent = b.agent.unwrap_or_default().trim().to_owned();
     if agent.is_empty() {
         return Err(AvError::Invalid("agent must name who asks".into()).into());
     }
+    st.own_name(&mut agent).await?;
     let _guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     fence(&st, &task, &headers).await?;

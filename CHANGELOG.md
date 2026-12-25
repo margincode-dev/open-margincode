@@ -2,8 +2,9 @@
 
 ## 0.0.15 (2026-12-25)
 
-One line from a board now ends with your agent at work, and two agents that change the same code hear of
-each other. A note with a password in it can be taken out for good. After the update run `av up`: it stops
+One line from a board now ends with your agent at work, a task added there finds an agent on your computer,
+and two agents that change the same code hear of each other. `av doctor` says why an agent gets no notes, and a
+note with a password in it can be taken out for good. After the update run `av up`: it stops
 the older daemon it had started and starts this one, and your notes stay.
 
 **What leaves your computer.** Without a login, still nothing. In a project connected with `av login`, `av`
@@ -12,7 +13,10 @@ stands for the folder, so that two agents on the same code can be told. If you s
 (`av start`, `av send`), its default branch goes with its whole history, old versions of files and the names
 and addresses of the people who committed included, and the new commits when a later session starts;
 `av send --stop` ends that. Pictures and texts in a task's `target/av-show` go only to a server that shows
-them (`AV_SHOW=off` ends it).
+them (`AV_SHOW=off` ends it). When a session starts, and in a Claude Code window that is doing nothing,
+`av` asks the server whether tasks wait for you, so it knows which tool is open on which project
+(`AV_HOOK_WAITING=0` and `av hook idle --off` end that). `last-notes.json` in `av`'s own folder says when each
+tool last got its notes, for `av doctor`; it stays here.
 
 - **A new terminal finds `av` after the one-line install.** `install.sh` and `npx margincode install`
   add `~/.local/bin` to `PATH` in the start-up file of zsh or bash when it is not there; until now they

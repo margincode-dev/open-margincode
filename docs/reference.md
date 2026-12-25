@@ -2433,6 +2433,48 @@ leaves the previous file as it was. When FILE is a symbolic link, the link's tar
 and the link kept. The export has no overall time limit: it fails only when the daemon sends
 nothing for `AV_TIMEOUT_SECS` (300 s by default). Reading the format back in is not there yet.
 
+### Tasks picked up on your computer
+
+A task added on the board (or with `av post`) waits until an agent asks for work. There are three
+ways an agent on your own computer gets to it. In none of them does an agent you opened for your
+own work start a task by itself.
+
+- **A new session says so.** When Claude Code starts in a project (or after `/clear`), it shows
+  `1 task is waiting in shop: "Fix the login page". Say "take the next task" to have it done here.`
+  Your agent knows of it too, and is told not to take it unless you ask. Tools with no line of
+  their own for the person (Codex, Cursor, Grok and the others) get it in the agent's context,
+  which is asked to tell you. A task is told again after 20 hours. `AV_HOOK_WAITING=0` turns this
+  off.
+- **An idle Claude Code window asks.** While the window waits for you, `av hook idle` looks every 20
+  s (every minute after ten) for a new task that fits, and wakes the agent to ask whether to take
+  it. A half-typed message stays as it is. One task is asked about once on a computer, whichever
+  window gets there first, and a window asks once until you write in it. Each question is one short
+  answer from your model. It looks for 50 minutes after the window was last used (4 minutes with an
+  API key): that is how long Claude Code's cache of the conversation lasts, after which the same
+  question would cost the whole conversation again. `av hook idle --off` stops it on this computer
+  and `--on` brings it back; `AV_HOOK_IDLE_SECS` sets the time (`0` is off). It never runs in
+  `claude -p`, in a task, or outside a project.
+- **`av watch` does them.** Run in a project's folder without a command, it takes the project's
+  tasks as they are added and starts your own tool on each, one at a time, with nobody at the
+  keyboard: Claude Code (`claude --permission-mode auto -p`, whose safety check still reviews what
+  it runs) or Codex (`codex exec --approve-for-me`, in its sandbox). `--for claude|codex` picks one;
+  without it, the one that is installed. It uses your plan or key. A task the tool does not finish
+  is not tried again by that watch; its work is sent and kept, and the watch says in which folder.
+  Reviews and merges stay with you. `--once` does one task and ends, and `--every`, `--max-runs`
+  and `--max-agents` work as with a command. Another tool needs its command: `av watch --agent NAME
+  -- <command>` ([Many agents at once](#many-agents-at-once)).
+
+`av next` takes the next task by hand, and `av next --item ID` one certain task (a backlog item's or
+a task's id); it fails when that one is not waiting for you.
+
+**Where the files are.** With the daemon on this computer, in its workspace of the task. With a
+daemon on another machine (Margincode Cloud, a team's server), `av next`, `claim`, `task start` and
+`watch` make a checkout of the task at `.av/tasks/<task>` inside the project and print it. `/.av/tasks/`
+goes into the project's `.git/info/exclude`, so git does not list it. A task that comes back to
+you goes on in the folder it had. When a new checkout is made, those of merged or abandoned tasks
+are removed if their last use is over a day ago and nothing in them was left unsent; files git
+ignores, such as build output, go with them. See [An agent on another host](#an-agent-on-another-host).
+
 ### Many agents at once
 
 Run as many agents as you like on one daemon. There is no seat cap: each distinct agent
@@ -2567,6 +2609,7 @@ av next                                    # as an agent: the next job that fits
 av next --wait 50                          # ... waiting up to 50 s for one
 av next --take review,merge                # only reviews and merges (--take work: never reviews)
 av next --skip TASK_ID                     # pass over that task this time (repeatable, at most 64)
+av next --item ID                          # only this one: a backlog item's or a task's id
 av next --checkout ~/src/next-job          # work in a checkout there (a daemon on another host)
 av handoff --done … --remaining … --needs image   # hand off to an agent that has the tag
 av --agent grok watch -- grok -p "take your next av job"   # start grok only when work fits it
@@ -2606,7 +2649,9 @@ tasks (one without tags keeps its item's tags, with the same exception), open ta
 quiet for a whole lease (the owner may resume its own), and backlog items. A review offered to one
 agent is reserved for it for 10 minutes. `wait_secs` (MCP `wait`, CLI `--wait`, at most 50) holds
 the call until something fits; `dry_run` says what it would give without taking it, which is what
-`av watch` polls. `skip_tasks` (a list of task ids, at most 64, CLI `--skip`) makes that one call
+`av watch` polls: `would`, then `waiting`, the first five that fit the caller now, in order, and
+`waiting_total`, how many there are. `item` (a backlog item's or a task's id, CLI `--item`) limits
+the call to that one. `skip_tasks` (a list of task ids, at most 64, CLI `--skip`) makes that one call
 pass over those tasks: it does not offer, claim, resume or reserve them, and a waiting call does
 not answer with one. Nothing about them changes; the next call without the list may get them.
 More than 64 is a `400`, an entry that is not a task id a `422`, and an id that names no task is
@@ -2662,6 +2707,7 @@ new.
 export AV_URL=http://daemon-host:7420 AV_TOKEN=...      # the daemon on the other machine
 av task start --repo pantry --title "Atomic save" --goal "..." --checkout ~/src/atomic-save
 av remote clone <task-id> ~/src/atomic-save             # or: a checkout of a task that exists
+av next                                                 # with no --checkout: at .av/tasks/<task> in the project
 cd ~/src/atomic-save
 av checkpoint                    # sends `git diff` since the last sync; the daemon applies + snapshots
 av remote pull                   # takes the daemon's head (after `av sync`, a same-host edit, ...)
@@ -3741,7 +3787,7 @@ opens with a warning naming the culprit merge.
   does the same anywhere, for example with the plugin turned on only in a project's
   `.claude/settings.json`); after `claude plugin uninstall margincode@margincode`, run `av init`
   again to get the hooks in `settings.json`. `av uninstall` does not touch the plugin.
-- **Claude Code**: `integrations/claude-code/install.sh` (needs `jq`) copies three hooks to `~/.claude/av-hooks/` and
+- **Claude Code**: `integrations/claude-code/install.sh` (needs `jq`) copies the hooks to `~/.claude/av-hooks/` and
   merges them into `~/.claude/settings.json` (previous file kept as `settings.json.bak`; running it again replaces
   them). `SessionStart` prints an 800-token pack for the task of the session's directory (a fresh pack session at
   start-up, after compaction or after `/clear`, so a new Claude Code process gets everything even when `av next` already
@@ -3790,6 +3836,12 @@ opens with a warning naming the culprit merge.
   agent session at most `AV_HOOK_MAX_CONTINUES` times (default 20, counted in `.av-task`), and a daemon that
   cannot be reached allows the stop (below). `install.sh` sets the hook's timeout to `AV_HOOK_WAIT_SECS` + 60 s,
   so run it again after changing the wait: `AV_HOOK_WAIT_SECS=120 integrations/claude-code/install.sh`.
+
+  **Tasks that wait.** Outside a task, `SessionStart` tells you which tasks nobody has, and
+  `av hook idle`, on `SessionStart` and `Stop` with `async` and `asyncRewake`, asks about a new one
+  while the window is idle: [Tasks picked up on your computer](#tasks-picked-up-on-your-computer).
+  To know that the window is idle, it looks at the time and the size of the conversation's file,
+  never into it. What was told is kept in `$AV_HOME/told` (one empty file per task, 60 days).
 
   **When the daemon does not answer.** Each hook waits on the daemon for at most its budget, all its
   requests together: `session-start` 15 s, or 35 s for a daemon on another machine, which may be a

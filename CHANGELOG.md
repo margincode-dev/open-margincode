@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **A task added on the board finds an agent on your computer, and never by surprise.** Before, it
+  waited until someone typed the right sentence in a terminal. Now:
+  - A new session says which tasks wait: *"2 tasks are waiting in shop: ... Say "take the next
+    task" to have it done here."* An agent you opened for your own work never takes one by itself.
+    Each task is told once a day. `AV_HOOK_WAITING=0` turns it off.
+  - An open Claude Code window that is doing nothing asks when a task is added, without touching
+    what you were typing. It asks once per task and spends one short answer of your model. `av hook
+    idle --off` turns it off on this computer.
+  - `av watch`, now also without a command, keeps the computer ready: it takes the project's tasks
+    as they are added and your own Claude Code or Codex does them, one at a time, each in its own
+    copy of the project. It works without asking until you press Ctrl+C.
+- **The files of a task come along when the server is on another machine.** `av next`, `av claim`
+  and `av task start` printed a folder that did not exist on your computer. They now make a copy
+  of the project under `.av/tasks/<task>` inside it, hidden from git, and `av submit` there sends
+  your changes. An agent connected over MCP is told how to get it. The copy of a task that ended is
+  removed a day later when all of its work was sent. `av remote clone ID` needs no folder any more.
+- **`av next --item ID`** takes one certain task. `POST /v1/backlog/next` takes `item`, and its
+  `dry_run` answers `waiting` (the first five that fit) and `waiting_total` beside `would`.
 - **A project keeps following a branch whose history was rewritten.** `git commit --amend` or a
   rebase, then a forced push, stopped main for good: every advance answered `diverged`, and the
   records were judged against the old code. Main now goes with the rewritten branch, and with a

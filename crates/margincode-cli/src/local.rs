@@ -1344,12 +1344,13 @@ fn hooks_without_ours(path: &Path) -> Result<agents::Undo> {
 }
 
 /// The scripts `integrations/claude-code/install.sh` copies into `~/.claude/av-hooks/`.
-const INSTALL_SH_HOOKS: [&str; 5] = [
+const INSTALL_SH_HOOKS: [&str; 6] = [
     "session-start.sh",
     "pre-read.sh",
     "post-edit.sh",
     "outside.sh",
     "stop.sh",
+    "idle.sh",
 ];
 
 /// One file `av uninstall` checks, and what it would do to it.
@@ -2845,7 +2846,7 @@ mod tests {
             &json!({ "model": "x", "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": command }] }] } })
                 .to_string(),
         );
-        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 7);
+        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 8);
         assert!(!dir.exists());
         same_config(&settings, r#"{"model":"x"}"#);
 
@@ -2882,7 +2883,10 @@ mod tests {
         let dir = home.path().join(".claude/av-hooks");
         std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&target, &dir).unwrap();
-        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 5);
+        assert_eq!(
+            uninstall_in(home.path(), &[Agent::Claude], false),
+            INSTALL_SH_HOOKS.len()
+        );
         assert!(dir.is_symlink());
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
     }

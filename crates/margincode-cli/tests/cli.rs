@@ -2942,6 +2942,16 @@ fn install_sh_merges_both_hooks_and_is_idempotent() {
             .unwrap()
             .ends_with("/av-hooks/session-start.sh")
     );
+    for event in ["SessionStart", "Stop"] {
+        let idle = &settings["hooks"][event][0]["hooks"][1];
+        let script = idle["command"].as_str().unwrap();
+        assert!(script.ends_with("/av-hooks/idle.sh"), "{settings}");
+        assert!(Path::new(script).is_file(), "{script}");
+        assert_eq!(
+            [&idle["timeout"], &idle["async"], &idle["asyncRewake"]],
+            [&serde_json::json!(3060), &true.into(), &true.into()]
+        );
+    }
     assert!(claude.join("settings.json.bak").is_file());
 }
 

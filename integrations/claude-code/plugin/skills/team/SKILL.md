@@ -88,6 +88,8 @@ av --agent cursor watch -- cursor-agent -p --approve-mcps --trust "take your nex
 ```
 
 For Codex and Gemini, use the same pattern with that CLI's own non-interactive command.
+When the user wants only their own Claude Code or Codex to do the tasks and to review the results
+themselves, `av watch` in the project's folder is enough: it needs no command and no profile.
 `--agent` must match the profile name from step 3.
 
 Tell the user to watch the work at `http://localhost:7420/ui`. The Teams panel shows each agent's

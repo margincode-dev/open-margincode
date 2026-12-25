@@ -75,6 +75,9 @@
   code had left main from its first minute, and a real change of it was never noticed: `av` reads
   symbols in Python, TypeScript and Rust only. In any other language such a note now stands for the
   whole file: no mark while the file is as it was, `changed since recorded` after an edit.
+  So does a name `av` has no symbol for in a file it does read, such as a React component inside
+  `memo(...)`, a nested function or a lower-case variable: such a note was marked as gone from its
+  first minute too. It is called gone once the file no longer says the name.
 - **A note anchored with a full path or `./` is shown when its file is read.** The path is stored
   from the repository's root, for `av` and for MCP clients; a full path outside the project is
   kept with a warning.

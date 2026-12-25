@@ -1775,7 +1775,8 @@ pub(crate) fn claude_has_server() -> bool {
 }
 
 fn claude_quiet(args: &[&str]) -> std::io::Result<std::process::ExitStatus> {
-    Command::new("claude")
+    // npm installs it on Windows as `claude.cmd`, which its bare name does not start
+    Command::new(crate::start::find("claude").unwrap_or_else(|| "claude".into()))
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())

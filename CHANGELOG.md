@@ -94,6 +94,8 @@ tool last got its notes, for `av doctor`; it stays here.
 - **Signing in from WSL.** `av login` says to open its link in the Windows browser, and tries to open it
   there. Windows' own `npx`, which WSL finds when it has no Node, no longer installs the Windows copy
   from a WSL folder: it stops and gives the line for WSL.
+- **Claude Code installed with npm is found on Windows.** `av login`, `av init` and `av uninstall` said "Claude
+  Code CLI not found" and left its `av` tools out.
 - **A second sign-in brings no older notes.** Each `av init`, `av login` or `av start` read 200 more
   notes from the project's git history, further back every time. What was read before counts now.
   `av repo mine` still goes further back.

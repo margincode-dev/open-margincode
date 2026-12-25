@@ -98,10 +98,11 @@
   Postgres left in its pid file could be another program's after the restart. The daemon asked that
   program to stop, waited two minutes, and failed to start. It now leaves that program alone.
 - **An agent on your own computer can show what it made.** With a Margincode Cloud workspace, `av
-  submit` sends the pictures and texts the agent left in `target/av-show` (four at most), and the
-  person who decides on the work sees them above the code. The agent is told when its task is checked
-  out. No link there is followed and keys in a text are blanked. The Community daemon has no such
-  page, and `av` says nothing.
+  submit` sends the pictures and texts the agent put in `target/av-show` of its task (four at most),
+  and the person who decides on the work sees them above the code. Only files in that directory are
+  sent, never through a link, with keys in a text blanked; `av` prints what it sent and where, and
+  `AV_SHOW=off` turns it off. Nothing is sent to a server that can't show them, such as the Community
+  daemon.
 
 ## 0.0.14 (2026-12-24)
 

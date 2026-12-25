@@ -2676,15 +2676,21 @@ both sides changed get conflict markers in the checkout and the command exits no
 files; resolve them and `av checkpoint` again. The local edits are also kept as a git commit
 before the pull, named in the message if they could not be put back.
 
-**Something to look at with the work.** `av submit` (from any directory of the task, checkout or
-not) offers the server the files the agent left in `target/av-show` at the top of the task's files:
-the first four by name, pictures (`.png`, `.jpg`, up to 2 MB each) and texts (`.txt`, `.log`, `.md`;
-the last 16 KB, with what looks like a key blanked). No checkpoint takes `/target/`, so they are no
-part of the change. A server that shows them to people (Margincode Cloud) says so when the task is
-checked out; what it took is removed from the directory after the submit, so that later work does
-not show it again. The Community daemon has no such page: it answers `404`, `av` says nothing and
-the files stay. No link there is followed. A file left out is an `advisory:` line, and the work is
-handed in all the same.
+**Something to look at with the work.** When the server shows people what finished work looks like
+(Margincode Cloud does, the Community daemon does not), it says so when a task is checked out, and
+`av submit` sends it the files the agent put in `target/av-show` at the top of the task's files: the
+first four by name, pictures (`.png`, `.jpg`, up to 2 MB each) and texts (`.txt`, `.log`, `.md`; the
+last 16 KB, with what looks like a key blanked). Everybody in the workspace can see them. A picture is
+not searched for keys.
+
+- Only files in that one directory of that one task are sent. `av` takes no picture itself, follows no
+  link and looks nowhere else. No checkpoint takes `/target/`, so they are no part of the change.
+- `av submit` asks the server first (`GET /v1/tasks/{id}/show`); where the answer is no, nothing is sent
+  and the files stay.
+- It prints what it sent and to which address, and an `advisory:` line for each file it left out. None
+  of this stops the submit. What was sent is removed from the directory once the submit went through, so
+  that later work does not show it again.
+- `AV_SHOW=off` turns it off: nothing is asked, said or sent.
 
 Packs and bundles asked for from a checkout name it instead of the daemon's workspace path, which
 need not exist on that host: the pack's Task and the bundle's Goal say `Workspace: your checkout,

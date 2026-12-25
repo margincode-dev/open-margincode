@@ -1,9 +1,12 @@
 //! What an agent on a person's own computer leaves to show for its work: pictures and texts in
 //! [`DIR`]. `av submit` sends them to a server that shows them to people, which also tells the
-//! agent so when its task is checked out. Any other server answers 404, and nothing is said.
+//! agent so when its task is checked out.
 //!
-//! A checkout holds what its repository holds, so no link there is followed, and what looks like
-//! a key is blanked in a text before it leaves.
+//! It is the person's computer, so: only what lies in that directory of that task is sent, `av`
+//! itself takes no picture and looks nowhere else; the server is asked first, and one that shows
+//! nothing is sent nothing; what went where is printed; `AV_SHOW=off` ends it. A checkout holds
+//! what its repository holds, so no link there is followed, and what looks like a key is blanked
+//! in a text before it leaves.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -11,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use margincode_core::secretscan;
 
-use crate::client::{CliError, Client};
+use crate::client::Client;
 use crate::taskfile;
 
 /// From the top of the checkout. No checkpoint takes `/target/`
@@ -21,50 +24,70 @@ const MAX_FILES: usize = 4;
 const MAX_PICTURE_BYTES: u64 = 2 << 20;
 const MAX_TEXT_BYTES: u64 = 16 << 10;
 
-/// Prints what a server that shows files tells the agent about them.
+fn on() -> bool {
+    let set = std::env::var("AV_SHOW").unwrap_or_default();
+    !["off", "0", "false", "no"].contains(&set.trim().to_ascii_lowercase().as_str())
+}
+
+/// What a server that shows files tells the agent about them.
+fn invitation(client: &Client, task: &str) -> Option<String> {
+    let r = client.get(&format!("/v1/tasks/{task}/show"), &[]).ok()?;
+    r["say"].as_str().map(str::to_owned)
+}
+
+/// Prints the server's invitation, if it has one.
 pub fn invite(client: &Client, task: &str) {
-    let r = client.get(&format!("/v1/tasks/{task}/show"), &[]);
-    if let Some(say) = r.ok().as_ref().and_then(|r| r["say"].as_str()) {
+    if let Some(say) = on().then(|| invitation(client, task)).flatten() {
         println!("\n{say}");
     }
 }
 
-/// Sends the first files there by name and returns those the server took. What is left out is
-/// said and stops nothing.
+/// Sends the first files there by name, says so, and returns them. What is left out is said and
+/// stops nothing.
 pub fn send(client: &Client, task: &str, generation: Option<i64>, cwd: &Path) -> Vec<PathBuf> {
     let mut sent = Vec::new();
     let Some((root, _)) = taskfile::find(cwd).filter(|(_, tf)| tf.task == task) else {
         return sent;
     };
-    for path in files(&root) {
+    let files = files(&root);
+    if files.is_empty() || !on() || invitation(client, task).is_none() {
+        return sent;
+    }
+    let server = client.base();
+    for path in files {
         if sent.len() == MAX_FILES {
-            println!("advisory: people see the first {MAX_FILES} files of target/av-show");
+            println!("advisory: only the first {MAX_FILES} files of target/av-show are sent");
             break;
         }
         let name = name(&path);
+        let body = match read(&path) {
+            Ok(body) => body,
+            Err(why) => {
+                println!("advisory: not sent: {name}: {why}");
+                continue;
+            }
+        };
         let to = format!("/v1/tasks/{task}/show/{}", sent.len());
-        let taken = read(&path)
-            .map_err(CliError::Local)
-            .and_then(|body| client.post_bytes(&to, &[("name", &name)], &body, generation));
-        match taken {
+        match client.post_bytes(&to, &[("name", &name)], &body, generation) {
             Ok(_) => sent.push(path),
-            Err(CliError::Api { status: 404, .. }) => break,
-            Err(why) => println!("advisory: people do not see {name}: {why}"),
+            Err(why) => println!("advisory: {server} did not take {name}: {why}"),
         }
+    }
+    if !sent.is_empty() {
+        let names: Vec<String> = sent.iter().map(|p| self::name(p)).collect();
+        println!(
+            "sent to {server} for people to see with this work: {} (AV_SHOW=off sends none)",
+            names.join(", ")
+        );
     }
     sent
 }
 
 /// Removes the files `send` returned, so that work handed in later does not show them again.
 pub fn done(sent: &[PathBuf]) {
-    if sent.is_empty() {
-        return;
-    }
     for path in sent {
         let _ = fs::remove_file(path);
     }
-    let names: Vec<String> = sent.iter().map(|p| name(p)).collect();
-    println!("people see with your work: {}", names.join(", "));
 }
 
 fn name(path: &Path) -> String {
@@ -106,7 +129,12 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
         if meta.len() > MAX_PICTURE_BYTES {
             return Err("larger than 2 MB".into());
         }
-        return fs::read(path).map_err(|e| e.to_string());
+        let bytes = fs::read(path).map_err(|e| e.to_string())?;
+        // PNG, JPEG
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") && !bytes.starts_with(b"\xff\xd8\xff") {
+            return Err("not a PNG or a JPEG".into());
+        }
+        return Ok(bytes);
     }
     let text = end_of(path, meta.len()).map_err(|e| e.to_string())?;
     if text.trim().is_empty() {

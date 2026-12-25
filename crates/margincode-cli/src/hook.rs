@@ -2626,13 +2626,17 @@ fn keep_busy(
         }
     };
     let deadline = Instant::now() + Duration::from_secs(wait);
+    let own_only;
     let would = loop {
         let r = client.post(
             "/v1/backlog/next",
-            &json!({"agent": asker, "session": "av-hook", "dry_run": true}),
+            &json!({"agent": asker, "session": "av-hook", "dry_run": true, "own": true}),
         );
         match r {
-            Ok(r) if !r["would"].is_null() => break r["would"].clone(),
+            Ok(r) if !r["would"].is_null() => {
+                own_only = r["own_only"] == true;
+                break r["would"].clone();
+            }
             Ok(_) => {}
             Err(e) => {
                 eprintln!("av: hook stop: {e}");
@@ -2670,7 +2674,13 @@ fn keep_busy(
             return false;
         }
     }
-    let reason = format!("av: {} - call start_task with no title", waiting(&would));
+    // `start_task` gives the next one whoever wrote it
+    let item = would["backlog_id"].as_str().or(would["task_id"].as_str());
+    let how = match item.filter(|_| own_only) {
+        Some(id) => format!("run `av next --item {id}` and work only in the folder it prints"),
+        None => "call start_task with no title".to_owned(),
+    };
+    let reason = format!("av: {} - {how}", waiting(&would));
     print_stop_continue(host, &reason);
     true
 }

@@ -26,6 +26,8 @@ pub struct Looking {
     pub repo: Option<String>,
     /// Takes what it finds; else it asks its person first.
     pub takes: bool,
+    /// Takes only its own person's work (`own` of `next`).
+    pub own: bool,
     #[serde(skip)]
     pub caller: Option<Caller>,
 }
@@ -33,12 +35,19 @@ pub struct Looking {
 pub(crate) type Seen = Arc<Mutex<HashMap<Looking, Instant>>>;
 
 /// What a `next` call of `agent` says about it: `None` for a single look.
-pub(crate) fn of(agent: &str, repo: Option<&str>, session: &str, waits: bool) -> Option<Looking> {
+pub(crate) fn of(
+    agent: &str,
+    repo: Option<&str>,
+    session: &str,
+    waits: bool,
+    own: bool,
+) -> Option<Looking> {
     let takes = waits || TAKE.contains(&session);
     (takes || session == ASK).then(|| Looking {
         agent: agent.to_owned(),
         repo: repo.map(str::to_owned),
         takes,
+        own,
         caller: current_caller(),
     })
 }

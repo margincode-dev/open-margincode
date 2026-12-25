@@ -1226,3 +1226,127 @@ async fn over_mcp_an_agent_on_another_computer_is_told_how_to_get_the_files() {
         "{near}"
     );
 }
+
+/// `HeaderKey`, where `ana` and `bob` are people whose agents are named `<person>-…`, and `web-ana`
+/// is Ana's browser; it knows nothing of any other caller.
+struct People;
+
+#[async_trait::async_trait]
+impl CallerResolver for People {
+    async fn resolve(&self, headers: &HeaderMap) -> Result<Option<Caller>, String> {
+        HeaderKey.resolve(headers).await
+    }
+
+    async fn author(&self, caller: Option<&Caller>, name: &str) -> Result<String, String> {
+        match caller {
+            Some(c) => Ok(c.id.strip_prefix("web-").unwrap_or(name).to_owned()),
+            None if name == "ana" => Err("only ana says what ana wants".into()),
+            None => Ok(name.to_owned()),
+        }
+    }
+
+    async fn is_own(&self, caller: &Caller, name: &str) -> Result<Option<bool>, String> {
+        let own = name == caller.id || name.starts_with(&format!("{}-", caller.id));
+        Ok(["ana", "bob"].contains(&caller.id.as_str()).then_some(own))
+    }
+}
+
+/// What a task says is an order to the agent that does it, so an agent that works with nobody at the
+/// keyboard can ask for its own person's only.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_can_ask_for_its_own_persons_work_only() {
+    let e = env_with(|s| s.with_caller_resolver(Arc::new(People))).await;
+    let post = async |key: &str, title: &str, more: Value| {
+        let mut body = json!({"repo": "demo", "title": title, "goal": "g", "posted_by": "board"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let (status, r) = as_key(&e, key, "POST", "/v1/backlog", body).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+        r
+    };
+    let next = async |key: &str, more: Value| {
+        let mut body = json!({"agent": format!("{key}-claude"), "session": "s", "take": ["work"]});
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let (status, r) = as_key(&e, key, "POST", "/v1/backlog/next", body).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+        r
+    };
+    let titles = |r: &Value| -> Vec<String> {
+        let all = r["waiting"].as_array().cloned().unwrap_or_default();
+        let title = |w: &Value| w["title"].as_str().unwrap().to_owned();
+        all.iter().map(title).collect()
+    };
+    let look = json!({"dry_run": true});
+    let look_own = json!({"dry_run": true, "own": true});
+
+    // whoever a browser says it is, the item is its person's
+    let his = post("web-bob", "His", json!({"posted_by": "ana"})).await;
+    assert_eq!(his["posted_by"], "bob");
+    let forged = json!({"repo": "demo", "title": "Forged", "goal": "g", "posted_by": "ana"});
+    let (status, _) = call(&e.app, "POST", "/v1/backlog", Some(forged)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let all = next("ana", look.clone()).await;
+    assert_eq!(
+        all["waiting"][0],
+        json!({"from": "backlog", "backlog_id": his["id"], "repo": "demo", "title": "His",
+               "by": "bob", "own": false})
+    );
+    let none = next("ana", look_own.clone()).await;
+    assert_eq!(
+        (&none["would"], &none["own_only"], &none["others"]),
+        (&Value::Null, &json!(true), &json!(1)),
+        "{none}"
+    );
+    assert_eq!(next("ana", json!({"own": true})).await["task"], Value::Null);
+
+    // what a person accepts is theirs, whoever suggested it
+    let idea = post("web-bob", "Hers", json!({"propose": true})).await;
+    let accept = format!("/v1/backlog/{}/accept", idea["id"].as_str().unwrap());
+    let (status, r) = as_key(&e, "web-ana", "POST", &accept, json!({"by": "bob"})).await;
+    assert_eq!((status, &r["accepted_by"]), (StatusCode::OK, &json!("ana")));
+    let own = next("ana", look_own.clone()).await;
+    assert_eq!(titles(&own), ["Hers"], "{own}");
+    assert_eq!(own["waiting"][0]["own"], true);
+    assert_eq!(
+        titles(&next("bob", look_own.clone()).await),
+        ["His"],
+        "what he suggested is hers now"
+    );
+
+    // a server that does not know the caller's person says so, and holds nothing back
+    let fleet = next("fleet", look_own.clone()).await;
+    assert_eq!(titles(&fleet).len(), 2, "{fleet}");
+    assert_eq!(fleet["own_only"], false);
+    assert_eq!(fleet["waiting"][0]["own"], Value::Null);
+
+    // sent back by someone else, it carries their words
+    let taken = next("ana", json!({"own": true})).await;
+    assert_eq!(taken["task"]["title"], "Hers", "{taken}");
+    let task = taken["task"]["id"].as_str().unwrap().to_owned();
+    let send_back = async |key: &str| {
+        let file = ws_dir(&e, &taken).join("app/greeter.py");
+        std::fs::write(file, format!("# for {key}\n")).unwrap();
+        record_decision(&e, &taken).await;
+        let (status, r) = submit(&e, &taken).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+        let review = json!({"reviewer": "board", "verdict": "request_changes",
+                            "findings": [{"summary": format!("From {key}")}]});
+        let uri = format!("/v1/tasks/{task}/review");
+        let (status, r) = as_key(&e, key, "POST", &uri, review).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+    };
+    send_back("web-bob").await;
+    let back = next("ana", look.clone()).await;
+    assert_eq!(
+        (&back["would"]["from"], &back["would"]["by"]),
+        (&json!("changes_requested"), &json!("bob")),
+        "{back}"
+    );
+    assert!(titles(&next("ana", look_own.clone()).await).is_empty());
+    send_back("web-ana").await;
+    let own = next("ana", look_own).await;
+    assert_eq!(titles(&own), ["Hers"], "{own}");
+}

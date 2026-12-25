@@ -492,6 +492,25 @@ impl AppState {
         Ok(())
     }
 
+    /// Makes `name`, whom this request calls the author of an instruction, the one that is stored
+    /// (`CallerResolver::author`).
+    pub(crate) async fn author(&self, name: &mut String) -> margincode_core::Result<()> {
+        self.own_name(name).await?;
+        let caller = ext::current_caller();
+        let said = self.callers.author(caller.as_ref(), name).await;
+        *name = said.map_err(margincode_core::AvError::IllegalState)?;
+        Ok(())
+    }
+
+    /// `CallerResolver::is_own` for the caller of this request.
+    pub(crate) async fn is_own(&self, name: &str) -> margincode_core::Result<Option<bool>> {
+        let Some(caller) = ext::current_caller() else {
+            return Ok(None);
+        };
+        let own = self.callers.is_own(&caller, name).await;
+        own.map_err(margincode_core::AvError::IllegalState)
+    }
+
     /// The names the caller of this request was given, each with the one it asked for.
     pub(crate) fn given_names(&self) -> Vec<(String, String)> {
         let Some(caller) = ext::current_caller() else {

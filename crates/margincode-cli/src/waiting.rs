@@ -24,6 +24,8 @@ pub struct Task {
     id: String,
     title: String,
     from: String,
+    /// Whose words it carries when they are not its reader's own (another member, an agent).
+    by: Option<String>,
 }
 
 pub struct Waiting {
@@ -56,6 +58,7 @@ fn task(v: &Value) -> Option<Task> {
         id: uuid::Uuid::parse_str(id).ok()?.to_string(),
         title: plain(v["title"].as_str()?),
         from: v["from"].as_str()?.to_owned(),
+        by: v["by"].as_str().filter(|_| v["own"] == false).map(plain),
     })
 }
 
@@ -109,9 +112,13 @@ fn names(tasks: &[&Task], total: usize, ids: bool) -> String {
     let mut parts: Vec<String> = tasks
         .iter()
         .take(NAMED)
-        .map(|t| match ids {
-            true => format!("\"{}\"{} --item {}", t.title, t.why(), t.id),
-            false => format!("\"{}\"{}", t.title, t.why()),
+        .map(|t| {
+            let by = t.by.as_ref().map(|by| format!(" from {by}"));
+            let named = format!("\"{}\"{}{}", t.title, by.unwrap_or_default(), t.why());
+            match ids {
+                true => format!("{named} --item {}", t.id),
+                false => named,
+            }
         })
         .collect();
     let more = total.saturating_sub(parts.len());
@@ -254,6 +261,7 @@ mod tests {
                     id: uuid::Uuid::new_v4().to_string(),
                     title: plain(title),
                     from: (*from).to_owned(),
+                    by: None,
                 })
                 .collect(),
             total,
@@ -299,6 +307,22 @@ mod tests {
             .unwrap();
         assert!(at_start(&w, "shop", &told).is_some(), "it still waits");
         assert!(at_start(&w, "shop", &told).is_none());
+    }
+
+    /// A yes to a task is a yes to its words, so the person is told whose they are.
+    #[test]
+    fn a_task_someone_else_wrote_is_told_with_their_name() {
+        let id = uuid::Uuid::new_v4();
+        let told = |by: &str, own: Value| {
+            let v = json!({"from": "changes_requested", "task_id": id, "title": "Add a footer",
+                           "by": by, "own": own});
+            names(&[&task(&v).unwrap()], 1, false)
+        };
+        assert_eq!(
+            told("bob@example.com", json!(false)),
+            "\"Add a footer\" from bob@example.com (sent back with changes to make)"
+        );
+        assert!(!told("ana@example.com", json!(true)).contains("ana"));
     }
 
     #[test]

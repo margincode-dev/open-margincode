@@ -11,8 +11,8 @@ use axum::{Json, Router};
 use chrono::Utc;
 use margincode_core::question::fold_name;
 use margincode_core::routing::{
-    self, AgentPosts, BacklogItem, BacklogState, NewBacklogItem, NewTarget, Profile, Target,
-    TargetStatus,
+    self, AgentPosts, BacklogEntry, BacklogItem, BacklogState, NewBacklogItem, NewTarget, Profile,
+    Target, TargetStatus,
 };
 use margincode_core::*;
 use serde::Deserialize;
@@ -315,7 +315,7 @@ async fn post_backlog(
         .map(|p| p.trim().to_owned())
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| "user".into());
-    st.own_name(&mut posted_by).await?;
+    st.author(&mut posted_by).await?;
     let mut propose = b.propose;
     if !propose && st.store.repo_settings(b.repo.trim()).await?.agent_posts == AgentPosts::Propose {
         propose = b.from_agent
@@ -359,10 +359,12 @@ async fn accept_backlog(
     Path(id): Path<Uuid>,
     Json(b): Json<AcceptBody>,
 ) -> ApiResult<routing::BacklogEntry> {
-    let by = b.by.trim();
+    let mut by = b.by.trim().to_owned();
     if by.is_empty() {
         return Err(AvError::Invalid("by must not be blank".into()).into());
     }
+    st.author(&mut by).await?;
+    let by = by.as_str();
     let item = st.store.get_backlog(id).await?;
     if item.state != BacklogState::Proposed {
         return Err(AvError::IllegalState(format!(
@@ -575,6 +577,11 @@ struct NextBody {
     /// Only this one: a backlog item or an existing task, by id. A person picked it for the caller,
     /// which gets it whatever its tags and whoever it is kept for.
     item: Option<Uuid>,
+    /// Only work whose orders come from the caller's own person or their agents: what a task says
+    /// runs, and with nobody at the keyboard nobody agreed to a stranger's. The answer's `own_only`
+    /// says whether the daemon can tell (`CallerResolver::is_own`), `others` how many it held back.
+    #[serde(default)]
+    own: bool,
     /// The caller works in its own checkout (`av next --checkout`): the pack or bundle names it
     /// instead of the daemon's workspace path.
     #[serde(default)]
@@ -772,7 +779,7 @@ async fn choose(
     repo: Option<&str>,
     profiles: &[Profile],
     named: Option<Uuid>,
-) -> Result<(Vec<Choice>, usize)> {
+) -> Result<(Vec<Choice>, Vec<BacklogEntry>)> {
     let mut choices = review_choices(st, agent, repo, profiles).await?;
 
     // The owner's own tasks sent back with requested changes, at once. Only while the head is the
@@ -904,7 +911,55 @@ async fn choose(
             None => Choice::Backlog(item.clone()),
         });
     }
-    Ok((choices, queued.len()))
+    Ok((choices, queued))
+}
+
+/// Tells the orders of the caller's own person from another's; each author is asked about once.
+struct Authors<'a> {
+    st: &'a AppState,
+    own: HashMap<String, Option<bool>>,
+}
+
+impl Authors<'_> {
+    async fn is_own(&mut self, name: &str) -> Result<Option<bool>> {
+        if let Some(own) = self.own.get(name) {
+            return Ok(*own);
+        }
+        let own = self.st.is_own(name).await?;
+        self.own.insert(name.to_owned(), own);
+        Ok(own)
+    }
+
+    /// Whose words `c` gives an agent as its orders, and whether they are all its own person's:
+    /// who posted the item, or accepted it, the agent that had the task, and the reviewer who sent
+    /// it back. One who is not its person comes first. `None`: the daemon cannot tell.
+    async fn of(&mut self, c: &Choice, queued: &[BacklogEntry]) -> Result<Option<(String, bool)>> {
+        let posted = |e: &BacklogEntry| e.accepted_by.as_ref().unwrap_or(&e.posted_by).clone();
+        let mut names: Vec<String> = Vec::new();
+        if let Some(id) = c.task_id().map(TaskId) {
+            let st = self.st;
+            let task = st.store.get_task(id).await?;
+            let taken = Some(BacklogState::Taken);
+            let items = st.store.list_backlog(Some(&task.repo), taken).await?;
+            names.extend(items.iter().find(|e| e.task_id == Some(id)).map(posted));
+            names.push(task.owner_agent);
+            if let Some(v) = st.store.latest_verdict_any(id).await?
+                && v.verdict == Verdict::RequestChanges
+            {
+                names.push(v.reviewer);
+            }
+        } else {
+            names.extend(queued.iter().find(|e| e.item.id == c.id()).map(posted));
+        }
+        for name in &names {
+            match self.is_own(name).await? {
+                None => return Ok(None),
+                Some(false) => return Ok(Some((name.clone(), false))),
+                Some(true) => {}
+            }
+        }
+        Ok(names.into_iter().next().map(|name| (name, true)))
+    }
 }
 
 /// What a dry run would give; a task's title as agents are shown it (`screen::shown_task`).
@@ -1087,7 +1142,9 @@ async fn next(
     } else {
         Some(Wake::new(&st, b.repo.clone()).await?)
     };
-    let looking = crate::looking::of(&agent, b.repo.as_deref(), &b.session, wake.is_some());
+    let own_only = b.own && st.is_own(&agent).await?.is_some();
+    let (repo, waits) = (b.repo.as_deref(), wake.is_some());
+    let looking = crate::looking::of(&agent, repo, &b.session, waits, own_only);
     loop {
         if let Some(who) = &looking {
             st.saw_looking(who.clone());
@@ -1108,12 +1165,34 @@ async fn next(
         if let Some(item) = b.item {
             choices.retain(|c| c.id() == item);
         }
+        let mut authors = Authors {
+            st: &st,
+            own: HashMap::new(),
+        };
+        let mut others = 0;
+        if own_only {
+            let mut own = Vec::new();
+            for c in choices {
+                match authors.of(&c, &queued).await? {
+                    Some((_, true)) => own.push(c),
+                    _ => others += 1,
+                }
+            }
+            choices = own;
+        }
+        let told = |mut v: Value| {
+            if b.own {
+                v["own_only"] = json!(own_only);
+                v["others"] = json!(others);
+            }
+            v
+        };
         let (choices, full) = within_limit(&st, &agent, &profiles, choices).await?;
         let wait = Duration::from_secs(b.overlap_wait_secs);
         let (choices, waits) =
             crate::overlap::order(&st, choices, (!wait.is_zero()).then_some(wait)).await?;
         let nothing = |key: &str| {
-            let mut v = json!({ key: null, "queued": queued });
+            let mut v = told(json!({ key: null, "queued": queued.len() }));
             if let Some((open, max)) = full {
                 v["at_capacity"] = json!({ "open": open, "max": max });
             }
@@ -1125,12 +1204,16 @@ async fn next(
         if b.dry_run {
             let mut waiting = Vec::new();
             for c in choices.iter().take(MAX_WAITING) {
-                waiting.push(would(&st, c).await?);
+                let mut w = would(&st, c).await?;
+                if let Some((by, own)) = authors.of(c, &queued).await? {
+                    w["by"] = json!(by);
+                    w["own"] = json!(own);
+                }
+                waiting.push(w);
             }
             return Ok(Json(match waiting.first() {
-                Some(first) => {
-                    json!({ "would": first, "waiting": waiting, "waiting_total": choices.len() })
-                }
+                Some(first) => told(json!({ "would": first, "waiting": waiting,
+                                 "waiting_total": choices.len() })),
                 None => nothing("would"),
             }));
         }

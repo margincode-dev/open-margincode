@@ -4,6 +4,7 @@
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
@@ -11,7 +12,7 @@ use crate::agents::Agent;
 use crate::client::{CliError, Client, Result};
 use crate::handed::{Folder, Handed};
 use crate::start::find;
-use crate::{local, remote, waiting};
+use crate::{local, login, remote, waiting};
 
 /// A tool whose documentation gives a way to work alone that still checks what it runs.
 struct Tool {
@@ -54,6 +55,12 @@ pub struct Ready {
     root: PathBuf,
     tool: &'static Tool,
     program: PathBuf,
+    /// Also takes what other people and agents wrote.
+    anyone: bool,
+    /// The daemon can tell who wrote a task.
+    knows: bool,
+    /// How many tasks of others the person was told of.
+    others: AtomicU64,
 }
 
 /// A task this computer took.
@@ -106,6 +113,7 @@ impl Ready {
         repo: Option<&str>,
         asked: Option<Agent>,
         named: Option<&str>,
+        anyone: bool,
         cwd: &Path,
     ) -> Result<Ready> {
         let (tool, program) = tool(asked)?;
@@ -120,36 +128,111 @@ impl Ready {
                 "this folder is the project {here}: run av watch in the other project's folder"
             )));
         }
-        Ok(Ready {
+        let agent = named.unwrap_or(tool.name).to_owned();
+        let look = json!({"agent": agent, "session": "av-ready", "repo": here, "take": ["work"],
+                          "own": true, "dry_run": true});
+        let knows = client.post("/v1/backlog/next", &look)?["own_only"] == true;
+        let ready = Ready {
             repo: here,
-            agent: named.unwrap_or(tool.name).to_owned(),
+            agent,
             root,
             tool,
             program,
-        })
+            anyone,
+            knows,
+            others: AtomicU64::new(0),
+        };
+        if !(knows || ready.may_take_all(client)) {
+            return Err(ready.unsure(client));
+        }
+        Ok(ready)
+    }
+
+    /// Whether a task that may be another person's can be taken: its text is an order to a tool that
+    /// works with nobody at the keyboard. This machine's own daemon has its person's tasks only.
+    fn may_take_all(&self, client: &Client) -> bool {
+        self.anyone || login::on_this_machine(client.base())
+    }
+
+    fn unsure(&self, client: &Client) -> CliError {
+        fail(format!(
+            "{} does not say who wrote a task, so anyone who can add one there could have {} do it \
+             on this computer. If that is fine, run `av watch --anyone`",
+            client.base(),
+            self.tool_name()
+        ))
+    }
+
+    /// What a look or a call for work asks for.
+    pub fn asks(&self, body: &mut Value) {
+        body["repo"] = json!(self.repo);
+        body["take"] = json!(["work"]);
+        body["own"] = json!(!self.anyone);
+    }
+
+    /// The answer to a look: refused when it may hold tasks that are not to be taken. Says when
+    /// more of them wait than before.
+    pub fn heard(&self, client: &Client, answer: &Value) -> Result<()> {
+        if answer["own_only"] != true && !self.may_take_all(client) {
+            return Err(self.unsure(client));
+        }
+        let others = answer["others"].as_u64().unwrap_or(0);
+        if others > self.others.swap(others, Ordering::Relaxed) {
+            println!(
+                "{} from other people or agents {} too. To have one done here, open {} and say \
+                 \"take the next task\", or start `av watch --anyone`.",
+                if others == 1 {
+                    "1 task".to_owned()
+                } else {
+                    format!("{others} tasks")
+                },
+                if others == 1 { "waits" } else { "wait" },
+                self.tool_name()
+            );
+        }
+        Ok(())
     }
 
     pub fn tool_name(&self) -> &'static str {
         self.tool.agent.name()
     }
 
-    pub fn print(&self) {
+    /// `at_once`: how many agents may run on this computer.
+    pub fn print(&self, at_once: u32) {
+        let (tool, repo) = (self.tool_name(), &self.repo);
         println!(
-            "Ready. {} on this computer does the tasks of {} from now on, one at a time, each in \
-             its own copy of the project. It works without asking you and uses your own plan or \
-             key. Press Ctrl+C to stop.",
-            self.tool_name(),
-            self.repo
+            "Ready. {tool} on this computer takes the tasks of {repo} by itself from now on and \
+             does them without asking you. That uses your own {tool} plan or key."
         );
+        match at_once {
+            1 => println!(
+                "One task at a time on this computer, each in its own copy of the project."
+            ),
+            n => println!(
+                "At most {n} tasks at once on this computer, one for each av watch, each in its \
+                 own copy of the project."
+            ),
+        }
+        if self.anyone {
+            println!(
+                "It takes every task, also one that other people or agents wrote: what a task \
+                 says is an instruction to {tool}."
+            );
+        } else if self.knows {
+            println!(
+                "It takes only what you added or accepted yourself. `av watch --anyone` also \
+                 takes what other people and agents wrote."
+            );
+        }
+        println!("Press Ctrl+C to stop.");
     }
 
     pub fn take(&self, client: &Client, skip: &[String]) -> Result<Option<Given>> {
         let session = uuid::Uuid::new_v4().to_string();
-        let r = client.post_naming_owner(
-            "/v1/backlog/next",
-            &json!({"repo": self.repo, "agent": self.agent, "session": session, "budget": 800,
-                    "take": ["work"], "skip_tasks": skip}),
-        )?;
+        let mut ask = json!({"agent": self.agent, "session": session, "budget": 800,
+                             "skip_tasks": skip});
+        self.asks(&mut ask);
+        let r = client.post_naming_owner("/v1/backlog/next", &ask)?;
         let task = &r["task"];
         let (Some(id), Some(title)) = (task["id"].as_str(), task["title"].as_str()) else {
             return Ok(None);

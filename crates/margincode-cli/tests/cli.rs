@@ -3,7 +3,7 @@ use std::process::{Command, Output};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use margincode_daemon::{AppState, router};
+use margincode_daemon::{AppState, Caller, CallerResolver, router};
 use margincode_index::PgIndex;
 use margincode_store::PgStore;
 use margincode_testutil::TestDb;
@@ -108,6 +108,20 @@ fn start_daemon_on(host: &'static str, token: Option<&str>) -> Daemon {
 /// Where the workspaces of a daemon on another computer are: not on this one.
 const ELSEWHERE: &str = "/not/on/this/computer";
 
+/// On a daemon elsewhere: every request is of one member, and `bob` is another.
+struct Members;
+
+#[async_trait::async_trait]
+impl CallerResolver for Members {
+    async fn resolve(&self, _: &axum::http::HeaderMap) -> Result<Option<Caller>, String> {
+        Ok(Some(Caller::new("member", "ana")))
+    }
+
+    async fn is_own(&self, _: &Caller, name: &str) -> Result<Option<bool>, String> {
+        Ok(Some(name != "bob"))
+    }
+}
+
 /// `ws_host_root`: what the daemon calls the folder of its workspaces; `None`: as it is here.
 fn start_daemon_at(
     host: &'static str,
@@ -151,6 +165,10 @@ fn start_daemon_at(
                 ws_host_root.map_or_else(|| ws.path().to_path_buf(), PathBuf::from),
             )
             .with_token(token);
+            let state = match ws_host_root {
+                Some(_) => state.with_caller_resolver(Arc::new(Members)),
+                None => state,
+            };
             let listener = tokio::net::TcpListener::bind((host, 0)).await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             ready_tx

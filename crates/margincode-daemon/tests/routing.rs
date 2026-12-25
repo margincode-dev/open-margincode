@@ -2764,8 +2764,8 @@ async fn agents_that_look_for_work_are_known_until_they_find_some() {
         assert_eq!(status, StatusCode::OK, "{b}");
     }
     let known = |e: &Env| json!(e.state.looking());
-    let grok = json!({"agent": "grok", "repo": "demo", "takes": true});
-    let claude = json!({"agent": "claude", "repo": "demo", "takes": false});
+    let grok = json!({"agent": "grok", "repo": "demo", "takes": true, "own": false});
+    let claude = json!({"agent": "claude", "repo": "demo", "takes": false, "own": false});
     assert_eq!(
         known(&e),
         json!([claude, grok]),
@@ -2776,7 +2776,7 @@ async fn agents_that_look_for_work_are_known_until_they_find_some() {
         e.app.clone(),
         json!({"agent": "muse", "session": "s", "wait_secs": 30}),
     ));
-    let muse = json!({"agent": "muse", "repo": null, "takes": true});
+    let muse = json!({"agent": "muse", "repo": null, "takes": true, "own": false});
     for _ in 0..100 {
         if known(&e).as_array().unwrap().contains(&muse) {
             break;

@@ -11,8 +11,14 @@
     what you were typing. It asks once per task and spends one short answer of your model. `av hook
     idle --off` turns it off on this computer.
   - `av watch`, now also without a command, keeps the computer ready: it takes the project's tasks
-    as they are added and your own Claude Code or Codex does them, one at a time, each in its own
-    copy of the project. It works without asking until you press Ctrl+C.
+    as they are added and your own Claude Code or Codex does them, one at a time on the computer
+    (`--max-agents` for more), each in its own copy of the project. It works without asking, on your
+    plan or key, until you press Ctrl+C.
+  - What a task says is an instruction to your agent, so on a board with members `av watch` takes only
+    what you added or accepted; `av watch --anyone` also takes what other people and agents wrote. A
+    session names who wrote a task when it was not you, and one that finished a task goes on by
+    itself only with yours. `POST /v1/backlog/next` has `own` for it, and the extension trait
+    `CallerResolver` has `author` and `is_own`, both with a default.
 - **The files of a task come along when the server is on another machine.** `av next`, `av claim`
   and `av task start` printed a folder that did not exist on your computer. They now make a copy
   of the project under `.av/tasks/<task>` inside it, hidden from git, and `av submit` there sends

@@ -115,11 +115,15 @@ fn peek(client: &Client, w: &Watch, skip: &[String]) -> Result<Option<Value>> {
     let mut look = json!({"agent": w.agent, "session": "av-watch", "repo": w.repo,
                           "skip_tasks": skip, "dry_run": true});
     if let Work::Tasks(ready) = w.work {
-        look["repo"] = json!(ready.repo);
-        look["take"] = json!(["work"]);
+        ready.asks(&mut look);
     }
     match client.in_background().post("/v1/backlog/next", &look) {
-        Ok(r) => Ok(Some(r["would"].clone()).filter(|v| !v.is_null())),
+        Ok(r) => {
+            if let Work::Tasks(ready) = w.work {
+                ready.heard(client, &r)?;
+            }
+            Ok(Some(r["would"].clone()).filter(|v| !v.is_null()))
+        }
         Err(CliError::Api { body, .. }) if body["asleep"] == true => Ok(None),
         Err(e) => Err(e),
     }
@@ -188,6 +192,27 @@ fn run_command(mut command: Command, shown: &str) -> Result<bool> {
     }
 }
 
+/// One of the host's agent slots, when there is a limit. False: none is free now, which is said once.
+fn take_slot(w: &Watch, slot: &mut Option<std::fs::File>, said_full: &mut bool) -> Result<bool> {
+    let Some(n) = w.max_agents else {
+        return Ok(true);
+    };
+    *slot = slots::take(&w.slots_dir, n)
+        .map_err(|e| CliError::Local(format!("agent slots in {}: {e}", w.slots_dir.display())))?;
+    if slot.is_some() {
+        *said_full = false;
+        return Ok(true);
+    }
+    let full = format!("watch: all {n} agent slots on this host are in use");
+    if w.once {
+        println!("{full}");
+    } else if !*said_full {
+        println!("{full}; waiting");
+        *said_full = true;
+    }
+    Ok(false)
+}
+
 pub fn run(client: &Client, w: &Watch) -> Result<()> {
     // tasks its tool gave up on: it is not handed them again
     let mut skip: Vec<String> = Vec::new();
@@ -196,35 +221,17 @@ pub fn run(client: &Client, w: &Watch) -> Result<()> {
     let mut said_full = false;
     let mut dream_tried: Option<Instant> = None;
     loop {
-        // a slot first: while the host is full there is nothing to ask the daemon
-        let slot = match w.max_agents {
-            None => None,
-            Some(n) => match slots::take(&w.slots_dir, n) {
-                Ok(Some(slot)) => {
-                    said_full = false;
-                    Some(slot)
-                }
-                Ok(None) => {
-                    let full = format!("watch: all {n} agent slots on this host are in use");
-                    if w.once {
-                        println!("{full}");
-                        return Ok(());
-                    }
-                    if !said_full {
-                        println!("{full}; waiting");
-                        said_full = true;
-                    }
-                    std::thread::sleep(w.every);
-                    continue;
-                }
-                Err(e) => {
-                    return Err(CliError::Local(format!(
-                        "agent slots in {}: {e}",
-                        w.slots_dir.display()
-                    )));
-                }
-            },
-        };
+        // a slot first: while the host is full there is nothing to ask the daemon. A watch that
+        // takes the tasks itself looks before it, so that people see it is there
+        let looks_first = matches!(w.work, Work::Tasks(_));
+        let mut slot = None;
+        if !looks_first && !take_slot(w, &mut slot, &mut said_full)? {
+            if w.once {
+                return Ok(());
+            }
+            std::thread::sleep(w.every);
+            continue;
+        }
         if let Some(period) = w.dream
             && let Work::Command(cmd) = w.work
             && dream_tried.is_none_or(|t| t.elapsed() >= period)
@@ -276,6 +283,13 @@ pub fn run(client: &Client, w: &Watch) -> Result<()> {
             std::thread::sleep(w.every);
             continue;
         };
+        if looks_first && !take_slot(w, &mut slot, &mut said_full)? {
+            if w.once {
+                return Ok(());
+            }
+            std::thread::sleep(w.every);
+            continue;
+        }
         let mut given = None;
         let (mut command, shown) = match w.work {
             Work::Command(cmd) => {

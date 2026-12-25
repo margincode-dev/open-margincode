@@ -2543,14 +2543,26 @@ own work start a task by itself.
   and `--on` brings it back; `AV_HOOK_IDLE_SECS` sets the time (`0` is off). It never runs in
   `claude -p`, in a task, or outside a project.
 - **`av watch` does them.** Run in a project's folder without a command, it takes the project's
-  tasks as they are added and starts your own tool on each, one at a time, with nobody at the
-  keyboard: Claude Code (`claude --permission-mode auto -p`, whose safety check still reviews what
-  it runs) or Codex (`codex exec --approve-for-me`, in its sandbox). `--for claude|codex` picks one;
-  without it, the one that is installed. It uses your plan or key. A task the tool does not finish
-  is not tried again by that watch; its work is sent and kept, and the watch says in which folder.
-  Reviews and merges stay with you. `--once` does one task and ends, and `--every`, `--max-runs`
-  and `--max-agents` work as with a command. Another tool needs its command: `av watch --agent NAME
-  -- <command>` ([Many agents at once](#many-agents-at-once)).
+  tasks as they are added and starts your own tool on each, with nobody at the keyboard: Claude
+  Code (`claude --permission-mode auto -p`, whose safety check still reviews what it runs) or Codex
+  (`codex exec --approve-for-me`, in its sandbox). `--for claude|codex` picks one; without it, the
+  one that is installed. It says at the start that it works without asking and uses your plan or
+  key. One task is done at a time on the computer, also with a watch in each of two projects;
+  `--max-agents N` allows more. A task the tool does not finish is not tried again by that watch;
+  its work is sent and kept, and the watch says in which folder. Reviews and merges stay with you.
+  `--once` does one task and ends, and `--every` and `--max-runs` work as with a command. Another
+  tool needs its command: `av watch --agent NAME -- <command>`
+  ([Many agents at once](#many-agents-at-once)).
+
+**Whose tasks.** What a task says is an instruction to the agent that does it. Where people sign in
+(Margincode Cloud), `av watch` therefore takes only what you added or accepted: not what another
+member or an agent of theirs wrote, not a hosted agent's, and not your own task when someone else
+sent it back. It says how many of those wait, and `av watch --anyone` takes them too. A session's
+first line and the question of an idle window name who wrote a task when it was not you, so that you
+say yes to it knowingly, and a session that finished a task goes on by itself only with yours. A
+daemon on another machine that does not know its people cannot tell whose a task is: there `av
+watch` starts only with `--anyone`. On your own computer's daemon every task is yours. A command
+after `--` gets every task that fits, whoever wrote it.
 
 `av next` takes the next task by hand, and `av next --item ID` one certain task (a backlog item's or
 a task's id), whatever its tags and whichever agent it is kept for, since you picked it.
@@ -2740,6 +2752,12 @@ the call until something fits; `dry_run` says what it would give without taking 
 `av watch` polls: `would`, then `waiting`, the first five that fit the caller now, in order, and
 `waiting_total`, how many there are. `item` (a backlog item's or a task's id, CLI `--item`) limits
 the call to that one, and gives it whatever its tags and reserve window: a person picked it.
+`own: true` limits it to work whose words come from the caller's own person or their agents: who
+posted the item, or accepted it, and for a task that exists also the agent that had it and the
+reviewer who sent it back. The answer's `own_only` says whether the daemon can tell (only where an
+extension knows the callers, `CallerResolver::is_own`; elsewhere nothing is held back) and `others`
+how many it held back. Where it can tell, each of `waiting` has `by`, whose words it carries, and
+`own`.
 `skip_tasks` (a list of task ids, at most 64, CLI `--skip`) makes that one call
 pass over those tasks: it does not offer, claim, resume or reserve them, and a waiting call does
 not answer with one. Nothing about them changes; the next call without the list may get them.
@@ -3914,7 +3932,8 @@ opens with a warning naming the culprit merge.
   **Keep agents busy.** After that check, `Stop` asks the daemon for this agent's next work (a dry run of
   `POST /v1/backlog/next`, the call `av watch` polls). If something fits (queued work, a review, a handoff or an
   abandoned task), it blocks the stop with `av: <what is waiting> - call start_task with no title`, so the agent
-  carries on instead of idling. Claude Code's hook given no name (no `--agent`, no `AV_AGENT`) asks as the task's owner,
+  carries on instead of idling. Where people sign in it names only its own person's work, by
+  `av next --item ID`. Claude Code's hook given no name (no `--agent`, no `AV_AGENT`) asks as the task's owner,
   not as `agent`. For the session that owns the task, that is the name its own MCP tools act under (Claude
   Code's `claude-code`), so the hook does not offer it its own task as a review. An unnamed session in a task
   it does not own (a previous owner still running after a claim over MCP) is asked for as the owner too; give

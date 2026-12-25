@@ -754,8 +754,9 @@ enum Cmd {
         checkout: Option<PathBuf>,
     },
     /// Keep this computer ready: without a command, take this project's tasks as they are added and do
-    /// them with your own Claude Code or Codex, one at a time, each in a copy of its own under
-    /// `.av/tasks`. It works by itself, on your plan or key, until you stop it (Ctrl+C).
+    /// them with your own Claude Code or Codex, one at a time on this computer (--max-agents), each
+    /// in a copy of its own under `.av/tasks`. It works without asking, on your plan or key, until
+    /// you stop it (Ctrl+C).
     ///
     /// With a command, run it whenever work fits --agent: looks every --every seconds without taking
     /// anything, then runs the command (with AV_AGENT and AV_URL set, and AV_HOOK_WAIT_SECS=0 unless
@@ -788,6 +789,11 @@ enum Cmd {
         /// one that is installed, `claude` when both are).
         #[arg(long = "for", value_name = "TOOL", conflicts_with = "cmd")]
         tool: Option<agents::Agent>,
+        /// Without a command: also take tasks that other people and agents wrote. Without it, on
+        /// a board with members, only what you added or accepted: a task's text is an
+        /// instruction to your tool. A command always gets every task that fits.
+        #[arg(long, conflicts_with = "cmd")]
+        anyone: bool,
         /// The agent command, after `--`.
         #[arg(last = true)]
         cmd: Vec<String>,
@@ -4843,8 +4849,10 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             max_agents,
             dream,
             tool,
+            anyone,
             cmd,
         } => {
+            let mut max_agents = *max_agents;
             let work = if cmd.is_empty() {
                 if dream.is_some() {
                     return Err(CliError::Local(
@@ -4852,8 +4860,9 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                     ));
                 }
                 let named = hook::agent_named().then_some(cli.agent.as_str());
-                let ready = ready::Ready::here(&client, repo.as_deref(), *tool, named, &cwd()?)?;
-                ready.print();
+                let ready =
+                    ready::Ready::here(&client, repo.as_deref(), *tool, named, *anyone, &cwd()?)?;
+                ready.print(*max_agents.get_or_insert(1));
                 watch::Work::Tasks(ready)
             } else {
                 watch::Work::Command(cmd)
@@ -4867,7 +4876,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                     every: std::time::Duration::from_secs((*every).max(1)),
                     max_runs: *max_runs,
                     once: *once,
-                    max_agents: *max_agents,
+                    max_agents,
                     dream: *dream,
                     slots_dir: Kind::Agents.host_dir(),
                     dreams_dir: margincode_agentrun::slots::av_home().join("dreams"),

@@ -623,6 +623,10 @@ async fn an_edit_while_a_scope_is_linked_leaves_the_right_links() {
         .await
         .unwrap();
     for round in 0..20 {
+        let other = f("other.py", &format!("def other():\n    return {round}\n"));
+        idx.index_paths_unlinked("demo", "main", None, true, vec![other])
+            .await
+            .unwrap();
         let edit = async {
             if round % 2 == 0 {
                 idx.index_paths("demo", "main", vec![hub("b.py")])

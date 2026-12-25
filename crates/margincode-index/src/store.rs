@@ -16,8 +16,20 @@ use crate::extract::{Symbol, SymbolKind, extract};
 
 const IGNORED_SEGMENTS: [&str; 4] = ["node_modules", ".venv", "target", ".git"];
 const MAX_HOPS: u8 = 2;
+/// In `index_scopes` instead of a change: files of the scope were written without their links.
+/// Only linking the whole scope takes it away; until then no change can be recorded.
+const UNLINKED: &str = "";
 /// Chunk text kept for embedding and lexical code search, counted in Unicode scalars.
 pub const MAX_EMBED_CHARS: usize = 2000;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Links {
+    Now,
+    /// `link_scope` makes them.
+    Later,
+    /// An overlay: its view works them out.
+    Never,
+}
 
 fn ierr(e: sqlx::Error) -> AvError {
     AvError::Index(e.to_string())
@@ -124,8 +136,8 @@ pub trait CodeIndex: Send + Sync {
     ) -> Result<IndexStats> {
         self.index_paths_at(repo, scope, change, embed, files).await
     }
-    /// Makes every link of `(repo, scope)` again from its symbols. An import that stopped before
-    /// this left no recorded change, so whoever finishes it links the whole scope.
+    /// Links the whole of `(repo, scope)` when `index_paths_unlinked` wrote to it since it was
+    /// last linked, whoever did.
     async fn link_scope(&self, _repo: &str, _scope: &str) -> Result<()> {
         Ok(())
     }
@@ -133,6 +145,7 @@ pub trait CodeIndex: Send + Sync {
     /// any indexing that finds a changed file clear it;
     /// whoever completes an index of one change records it.
     async fn scope_change(&self, repo: &str, scope: &str) -> Result<Option<ChangeId>>;
+    /// Does nothing while links are missing (`index_paths_unlinked`): the scope stays unknown.
     async fn set_scope_change(&self, repo: &str, scope: &str, change: &ChangeId) -> Result<()>;
     /// Inserts `scope_overlays(repo, scope, main_at)` when missing. Does not touch overlay paths.
     async fn ensure_overlay(&self, repo: &str, scope: &str, main_at: &ChangeId) -> Result<()>;
@@ -339,7 +352,7 @@ impl PgIndex {
         Ok(true)
     }
 
-    /// Skips stored `symbol_refs` when `write_edges` is false (overlay writes): view neighbors
+    /// Skips stored `symbol_refs` under `Links::Never` (overlay writes): view neighbors
     /// compute those edges at read time.
     async fn index_paths_inner(
         &self,
@@ -347,7 +360,7 @@ impl PgIndex {
         scope: &str,
         change: Option<&ChangeId>,
         embed: bool,
-        write_edges: bool,
+        links: Links,
         files: Vec<(String, Vec<u8>)>,
     ) -> Result<IndexStats> {
         // A fixed number of statements per call, however many files and symbols: per-symbol round
@@ -396,7 +409,20 @@ impl PgIndex {
             tx.commit().await.map_err(ierr)?;
             return Ok(stats);
         }
-        forget_scope_change(&mut tx, repo, scope).await?;
+        if links == Links::Later {
+            sqlx::query(
+                "INSERT INTO index_scopes (repo, scope, change_id) VALUES ($1, $2, $3)
+                 ON CONFLICT (repo, scope) DO UPDATE SET change_id = EXCLUDED.change_id",
+            )
+            .bind(repo)
+            .bind(scope)
+            .bind(UNLINKED)
+            .execute(&mut *tx)
+            .await
+            .map_err(ierr)?;
+        } else {
+            forget_scope_change(&mut tx, repo, scope).await?;
+        }
         let keys: Vec<&str> = changed.iter().map(|(_, _, _, k)| k.as_str()).collect();
         let mut cache: HashMap<String, Vec<Symbol>> =
             sqlx::query_as::<_, (String, Json<Vec<Symbol>>)>(
@@ -651,7 +677,7 @@ impl PgIndex {
         .await
         .map_err(ierr)?;
 
-        if write_edges {
+        if links == Links::Now {
             let names: Vec<String> = touched_names.into_iter().collect();
             relink(
                 &mut tx,
@@ -947,9 +973,10 @@ async fn lock_scope(conn: &mut PgConnection, repo: &str, scope: &str) -> Result<
 /// Any write to a scope makes its recorded change unknown until a complete index records it again.
 async fn forget_scope_change(conn: &mut PgConnection, repo: &str, scope: &str) -> Result<()> {
     lock_scope(conn, repo, scope).await?;
-    sqlx::query("DELETE FROM index_scopes WHERE repo = $1 AND scope = $2")
+    sqlx::query("DELETE FROM index_scopes WHERE repo = $1 AND scope = $2 AND change_id <> $3")
         .bind(repo)
         .bind(scope)
+        .bind(UNLINKED)
         .execute(&mut *conn)
         .await
         .map_err(ierr)?;
@@ -1007,7 +1034,7 @@ impl CodeIndex for PgIndex {
         embed: bool,
         files: Vec<(String, Vec<u8>)>,
     ) -> Result<IndexStats> {
-        self.index_paths_inner(repo, scope, change, embed, true, files)
+        self.index_paths_inner(repo, scope, change, embed, Links::Now, files)
             .await
     }
 
@@ -1019,14 +1046,26 @@ impl CodeIndex for PgIndex {
         embed: bool,
         files: Vec<(String, Vec<u8>)>,
     ) -> Result<IndexStats> {
-        self.index_paths_inner(repo, scope, change, embed, false, files)
+        self.index_paths_inner(repo, scope, change, embed, Links::Later, files)
             .await
     }
 
     async fn link_scope(&self, repo: &str, scope: &str) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(ierr)?;
         lock_scope(&mut tx, repo, scope).await?;
-        relink(&mut tx, repo, scope, None, self.max_fanout).await?;
+        let unlinked = sqlx::query(
+            "DELETE FROM index_scopes WHERE repo = $1 AND scope = $2 AND change_id = $3",
+        )
+        .bind(repo)
+        .bind(scope)
+        .bind(UNLINKED)
+        .execute(&mut *tx)
+        .await
+        .map_err(ierr)?
+        .rows_affected();
+        if unlinked > 0 {
+            relink(&mut tx, repo, scope, None, self.max_fanout).await?;
+        }
         tx.commit().await.map_err(ierr)
     }
 
@@ -1038,17 +1077,19 @@ impl CodeIndex for PgIndex {
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(ierr)?;
-        Ok(at.map(ChangeId))
+        Ok(at.filter(|at| at != UNLINKED).map(ChangeId))
     }
 
     async fn set_scope_change(&self, repo: &str, scope: &str, change: &ChangeId) -> Result<()> {
         sqlx::query(
             "INSERT INTO index_scopes (repo, scope, change_id) VALUES ($1, $2, $3)
-             ON CONFLICT (repo, scope) DO UPDATE SET change_id = EXCLUDED.change_id",
+             ON CONFLICT (repo, scope) DO UPDATE SET change_id = EXCLUDED.change_id
+             WHERE index_scopes.change_id <> $4",
         )
         .bind(repo)
         .bind(scope)
         .bind(&change.0)
+        .bind(UNLINKED)
         .execute(&self.pool)
         .await
         .map_err(ierr)?;
@@ -1116,7 +1157,7 @@ impl CodeIndex for PgIndex {
         scope: &str,
         files: Vec<(String, Vec<u8>)>,
     ) -> Result<IndexStats> {
-        self.index_paths_inner(repo, scope, None, false, false, files)
+        self.index_paths_inner(repo, scope, None, false, Links::Never, files)
             .await
     }
 
@@ -1702,7 +1743,7 @@ impl CodeIndex for PgIndex {
             .await
             .map_err(|e| AvError::Index(e.to_string()))?;
         // edges and chunks go with their symbols (ON DELETE CASCADE)
-        for table in ["symbols", "index_files", "scope_overlays"] {
+        for table in ["symbols", "index_files", "index_scopes", "scope_overlays"] {
             sqlx::query(&format!(
                 "DELETE FROM {table} WHERE repo = $1 AND scope = $2"
             ))

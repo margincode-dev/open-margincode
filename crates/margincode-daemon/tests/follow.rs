@@ -3,6 +3,8 @@
 
 use std::sync::Mutex;
 
+use margincode_core::ChangeId;
+
 use crate::common::*;
 
 const UPPER: &str = "def format_name(n):\n    return n.upper()\n";
@@ -723,35 +725,71 @@ async fn a_moved_files_records_are_shown_at_its_new_place() {
     assert_eq!(path, "app/util.py");
 }
 
+async fn links(e: &Env) -> Vec<(String, String, f32)> {
+    sqlx::query_as(
+        "SELECT s.path || ':' || s.qname, d.path || ':' || d.qname, r.weight FROM symbol_refs r
+         JOIN symbols s ON s.id = r.src JOIN symbols d ON d.id = r.dst
+         WHERE s.scope = 'main' ORDER BY 1, 2",
+    )
+    .fetch_all(e.store.pool())
+    .await
+    .unwrap()
+}
+
+/// Takes `app/greeter.py` out of main's index and writes it again as an import or a reindex does,
+/// its links left for the end.
+async fn without_links(e: &Env) -> PgIndex {
+    let index = PgIndex::new(e.store.pool().clone());
+    let path = "app/greeter.py".to_owned();
+    index
+        .remove_paths("demo", "main", std::slice::from_ref(&path))
+        .await
+        .unwrap();
+    let bytes = std::fs::read(e.src_path.join(&path)).unwrap();
+    index
+        .index_paths_unlinked("demo", "main", None, true, vec![(path, bytes)])
+        .await
+        .unwrap();
+    assert_eq!(links(e).await, vec![]);
+    index
+}
+
+async fn reindex(e: &Env) {
+    let body = json!({"repo": "demo"});
+    let (status, r) = call(&e.app, "POST", "/v1/reindex", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn links_a_stopped_import_did_not_make_are_made_by_what_finishes_it() {
     let e = env().await;
-    let links = async || -> Vec<(String, String, f32)> {
-        sqlx::query_as(
-            "SELECT s.path || ':' || s.qname, d.path || ':' || d.qname, r.weight FROM symbol_refs r
-             JOIN symbols s ON s.id = r.src JOIN symbols d ON d.id = r.dst
-             WHERE s.scope = 'main' ORDER BY 1, 2",
-        )
-        .fetch_all(e.store.pool())
-        .await
-        .unwrap()
-    };
-    let all = links().await;
+    let all = links(&e).await;
     assert!(!all.is_empty());
-    for by_reindex in [false, true] {
-        for table in ["symbol_refs", "index_scopes"] {
-            sqlx::query(&format!("DELETE FROM {table}"))
-                .execute(e.store.pool())
-                .await
-                .unwrap();
-        }
-        if by_reindex {
-            let body = json!({"repo": "demo"});
-            let (status, r) = call(&e.app, "POST", "/v1/reindex", Some(body)).await;
-            assert_eq!(status, StatusCode::OK, "{r}");
-        } else {
-            advance(&e).await;
-        }
-        assert_eq!(links().await, all, "by_reindex: {by_reindex}");
-    }
+    without_links(&e).await;
+    advance(&e).await;
+    assert_eq!(links(&e).await, all, "by an advance");
+    without_links(&e).await;
+    reindex(&e).await;
+    assert_eq!(links(&e).await, all, "by a reindex");
+}
+
+/// A reindex does not hold the merge lock while it writes, so a merge may index its own files and
+/// record its commit before the reindex has linked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_during_a_reindex_does_not_hide_that_links_are_missing() {
+    let e = env().await;
+    let all = links(&e).await;
+    let index = without_links(&e).await;
+    let merged = ChangeId(trunk(&e).await);
+    index
+        .set_scope_change("demo", "main", &merged)
+        .await
+        .unwrap();
+    assert_eq!(index.scope_change("demo", "main").await.unwrap(), None);
+    reindex(&e).await;
+    assert_eq!(links(&e).await, all);
+    assert_eq!(
+        index.scope_change("demo", "main").await.unwrap(),
+        Some(merged)
+    );
 }

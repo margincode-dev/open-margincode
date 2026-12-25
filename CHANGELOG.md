@@ -120,6 +120,12 @@
   failed request says which setting it went through. With `HTTP_PROXY` set, put the host of a daemon
   on your own network in `NO_PROXY`
   ([reference](docs/reference.md#behind-a-proxy-or-on-a-network-that-checks-https)).
+- **An agent on your own computer can show what it made.** With a Margincode Cloud workspace, `av
+  submit` sends the pictures and texts the agent put in `target/av-show` of its task (four at most),
+  and the person who decides on the work sees them above the code. Only files in that directory are
+  sent, never through a link, with keys in a text blanked; `av` prints what it sent and where, and
+  `AV_SHOW=off` turns it off. Nothing is sent to a server that can't show them, such as the Community
+  daemon.
 
 ## 0.0.14 (2026-12-24)
 

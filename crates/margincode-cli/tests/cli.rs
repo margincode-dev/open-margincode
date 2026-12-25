@@ -22,6 +22,8 @@ mod https;
 mod import_claude_mem;
 #[path = "cli/import_file.rs"]
 mod import_file;
+#[path = "cli/show.rs"]
+mod show;
 
 /// The one bound on any wait in a test: past it, the test hung.
 const HANG: std::time::Duration = std::time::Duration::from_secs(120);
@@ -100,6 +102,11 @@ fn start_daemon_with(token: Option<&str>) -> Daemon {
 }
 
 fn start_daemon_on(host: &'static str, token: Option<&str>) -> Daemon {
+    start_daemon_serving(host, token, axum::Router::new())
+}
+
+/// `more`: routes a daemon built on this one adds.
+fn start_daemon_serving(host: &'static str, token: Option<&str>, more: axum::Router) -> Daemon {
     let token = token.map(str::to_owned);
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -142,7 +149,7 @@ fn start_daemon_on(host: &'static str, token: Option<&str>) -> Daemon {
             ready_tx
                 .send((url, ws.path().to_path_buf(), src.path().to_path_buf()))
                 .unwrap();
-            axum::serve(listener, router(state))
+            axum::serve(listener, router(state).merge(more))
                 .with_graceful_shutdown(async {
                     let _ = shutdown_rx.await;
                 })

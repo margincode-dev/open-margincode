@@ -2741,6 +2741,22 @@ both sides changed get conflict markers in the checkout and the command exits no
 files; resolve them and `av checkpoint` again. The local edits are also kept as a git commit
 before the pull, named in the message if they could not be put back.
 
+**Something to look at with the work.** When the server shows people what finished work looks like
+(Margincode Cloud does, the Community daemon does not), it says so when a task is checked out, and
+`av submit` sends it the files the agent put in `target/av-show` at the top of the task's files: the
+first four by name, pictures (`.png`, `.jpg`, up to 2 MB each) and texts (`.txt`, `.log`, `.md`; the
+last 16 KB, with what looks like a key blanked). Everybody in the workspace can see them. A picture is
+not searched for keys.
+
+- Only files in that one directory of that one task are sent. `av` takes no picture itself, follows no
+  link and looks nowhere else. No checkpoint takes `/target/`, so they are no part of the change.
+- `av submit` asks the server first (`GET /v1/tasks/{id}/show`); where the answer is no, nothing is sent
+  and the files stay.
+- It prints what it sent and to which address, and an `advisory:` line for each file it left out. None
+  of this stops the submit. What was sent is removed from the directory once the submit went through, so
+  that later work does not show it again.
+- `AV_SHOW=off` turns it off: nothing is asked, said or sent.
+
 Packs and bundles asked for from a checkout name it instead of the daemon's workspace path, which
 need not exist on that host: the pack's Task and the bundle's Goal say `Workspace: your checkout,
 the directory holding .av-task (the daemon keeps its own copy)`, and the pack has no `Not on disk`
@@ -2763,6 +2779,9 @@ The API, for other clients:
   the workspace or in `.jj`, `.git` or `.av-task`; nothing is written. `422`: a write under a
   lost claim (`X-Av-Generation`), as for every write. Without `base` the route is the usual
   local checkpoint and ignores its body.
+- Only on a server that shows files with finished work: `GET /v1/tasks/{id}/show` answers `say`, what
+  to tell the agent, and `POST /v1/tasks/{id}/show/{seat}?name=<file name>`, body the file's bytes,
+  leaves one (`seat` 0 to 3, 0 beginning a new set).
 - `GET /v1/tasks/{id}/patch?from=<change>` (`main`, `task:<slug>` or a commit id or prefix; without `from`
   the empty tree, so a whole checkout): the task's head as a patch `git apply` accepts, conflicted
   files with their markers; headers `X-Av-Head` and `X-Av-Tree`. Reads the store only.

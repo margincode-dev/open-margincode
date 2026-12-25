@@ -10,16 +10,20 @@ mod dream;
 mod edited;
 mod footprint;
 mod hook;
+mod import_file;
 mod local;
 mod login;
+mod net;
 mod notes;
 mod outcomes;
 mod pr_check;
 mod pull;
 mod remote;
+mod remove;
 mod rule_check;
 mod runner;
 mod send;
+mod show;
 mod start;
 mod target_dir;
 mod taskfile;
@@ -190,10 +194,25 @@ enum Cmd {
         #[command(subcommand)]
         cmd: RepoCmd,
     },
-    /// Bring notes another memory tool kept into av, as unchecked drafts.
+    /// Read a file `av export` wrote back in, notes with their state, so a project's memory moves
+    /// to another computer and back. Notes that are there already are left alone, so the same
+    /// file twice adds nothing. `av import claude-mem` reads another memory tool's notes.
+    #[command(args_conflicts_with_subcommands = true)]
     Import {
         #[command(subcommand)]
-        cmd: ImportCmd,
+        sub: Option<ImportCmd>,
+        /// The file (up to 64 MB).
+        file: Option<PathBuf>,
+        /// The repo to import into (default: this task's, else this checkout's).
+        #[arg(long)]
+        repo: Option<String>,
+        /// Say what would come in; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Import although the notes look like another project's: main has almost none of the
+        /// files they are about.
+        #[arg(long)]
+        anyway: bool,
     },
     /// Task lifecycle.
     Task {
@@ -305,6 +324,15 @@ enum Cmd {
         /// The record's `rec:…` id.
         id: String,
         /// Who releases it (default: --agent when named, else `user`).
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Remove a record for good, a password in it for one: its words go from every search, pack and
+    /// table, and nothing brings them back. A person's command: it asks at a terminal.
+    Remove {
+        /// The record's `rec:…` id.
+        id: String,
+        /// Who removes it (default: --agent when named, else `user`).
         #[arg(long)]
         by: Option<String>,
     },
@@ -1198,7 +1226,7 @@ enum ConstitutionCmd {
 
 #[derive(Subcommand)]
 enum ImportCmd {
-    /// Read claude-mem's SQLite database (never written) and import its observations of one
+    /// Bring notes another memory tool kept into av, as unchecked drafts: read claude-mem's SQLite database (never written) and import its observations of one
     /// project as draft notes by `claude-mem`, newest first, anchored to the files they name
     /// that main has. Notes imported before are skipped.
     ClaudeMem {
@@ -3072,6 +3100,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 println!("session: {session}\n");
                 println!("{}", s(&r["pack"]["markdown"]));
                 print_receipt(&r["pack"]);
+                show::invite(&client, s(&task["id"]));
                 return Ok(());
             }
             let workspace = PathBuf::from(s(&task["workspace_path"]));
@@ -3135,6 +3164,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             println!("task: {} ({slug})", s(&r["task"]["id"]));
             println!("head: {}", short(s(&c["head_change"])));
             println!("session: {session}");
+            show::invite(&client, s(&r["task"]["id"]));
         }
         Cmd::Remote {
             cmd: RemoteCmd::Pull,
@@ -3350,6 +3380,10 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 s(&r["handle"]),
                 s(&r["released_by"])
             );
+        }
+        Cmd::Remove { id, by } => {
+            let by = by.as_deref().unwrap_or(person(&cli));
+            remove::run(&client, id, by)?;
         }
         Cmd::Context {
             sub: Some(ContextCmd::Stats { repo, tasks, json }),
@@ -3623,14 +3657,49 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             }
         }
         Cmd::Import {
-            cmd:
-                ImportCmd::ClaudeMem {
+            sub: None,
+            file,
+            repo,
+            dry_run,
+            anyway,
+        } => {
+            let file = file.as_deref().ok_or_else(|| {
+                CliError::Local(
+                    "name the file to read: av import FILE (`av export` wrote it)".into(),
+                )
+            })?;
+            let repo = match repo_for(&cli, &client, repo) {
+                Err(CliError::NoTask) => memory_repo(&client).map_err(|e| match e {
+                    CliError::NoTask => CliError::Local(
+                        "the daemon does not have this folder's project: run `av init` here \
+                         first, or name one with --repo"
+                            .into(),
+                    ),
+                    e => e,
+                })?,
+                r => r?,
+            };
+            import_file::run(
+                &client,
+                import_file::Run {
+                    file,
+                    repo: &repo,
+                    by: person(&cli),
+                    dry_run: *dry_run,
+                    anyway: *anyway,
+                },
+            )?;
+        }
+        Cmd::Import {
+            sub:
+                Some(ImportCmd::ClaudeMem {
                     db,
                     project,
                     repo,
                     limit,
                     dry_run,
-                },
+                }),
+            ..
         } => {
             let cwd = std::env::current_dir().map_err(|e| CliError::Local(e.to_string()))?;
             let roots = claude_mem::roots(&cwd);
@@ -3754,17 +3823,16 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             if !records.is_empty() {
                 body["records"] = Value::Array(records);
             }
-            let r = client.post_as(
-                &format!("/v1/tasks/{task}/submit"),
-                &body,
-                generation_for(&cli, &task)?,
-            )?;
+            let generation = generation_for(&cli, &task)?;
+            let shown = show::send(&client, &task, generation, &cwd()?);
+            let r = client.post_as(&format!("/v1/tasks/{task}/submit"), &body, generation)?;
             println!(
                 "submitted ({}) · head {} · {} changed",
                 s(&r["status"]),
                 s(&r["head"]).chars().take(12).collect::<String>(),
                 r["changed"].as_array().map_or(0, Vec::len)
             );
+            show::done(&shown);
             let recorded = r["recorded"].as_array().map_or(0, Vec::len);
             if recorded > 0 {
                 println!("recorded {recorded}{}", warning_lines(&r));
@@ -5137,6 +5205,9 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 println!();
                 println!("{}", s(&r["pack"]["markdown"]));
                 print_receipt(&r["pack"]);
+            }
+            if checkout.is_some() {
+                show::invite(&client, s(&task["id"]));
             }
         }
         Cmd::Expand { id } => {

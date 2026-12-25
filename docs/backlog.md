@@ -28,6 +28,24 @@ the suspected cause, marked as a guess; the status.
   made.
 - **Way round.** `git checkout main && git pull`, which fetches those files.
 
+## 2026-12-24: what `av remove` does not reach
+
+Seen while it was built (`margincode-store`'s `remove.rs`). `docs/reference.md` tells the user the
+same, but for the first.
+
+1. **A verdict's reason that repeats a note's words and cites another note.** Only verdicts that cite
+   the removed note, or name it as canonical, are changed. A search for the words afterwards finds
+   nothing either, since search does not read verdicts.
+2. **The output of a validation.** A password that a check printed is in a record that cannot be
+   removed (a merge may rest on it). Its body could be emptied and its result kept.
+3. **A task's title, goal and intent.** The merge commit carries them too.
+4. **The disk, for a while.** PostgreSQL keeps the old row until a vacuum and its write-ahead log until it
+   is recycled.
+5. **An export made before.** It still holds the note. Reading it back in (`av import FILE`) leaves
+   the note out of the project it was removed from; another project or computer takes it in.
+
+**Status.** Open.
+
 ## 2026-12-24: what the fixes of following, imports, dreams and anchors left open
 
 Seen by reading the code while the entry below this one was worked on, unless it says otherwise. No

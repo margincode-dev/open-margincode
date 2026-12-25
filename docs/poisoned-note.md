@@ -69,8 +69,11 @@ every machine before it runs (at most 5 per answer).
 
 ## 6. Clean up
 
-- Keep it held: records are never deleted, and a held record reaches no agent. If it was
-  honest after all, `av release rec:ID --by YOUR_NAME` shows it again.
+- Keep it held: a held record reaches no agent, and its words are there when you want to know what
+  happened. If it was honest after all, `av release rec:ID --by YOUR_NAME` shows it again.
+- If its words must not stay at all, a password in them for one, change that password first and
+  then take the note out for good: `av remove rec:ID --by YOUR_NAME` (it asks at a terminal, and
+  nothing brings the note back).
 - Where an honest record is needed in its place, write one:
   `av record --kind note --summary "…" --anchor PATH`.
 - If the note asked agents to send a credential, a token or a key anywhere, rotate that
@@ -85,5 +88,5 @@ The write screen, the cap per task, dreams, the trust prompt and holds reduce th
 prevent nothing. A plausible false note with no command, link or instruction ("the retry limit
 is 3 because the API rate-limits us") passes every screen and is shown as any record is, framed
 as a claim. In Community one shared `AV_TOKEN` cannot tell a person from an agent, so anything
-that holds it can hold or release a record; a daemon built on Margincode can restrict both
-(`Guarded::HoldRecord`, `Guarded::ReleaseHeld`).
+that holds it can hold, release or remove a record; a daemon built on Margincode can restrict all
+three (`Guarded::HoldRecord`, `Guarded::ReleaseHeld`, `Guarded::RemoveRecord`).

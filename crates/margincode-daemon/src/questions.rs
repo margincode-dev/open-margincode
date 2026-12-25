@@ -258,6 +258,7 @@ async fn answer(
     }
     let _guard = st.lock_task(found.task_id).await;
     let q = st.store.get_record(found.id).await?;
+    crate::held::not_removed(&q)?;
     if q.held() {
         return Err(AvError::IllegalState(format!(
             "{shown} is held for a person: release it first (`av release {shown}`)"

@@ -3,6 +3,7 @@ mod error;
 pub mod hidden;
 pub mod history;
 pub mod lifecycle;
+pub mod numbered;
 pub mod outcome;
 pub mod private;
 pub mod provenance;

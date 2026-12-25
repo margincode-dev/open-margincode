@@ -31,8 +31,10 @@ Hermes' own `MEMORY.md` and `USER.md`: those are about you, Margincode is about 
 **What leaves Hermes.** The plugin runs the `margincode` program on your machine with the session's
 id, its folder, and the paths of the files Hermes reads and edits, never with the conversation. What
 Hermes itself puts in a record or a search goes to your own daemon at `127.0.0.1:7420`, or to the
-workspace the folder is connected to (`av login`). The plugin has no dependencies and makes no
-network calls of its own.
+workspace the folder is connected to (`av login`). In a folder connected that way, `margincode` also
+sends the names of the functions Hermes changes, a hash that stands for the folder, and the question
+which tasks wait ([What Margincode does on your computer](../../docs/what-it-does-on-your-computer.md)).
+The plugin has no dependencies and makes no network calls of its own.
 
 **When something is missing.** Without the `margincode` program or with the daemon stopped, Hermes
 is told in one line and works as usual; the reasons are in `~/.hermes/logs/agent.log`. Child agents

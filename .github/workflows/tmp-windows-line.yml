@@ -6,29 +6,16 @@ on:
     paths: [.github/workflows/tmp-windows-line.yml]
 permissions: {}
 jobs:
-  npm-line:
-    runs-on: windows-latest
-    strategy: { fail-fast: false, matrix: { sh: [powershell, pwsh] } }
-    timeout-minutes: 10
-    steps:
-      - name: npx line
-        shell: cmd
-        run: |
-          ${{ matrix.sh }} -NoProfile -ExecutionPolicy Restricted -Command "npx --version"
-          echo restricted npx exit %ERRORLEVEL%
-          ${{ matrix.sh }} -NoProfile -ExecutionPolicy RemoteSigned -Command "npx --yes margincode@latest install --no-init; av --version"
-          echo same window exit %ERRORLEVEL%
-          exit /b 0
   ps-line:
     runs-on: windows-latest
-    strategy: { fail-fast: false, matrix: { sh: [powershell, pwsh] } }
+    strategy: { fail-fast: false, matrix: { sh: [pwsh] } }
     timeout-minutes: 10
     steps:
       - name: install.ps1 line
         shell: cmd
         run: |
           where av
-          ${{ matrix.sh }} -NoProfile -ExecutionPolicy Restricted -Command "irm https://open.margincode.dev/install.ps1 | iex; av --version; av login http://127.0.0.1:9 --for claude"
+          ${{ matrix.sh }} -NoProfile -ExecutionPolicy RemoteSigned -Command "irm https://open.margincode.dev/install.ps1 | iex; av --version; av login http://127.0.0.1:9 --for claude"
           echo same window exit %ERRORLEVEL%
           ${{ matrix.sh }} -NoProfile -Command "$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User'); (Get-Command av).Source; av --version"
           exit /b 0

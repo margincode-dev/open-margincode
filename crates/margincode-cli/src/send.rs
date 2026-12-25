@@ -366,13 +366,32 @@ fn send_whole(client: &Client, p: &Project, notes_only: bool) -> Result<String> 
         run_git(&p.root, &["bundle", "create", "--quiet", &to, &p.from])?;
         &p.branch
     };
-    post(client, p, "import/bundle", branch, &file)?;
+    post(client, p, "import/bundle", branch, &file).map_err(too_old)?;
     crate::wait_import(client, name)?;
     Ok(if notes_only {
         format!("{name} added for notes; your code stays on this machine")
     } else {
         format!("{name} sent: {}", p.contents())
     })
+}
+
+/// A server from before `av send` has no such route: the project gets there by its address.
+fn too_old(e: CliError) -> CliError {
+    match e {
+        CliError::Api {
+            status: 404,
+            message,
+            body,
+        } if body.is_null() => CliError::Api {
+            status: 404,
+            message: format!(
+                "{message}. Until then, add the project on its board by its address, then run \
+                 `av login` here again"
+            ),
+            body,
+        },
+        e => e,
+    }
 }
 
 fn post(client: &Client, p: &Project, route: &str, branch: &str, file: &Path) -> Result<Value> {

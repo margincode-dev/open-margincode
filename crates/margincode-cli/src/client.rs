@@ -643,8 +643,14 @@ impl Client {
                             .map(|v| format!("version {v}"))
                             .unwrap_or_else(|| "an unknown version".to_owned());
                         format!(
-                            "the daemon at {} does not serve {path}: it is probably older than this av (daemon {theirs}, av {VERSION}); update the daemon",
-                            self.base
+                            "the daemon at {} does not serve {path}: it is probably older than this av (daemon {theirs}, av {VERSION}); {}",
+                            self.base,
+                            // a server elsewhere is not the user's to update
+                            if crate::local::local_port(&self.base).is_some() {
+                                "update the daemon"
+                            } else {
+                                "it comes there with that server's next update"
+                            }
                         )
                     }
                     (None, _) => plain.unwrap_or_else(|| "request failed".to_owned()),

@@ -9615,6 +9615,10 @@ fn a_server_elsewhere_of_another_version_is_named_only_when_a_command_fails_for_
         e.contains("probably older than this av (daemon version 0.0.1"),
         "{e}"
     );
+    assert!(
+        e.contains("next update") && !e.contains("update the daemon"),
+        "{e}"
+    );
 }
 
 #[test]

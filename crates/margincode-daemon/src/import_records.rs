@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 use crate::error::ApiResult;
 use crate::export::{FORMAT, VERSION};
+use crate::held::origin;
 use crate::history::{HISTORY_GOAL, HISTORY_SLUG, HISTORY_TITLE, MINING, holding_task};
 use crate::import_notes::{IMPORTING, one_line};
 use crate::memory::MAKING;
@@ -381,14 +382,19 @@ fn record(st: &AppState, l: &Line, now: DateTime<Utc>) -> Result<ImportRecord> {
         rec.held().map(|h| h.as_str().to_owned())
     };
     let mined = home(&l.task).is_some_and(|(slug, ..)| slug != memory::SLUG);
+    let sources = if mined {
+        let line = rec.body.lines().last().map(str::to_owned);
+        let removed = origin(&rec.author_agent, &rec.body);
+        line.into_iter().chain(removed).collect()
+    } else {
+        vec![]
+    };
     let mut anchor_hashes = hashes(&l.anchor_hashes);
     anchor_hashes.resize(l.anchors.len(), None);
     Ok(ImportRecord {
         id: l.id,
         created_at: time(l.created_at, now),
-        source_line: mined
-            .then(|| rec.body.lines().last().map(str::to_owned))
-            .flatten(),
+        sources,
         record: rec,
         anchor_hashes,
         held,
@@ -480,7 +486,8 @@ pub(crate) async fn post_import(
         let (about, found) = files(&st, &repo, &file.records).await?;
         // notes of this project are about files it has, but for what was deleted or renamed
         // since, or they are here already
-        if found * 10 < about && st.pg.import_records(&repo, &file, by, true).await?.already == 0 {
+        let known = |c: ImportCounts| c.already + c.removed > 0;
+        if found * 10 < about && !known(st.pg.import_records(&repo, &file, by, true).await?) {
             return Err(AvError::IllegalState(format!(
                 "these look like the notes of another project: {repo} has {found} of the {about} \
                  files they are about. Nothing was added; `av import FILE --anyway` adds them"

@@ -90,6 +90,15 @@ fn report(a: &Value, repo: &str) -> String {
             "{held} of the file's notes {wait} for a person: `av held --repo {repo}` shows {them}"
         ));
     }
+    match n("removed") {
+        0 => {}
+        1 => say(format!(
+            "1 of the file's notes was removed from {repo} by a person and stays out"
+        )),
+        n => say(format!(
+            "{n} of the file's notes were removed from {repo} by a person and stay out"
+        )),
+    }
     match n("rules_waiting") {
         0 => {}
         1 => say(format!(

@@ -3,12 +3,14 @@
 //! cleaned and screened by the daemon (`import_records.rs`) before it comes here.
 //!
 //! A record that is here already only gets the verdicts it lacks, and the hold the file has on it
-//! unless a person here released it, so the same file twice adds nothing. An id that another repository of this database holds is not
-//! taken: the record, task or verdict gets a new one here.
+//! unless a person here released it, so the same file twice adds nothing. One that a person removed
+//! here stays removed, and nothing in the file brings its words back. An id that another repository
+//! of this database holds is not taken: the record, task or verdict gets a new one here.
 
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use margincode_core::screen::REMOVED_TEXT;
 use margincode_core::*;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -20,6 +22,7 @@ use crate::pg::{
     PgStore, RecordRow, enqueue_record_upsert, enqueue_supersede, insert_event, insert_record_row,
     insert_task, serr, superseded_task, task_slug,
 };
+use crate::remove::blank;
 
 /// Every id in it is the file's.
 pub struct ImportFile {
@@ -47,9 +50,9 @@ pub struct ImportRecord {
     pub held: Option<String>,
     /// The file says so, not only the screen here: a record that was here is held then too.
     pub held_there: bool,
-    /// The body's last line, for a note read from a source (a commit, a rule file) that this
-    /// repository may have read too: the two are one note.
-    pub source_line: Option<String>,
+    /// For a note read from a source (a commit, a rule file) that this repository may have read
+    /// too, the last lines its body would have here, whole and once removed: the two are one note.
+    pub sources: Vec<String>,
     pub verdicts: Vec<ImportVerdict>,
 }
 
@@ -82,6 +85,8 @@ pub struct ImportCounts {
     pub added: usize,
     /// Of the file's records, those that were here.
     pub already: usize,
+    /// Of the file's records, those a person removed here for good: nothing of them came in.
+    pub removed: usize,
     /// Records of the file that this import holds for a person.
     pub held: usize,
     pub tasks: usize,
@@ -109,6 +114,10 @@ struct Here {
     copies: HashMap<(DateTime<Utc>, String, String, String), Uuid>,
     /// By task and last line of the body.
     sources: HashMap<(Uuid, String), Uuid>,
+    /// Those a person removed.
+    removed: HashSet<Uuid>,
+    /// Of those, by time, kind and author, since the summary is gone.
+    removed_copies: HashMap<(DateTime<Utc>, String, String), Uuid>,
 }
 
 impl Here {
@@ -121,7 +130,8 @@ impl Here {
             .collect();
         let rows = sqlx::query(
             "SELECT r.id, r.task_id, t.repo = $1 AS ours, r.created_at, r.kind, r.author_agent,
-                    r.summary, CASE WHEN t.id = ANY($3) THEN r.body ELSE '' END AS body
+                    r.summary, r.removed_at IS NOT NULL AS removed,
+                    CASE WHEN t.id = ANY($3) THEN r.body ELSE '' END AS body
              FROM records r JOIN tasks t ON t.id = r.task_id
              WHERE t.repo = $1 OR r.id = ANY($2)",
         )
@@ -140,13 +150,16 @@ impl Here {
             }
             let task: Uuid = r.try_get("task_id").map_err(serr)?;
             let body: String = r.try_get("body").map_err(serr)?;
-            let facts = (
-                r.try_get("created_at").map_err(serr)?,
-                r.try_get("kind").map_err(serr)?,
-                r.try_get("author_agent").map_err(serr)?,
-                r.try_get("summary").map_err(serr)?,
-            );
-            here.copies.insert(facts, id);
+            let at = r.try_get("created_at").map_err(serr)?;
+            let kind = r.try_get("kind").map_err(serr)?;
+            let author = r.try_get("author_agent").map_err(serr)?;
+            if r.try_get("removed").map_err(serr)? {
+                here.removed.insert(id);
+                here.removed_copies.insert((at, kind, author), id);
+            } else {
+                let summary = r.try_get("summary").map_err(serr)?;
+                here.copies.insert((at, kind, author, summary), id);
+            }
             if let Some(last) = body.lines().last() {
                 here.sources.insert((task, last.to_owned()), id);
             }
@@ -166,10 +179,13 @@ impl Here {
             n.author_agent.clone(),
             n.summary.clone(),
         );
-        self.copies.get(&facts).copied().or_else(|| {
-            let line = r.source_line.clone()?;
-            self.sources.get(&(home?.0, line)).copied()
-        })
+        let found = self.copies.get(&facts).copied().or_else(|| {
+            let home = home?.0;
+            let known = |line: &String| self.sources.get(&(home, line.clone())).copied();
+            r.sources.iter().find_map(known)
+        });
+        let (at, kind, author, _) = facts;
+        found.or_else(|| self.removed_copies.get(&(at, kind, author)).copied())
     }
 }
 
@@ -199,7 +215,11 @@ impl PgStore {
             if let Some(id) = here.find(r, file.tasks.get(&task).and_then(|t| t.here)) {
                 ids.insert(r.id, id);
                 tasks.entry(task).or_insert(here.task_of[&id]);
-                out.already += 1;
+                if here.removed.contains(&id) {
+                    out.removed += 1;
+                } else {
+                    out.already += 1;
+                }
             }
         }
 
@@ -270,13 +290,16 @@ impl PgStore {
             let (id, Some(reason)) = (ids[&r.id], r.held.as_deref()) else {
                 continue;
             };
+            if here.removed.contains(&id) {
+                continue;
+            }
             if new.contains(&id) || (r.held_there && hold(&mut tx, repo, id, reason).await?) {
                 held.insert(id, reason);
             }
         }
         out.held = held.len();
 
-        import_verdicts(&mut tx, file, &ids, &held, &mut out).await?;
+        import_verdicts(&mut tx, file, &ids, &here.removed, &held, &mut out).await?;
 
         // last: from its first event on, this keeps every other writer of one waiting
         for (id, reason) in held {
@@ -354,19 +377,29 @@ async fn hold(tx: &mut Tx<'_>, repo: &str, record: Uuid, reason: &str) -> Result
     Ok(true)
 }
 
-/// The verdicts of `file` on records that are here now. `ids`: the file's ids to ours; `held`:
-/// the records this import holds.
+/// The verdicts of `file` on records that are here now. `ids`: the file's ids to ours;
+/// `removed`: the records a person removed, which get none and whose words the others lose;
+/// `held`: the records this import holds.
 async fn import_verdicts(
     tx: &mut Tx<'_>,
     file: &ImportFile,
     ids: &HashMap<Uuid, Uuid>,
+    removed: &HashSet<Uuid>,
     held: &HashMap<Uuid, &str>,
     out: &mut ImportCounts,
 ) -> Result<()> {
     let all: Vec<(Uuid, &ImportVerdict)> = file
         .records
         .iter()
+        .filter(|r| !removed.contains(&ids[&r.id]))
         .flat_map(|r| r.verdicts.iter().map(|v| (ids[&r.id], v)))
+        .collect();
+    // evidence names a record as its file does
+    let theirs = ids.iter().filter(|(_, id)| removed.contains(id));
+    let gone: HashSet<String> = removed
+        .iter()
+        .chain(theirs.map(|(id, _)| id))
+        .map(|id| id.simple().to_string())
         .collect();
     let on: Vec<Uuid> = ids.values().copied().collect();
     let named: Vec<Uuid> = all.iter().map(|(_, v)| v.id).collect();
@@ -420,7 +453,7 @@ async fn import_verdicts(
         if let Some(id) = found {
             vids.insert(v.id, id);
             if open.contains(&id) && reviews().next().is_some() {
-                add_reviews(tx, id, reviews()).await?;
+                add_reviews(tx, id, reviews(), &gone).await?;
                 out.verdicts += 1;
             }
             continue;
@@ -456,6 +489,12 @@ async fn import_verdicts(
         } else {
             v.id
         };
+        let (evidence, quoted) = unquoted(&v.evidence, &gone);
+        let reason = if quoted || canonical.is_some_and(|c| removed.contains(&c)) {
+            REMOVED_TEXT
+        } else {
+            &v.reason
+        };
         let holds = v.holds && v.verdict == "suspect" && held.contains_key(&record);
         sqlx::query(
             "INSERT INTO record_verdicts (id, record_id, verdict, reason, canonical, retracts,
@@ -466,10 +505,10 @@ async fn import_verdicts(
         .bind(id)
         .bind(record)
         .bind(&v.verdict)
-        .bind(&v.reason)
+        .bind(reason)
         .bind(canonical)
         .bind(retracts)
-        .bind(&v.evidence)
+        .bind(evidence)
         .bind(&v.anchor_hashes)
         .bind(&v.author_agent)
         .bind(convention.map(|c| &c.text))
@@ -479,7 +518,7 @@ async fn import_verdicts(
         .execute(&mut **tx)
         .await
         .map_err(serr)?;
-        add_reviews(tx, id, reviews()).await?;
+        add_reviews(tx, id, reviews(), &gone).await?;
         vids.insert(v.id, id);
         out.verdicts += 1;
         if v.verdict == "promote" {
@@ -498,10 +537,21 @@ async fn import_verdicts(
     Ok(())
 }
 
+/// `evidence` without the words of the records `gone` (their ids in hex), and whether it had any.
+fn unquoted(evidence: &Value, gone: &HashSet<String>) -> (Value, bool) {
+    let mut evidence = evidence.clone();
+    let mut any = false;
+    for hex in gone {
+        any |= blank(&mut evidence, hex);
+    }
+    (evidence, any)
+}
+
 async fn add_reviews(
     tx: &mut Tx<'_>,
     verdict: Uuid,
     reviews: impl Iterator<Item = &ImportReview>,
+    gone: &HashSet<String>,
 ) -> Result<()> {
     for w in reviews {
         sqlx::query(
@@ -511,7 +561,7 @@ async fn add_reviews(
         .bind(verdict)
         .bind(&w.reviewer)
         .bind(w.agree)
-        .bind(&w.evidence)
+        .bind(unquoted(&w.evidence, gone).0)
         .bind(w.created_at)
         .execute(&mut **tx)
         .await

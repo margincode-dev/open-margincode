@@ -40,6 +40,16 @@ const SCAN_FACTOR: usize = 4;
 /// Message text kept per record (the subject is the summary, the rest the body).
 const MAX_MESSAGE: usize = 2000;
 
+const LINE: &str = "Mined from git commit ";
+
+/// What a removed note's body keeps (`held::origin`): the last line, its commit.
+pub(crate) fn origin(body: &str) -> Option<String> {
+    let line = body.lines().last()?;
+    let commit = line.strip_prefix(LINE)?.strip_suffix('.')?;
+    let hex = commit.bytes().all(|b| b.is_ascii_hexdigit());
+    hex.then(|| line.to_owned())
+}
+
 /// One mining run at a time in this daemon: two would both see a commit as new.
 pub(crate) static MINING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -233,9 +243,9 @@ pub(crate) async fn mine(
             .map(|(_, r)| r.trim())
             .unwrap_or_default();
         let body = if rest.is_empty() {
-            format!("Mined from git commit {short}.")
+            format!("{LINE}{short}.")
         } else {
-            format!("{rest}\n\nMined from git commit {short}.")
+            format!("{rest}\n\n{LINE}{short}.")
         };
         let note = NewRecord {
             task_id: task.id,

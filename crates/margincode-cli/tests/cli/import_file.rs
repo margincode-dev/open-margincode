@@ -157,3 +157,26 @@ fn notes_of_another_project_come_in_only_with_anyway() {
     let said = ok(av(&d, &d.src, &["import", file, "--anyway"]));
     assert_eq!(said, "brought 2 notes into demo\n");
 }
+
+#[test]
+fn an_import_says_that_a_note_removed_here_stays_out() {
+    let dir = TempDir::new().unwrap();
+    let (d, file) = exported(dir.path());
+    let text = std::fs::read_to_string(&file).unwrap();
+    let decision = text.lines().find(|l| l.contains(DECISION)).unwrap();
+    let decision: serde_json::Value = serde_json::from_str(decision).unwrap();
+    let id = decision["id"].as_str().unwrap();
+    ureq::post(&format!("{}/v1/records/{id}/remove", d.url))
+        .send_json(serde_json::json!({"by": "ana"}))
+        .unwrap();
+    let said = ok(av(
+        &d,
+        &d.src,
+        &["import", file.to_str().unwrap(), "--repo", "demo"],
+    ));
+    assert_eq!(
+        said,
+        "nothing new: demo has the 1 note of this file already\n\
+         1 of the file's notes was removed from demo by a person and stays out\n"
+    );
+}

@@ -222,6 +222,12 @@ that each read the same commits do not end up with two notes of each. A later fi
 project adds what is new in it. When a record was corrected on both sides, both corrections stay and
 the answer counts them (`both_stand`).
 
+**A record a person removed here (`av remove`) stays removed.** It is known by its id, else by its
+time, kind and author, else by its source, and nothing of it comes in: not its words, nor its
+verdicts, nor a hold. What other verdicts in the file quote of it reads `(removed by a person)`. The
+answer counts it (`removed`). A removal does not travel: a file written after it leaves the record
+out, and a computer that has the record keeps it until a person removes it there too.
+
 **The text is checked as a new record's is:** `<private>` spans, hidden characters, the secret
 check and the write screen, whatever the file says. So:
 
@@ -249,10 +255,10 @@ check and the write screen, whatever the file says. So:
   nothing was read); `dream_id` becomes `null`; a time later than now becomes now.
 
 **The wrong project.** When fewer than one in ten of the files the notes are about are on main, and
-none of the notes is there already, the import is refused (`422`) and nothing is written;
+none of the notes is or was there, the import is refused (`422`) and nothing is written;
 `av import FILE --anyway` brings them in all the same.
 
-The answer counts what happened: `{added, already, held, tasks, both_stand, verdicts,
+The answer counts what happened: `{added, already, removed, held, tasks, both_stand, verdicts,
 verdicts_left_out, rules_waiting, refused: [{id, reason}], dry_run}`. All of it is written at once
 or not at all. The event feed gets one `records:imported` (`by`, `records`, `verdicts`) and a
 `record:held` for each record this import holds. A daemon built on Margincode may refuse an import

@@ -8,13 +8,14 @@
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use margincode_core::history::MINED_AUTHOR;
 use margincode_core::{AvError, Record, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::rec_handle;
 use crate::error::ApiResult;
-use crate::{AppState, import_notes, seed};
+use crate::{AppState, history, import_notes, seed};
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -22,6 +23,16 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v1/records/{id}/release", post(release))
         .route("/v1/records/{id}/hold", post(hold))
         .route("/v1/records/{id}/remove", post(remove))
+}
+
+/// What a removed record's body keeps: where an import read it, so that the next one skips it.
+pub(crate) fn origin(author: &str, body: &str) -> Option<String> {
+    match author {
+        MINED_AUTHOR => history::origin(body),
+        seed::AUTHOR => seed::origin(body),
+        import_notes::AUTHOR => import_notes::origin(body),
+        _ => None,
+    }
 }
 
 /// The record a person named: `rec:<hex>`, a hex prefix or the full id.
@@ -224,11 +235,9 @@ async fn remove(
     st.ask_guard(crate::Guarded::RemoveRecord { record: &rec, by })
         .await
         .map_err(|reason| AvError::IllegalState(format!("cannot remove {shown}: {reason}")))?;
-    let origin = match rec.author_agent.as_str() {
-        seed::AUTHOR => seed::origin(&rec.body),
-        import_notes::AUTHOR => import_notes::origin(&rec.body),
-        _ => None,
-    };
+    let origin = origin(&rec.author_agent, &rec.body);
+    // an import reads what is here first: a record removed while it runs would come back
+    let _importing = import_notes::IMPORTING.lock().await;
     let done = st
         .pg
         .remove_record(rec.id, &origin.unwrap_or_default(), by, b.dry_run)

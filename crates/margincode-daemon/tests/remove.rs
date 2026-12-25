@@ -6,7 +6,7 @@ use margincode_store::NewVerdict;
 use uuid::Uuid;
 
 /// A password as a person types one: no shape the secret check knows.
-const WORD: &str = "zanzibar9";
+pub const WORD: &str = "zanzibar9";
 
 async fn post(e: &Env, path: &str, body: Value) -> Value {
     let (status, body) = call(&e.app, "POST", path, Some(body)).await;
@@ -14,7 +14,7 @@ async fn post(e: &Env, path: &str, body: Value) -> Value {
     body
 }
 
-async fn write(e: &Env, t: &Value, body: Value) -> Value {
+pub async fn write(e: &Env, t: &Value, body: Value) -> Value {
     let mut of = json!({"kind": "note", "agent": "claude",
                         "anchors": [{"path": "app/greeter.py"}]});
     of.as_object_mut()
@@ -36,7 +36,7 @@ async fn try_remove(e: &Env, handle: &str, body: Value) -> (StatusCode, Value) {
     call(&e.app, "POST", &path, Some(body)).await
 }
 
-async fn remove(e: &Env, rec: &Value) -> Value {
+pub async fn remove(e: &Env, rec: &Value) -> Value {
     let (status, body) = try_remove(e, &handle(rec), json!({"by": "ana"})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     body
@@ -49,7 +49,7 @@ async fn refused(e: &Env, handle: &str, why: &str) {
 }
 
 /// The tables that hold `word` in any column, whatever its type.
-async fn tables_with(e: &Env, word: &str) -> Vec<String> {
+pub async fn tables_with(e: &Env, word: &str) -> Vec<String> {
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables
           WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name",

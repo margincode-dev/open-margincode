@@ -20,8 +20,8 @@ same, but for the first.
 3. **A task's title, goal and intent.** The merge commit carries them too.
 4. **The disk, for a while.** PostgreSQL keeps the old row until a vacuum and its write-ahead log until it
    is recycled.
-5. **An export made before.** It still holds the note. Reading it back in (`av import FILE`, not
-   merged yet) must know a removed record by its id, not by its summary.
+5. **An export made before.** It still holds the note. Reading it back in (`av import FILE`) leaves
+   the note out of the project it was removed from; another project or computer takes it in.
 
 **Status.** Open.
 

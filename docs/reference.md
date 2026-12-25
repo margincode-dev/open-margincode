@@ -218,7 +218,9 @@ the code and hands any agent a deterministic, token-budgeted context pack built 
   stored as given, covering no symbol, with a `warning:` line in the answer (`warnings` in the
   JSON of a record or a submit).
   A symbol in a language the index does not read (any but `.py`, `.ts`, `.tsx` and `.rs`) stands
-  for its whole file: it is marked once the file changed, or is gone. The path is stored from the
+  for its whole file: it is marked once the file changed, or is gone. So does a name the index has
+  no symbol for in a file it does read (a component inside `memo(...)`, a nested function, a
+  lower-case variable), as long as the file still says that name. The path is stored from the
   repository's root: a full path below the checkout, `./x` and, in `av`, a path from the folder it
   runs in (`app.py` in `web/`) are turned into it. A full path of another machine is, when a
   folder named as the project is in it and the rest is a file of the project; any other full path
@@ -1931,7 +1933,7 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   absence says nothing against the record. An imported note keeps no hashes but is anchored only
   to files `main` had, so it is never one of them.
   A symbol anchor's `code` is its lines (clipped at 6000 characters); an anchor with no symbol,
-  or on a symbol of a language the index does not read, is a whole file (`symbol` null) and
+  or on a symbol that stands for its file ([Anchor](#concepts)), is a whole file (`symbol` null) and
   gives its `lines` (a count) and `hash` (the anchored content hash, as
   stored with records) instead of its text, which the agent reads with `av show`. `others` is
   at most 8 records, those of the record's kind first, then those on one of its own anchors; an

@@ -2150,13 +2150,20 @@ async fn resolve_anchor(
     let res = index.resolve(&ScopeView::new(repo, scope), a).await?;
     let (exists, stale) = match &res {
         AnchorResolution::Symbol(_) => (true, false),
-        AnchorResolution::PathOnly(_) => (true, a.symbol.is_some()),
-        AnchorResolution::Stale => match head {
-            Some(head) if vcs.read_file(repo, head, &a.path).await.is_ok() => {
-                (true, a.symbol.is_some() && is_indexable(&a.path))
+        AnchorResolution::PathOnly(_) | AnchorResolution::Stale => {
+            let bytes = match head {
+                Some(head) => vcs.read_file(repo, head, &a.path).await.ok(),
+                None => None,
+            };
+            match (bytes, &a.symbol) {
+                (Some(bytes), Some(symbol)) => (true, !stands_for_file(&a.path, symbol, &bytes)),
+                (Some(_), None) => (true, false),
+                (None, _) => {
+                    let indexed = matches!(res, AnchorResolution::PathOnly(_));
+                    (indexed, !indexed)
+                }
             }
-            _ => (false, true),
-        },
+        }
     };
     Ok((res, exists, stale, changed))
 }
@@ -2225,9 +2232,23 @@ impl AnchorCtx<'_> {
     }
 }
 
-/// SHA-256 (hex) of what `a` points at in `change`: the anchored symbol's source lines, or the whole
-/// file for a path anchor and for a symbol in a language the index does not read. `None` when the
-/// file or symbol does not exist there.
+/// Whether an anchor on `symbol`, which the index does not know in `path`, stands for the whole
+/// file: always in a language the index does not read, else while the file still says the name (the
+/// index takes no symbol for a nested function, a component inside `memo(...)`, a lower-case
+/// variable, nor from a file that is too large or does not parse).
+fn stands_for_file(path: &str, symbol: &str, bytes: &[u8]) -> bool {
+    let in_name = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let name = symbol.rsplit(|c| !in_name(c)).find(|n| !n.is_empty());
+    !is_indexable(path)
+        || name.is_some_and(|name| {
+            String::from_utf8_lossy(bytes)
+                .split(|c| !in_name(c))
+                .any(|word| word == name)
+        })
+}
+
+/// SHA-256 (hex) of what `a` points at in `change` (`anchored_text`). `None` when the file or
+/// symbol does not exist there.
 pub(crate) async fn anchor_hash(
     vcs: &dyn Vcs,
     index: &dyn CodeIndex,
@@ -2237,11 +2258,12 @@ pub(crate) async fn anchor_hash(
     a: &Anchor,
 ) -> Option<String> {
     use sha2::{Digest, Sha256};
-    let hashed = anchored_text(vcs, index, repo, scope, change, a).await?;
+    let (hashed, _) = anchored_text(vcs, index, repo, scope, change, a).await?;
     Some(format!("{:x}", Sha256::digest(&hashed)))
 }
 
-/// The bytes `a` points at in `change`, selected as in `anchor_hash`.
+/// The bytes `a` points at in `change`, and whether they are the whole file: the anchored symbol's
+/// source lines, or the file for a path anchor and for a symbol that `stands_for_file`.
 pub(crate) async fn anchored_text(
     vcs: &dyn Vcs,
     index: &dyn CodeIndex,
@@ -2249,31 +2271,28 @@ pub(crate) async fn anchored_text(
     scope: &str,
     change: &ChangeId,
     a: &Anchor,
-) -> Option<Vec<u8>> {
+) -> Option<(Vec<u8>, bool)> {
     if change.0.is_empty() {
         return None;
     }
     let bytes = vcs.read_file(repo, change, &a.path).await.ok()?;
-    let text = match &a.symbol {
-        Some(_) if is_indexable(&a.path) => {
-            let AnchorResolution::Symbol(id) =
-                index.resolve(&ScopeView::new(repo, scope), a).await.ok()?
-            else {
-                return None;
-            };
-            let sym = index.get_symbols(&[id]).await.ok()?.into_iter().next()?;
-            let (start, end) = (sym.symbol.start_line as usize, sym.symbol.end_line as usize);
-            String::from_utf8_lossy(&bytes)
-                .lines()
-                .skip(start.saturating_sub(1))
-                .take(end.saturating_sub(start) + 1)
-                .collect::<Vec<_>>()
-                .join("\n")
-                .into_bytes()
-        }
-        _ => bytes,
+    let Some(symbol) = &a.symbol else {
+        return Some((bytes, true));
     };
-    Some(text)
+    let res = index.resolve(&ScopeView::new(repo, scope), a).await.ok()?;
+    let AnchorResolution::Symbol(id) = res else {
+        return stands_for_file(&a.path, symbol, &bytes).then_some((bytes, true));
+    };
+    let sym = index.get_symbols(&[id]).await.ok()?.into_iter().next()?;
+    let (start, end) = (sym.symbol.start_line as usize, sym.symbol.end_line as usize);
+    let text = String::from_utf8_lossy(&bytes)
+        .lines()
+        .skip(start.saturating_sub(1))
+        .take(end.saturating_sub(start) + 1)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into_bytes();
+    Some((text, false))
 }
 
 /// Multiplier on a History record's score: changed anchors, other tasks' intents, what was mined

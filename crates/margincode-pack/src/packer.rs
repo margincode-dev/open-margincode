@@ -559,13 +559,13 @@ impl Packer {
     }
 
     /// The source `a` points at on `main` at `trunk` (a symbol's lines, or the file), if it is
-    /// there: what a dream is handed to check a record against.
+    /// there, and whether it is the whole file: what a dream is handed to check a record against.
     pub async fn anchored_code_on_main(
         &self,
         repo: &str,
         trunk: &margincode_core::ChangeId,
         a: &margincode_core::Anchor,
-    ) -> Option<String> {
+    ) -> Option<(String, bool)> {
         crate::assemble::anchored_text(
             self.vcs.as_ref(),
             self.index.as_ref(),
@@ -575,7 +575,7 @@ impl Packer {
             a,
         )
         .await
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .map(|(text, whole_file)| (String::from_utf8_lossy(&text).into_owned(), whole_file))
     }
 
     /// The decisions, dead ends and notes other tasks anchored to `path`, newest kind-first, at

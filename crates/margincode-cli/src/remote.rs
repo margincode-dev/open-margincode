@@ -252,7 +252,7 @@ pub fn clone(client: &Client, task: &str, dir: &Path, session: &str) -> Result<V
 
 /// Where a project keeps the checkouts nobody named a folder for: in the project, so that an
 /// agent opened there may write to them, and out of its git status.
-const TASKS_DIR: &str = ".av/tasks";
+pub const TASKS_DIR: &str = ".av/tasks";
 
 /// `TASKS_DIR` of the project `cwd` is in, also from inside one of its checkouts.
 fn tasks_dir(cwd: &Path) -> Result<PathBuf> {
@@ -286,6 +286,7 @@ pub fn checkout_here(client: &Client, task: &Value, session: &str, cwd: &Path) -
     let id = task["id"].as_str().unwrap_or_default();
     let slug = task["slug"].as_str().unwrap_or(id);
     let tasks = tasks_dir(&std::path::absolute(cwd).map_err(local)?)?;
+    tidy(client, &tasks);
     for n in 1.. {
         let dir = match n {
             1 => tasks.join(slug),
@@ -314,6 +315,48 @@ pub fn checkout_here(client: &Client, task: &Value, session: &str, cwd: &Path) -
         }
     }
     unreachable!("some number is free")
+}
+
+/// How long the checkout of a task that ended stays, and how many are asked about at once.
+const KEPT: Duration = Duration::from_secs(24 * 3600);
+const TIDIED: usize = 20;
+
+/// Removes checkouts in `tasks` whose task merged or was abandoned, when all of their work was
+/// sent. What cannot be told is left alone.
+fn tidy(client: &Client, tasks: &Path) {
+    let Ok(dirs) = std::fs::read_dir(tasks) else {
+        return;
+    };
+    let old = dirs.flatten().map(|d| d.path()).filter(|dir| {
+        std::fs::metadata(dir.join(taskfile::NAME))
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEPT))
+    });
+    for dir in old.take(TIDIED) {
+        if ended_and_sent(client, &dir).unwrap_or(false)
+            && let Err(e) = std::fs::remove_dir_all(&dir)
+        {
+            eprintln!("av: warning: {} was not removed: {e}", dir.display());
+        }
+    }
+}
+
+fn ended_and_sent(client: &Client, dir: &Path) -> Result<bool> {
+    let (tf, r) = read_tf(dir)?;
+    if r.url.as_deref() != Some(client.base()) {
+        return Ok(false);
+    }
+    let git = Git::new(dir);
+    if git.line(&["rev-parse", "HEAD"])? != r.commit
+        || !git.line(&["status", "--porcelain"])?.is_empty()
+    {
+        return Ok(false);
+    }
+    let task = client.get(&format!("/v1/tasks/{}", tf.task), &[])?;
+    Ok(matches!(
+        task["task"]["status"].as_str(),
+        Some("merged" | "abandoned")
+    ))
 }
 
 pub struct Pulled {

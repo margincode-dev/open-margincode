@@ -3,6 +3,7 @@
 //! when something fits, runs the given command with `AV_AGENT` and `AV_URL` set and waits for it.
 //! The command is expected to take the work itself (`start_task` with no arguments, or
 //! `av next`). This runs on the user's machine; the daemon still never starts a process.
+//! Without a command it takes the task itself and starts the person's own tool on it (`ready.rs`).
 //!
 //! The command also gets `AV_HOOK_WAIT_SECS=0` unless this process has the variable set: the
 //! watch is the loop that waits for work, so the Stop hook of the agent it started does not also
@@ -30,6 +31,7 @@ use serde_json::{Value, json};
 
 use crate::client::{CliError, Client, Result};
 use crate::dream::{self, Dream, IfDue};
+use crate::ready::Ready;
 use margincode_agentrun::slots;
 
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
@@ -48,12 +50,34 @@ pub struct Watch<'a> {
     pub dream: Option<Duration>,
     pub slots_dir: PathBuf,
     pub dreams_dir: PathBuf,
-    pub cmd: &'a [String],
+    pub work: &'a Work<'a>,
+}
+
+/// What a watch does about work that fits.
+pub enum Work<'a> {
+    /// Runs this, which takes it.
+    Command(&'a [String]),
+    /// Takes it and has the person's tool do it.
+    Tasks(Ready),
+}
+
+impl Work<'_> {
+    pub fn agent<'a>(&'a self, asked: &'a str) -> &'a str {
+        match self {
+            Work::Command(_) => asked,
+            Work::Tasks(ready) => &ready.agent,
+        }
+    }
 }
 
 /// The due review dream, with `av dream`'s defaults. `None`: none was due. The watch holds the
 /// slot, so the dream takes none.
-fn dream_if_due(client: &Client, w: &Watch, period: Duration) -> Result<Option<bool>> {
+fn dream_if_due(
+    client: &Client,
+    w: &Watch,
+    cmd: &[String],
+    period: Duration,
+) -> Result<Option<bool>> {
     let d = Dream {
         agent: w.agent,
         url: w.url,
@@ -73,7 +97,7 @@ fn dream_if_due(client: &Client, w: &Watch, period: Duration) -> Result<Option<b
         tool_limits: dream::tool_limits_on(),
         slots_dir: w.slots_dir.clone(),
         dreams_dir: w.dreams_dir.clone(),
-        cmd: w.cmd,
+        cmd,
     };
     Ok(match dream::run_if_due(client, &d, period)? {
         IfDue::NotDue(_) => None,
@@ -81,12 +105,20 @@ fn dream_if_due(client: &Client, w: &Watch, period: Duration) -> Result<Option<b
     })
 }
 
-fn peek(client: &Client, w: &Watch) -> Result<Option<Value>> {
-    let r = client.post(
-        "/v1/backlog/next",
-        &json!({"agent": w.agent, "session": "av-watch", "repo": w.repo, "dry_run": true}),
-    )?;
-    Ok(Some(r["would"].clone()).filter(|v| !v.is_null()))
+/// What fits now. In the background: a watch neither wakes a hosted daemon that sleeps nor keeps
+/// it awake. One that sleeps has no work, as adding a task wakes it.
+fn peek(client: &Client, w: &Watch, skip: &[String]) -> Result<Option<Value>> {
+    let mut look = json!({"agent": w.agent, "session": "av-watch", "repo": w.repo,
+                          "skip_tasks": skip, "dry_run": true});
+    if let Work::Tasks(ready) = w.work {
+        look["repo"] = json!(ready.repo);
+        look["take"] = json!(["work"]);
+    }
+    match client.in_background().post("/v1/backlog/next", &look) {
+        Ok(r) => Ok(Some(r["would"].clone()).filter(|v| !v.is_null())),
+        Err(CliError::Api { body, .. }) if body["asleep"] == true => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Runs the command and waits for it. `Ok(false)`: it failed. `Err` when a signal came while it
@@ -135,10 +167,8 @@ fn run_command(mut command: Command, shown: &str) -> Result<bool> {
 }
 
 pub fn run(client: &Client, w: &Watch) -> Result<()> {
-    let Some((program, args)) = w.cmd.split_first() else {
-        return Err(CliError::Local("watch needs a command after --".into()));
-    };
-    let shown = w.cmd.join(" ");
+    // tasks its tool gave up on: it is not handed them again
+    let mut skip: Vec<String> = Vec::new();
     let mut runs = 0u32;
     let mut pause = w.every;
     let mut said_full = false;
@@ -174,9 +204,10 @@ pub fn run(client: &Client, w: &Watch) -> Result<()> {
             },
         };
         if let Some(period) = w.dream
+            && let Work::Command(cmd) = w.work
             && dream_tried.is_none_or(|t| t.elapsed() >= period)
         {
-            let ran = match dream_if_due(client, w, period) {
+            let ran = match dream_if_due(client, w, cmd, period) {
                 Ok(ran) => ran,
                 Err(e) if dream::interrupted() || w.once => return Err(e),
                 // out of reach: the look for work below says so and waits
@@ -203,7 +234,7 @@ pub fn run(client: &Client, w: &Watch) -> Result<()> {
                 continue;
             }
         }
-        let would = match peek(client, w) {
+        let would = match peek(client, w, &skip) {
             Ok(v) => v,
             Err(e) if w.once => return Err(e),
             Err(e) => {
@@ -223,21 +254,61 @@ pub fn run(client: &Client, w: &Watch) -> Result<()> {
             std::thread::sleep(w.every);
             continue;
         };
-        println!(
-            "watch: {} {}/{} -> running {shown}",
-            work["from"].as_str().unwrap_or_default(),
-            work["repo"].as_str().unwrap_or_default(),
-            work["title"].as_str().unwrap_or_default()
-        );
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .env("AV_AGENT", w.agent)
-            .env("AV_URL", w.url);
+        let mut given = None;
+        let (mut command, shown) = match w.work {
+            Work::Command(cmd) => {
+                let shown = cmd.join(" ");
+                println!(
+                    "watch: {} {}/{} -> running {shown}",
+                    work["from"].as_str().unwrap_or_default(),
+                    work["repo"].as_str().unwrap_or_default(),
+                    work["title"].as_str().unwrap_or_default()
+                );
+                let mut command = Command::new(&cmd[0]);
+                command.args(&cmd[1..]);
+                (command, shown)
+            }
+            Work::Tasks(ready) => match ready.take(client, &skip) {
+                Ok(Some(task)) => {
+                    let command = ready.command(&task);
+                    given = Some((ready, task));
+                    (command, ready.tool_name().to_owned())
+                }
+                Ok(None) => {
+                    drop(slot); // another agent was faster
+                    if w.once {
+                        println!("watch: nothing for {} now", w.agent);
+                        return Ok(());
+                    }
+                    std::thread::sleep(w.every);
+                    continue;
+                }
+                Err(e) if w.once => return Err(e),
+                Err(e) => {
+                    drop(slot);
+                    pause = (pause * 2).min(MAX_BACKOFF);
+                    eprintln!("watch: {e}; looking again in {}s", pause.as_secs());
+                    std::thread::sleep(pause);
+                    continue;
+                }
+            },
+        };
+        command.env("AV_AGENT", w.agent).env("AV_URL", w.url);
         if std::env::var_os(HOOK_WAIT).is_none() {
             command.env(HOOK_WAIT, "0");
         }
-        let ok = run_command(command, &shown)?;
+        let ran = run_command(command, &shown);
+        if let (Err(_), Some((ready, task))) = (&ran, &given) {
+            ready.kept(task);
+        }
+        let mut ok = ran?;
+        if let Some((ready, task)) = given {
+            let done = ready.after(client, &task);
+            if !done {
+                skip.push(task.id);
+            }
+            ok &= done;
+        }
         drop(slot); // the agent is done: another watch may start one
         runs += 1;
         if w.once || w.max_runs.is_some_and(|m| runs >= m) {

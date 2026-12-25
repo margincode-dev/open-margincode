@@ -18,6 +18,8 @@ mod check_rules;
 mod export;
 #[path = "cli/import_claude_mem.rs"]
 mod import_claude_mem;
+#[path = "cli/ready.rs"]
+mod ready;
 #[path = "cli/waiting.rs"]
 mod waiting;
 
@@ -2390,6 +2392,14 @@ fn cli_sends_av_token() {
 /// A stand-in daemon answering `body` to every request; it keeps each request's head (request
 /// line and headers, lower-cased).
 fn header_log(body: &'static str) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    answers("200 OK", body)
+}
+
+/// [`header_log`] with another status than 200.
+fn answers(
+    status: &'static str,
+    body: &'static str,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::Write as _;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -2408,7 +2418,7 @@ fn header_log(body: &'static str) -> (String, std::sync::Arc<std::sync::Mutex<Ve
                 .push(String::from_utf8_lossy(&got[..end]).to_ascii_lowercase());
             let _ = write!(
                 conn,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
         }

@@ -9,12 +9,14 @@ mod disk;
 mod dream;
 mod edited;
 mod footprint;
+mod handed;
 mod hook;
 mod local;
 mod login;
 mod notes;
 mod outcomes;
 mod pr_check;
+mod ready;
 mod remote;
 mod rule_check;
 mod runner;
@@ -29,6 +31,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use client::{CliError, Client, Result};
+use handed::{Folder, Handed};
 use margincode_agentrun::slots::{self, Kind};
 use margincode_core::{MAX_SUMMARY_CHARS, RecordKind, fit_summary};
 use serde_json::{Value, json};
@@ -737,7 +740,11 @@ enum Cmd {
         #[arg(long, value_name = "DIR", value_parser = parse_local_path)]
         checkout: Option<PathBuf>,
     },
-    /// Run an agent command whenever work fits --agent: looks every --every seconds without taking
+    /// Keep this computer ready: without a command, take this project's tasks as they are added and do
+    /// them with your own Claude Code or Codex, one at a time, each in a copy of its own under
+    /// `.av/tasks`. It works by itself, on your plan or key, until you stop it (Ctrl+C).
+    ///
+    /// With a command, run it whenever work fits --agent: looks every --every seconds without taking
     /// anything, then runs the command (with AV_AGENT and AV_URL set, and AV_HOOK_WAIT_SECS=0 unless
     /// set for av watch, so the agent's Stop hook does not also wait for work) and waits for it. The
     /// command takes the work itself, e.g. `av watch --agent grok -- grok -p "take your next av task"`.
@@ -764,8 +771,12 @@ enum Cmd {
         /// per watch; it counts as a run.
         #[arg(long, value_name = "D", value_parser = dream::parse_every, requires = "repo")]
         dream: Option<std::time::Duration>,
+        /// Without a command: the tool that does the tasks, `claude` or `codex` (default: the
+        /// one that is installed, `claude` when both are).
+        #[arg(long = "for", value_name = "TOOL", conflicts_with = "cmd")]
+        tool: Option<agents::Agent>,
         /// The agent command, after `--`.
-        #[arg(last = true, required = true)]
+        #[arg(last = true)]
         cmd: Vec<String>,
     },
     /// A second look at records: start an agent that checks the records the daemon chose
@@ -2260,60 +2271,6 @@ fn write_taskfile(workspace: &std::path::Path, tf: &TaskFile) {
     }
 }
 
-/// The folder a task just handed out is worked on in: the daemon's workspace when this computer
-/// has it, else a checkout of the task in the project (`remote::checkout_here`).
-struct Folder {
-    dir: PathBuf,
-    /// The daemon's name of the workspace, when `dir` is a checkout.
-    elsewhere: Option<String>,
-}
-
-impl Folder {
-    fn of(client: &Client, task: &Value, session: &str, generation: Option<i64>) -> Result<Folder> {
-        let workspace = s(&task["workspace_path"]);
-        if Path::new(workspace).is_dir() {
-            let tf = taskfile::handed_out(client, task, session, generation);
-            write_taskfile(Path::new(workspace), &tf);
-            return Ok(Folder {
-                dir: workspace.into(),
-                elsewhere: None,
-            });
-        }
-        let dir = remote::checkout_here(client, task, session, &cwd()?).map_err(|e| {
-            CliError::Local(format!(
-                "task {0} ({1}) is yours, but its files did not arrive here: {e}. Get them with \
-                 `av remote clone {0}`",
-                s(&task["id"]),
-                s(&task["slug"])
-            ))
-        })?;
-        Ok(Folder {
-            dir,
-            elsewhere: Some(workspace.to_owned()),
-        })
-    }
-
-    fn print(&self) {
-        println!("workspace: {}", self.dir.display());
-        if self.elsewhere.is_some() {
-            println!(
-                "This is your own copy of the project. Work only in it; `av submit` in it sends \
-                 your changes."
-            );
-        }
-    }
-
-    /// A pack or bundle, with this folder where it names the daemon's.
-    fn named_in(&self, markdown: &str) -> String {
-        match &self.elsewhere {
-            Some(theirs) if !theirs.is_empty() => {
-                markdown.replace(theirs.as_str(), &self.dir.to_string_lossy())
-            }
-            _ => markdown.to_owned(),
-        }
-    }
-}
-
 /// What `av init` and `av login` mine from git history by default.
 const DEFAULT_MINE_AT_INIT: usize = 200;
 
@@ -3040,7 +2997,13 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 print_receipt(&r["pack"]);
                 return Ok(());
             }
-            let folder = Folder::of(&client, task, &session, task["generation"].as_i64())?;
+            let folder = Folder::of(
+                &client,
+                task,
+                &session,
+                task["generation"].as_i64(),
+                &cwd()?,
+            )?;
             folder.print();
             println!("task: {} ({})", s(&task["id"]), s(&task["slug"]));
             println!("session: {session}\n");
@@ -4506,7 +4469,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             )?;
             let task = &r["task"];
             let session = s(&r["session"]).to_owned();
-            let folder = Folder::of(&client, task, &session, r["generation"].as_i64())?;
+            let folder = Folder::of(&client, task, &session, r["generation"].as_i64(), &cwd()?)?;
             folder.print();
             println!("task: {} ({})", s(&task["id"]), s(&task["slug"]));
             println!("session: {session}");
@@ -4774,12 +4737,26 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             once,
             max_agents,
             dream,
+            tool,
             cmd,
         } => {
+            let work = if cmd.is_empty() {
+                if dream.is_some() {
+                    return Err(CliError::Local(
+                        "--dream needs the agent command, after `--`".into(),
+                    ));
+                }
+                let named = hook::agent_named().then_some(cli.agent.as_str());
+                let ready = ready::Ready::here(&client, repo.as_deref(), *tool, named, &cwd()?)?;
+                ready.print();
+                watch::Work::Tasks(ready)
+            } else {
+                watch::Work::Command(cmd)
+            };
             let outcome = watch::run(
                 &client,
                 &watch::Watch {
-                    agent: &cli.agent,
+                    agent: work.agent(&cli.agent),
                     url: &url,
                     repo: repo.as_deref(),
                     every: std::time::Duration::from_secs((*every).max(1)),
@@ -4789,7 +4766,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                     dream: *dream,
                     slots_dir: Kind::Agents.host_dir(),
                     dreams_dir: margincode_agentrun::slots::av_home().join("dreams"),
-                    cmd,
+                    work: &work,
                 },
             );
             dream::die_of_caught_signal(&outcome);
@@ -5052,20 +5029,11 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 println!("{}", s(&r["next"]));
                 return Ok(());
             }
-            // a claimed or resumed task comes with its handoff bundle
-            let handoff = ["handoff", "abandoned", "conflicted", "changes_requested"]
-                .iter()
-                .any(|from| r["from"] == *from);
-            let session = if handoff {
-                s(&r["session"]).to_owned()
-            } else {
-                session
-            };
-            let generation = if handoff {
-                r["generation"].as_i64()
-            } else {
-                task["generation"].as_i64()
-            };
+            let Handed {
+                session,
+                generation,
+                bundle,
+            } = Handed::of(&r, session);
             let folder = match checkout {
                 Some(dir) => {
                     remote::clone(&client, s(&task["id"]), dir, &session)?;
@@ -5073,7 +5041,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                     None
                 }
                 None => {
-                    let folder = Folder::of(&client, task, &session, generation)?;
+                    let folder = Folder::of(&client, task, &session, generation, &cwd()?)?;
                     folder.print();
                     Some(folder)
                 }
@@ -5084,7 +5052,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             };
             println!("task: {} ({})", s(&task["id"]), s(&task["slug"]));
             println!("session: {session}");
-            if handoff {
+            if bundle {
                 println!("generation: {}\n", r["generation"]);
                 if let Some(todo) = r["next"].as_str() {
                     println!("{todo}\n");

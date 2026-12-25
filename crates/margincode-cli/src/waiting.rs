@@ -61,7 +61,7 @@ fn task(v: &Value) -> Option<Task> {
 
 /// A title is what someone typed on a page: one short line, with nothing that moves a cursor,
 /// hides or ends the quotes around it.
-fn plain(title: &str) -> String {
+pub fn plain(title: &str) -> String {
     let shown: String = hidden::strip(title)
         .chars()
         .map(|c| match c {

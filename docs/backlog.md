@@ -85,7 +85,9 @@ note is lost by any of them.
    empty memory map and no sign that its index is missing.
 9. **Under `nohup` two tests of the CLI do not pass**, seen in both of two runs of the whole suite:
    `an_interrupted_dream_ends_its_agent_too` fails and `an_interrupted_watch_ends_its_command_too`
-   never ends. Both send SIGHUP, which `nohup` tells every child to ignore. Run the suite without it.
+   never ends. Both send SIGHUP, which `nohup` tells every child to ignore. A script's background job
+   ignores SIGINT the same way. *Fixed 2026-12-25:* the tests start `av` with the signals they send
+   doing what they do by default.
 
 - **Status.** Open.
 
@@ -260,10 +262,11 @@ deleted by any of them; most hide one, or stop something without saying so. In t
   passes, about 1.7 s each.
 - **Ruled out.** Not reproduced alone. PR 202 does not change the checkpoint path; it only sends
   the memory task (merged, no workspace) to its own reconcile.
-- **Guess.** Timing: the test's second checkpoint starts 150 ms after the first, which is stalled
-  600 ms in `changed_paths`; on a loaded machine the first may not have snapshotted yet, so the
-  order the test needs is not the order that ran.
-- **Status.** Open.
+- **Not the timing (2026-12-25).** The assertion that failed there says that both checkpoints were
+  accepted, and the test passes with the second one 0 to 1,500 ms after the first, so in either order.
+  The whole program passed under heavy load (856 tests, twelve busy loops on 4 CPUs).
+- **Guess.** The nearly full disk: a write that failed. The message was not kept.
+- **Status.** Not reproduced.
 
 ## 2026-12-12: `av why` and `av expand task:` list superseded records with no mark
 
@@ -820,9 +823,10 @@ deleted by any of them; most hide one, or stop something without saying so. In t
   5.5 s each), and the next full run passed.
 - **Ruled out.** The branch's own changes: none touches the swarm loop, the merge queue or a
   task's states.
-- **Guess.** Timing under load: the full run has many test binaries on one Postgres, and the test
-  stops waiting before the landing is done.
-- **Status.** Open; seen once.
+- **Cause.** Each of the test's two agents left after four empty seconds, also while the other was
+  still at a task that it would have to review. With one agent held up for 6 s it failed every time,
+  as seen here.
+- **Status.** Fixed 2026-12-25: they leave when everything is merged, or after a minute with nothing.
 
 ## 2026-11-23: the retrieval benchmark is not repeatable run to run
 

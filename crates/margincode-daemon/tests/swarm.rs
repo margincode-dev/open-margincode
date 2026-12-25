@@ -904,14 +904,25 @@ struct LoopRun {
     calls: usize,
 }
 
+async fn all_merged(e: &Env) -> bool {
+    sqlx::query_scalar(
+        "SELECT bool_and(t.status IS NOT DISTINCT FROM 'merged')
+           FROM backlog b LEFT JOIN tasks t ON t.id = b.task_id",
+    )
+    .fetch_one(e.store.pool())
+    .await
+    .unwrap()
+}
+
 /// An agent that does only what `next` returns, as the agent instructions say: review, merge,
-/// take a handoff, or work a new task. It stops after `idle` empty waits in a row. When
-/// `hand_off` is set, it hands off the first task it starts, with no tags, instead of finishing.
+/// take a handoff, or work a new task. It stops after `idle` empty waits in a row, but not while
+/// the other agent is still at a task it will have to review (a minute at most). When `hand_off`
+/// is set, it hands off the first task it starts, with no tags, instead of finishing.
 async fn loop_agent(e: &Env, agent: &str, idle: usize, hand_off: bool) -> LoopRun {
     let mut run = LoopRun::default();
     let mut empty = 0;
     let mut handed = !hand_off;
-    while empty < idle {
+    while empty < idle || (empty < 60 && !all_merged(e).await) {
         run.calls += 1;
         let (status, body) = post(
             e,
@@ -1002,10 +1013,8 @@ async fn swarm_loop_runs_backlog_to_merged() {
         loop_agent(&e, "claude", 4, true),
         loop_agent(&e, "grok", 4, false)
     );
-    eprintln!(
-        "loop: {:?}\nclaude {claude:?}\ngrok {grok:?}",
-        started.elapsed()
-    );
+    let took = started.elapsed();
+    eprintln!("loop: {took:?}\nclaude {claude:?}\ngrok {grok:?}");
 
     let (_, list) = call(&e.app, "GET", "/v1/backlog?state=taken", None).await;
     let items = list["items"].as_array().unwrap();
@@ -1035,8 +1044,10 @@ async fn swarm_loop_runs_backlog_to_merged() {
     assert_eq!(reviewed, worked);
     assert!(claude.reviewed.iter().all(|(_, o)| o == "grok"));
     assert!(grok.reviewed.iter().all(|(_, o)| o == "claude"));
+    // an empty wait takes a second: neither agent spins
+    let calls = 25 + took.as_secs() as usize;
     assert!(
-        claude.calls <= 25 && grok.calls <= 25,
+        claude.calls <= calls && grok.calls <= calls,
         "{claude:?} {grok:?}"
     );
 }

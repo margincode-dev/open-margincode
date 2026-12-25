@@ -5,6 +5,10 @@ It is loaded into every session, so it stays short: each module's detail is in
 `docs/architecture.md` (read the section for the module you touch), the user-facing reference in
 `docs/reference.md`. When a doc and the code disagree, the code wins.
 
+**Before the first commit in a clone, run `git config core.hooksPath .githooks`.** The hook refuses a
+change to a merged migration, and any word the clone is told to keep out (`.githooks/pre-commit`).
+Never go around it with `--no-verify`.
+
 ## What this is
 
 Margincode: context-first version control for coding agents. Each task is an isolated jj workspace;

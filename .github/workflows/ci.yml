@@ -31,6 +31,8 @@ jobs:
       - name: Test (node --test)
         working-directory: npm
         run: node --test
+      - name: The commit hook
+        run: bash scripts/hooks.test.sh
 
   windows-cli:
     # The release ships the CLI for Windows (not the daemon); this keeps it compiling there.

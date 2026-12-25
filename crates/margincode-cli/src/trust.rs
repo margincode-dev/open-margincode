@@ -68,7 +68,7 @@ pub fn file() -> PathBuf {
     crate::local::av_home().join(FILE)
 }
 
-fn on_terminal() -> bool {
+pub fn on_terminal() -> bool {
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
@@ -218,7 +218,7 @@ fn unapproved<'a>(file: &Path, url: &str, repo: &str, checks: &'a [Check]) -> Ve
 /// the C1 range, and LF unless `newlines`) and the Unicode line separators written out as
 /// `\xNN` or `\u{NNNN}`, then `hidden::strip`. It can then neither move the cursor nor start a
 /// line of its own.
-fn clean(text: &str, newlines: bool) -> String {
+pub fn clean(text: &str, newlines: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if c == '\n' && newlines {

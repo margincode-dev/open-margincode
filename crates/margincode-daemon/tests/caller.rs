@@ -78,6 +78,7 @@ impl MergeGuard for Seen {
             Guarded::ReleaseHeld { by, .. } => format!("release by {by}"),
             Guarded::ReadHeld { repo, what } => format!("read held {what:?} of {repo}"),
             Guarded::HoldRecord { by, .. } => format!("hold by {by}"),
+            Guarded::RemoveRecord { by, .. } => format!("removal by {by}"),
             Guarded::ReadSessions { repo } => format!("read sessions of {repo}"),
         };
         self.0

@@ -27,7 +27,8 @@ decisions, attempts (dead ends), notes, handoffs, reviews and questions; records
 merged and abandoned tasks; records of the holding tasks that have no workspace (`memory`,
 `git-history`, `rule-files`, `claude-mem-import`); drafted notes; and superseded, disputed or
 hidden records, and records held for a person (see `held` below). A record's state is data in
-the export, never a reason to leave it out. Each
+the export, never a reason to leave it out, but for one: a record a person removed for good
+(`av remove`) has no words left and is in no export. Each
 record carries its task (a few fields, see below) and every verdict on it with that verdict's
 reviews.
 
@@ -129,7 +130,7 @@ Each line between the header and the end line is one record, oldest first (by `c
 | `outside` | What outside content (`web`, `mcp`, `download`) the task's agent sessions had read, as their hooks reported, before the record was written: the kinds when any session of the task reported one; `[]` only when none did, no report was lost, and the writer and every session of the task run Claude Code with av's outside hook installed; `null` (unknown) otherwise, for a repository's memory, for the records the daemon writes itself, and for every record from before the release that added this field. Like the session it rests on, it is a claim. It shows provenance; it proves nothing about the text. |
 | `change_id` | The change the record names when it has one (for a note mined from git, the commit); else `null`. |
 | `supersedes` | The id of the record this one corrects, else `null`. Records are never edited: a correction is a newer record. |
-| `superseded_by` | The id of the first record that corrects this one, else `null`. It can name a record that is not in the file: a correction written after the export began (so after the header's newest record) but before the export read this record's page. (A record only supersedes one of its own repository: the daemon refuses another's.) |
+| `superseded_by` | The id of the first record that corrects this one, else `null`. It can name a record that is not in the file: one a person removed for good (`av remove`: no export has it), or a correction written after the export began (so after the header's newest record) but before the export read this record's page. (A record only supersedes one of its own repository: the daemon refuses another's.) |
 | `task_id` | The id of the task it belongs to. |
 | `task` | That task: `id`, `slug`, `title`, `goal`, `status` (`open`, `handed_off`, `in_review`, `conflicted`, `merged` or `abandoned`) and `owner_agent`. Nothing of its workspace. |
 | `verdicts` | Every verdict on the record, oldest first; `[]` when none. |

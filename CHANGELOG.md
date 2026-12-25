@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **A note with a password in it can be taken out for good.** `av remove rec:ID` shows the note, asks a
+  person at a terminal, and takes its words out of every table: search and its vectors, packs, what
+  dreams said of it, the reason it was held for. The note it had replaced stays replaced, and reading
+  the same rule file, git history or claude-mem again does not bring it back. It names the notes
+  that may hold the same words and the rules made from it: those stay until a person removes them
+  too. Git, backups and exports made before, and what agents have read, are out of its reach, so
+  change a leaked password first. `POST /v1/records/{id}/remove` (`{by, dry_run}`),
+  `Guarded::RemoveRecord`, the event `record:removed`, migration 0045. No MCP tool removes a note.
+  A removed note is in no export.
 - **A project keeps following a branch whose history was rewritten.** `git commit --amend` or a
   rebase, then a forced push, stopped main for good: every advance answered `diverged`, and the
   records were judged against the old code. Main now goes with the rewritten branch, and with a

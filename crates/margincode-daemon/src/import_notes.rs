@@ -106,6 +106,12 @@ fn key_of(body: &str) -> Option<String> {
     Some(format!("{KEY_PREFIX}{named}"))
 }
 
+/// What a removed note's body keeps (`held::remove`): its key, by which the next import knows it.
+pub(crate) fn origin(body: &str) -> Option<String> {
+    let key = key_of(body)?;
+    Some(format!("{LINE}{}", key_rest(&key)?))
+}
+
 /// One line of at most `max` characters, private text stripped and `<` and `>` dropped: a
 /// client's field that goes into the last line, where no tag may open.
 fn one_line(text: &str, max: usize) -> String {

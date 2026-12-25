@@ -26,6 +26,7 @@ mod provenance;
 mod questions;
 mod reindex;
 mod remote;
+mod remove;
 mod repo_rules;
 mod routing;
 mod secrets;

@@ -15930,6 +15930,27 @@ fn a_person_holds_a_record_by_hand_and_releases_it() {
     assert!(err(&bad).contains("one line"), "{}", err(&bad));
 }
 
+/// `av` here has no terminal, as in an agent's shell.
+#[test]
+fn a_record_is_removed_by_a_person_at_a_terminal_only() {
+    let (d, ws, scratch) = started();
+    let note = [
+        "record",
+        "--kind",
+        "note",
+        "--summary",
+        "greeter reads the locale",
+    ];
+    let written = ok(av(&d, &ws, &note));
+    let id = written.split_whitespace().nth(1).unwrap().to_owned();
+    let asked = av(&d, scratch.path(), &["remove", &id, "--by", "ana"]);
+    assert!(!asked.status.success());
+    let told = "av remove asks a person: run it in a terminal";
+    assert!(err(&asked).contains(told), "{}", err(&asked));
+    let found = ok(av(&d, &ws, &["search", "locale"]));
+    assert!(found.contains("greeter reads the locale"), "{found}");
+}
+
 /// The reads DREAM.md names, as a dream's agent runs them: no `--repo`, no variable; the repo
 /// comes from the run's environment (`AV_REPO`).
 #[test]

@@ -263,6 +263,14 @@ fn source_of(body: &str) -> Option<(&str, &str)> {
     body.lines().last()?.strip_prefix(LINE)?.rsplit_once(", ")
 }
 
+/// What a removed note's body keeps (`held::remove`): its file and the hash of its section, by
+/// which the next seed knows it. Not the slug, which is the heading's own words.
+pub(crate) fn origin(body: &str) -> Option<String> {
+    let (source, hash) = source_of(body)?;
+    let (file, _) = source.rsplit_once('#')?;
+    Some(format!("{LINE}{file}#, {hash}"))
+}
+
 fn hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))[..12].to_owned()
 }
@@ -392,7 +400,8 @@ async fn seed_rules(st: &AppState, repo: &str, out: &mut Seeded) -> Result<()> {
         };
         for (n, s) in sections(text).into_iter().enumerate() {
             let source = format!("{path}#{}", s.slug);
-            if !done.insert((source.clone(), hash(&s.raw))) {
+            let removed = (format!("{path}#"), hash(&s.raw));
+            if done.contains(&removed) || !done.insert((source.clone(), hash(&s.raw))) {
                 out.already += 1;
                 continue;
             }

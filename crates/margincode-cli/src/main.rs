@@ -16,6 +16,7 @@ mod notes;
 mod outcomes;
 mod pr_check;
 mod remote;
+mod remove;
 mod rule_check;
 mod runner;
 mod target_dir;
@@ -292,6 +293,15 @@ enum Cmd {
         /// The record's `rec:…` id.
         id: String,
         /// Who releases it (default: --agent when named, else `user`).
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Remove a record for good, a password in it for one: its words go from every search, pack and
+    /// table, and nothing brings them back. A person's command: it asks at a terminal.
+    Remove {
+        /// The record's `rec:…` id.
+        id: String,
+        /// Who removes it (default: --agent when named, else `user`).
         #[arg(long)]
         by: Option<String>,
     },
@@ -3245,6 +3255,10 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 s(&r["handle"]),
                 s(&r["released_by"])
             );
+        }
+        Cmd::Remove { id, by } => {
+            let by = by.as_deref().unwrap_or(person(&cli));
+            remove::run(&client, id, by)?;
         }
         Cmd::Context {
             sub: Some(ContextCmd::Stats { repo, tasks, json }),

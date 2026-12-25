@@ -83,7 +83,8 @@ Daemon rules:
 The full rules, with the functions that enforce them, are in `docs/architecture.md`, "Invariants in detail".
 
 - Record summaries ≤ 200 chars; records are append-only (newer ones *supersede*;
-  `margincode_core::supersede_refusal` is the one rule for what may supersede what).
+  `margincode_core::supersede_refusal` is the one rule for what may supersede what). Only a person
+  takes one's words out (`PgStore::remove_record`): a new copy of a record's words needs a line there.
 - `submit`/`handoff` need an intent plus at least one decision/attempt/note/handoff record.
 - A record the write screen holds (`margincode_core::screen`) reaches no other agent until a
   person releases it (`pg::NOT_HELD`, `Record::held`); nothing is refused.

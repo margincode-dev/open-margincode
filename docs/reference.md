@@ -3408,6 +3408,7 @@ av held [--repo R]                 # GET /v1/repos/{name}/held (with each one's 
 av release rec:9f8e7d6c --by ana   # POST /v1/records/{id}/release {"by": "ana"}
 av hold rec:9f8e7d6c --reason "asks agents to send keys" --by ana
                                    # POST /v1/records/{id}/hold {"by": "ana", "reason": "…"}
+av remove rec:9f8e7d6c --by ana    # POST /v1/records/{id}/remove {"by": "ana"} (asks first)
 ```
 
 Releasing a record that is not held, or one released already, is `422`. A person can also hold
@@ -3427,6 +3428,35 @@ feed carries `record:held` (`record`, `reason`, `by`, and `verdict` when a dream
 held it), `record:released` (`record`, `by`, and `superseded_since` when it superseded nothing,
 below) and `record:unheld` (`record`, `by`, `verdict`: that `suspect` was retracted), without
 the record's text.
+
+**Removing a record for good.** A hold hides a record and keeps it. A record that must not be there at
+all, one with a password in it, is removed: `av remove rec:…` prints it with what may hold the same
+words, and goes on only when a person types `remove` at a terminal. **Change a leaked password
+first: removing the note does not make it safe again.**
+
+| Goes, in one transaction | Stays |
+|---|---|
+| the summary, the body and the code it is about | the record's id, kind, task, author and time, with `removed_at` and `removed_by`; its summary reads `(removed by a person)` |
+| its place in search and in the vector index (the worker deletes the vector a moment later) | the record it had replaced stays replaced; a record that was held replaces nothing |
+| the verdicts on it; in verdicts on other records, what they quote of it and their reason | those verdicts themselves: a duplicate of it stays hidden |
+| a dream's reason for leaving it undecided, its line in the receipts of packs, the reason it was held for, the option an answer chose (events) | a rule made from it (`rules` in the answer) |
+| | records that may hold the same words (`related`: an earlier or a later version, or one that says the same) |
+
+Out of its reach: git (a commit message, or the rule file a note was read from), backups and exports made before,
+a pull request comment of `av notes`, what agents and their model providers have already read,
+and, until PostgreSQL writes over them, the freed pages of its files and its write-ahead log.
+
+A removed record is left out of every read an agent has and of every export. Reading its source
+again (`av init`'s rule files and git history, `av import claude-mem`) does not bring it back: a
+line that names the source, without the words, stays in its body for that. An agent that read it can
+write it anew. A task's intent (its title and commits carry it too), a validation (a merge may
+rest on it) and a question that waits for an answer are refused with `422`.
+
+`POST /v1/records/{id}/remove` takes `{"by": "ana", "dry_run": false}` and answers `{id, handle,
+remove, related, rules}`, `remove` being `removed`, `already removed` or, for a dry run, `would be
+removed` with the `record` itself. The feed says `record:removed` (`record`, `by`). No MCP tool
+removes a record; in Community anything that holds the shared `AV_TOKEN` can call the route, and a daemon built on
+Margincode restricts it with `Guarded::RemoveRecord`, asked for a dry run too.
 
 A record written earlier can be held too, by a dream: a `suspect` verdict ([below](#a-second-look-at-records-dreams-and-verdicts))
 holds its record at once with the reason `a dream judged it suspect`, at most

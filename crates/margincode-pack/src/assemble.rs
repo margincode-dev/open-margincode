@@ -2401,6 +2401,8 @@ mod tests {
             anchor_hashes: vec![],
             draft: false,
             held_reason: None,
+            removed_at: None,
+            removed_by: None,
             released_at: None,
             released_by: None,
             source: None,

@@ -5,7 +5,7 @@
 //! effort: a failure is logged and the read or checkpoint it rides on answers as if nobody else
 //! worked.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use axum::extract::{Path, State};
 use axum::routing::post;
 use axum::{Json, Router};
-use margincode_core::{AvError, ChangeId, Result, Task, TaskId, TaskStatus, definitions, screen};
+use margincode_core::{
+    AvError, ChangeId, Result, Task, TaskId, TaskStatus, definitions, numbered, screen,
+};
 use margincode_pack::RecordsAt;
 use margincode_pack::diff::changed_definitions;
 use margincode_vcs::clash::{Side, clashes};
@@ -103,6 +105,13 @@ impl Live {
             self.heard(listener).1.insert(f.subject, f.what);
         }
         texts
+    }
+
+    /// What sessions changed in `repo` within `WINDOW`, the file touched first in front.
+    fn edits_in<'a>(&'a self, repo: &'a str) -> impl Iterator<Item = &'a Edit> {
+        self.edits
+            .iter()
+            .filter(move |e| e.repo == repo && e.at.elapsed() < WINDOW)
     }
 
     fn heard(&mut self, listener: &str) -> &mut (Instant, HashMap<String, BTreeSet<String>>) {
@@ -240,35 +249,47 @@ async fn others_at(
     Ok(others)
 }
 
+impl Reader<'_> {
+    /// Whether the edit is the reader's own, or that of an agent it sent.
+    fn made(&self, e: &Edit) -> bool {
+        match self {
+            Reader::Task(_) => false,
+            Reader::Session { by, .. } => {
+                e.by.strip_prefix(by)
+                    .is_some_and(|sent| sent.is_empty() || sent.starts_with('/'))
+            }
+        }
+    }
+}
+
+/// `a session in another checkout (codex, 3 min ago)`, and whether it is in the reader's folder.
+fn session(e: &Edit, reader: Reader<'_>) -> (String, bool) {
+    let same_folder = matches!(reader, Reader::Session { checkout, .. }
+        if !checkout.is_empty() && checkout == e.checkout);
+    let place = if same_folder {
+        "this same folder"
+    } else {
+        "another checkout"
+    };
+    let tool = e.tool.as_deref().unwrap_or("an agent");
+    let minutes = e.at.elapsed().as_secs() / 60;
+    (
+        format!("a session in {place} ({tool}, {minutes} min ago)"),
+        same_folder,
+    )
+}
+
 /// The sessions without a task that changed `path` within `WINDOW`, the reader's own and those
 /// of the agents it sent left out.
 fn sessions_at(st: &AppState, repo: &str, path: &str, reader: Reader<'_>) -> Vec<Other> {
-    let own = |e: &Edit| match reader {
-        Reader::Task(_) => false,
-        Reader::Session { by, .. } => {
-            e.by.strip_prefix(by)
-                .is_some_and(|sent| sent.is_empty() || sent.starts_with('/'))
-        }
-    };
     live(st)
-        .edits
-        .iter()
-        .filter(|e| e.repo == repo && e.path == path && e.at.elapsed() < WINDOW && !own(e))
+        .edits_in(repo)
+        .filter(|e| e.path == path && !reader.made(e))
         .map(|e| {
-            let same_folder = matches!(reader, Reader::Session { checkout, .. }
-                if !checkout.is_empty() && checkout == e.checkout);
-            let place = if same_folder {
-                "this same folder"
-            } else {
-                "another checkout"
-            };
-            let tool = e.tool.as_deref().unwrap_or("an agent");
+            let (who, same_folder) = session(e, reader);
             Other {
                 key: e.by.clone(),
-                who: format!(
-                    "a session in {place} ({tool}, {} min ago)",
-                    e.at.elapsed().as_secs() / 60
-                ),
+                who,
                 title: None,
                 functions: e.functions.iter().cloned().collect(),
                 see: None,
@@ -369,7 +390,8 @@ fn is_name(s: &str) -> bool {
 }
 
 /// Answers `notices`: other agents in the same file of the same folder, and any that change the
-/// same function elsewhere, unless the session heard it as it opened the file.
+/// same function elsewhere, unless the session heard it as it opened the file; and who has the
+/// number of a file it wrote.
 async fn post_edits(
     State(st): State<AppState>,
     Path(repo): Path<String>,
@@ -410,10 +432,15 @@ async fn post_edits(
         (o.same_folder || o.functions.iter().any(|f| functions.contains(f)))
             && live(&st).news(&b.session, &format!("{path} {}", o.key), o.news())
     });
-    let notices: Vec<String> = (!others.is_empty())
+    let mut notices: Vec<String> = (!others.is_empty())
         .then(|| tell(path, &others))
         .into_iter()
         .collect();
+    for f in numbers_of_session(&st, &repo, path, reader).await? {
+        if live(&st).news(&b.session, &f.subject, f.what) {
+            notices.push(f.text);
+        }
+    }
     Ok(Json(json!({ "notices": notices })))
 }
 
@@ -482,6 +509,7 @@ async fn met(
     let mut found = with_main(st, task, head, changed).await?;
     found.extend(with_tasks(st, task, head, changed).await?);
     found.extend(with_sessions(st, task, head, changed).await?);
+    found.extend(numbers_of_task(st, task, head, changed).await?);
     Ok(found)
 }
 
@@ -523,6 +551,11 @@ async fn with_main(
     Ok(found)
 }
 
+/// Whether `other`, at place `i` among the live tasks, oldest first, goes before the one at `own`.
+fn goes_first(other: &Task, i: usize, own: Option<usize>) -> bool {
+    other.status != TaskStatus::Open || own.is_none_or(|own| i < own)
+}
+
 async fn with_tasks(
     st: &AppState,
     task: &Task,
@@ -540,10 +573,7 @@ async fn with_tasks(
         .into_iter()
         .enumerate()
         .filter(|(_, t)| t.id != task.id && !quiet(t))
-        .map(|(i, t)| {
-            let first = t.status != TaskStatus::Open || own_turn.is_none_or(|own| i < own);
-            (first, t)
-        })
+        .map(|(i, t)| (goes_first(&t, i, own_turn), t))
         .take(MAX_OTHERS)
         .collect();
     let mut found = vec![];
@@ -655,6 +685,130 @@ async fn with_sessions(
         }
     }
     Ok(found)
+}
+
+/// Whose files may have a number another one takes too.
+struct Holder {
+    key: String,
+    /// How it is named to the one that has to move; `None` when it does not go first, and its
+    /// numbers are only not free.
+    first: Option<String>,
+    paths: Vec<String>,
+}
+
+/// Paths with a number in them; other agents read them, so each part is a plain name.
+fn numbered_paths<'a>(paths: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    paths
+        .into_iter()
+        .filter(|p| numbered::is_numbered(p) && p.split('/').all(is_name))
+        .cloned()
+        .collect()
+}
+
+/// What to tell the one that adds `ours` about the numbers main and the holders before it have.
+fn same_numbers(main: &[String], ours: &[String], holders: &[Holder]) -> Vec<Finding> {
+    let others: Vec<&[String]> = holders.iter().map(|h| h.paths.as_slice()).collect();
+    let mut found = vec![];
+    for t in numbered::taken(main, ours, &others) {
+        let (key, whose) = match t.by.map(|i| &holders[i]) {
+            None => ("main", "which is on main".to_owned()),
+            Some(Holder {
+                key,
+                first: Some(who),
+                ..
+            }) => (key.as_str(), format!("of {who}, which was first")),
+            Some(_) => continue,
+        };
+        let fix = t.free.map_or_else(
+            || "Give yours another one".to_owned(),
+            |free| format!("Number yours from {free} on, which nobody has"),
+        );
+        found.push(Finding {
+            subject: format!("number {} {key}", t.ours),
+            text: format!(
+                "`{}` has the same number as `{}`, {whose}. Git merges the two without a \
+                 conflict, and what goes by the numbers breaks later. {fix}, and change what \
+                 names it.",
+                t.ours, t.theirs
+            ),
+            what: BTreeSet::from([t.theirs]),
+        });
+    }
+    found.truncate(MAX_OTHERS);
+    found
+}
+
+/// The live tasks but `me`, which every one of them goes before when it is no task.
+async fn task_holders(st: &AppState, repo: &str, me: Option<TaskId>) -> Result<Vec<Holder>> {
+    let mut tasks = st.store.live_tasks(repo).await?;
+    let own_turn = tasks.iter().position(|(t, _)| Some(t.id) == me);
+    screen::shown_tasks(&*st.store, tasks.iter_mut().map(|(t, _)| t)).await?;
+    let holder = |(i, (t, touched)): (usize, &(Task, Vec<String>))| Holder {
+        key: t.id.to_string(),
+        first: (!quiet(t) && goes_first(t, i, own_turn))
+            .then(|| format!("{}, \"{}\"", who(t), title(t))),
+        paths: numbered_paths(touched),
+    };
+    Ok(tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, (t, _))| Some(t.id) != me)
+        .map(holder)
+        .collect())
+}
+
+async fn numbers_of_task(
+    st: &AppState,
+    task: &Task,
+    head: &ChangeId,
+    changed: &[String],
+) -> Result<Vec<Finding>> {
+    let mut ours = numbered_paths(changed);
+    if ours.is_empty() {
+        return Ok(vec![]);
+    }
+    let repo = &task.repo;
+    let trunk = st.vcs.trunk(repo).await?;
+    let (mut main, now) = futures::try_join!(
+        st.vcs.list_files(repo, &trunk),
+        st.vcs.list_files(repo, head)
+    )?;
+    let now: HashSet<String> = now.into_iter().collect();
+    let gone: HashSet<&String> = changed.iter().filter(|p| !now.contains(*p)).collect();
+    main.retain(|p| !gone.contains(p));
+    ours.retain(|p| !gone.contains(p));
+    let holders = task_holders(st, repo, Some(task.id)).await?;
+    Ok(same_numbers(&main, &ours, &holders))
+}
+
+/// The same for a session without a task. Every live task goes before it, and so do the sessions
+/// that wrote their file before it wrote `path`.
+async fn numbers_of_session(
+    st: &AppState,
+    repo: &str,
+    path: &str,
+    reader: Reader<'_>,
+) -> Result<Vec<Finding>> {
+    let ours = numbered_paths([&path.to_owned()]);
+    if ours.is_empty() {
+        return Ok(vec![]);
+    }
+    let trunk = st.vcs.trunk(repo).await?;
+    let main = st.vcs.list_files(repo, &trunk).await?;
+    let mut holders = task_holders(st, repo, None).await?;
+    let mut before = true;
+    for e in live(st).edits_in(repo) {
+        if reader.made(e) {
+            before &= e.path != path;
+        } else {
+            holders.push(Holder {
+                key: e.by.clone(),
+                first: before.then(|| session(e, reader).0),
+                paths: numbered_paths([&e.path]),
+            });
+        }
+    }
+    Ok(same_numbers(&main, &ours, &holders))
 }
 
 fn clash(main: &str, ours: (&str, &str), theirs: (&str, &str)) -> Vec<RangeInclusive<usize>> {

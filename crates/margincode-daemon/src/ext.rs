@@ -133,11 +133,26 @@ pub enum Guarded<'a> {
     /// Asked once the record is known and before anything is written, so a refusal leaves it as
     /// it was.
     HoldRecord { record: &'a Record, by: &'a str },
+    /// `by` (as the request names them) would remove `record` for good
+    /// (`POST /v1/records/{id}/remove`): its text goes from every table and nothing brings it
+    /// back. Asked once the record is known and before anything is read out or written, for a
+    /// dry run too, whose answer shows the record's text, held or not.
+    RemoveRecord { record: &'a Record, by: &'a str },
     /// A caller would list `repo`'s agent sessions (`GET /v1/repos/{name}/sessions`): which
     /// agent tool and model ran each, what outside content its hooks reported and how many
     /// records the pre-read hook showed it. The route carries no actor. Asked once the
     /// repository is known to exist and before any row is read; a refusal reads nothing.
     ReadSessions { repo: &'a str },
+    /// `by` (as the request names them) would read an export's `records` records back into
+    /// `repo` (`POST /v1/repos/{name}/import/records`): their text, who wrote them, what
+    /// supersedes what and which verdicts are in effect are then the file's word, held records
+    /// among them. Asked once the file is known to be a whole export and the repository to exist,
+    /// for a dry run too, and before anything is written.
+    ImportRecords {
+        repo: &'a str,
+        by: &'a str,
+        records: usize,
+    },
 }
 
 /// What `Guarded::ReadHeld` would read.
@@ -294,9 +309,9 @@ pub enum RuleChange<'a> {
 /// backup or advance of trunk (`Guarded::Backup`), an agent name a caller takes
 /// (`Guarded::ActAs`), a write to an agent's profile (`Guarded::ProfileWrite`), a change to a
 /// repository's settings (`Guarded::SettingsWrite`), the release of a held record
-/// (`Guarded::ReleaseHeld`), a hold by hand (`Guarded::HoldRecord`) and a read that shows held
-/// records (`Guarded::ReadHeld`). The daemon asks
-/// `check_as`, which is told the request's caller and by default asks `check`. `Err(reason)`
+/// (`Guarded::ReleaseHeld`), a hold by hand (`Guarded::HoldRecord`), a removal for good
+/// (`Guarded::RemoveRecord`) and a read that shows held records (`Guarded::ReadHeld`). The daemon
+/// asks `check_as`, which is told the request's caller and by default asks `check`. `Err(reason)`
 /// refuses the request with HTTP 422 and the reason; the task (or item, record or verdict) stays
 /// as it was. A review verdict asks `Review` first and, for an approval, `Approve`
 /// after it.

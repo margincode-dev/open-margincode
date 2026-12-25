@@ -55,6 +55,10 @@ pub fn told(reason: &str) -> String {
 /// What an agent is shown in place of a task's title or goal held for a person.
 pub const HELD_TEXT: &str = "(held for a person)";
 
+/// The summary of a record a person removed for good, and what stands for its words where another
+/// row quoted them (`PgStore::remove_record`).
+pub const REMOVED_TEXT: &str = "(removed by a person)";
+
 /// The slug of a task started with held text, and what an agent is shown in place of the slug
 /// of a task whose text is held: a slug is made from the title.
 pub const HELD_SLUG: &str = "held-task";

@@ -15,7 +15,10 @@ struct Computer {
 
 impl Computer {
     fn new(tools: &[&str], does: &str) -> Computer {
-        let (d, project) = project_elsewhere();
+        Computer::on(project_elsewhere(), tools, does)
+    }
+
+    fn on((d, project): (Daemon, TempDir), tools: &[&str], does: &str) -> Computer {
         let home = TempDir::new().unwrap();
         for tool in tools {
             let path = home.path().join(tool);
@@ -141,6 +144,24 @@ fn watch_uses_the_tool_that_is_installed_or_named() {
         "{}",
         err(&o)
     );
+}
+
+/// The tool reads its prompt, not what `av` prints: what the server asks to be shown is in it.
+#[test]
+fn the_tool_is_told_that_people_can_be_shown_its_work() {
+    let (more, got) = show::takes(true);
+    let shows =
+        format!("mkdir -p target/av-show; echo '3 passed' > target/av-show/a.txt\n{DOES_IT}");
+    let c = Computer::on(project_elsewhere_serving(more), &["claude"], &shows);
+    ok(c.watch(&c.here(), &["--once"]));
+    let calls = c.calls();
+    assert!(
+        calls.contains("\n\nLeave pictures in target/av-show.\n\n"),
+        "{calls}"
+    );
+    let sent = got.lock().unwrap();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].2, b"3 passed\n");
 }
 
 /// Work that was not handed in is sent and kept, and the person is told where it is.

@@ -12,7 +12,7 @@ use crate::agents::Agent;
 use crate::client::{CliError, Client, Result};
 use crate::handed::{Folder, Handed};
 use crate::start::find;
-use crate::{local, login, remote, waiting};
+use crate::{local, login, remote, show, waiting};
 
 /// A tool whose documentation gives a way to work alone that still checks what it runs.
 struct Tool {
@@ -241,8 +241,12 @@ impl Ready {
         let handed = Handed::of(&r, session);
         let folder = Folder::of(client, task, &handed.session, handed.generation, &self.root)?;
         println!("Started \"{title}\" in {}", folder.dir.display());
+        let show = folder
+            .is_checkout()
+            .then(|| show::invitation(client, id))
+            .flatten();
         Ok(Some(Given {
-            prompt: prompt(&title, &r, &handed, &folder),
+            prompt: prompt(&title, &r, &handed, &folder, show),
             id: id.to_owned(),
             title,
             dir: folder.dir,
@@ -309,11 +313,18 @@ impl Ready {
     }
 }
 
-/// What the tool is told.
-fn prompt(title: &str, r: &Value, handed: &Handed, folder: &Folder) -> String {
+/// What the tool is told. `show`: what the server asks for, to show people the work.
+fn prompt(
+    title: &str,
+    r: &Value,
+    handed: &Handed,
+    folder: &Folder,
+    show: Option<String>,
+) -> String {
     let given = if handed.bundle { "bundle" } else { "pack" };
     let pack = r[given]["markdown"].as_str().unwrap_or_default();
     let todo = r["next"].as_str().unwrap_or_default();
+    let show = show.map(|say| format!("\n\n{say}")).unwrap_or_default();
     format!(
         "av gave you this task: \"{title}\". Do it now and finish it. Nobody is at the keyboard: \
          decide small things yourself and say in a record what you decided. This folder is your \
@@ -321,7 +332,7 @@ fn prompt(title: &str, r: &Value, handed: &Handed, folder: &Folder) -> String {
          if it has some. Then run `av submit --record \"decision: why you did it this way @ \
          path:Symbol\"` in this folder, which also sends your files. If your shell cannot reach \
          av, use the av tools `record` and `submit`. If you cannot finish it, run `av handoff` \
-         with what is done and what remains. {todo}\n\n{}",
+         with what is done and what remains. {todo}{show}\n\n{}",
         folder.named_in(pack)
     )
 }

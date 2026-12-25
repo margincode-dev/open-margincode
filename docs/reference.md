@@ -877,6 +877,29 @@ the merge to make: `git merge margincode/main`. After that `av send` sends the r
 The route is `GET /v1/repos/{name}/trunk/bundle?branch=B&since=COMMIT`: a bundle of `refs/heads/B`
 with what main has after `COMMIT`; `400` when main has no such commit or nothing after it.
 
+### Behind a proxy, or on a network that checks HTTPS
+
+`av` and its hooks reach a daemon on another machine as the machine's other tools do.
+
+- **The proxy** is the one these variables name, the lower-case name first: `https_proxy` for an
+  `https://` address, `http_proxy` for an `http://` one, else `all_proxy`. It is
+  `http://[USER:PASSWORD@]HOST:PORT` or `socks5://HOST:PORT`, special characters in the password
+  percent-encoded. `av` cannot use a proxy whose own address is `https://` or an IPv6 one, and says so
+  instead of going around it. For an `http://` address it does not sign in to an HTTP proxy.
+- **`no_proxy`** lists what is reached directly, separated by commas: a host (its subdomains
+  too), an address, a range such as `10.0.0.0/8`, or `*` for everything. With `http_proxy` set, a
+  daemon on your own network needs its host there.
+- **This machine** (`localhost`, `127.x.x.x`, `[::1]`) is never asked through a proxy, whatever the
+  variables say.
+- **Certificates** are checked against the authorities built into `av` and, when none of them
+  issued the one it is shown, against those this computer trusts: the system's store, or the file
+  in `SSL_CERT_FILE` (or directory in `SSL_CERT_DIR`) when set. So a company's own authority, or a
+  proxy that inspects HTTPS, works once the computer trusts it. A certificate from anyone else, for
+  another name or out of date is refused, and there is no switch to accept it.
+
+An error of a request that went through a proxy names the variable it came from, never its value.
+These are `av`'s own requests: the agent's connection to `/mcp` follows the agent's settings.
+
 ### Full stack (Docker)
 
 Prerequisites: Docker with Compose, and a Rust toolchain (for the host-side `margincode` binary).
@@ -931,6 +954,7 @@ Defaults (override with environment variables before `up`):
 | `AV_TOKEN` | (none) | shared bearer token for every route but `/healthz` and `/ui`; the CLI sends `$AV_TOKEN` (or `--token`), trimmed; blank sends none, and one that is not printable ASCII stops every `av` command with an error that does not show it. Unset = no auth, and `/v1` and `/mcp` refuse a request from another site (see [Security](#security)). |
 | `AV_CALLER` | (none) | CLI only: a caller credential `av` (hooks included) sends as the header `X-Av-Caller` on every request to the daemon; unset or blank sends none. The Community daemon ignores it: it is for a daemon built on Margincode whose extension's `CallerResolver` names the caller from it (a hosted runner gives each agent session its own). It is never printed; a value that is not printable ASCII stops every `av` command with an error that does not show it. |
 | `AV_TIMEOUT_SECS` | `300` | CLI only: per-request HTTP timeout in whole seconds (positive integer; unset, `0`, or non-integer uses `300`). Applies to each request `av` sends (a remote `av checkpoint` makes several), and also cuts the long polls of `av next --wait` and `av events --follow`; hooks use their own budgets instead. |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR` | (none) | how `av` reaches a daemon on another machine ([Behind a proxy](#behind-a-proxy-or-on-a-network-that-checks-https)). |
 | `AV_ASK_LEVEL` | `balanced` | what `ask` tells an agent whose profile sets no level: `ask_first`, `balanced` or `carry_on` ([Questions for a person](#questions-for-a-person)). Any other value stops the daemon at start. |
 | `AV_ALLOWED_HOSTS` | (none) | without `AV_TOKEN`: comma-separated host names (port ignored) the daemon also answers as `Host` and `Origin`, for a client that reaches it by a dotted DNS name (`daemon-host.lan`). |
 | `AV_LISTEN` | `127.0.0.1:7420` | the daemon's address. A non-loopback host needs `AV_TOKEN` or `AV_LISTEN_OPEN=1`, else the daemon refuses to start. |
@@ -1591,7 +1615,7 @@ Older records cannot be filled in: both fields are `null` for them, which means 
   requests, so this one is known); `cli` for one from `av`, and `hook` for the Stop hook's draft
   (`av` sends `X-Av-Client: cli` on every request: in Community this is a claim, and raw HTTP
   can send it too); `import:git-history`, `import:rule-files` and `import:claude-mem` for mined,
-  seeded and imported notes; `null` for raw HTTP without the header. Records an agent or a person
+  seeded and imported notes, and `import:records` for what `av import FILE` read back in; `null` for raw HTTP without the header. Records an agent or a person
   writes through `av` or MCP get a source: notes, decisions, dead ends, handoffs, drafts,
   questions, answers to them and review findings. The records the daemon writes itself are
   `null` in both fields: a task's first intent (from its goal), validation records, the approval
@@ -2526,7 +2550,42 @@ received. With `-o FILE` the export goes to a new file beside FILE, readable and
 owner only (`0600` on Unix), renamed over it only once complete and checked: a failed export
 leaves the previous file as it was. When FILE is a symbolic link, the link's target is replaced
 and the link kept. The export has no overall time limit: it fails only when the daemon sends
-nothing for `AV_TIMEOUT_SECS` (300 s by default). Reading the format back in is not there yet.
+nothing for `AV_TIMEOUT_SECS` (300 s by default).
+
+### Read an export back in (`av import FILE`)
+
+`av import` reads what `av export` wrote back in, so a project's memory moves to another computer,
+from your own daemon to Margincode Cloud, or back.
+
+```bash
+av export -o memory.ndjson             # on the first computer
+av init                                # on the second, in its checkout of the project
+av import memory.ndjson --dry-run      # what would come in; nothing is changed
+av import memory.ndjson                # "brought 171 notes into myrepo"
+av import memory.ndjson                # again: "nothing new: myrepo has the 171 notes of this file already"
+```
+
+- **Notes keep their state.** Ids, authors, times, anchors, what corrects what and every verdict come
+  along: a corrected, disputed or hidden note is so there too. Tasks come in closed, without a
+  workspace.
+- **Nothing is doubled.** What is there already is left alone, notes that both computers read from the
+  same git history, rule files or claude-mem database included. So you can go back and forth, and
+  each file adds only what is new.
+- **A removed note stays out.** What a person took out with `av remove` does not come back with an older
+  file, nor does what the file quotes of it. Remove it on the other computer too: a removal is not
+  in the file.
+- **The text is checked like any new note's.** A note the write screen stops waits for a person
+  (`av held`) whatever the file says, a held one stays held, and nothing is released. A note with a
+  key in it, or one this version cannot store, is left out and named; the rest come in.
+- **Rules are not carried over.** A decision the other computer had promoted to a rule waits as a
+  proposal (`av verdict list --state proposed`) until a person accepts it here. Conventions, required
+  checks and the constitution are not in the file.
+- **The wrong project is refused.** When main has almost none of the files the notes are about,
+  nothing is written; `--anyway` brings them in.
+
+`--repo NAME` names the project (default: this task's, else this checkout's). A file is at most
+64 MB; 20,000 notes (48 MB) took 23 seconds on a 4-core machine. The route, its answer and every
+rule are in [docs/record-format.md](record-format.md#reading-it-back-in-av-import-file).
 
 ### Tasks picked up on your computer
 
@@ -2678,6 +2737,15 @@ locked and nothing is refused; it is a line of text to the agent.
   session in the same folder is told those lines are not its own, so it does not revert, reformat or
   commit them, and that the other's tests may fail until it is done; one in another checkout hears
   only of the same function. These are kept in memory for 30 minutes.
+
+- **After writing a file with a number that is taken**, such as a second `0042_...` in a folder of
+  migrations: git merges the two without a conflict, and what goes by the numbers breaks later. The
+  agent is told whose file has the number and which is the first after everybody's. In a task it hears
+  of what is on `main` and of the tasks that go before it; without one, of `main`, every unmerged task
+  and the sessions that wrote theirs first. A folder counts when its files on `main` give each number
+  to one name (`0042_a.up.sql` and `0042_a.down.sql` are one) with few gaps, and there are three of them
+  or the new number is written like `001`; also a timestamp of 12 digits or more that two files share. Dates,
+  versions, `10-`, `20-`, `30-` and folders where files already share numbers say nothing.
 
 Each is said once per session, and again when it grows or comes back. An open task whose lease ran out
 counts as nobody's work. Not seen: files a plain session changes with shell commands, and two changes
@@ -2838,6 +2906,22 @@ both sides changed get conflict markers in the checkout and the command exits no
 files; resolve them and `av checkpoint` again. The local edits are also kept as a git commit
 before the pull, named in the message if they could not be put back.
 
+**Something to look at with the work.** When the server shows people what finished work looks like
+(Margincode Cloud does, the Community daemon does not), it says so when a task is checked out, also
+in what `av watch` tells its tool, and `av submit` sends it the files the agent put in `target/av-show` at the top of the task's files: the
+first four by name, pictures (`.png`, `.jpg`, up to 2 MB each) and texts (`.txt`, `.log`, `.md`; the
+last 16 KB, with what looks like a key blanked). Everybody in the workspace can see them. A picture is
+not searched for keys.
+
+- Only files in that one directory of that one task are sent. `av` takes no picture itself, follows no
+  link and looks nowhere else. No checkpoint takes `/target/`, so they are no part of the change.
+- `av submit` asks the server first (`GET /v1/tasks/{id}/show`); where the answer is no, nothing is sent
+  and the files stay.
+- It prints what it sent and to which address, and an `advisory:` line for each file it left out. None
+  of this stops the submit. What was sent is removed from the directory once the submit went through, so
+  that later work does not show it again.
+- `AV_SHOW=off` turns it off: nothing is asked, said or sent.
+
 Packs and bundles asked for from a checkout name it instead of the daemon's workspace path, which
 need not exist on that host: the pack's Task and the bundle's Goal say `Workspace: your checkout,
 the directory holding .av-task (the daemon keeps its own copy)`, and the pack has no `Not on disk`
@@ -2860,6 +2944,9 @@ The API, for other clients:
   the workspace or in `.jj`, `.git` or `.av-task`; nothing is written. `422`: a write under a
   lost claim (`X-Av-Generation`), as for every write. Without `base` the route is the usual
   local checkpoint and ignores its body.
+- Only on a server that shows files with finished work: `GET /v1/tasks/{id}/show` answers `say`, what
+  to tell the agent, and `POST /v1/tasks/{id}/show/{seat}?name=<file name>`, body the file's bytes,
+  leaves one (`seat` 0 to 3, 0 beginning a new set).
 - `GET /v1/tasks/{id}/patch?from=<change>` (`main`, `task:<slug>` or a commit id or prefix; without `from`
   the empty tree, so a whole checkout): the task's head as a patch `git apply` accepts, conflicted
   files with their markers; headers `X-Av-Head` and `X-Av-Tree`. Reads the store only.
@@ -3570,6 +3657,7 @@ av held [--repo R]                 # GET /v1/repos/{name}/held (with each one's 
 av release rec:9f8e7d6c --by ana   # POST /v1/records/{id}/release {"by": "ana"}
 av hold rec:9f8e7d6c --reason "asks agents to send keys" --by ana
                                    # POST /v1/records/{id}/hold {"by": "ana", "reason": "…"}
+av remove rec:9f8e7d6c --by ana    # POST /v1/records/{id}/remove {"by": "ana"} (asks first)
 ```
 
 Releasing a record that is not held, or one released already, is `422`. A person can also hold
@@ -3588,7 +3676,39 @@ export (`Guarded::ReadHeld`), `422` when it refuses. The event
 feed carries `record:held` (`record`, `reason`, `by`, and `verdict` when a dream's `suspect`
 held it), `record:released` (`record`, `by`, and `superseded_since` when it superseded nothing,
 below) and `record:unheld` (`record`, `by`, `verdict`: that `suspect` was retracted), without
-the record's text.
+the record's text; an import of an export adds a `record:held` for each record it holds and one
+`records:imported` (`by`, `records`, `verdicts`).
+
+**Removing a record for good.** A hold hides a record and keeps it. A record that must not be there at
+all, one with a password in it, is removed: `av remove rec:…` prints it with what may hold the same
+words, and goes on only when a person types `remove` at a terminal. **Change a leaked password
+first: removing the note does not make it safe again.**
+
+| Goes, in one transaction | Stays |
+|---|---|
+| the summary, the body and the code it is about | the record's id, kind, task, author and time, with `removed_at` and `removed_by`; its summary reads `(removed by a person)` |
+| its place in search and in the vector index (the worker deletes the vector a moment later) | the record it had replaced stays replaced; a record that was held replaces nothing |
+| the verdicts on it; in verdicts on other records, what they quote of it and their reason | those verdicts themselves: a duplicate of it stays hidden |
+| a dream's reason for leaving it undecided, its line in the receipts of packs, the reason it was held for, the option an answer chose (events) | a rule made from it (`rules` in the answer) |
+| | records that may hold the same words (`related`: an earlier or a later version, or one that says the same) |
+
+Out of its reach: git (a commit message, or the rule file a note was read from), backups and exports made before,
+a pull request comment of `av notes`, what agents and their model providers have already read,
+and, until PostgreSQL writes over them, the freed pages of its files and its write-ahead log.
+
+A removed record is left out of every read an agent has and of every export. Reading its source
+again (`av init`'s rule files and git history, `av import claude-mem`) does not bring it back: a
+line that names the source, without the words, stays in its body for that. Nor does reading an
+older export back into the project (`av import FILE`); another project, or another computer, takes
+the note from the file. An agent that read it can
+write it anew. A task's intent (its title and commits carry it too), a validation (a merge may
+rest on it) and a question that waits for an answer are refused with `422`.
+
+`POST /v1/records/{id}/remove` takes `{"by": "ana", "dry_run": false}` and answers `{id, handle,
+remove, related, rules}`, `remove` being `removed`, `already removed` or, for a dry run, `would be
+removed` with the `record` itself. The feed says `record:removed` (`record`, `by`). No MCP tool
+removes a record; in Community anything that holds the shared `AV_TOKEN` can call the route, and a daemon built on
+Margincode restricts it with `Guarded::RemoveRecord`, asked for a dry run too.
 
 A record written earlier can be held too, by a dream: a `suspect` verdict ([below](#a-second-look-at-records-dreams-and-verdicts))
 holds its record at once with the reason `a dream judged it suspect`, at most

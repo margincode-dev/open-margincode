@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::net;
+
 #[derive(Debug)]
 pub enum CliError {
     Unreachable {
@@ -51,7 +53,8 @@ const OVERALL: Duration = Duration::from_secs(300);
 
 pub struct Client {
     base: String,
-    agent: ureq::Agent,
+    /// The error is a proxy setting `av` cannot use.
+    agent: std::result::Result<ureq::Agent, String>,
     overall: Duration,
     token: Option<String>,
     caller: Option<String>,
@@ -80,11 +83,13 @@ fn overall_timeout() -> Duration {
         .unwrap_or(OVERALL)
 }
 
-fn agent(connect: Duration, overall: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(connect)
-        .timeout(overall)
-        .build()
+fn agent(
+    base: &str,
+    connect: Duration,
+    overall: Duration,
+) -> std::result::Result<ureq::Agent, String> {
+    let builder = net::builder(base)?;
+    Ok(builder.timeout_connect(connect).timeout(overall).build())
 }
 
 /// Whether an I/O failure is a timeout. ureq 2.12 puts the `io::Error` in the source chain of a
@@ -166,7 +171,7 @@ impl Client {
         let overall = overall_timeout();
         Client {
             base: base.trim_end_matches('/').to_owned(),
-            agent: agent(CONNECT.min(overall), overall),
+            agent: agent(base, CONNECT.min(overall), overall),
             overall,
             token,
             caller,
@@ -180,7 +185,7 @@ impl Client {
     pub fn with_budget(&self, total: Duration) -> Client {
         Client {
             base: self.base.clone(),
-            agent: agent(CONNECT, OVERALL),
+            agent: agent(&self.base, CONNECT, OVERALL),
             overall: self.overall,
             token: self.token.clone(),
             caller: self.caller.clone(),
@@ -200,7 +205,7 @@ impl Client {
     pub fn in_background(&self) -> Client {
         Client {
             base: self.base.clone(),
-            agent: agent(CONNECT.min(self.overall), self.overall),
+            agent: agent(&self.base, CONNECT.min(self.overall), self.overall),
             overall: self.overall,
             token: self.token.clone(),
             caller: self.caller.clone(),
@@ -268,6 +273,13 @@ impl Client {
         self.budget.as_ref().is_some_and(|b| b.timed_out.get())
     }
 
+    fn unreachable(&self, detail: String) -> CliError {
+        CliError::Unreachable {
+            url: self.base.clone(),
+            detail,
+        }
+    }
+
     fn transport_failed(&self, timed_out: bool) {
         if let Some(b) = &self.budget {
             b.failed.set(true);
@@ -294,6 +306,8 @@ impl Client {
         let req = match &self.budget {
             None => self
                 .agent
+                .as_ref()
+                .map_err(|e| self.unreachable(e.clone()))?
                 .request(method, &url)
                 .timeout(cap.unwrap_or(self.overall)),
             Some(b) => {
@@ -310,7 +324,8 @@ impl Client {
                 }
                 // in ureq 2.12 the agent's connect timeout replaces the request's deadline while
                 // connecting (`stream.rs`, `connect_deadline`)
-                agent(CONNECT.min(left), OVERALL)
+                agent(&self.base, CONNECT.min(left), OVERALL)
+                    .map_err(|e| self.unreachable(e))?
                     .request(method, &url)
                     .timeout(left)
             }
@@ -325,7 +340,8 @@ impl Client {
         if self.budget.is_some() {
             return self.request(method, path, None);
         }
-        let idle = ureq::AgentBuilder::new()
+        let idle = net::builder(&self.base)
+            .map_err(|e| self.unreachable(e))?
             .timeout_connect(CONNECT.min(self.overall))
             .timeout_read(self.overall)
             .timeout_write(self.overall)
@@ -647,6 +663,7 @@ impl Client {
                 } else {
                     t.to_string()
                 };
+                detail += &net::explain(&self.base, &detail);
                 for secret in [self.token.as_deref(), self.caller.as_deref()]
                     .into_iter()
                     .flatten()

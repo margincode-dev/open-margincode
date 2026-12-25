@@ -28,6 +28,8 @@ use crate::error::ApiResult;
 /// The title (and so the slug, `git-history`) of the task that holds a repo's mined records.
 pub const HISTORY_TITLE: &str = "Git history";
 pub const HISTORY_SLUG: &str = "git-history";
+pub const HISTORY_GOAL: &str = "Records mined from the repository's git history: one note per \
+                                commit worth keeping, anchored to the files it touched.";
 /// Most records one mining run writes (and the default of `av repo mine`).
 pub const MAX_MINE: usize = 5000;
 pub const DEFAULT_MINE: usize = 500;
@@ -38,8 +40,18 @@ const SCAN_FACTOR: usize = 4;
 /// Message text kept per record (the subject is the summary, the rest the body).
 const MAX_MESSAGE: usize = 2000;
 
+const LINE: &str = "Mined from git commit ";
+
+/// What a removed note's body keeps (`held::origin`): the last line, its commit.
+pub(crate) fn origin(body: &str) -> Option<String> {
+    let line = body.lines().last()?;
+    let commit = line.strip_prefix(LINE)?.strip_suffix('.')?;
+    let hex = commit.bytes().all(|b| b.is_ascii_hexdigit());
+    hex.then(|| line.to_owned())
+}
+
 /// One mining run at a time in this daemon: two would both see a commit as new.
-static MINING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static MINING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Mined {
@@ -180,8 +192,7 @@ pub(crate) async fn mine(
         HISTORY_SLUG,
         MINED_AUTHOR,
         HISTORY_TITLE,
-        "Records mined from the repository's git history: one note per commit worth keeping, \
-         anchored to the files it touched.",
+        HISTORY_GOAL,
     )
     .await?;
     let done: HashSet<String> = st
@@ -234,9 +245,9 @@ pub(crate) async fn mine(
             .map(|(_, r)| r.trim())
             .unwrap_or_default();
         let body = if rest.is_empty() {
-            format!("Mined from git commit {short}.")
+            format!("{LINE}{short}.")
         } else {
-            format!("{rest}\n\nMined from git commit {short}.")
+            format!("{rest}\n\n{LINE}{short}.")
         };
         let note = NewRecord {
             task_id: task.id,

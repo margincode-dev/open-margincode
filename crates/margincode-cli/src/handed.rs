@@ -81,9 +81,13 @@ impl Folder {
         })
     }
 
+    pub fn is_checkout(&self) -> bool {
+        self.elsewhere.is_some()
+    }
+
     pub fn print(&self) {
         println!("workspace: {}", self.dir.display());
-        if self.elsewhere.is_some() {
+        if self.is_checkout() {
             println!(
                 "This is your own copy of the project. Work only in it; `av submit` in it sends \
                  your changes."

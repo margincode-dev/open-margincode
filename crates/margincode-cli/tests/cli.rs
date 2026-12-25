@@ -16,10 +16,16 @@ use tokio::sync::oneshot;
 mod check_rules;
 #[path = "cli/export.rs"]
 mod export;
+#[path = "cli/https.rs"]
+mod https;
 #[path = "cli/import_claude_mem.rs"]
 mod import_claude_mem;
+#[path = "cli/import_file.rs"]
+mod import_file;
 #[path = "cli/ready.rs"]
 mod ready;
+#[path = "cli/show.rs"]
+mod show;
 #[path = "cli/start.rs"]
 mod start;
 #[path = "cli/waiting.rs"]
@@ -102,7 +108,12 @@ fn start_daemon_with(token: Option<&str>) -> Daemon {
 }
 
 fn start_daemon_on(host: &'static str, token: Option<&str>) -> Daemon {
-    start_daemon_at(host, token, None)
+    start_daemon_serving(host, token, axum::Router::new())
+}
+
+/// `more`: routes a daemon built on this one adds.
+fn start_daemon_serving(host: &'static str, token: Option<&str>, more: axum::Router) -> Daemon {
+    start_daemon_at(host, token, None, more)
 }
 
 /// Where the workspaces of a daemon on another computer are: not on this one.
@@ -127,6 +138,7 @@ fn start_daemon_at(
     host: &'static str,
     token: Option<&str>,
     ws_host_root: Option<&'static str>,
+    more: axum::Router,
 ) -> Daemon {
     let token = token.map(str::to_owned);
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -174,7 +186,7 @@ fn start_daemon_at(
             ready_tx
                 .send((url, ws.path().to_path_buf(), src.path().to_path_buf()))
                 .unwrap();
-            axum::serve(listener, router(state))
+            axum::serve(listener, router(state).merge(more))
                 .with_graceful_shutdown(async {
                     let _ = shutdown_rx.await;
                 })
@@ -10658,7 +10670,12 @@ fn next_with_a_checkout_dir_that_is_not_empty_takes_nothing() {
 
 /// A project's folder on a computer that is not the daemon's, with one task on the list.
 fn project_elsewhere() -> (Daemon, TempDir) {
-    let d = start_daemon_at("127.0.0.1", None, Some(ELSEWHERE));
+    project_elsewhere_serving(axum::Router::new())
+}
+
+/// `more`: as for `start_daemon_serving`.
+fn project_elsewhere_serving(more: axum::Router) -> (Daemon, TempDir) {
+    let d = start_daemon_at("127.0.0.1", None, Some(ELSEWHERE), more);
     let project = TempDir::new().unwrap();
     git(
         project.path(),
@@ -16178,6 +16195,27 @@ fn a_person_holds_a_record_by_hand_and_releases_it() {
     let bad = av(&d, scratch.path(), &["hold", &id, "--reason", "two\nlines"]);
     assert!(!bad.status.success());
     assert!(err(&bad).contains("one line"), "{}", err(&bad));
+}
+
+/// `av` here has no terminal, as in an agent's shell.
+#[test]
+fn a_record_is_removed_by_a_person_at_a_terminal_only() {
+    let (d, ws, scratch) = started();
+    let note = [
+        "record",
+        "--kind",
+        "note",
+        "--summary",
+        "greeter reads the locale",
+    ];
+    let written = ok(av(&d, &ws, &note));
+    let id = written.split_whitespace().nth(1).unwrap().to_owned();
+    let asked = av(&d, scratch.path(), &["remove", &id, "--by", "ana"]);
+    assert!(!asked.status.success());
+    let told = "av remove asks a person: run it in a terminal";
+    assert!(err(&asked).contains(told), "{}", err(&asked));
+    let found = ok(av(&d, &ws, &["search", "locale"]));
+    assert!(found.contains("greeter reads the locale"), "{found}");
 }
 
 /// The reads DREAM.md names, as a dream's agent runs them: no `--repo`, no variable; the repo

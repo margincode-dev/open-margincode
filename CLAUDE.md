@@ -5,6 +5,10 @@ It is loaded into every session, so it stays short: each module's detail is in
 `docs/architecture.md` (read the section for the module you touch), the user-facing reference in
 `docs/reference.md`. When a doc and the code disagree, the code wins.
 
+**Before the first commit in a clone, run `git config core.hooksPath .githooks`.** The hook refuses a
+change to a merged migration, and any word the clone is told to keep out (`.githooks/pre-commit`).
+Never go around it with `--no-verify`.
+
 ## What this is
 
 Margincode: context-first version control for coding agents. Each task is an isolated jj workspace;
@@ -83,7 +87,8 @@ Daemon rules:
 The full rules, with the functions that enforce them, are in `docs/architecture.md`, "Invariants in detail".
 
 - Record summaries ≤ 200 chars; records are append-only (newer ones *supersede*;
-  `margincode_core::supersede_refusal` is the one rule for what may supersede what).
+  `margincode_core::supersede_refusal` is the one rule for what may supersede what). Only a person
+  takes one's words out (`PgStore::remove_record`): a new copy of a record's words needs a line there.
 - `submit`/`handoff` need an intent plus at least one decision/attempt/note/handoff record.
 - A record the write screen holds (`margincode_core::screen`) reaches no other agent until a
   person releases it (`pg::NOT_HELD`, `Record::held`); nothing is refused.

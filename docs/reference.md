@@ -133,7 +133,7 @@ av repo add myrepo /import/myrepo                              # path inside the
 
 | | Margincode | Claude Code memory | claude-mem | Beads | Entire | `NOTES.md` by hand |
 |---|---|---|---|---|---|---|
-| Agents from other vendors share it | yes: an MCP server for any client; hooks for Claude Code, Codex, Grok Build and Cursor, a hooks plugin for OpenCode; MCP only for Gemini CLI and Antigravity | `CLAUDE.md` can be an `AGENTS.md` other agents read; auto memory is Claude Code's and machine-local | yes: Claude Code, Codex, Cursor, OpenCode and more | yes: `bd setup` for Codex, Claude, Cursor and more | records Claude Code, Codex, Cursor and more; resuming in another agent not stated | yes, if each agent is told to read it |
+| Agents from other vendors share it | yes: an MCP server for any client; hooks for Claude Code, Codex, Grok Build and Cursor, a hooks plugin for OpenCode and Hermes Agent; MCP only for Gemini CLI and Antigravity | `CLAUDE.md` can be an `AGENTS.md` other agents read; auto memory is Claude Code's and machine-local | yes: Claude Code, Codex, Cursor, OpenCode and more | yes: `bd setup` for Codex, Claude, Cursor and more | records Claude Code, Codex, Cursor and more; resuming in another agent not stated | yes, if each agent is told to read it |
 | Notes anchored to code | yes: a path or `path:Symbol`, marked when that code changes | rules scoped by path glob; auto memory not stated | not stated | not stated | to commits, by a trailer | no |
 | A wrong note is corrected or retired | yes: `av record --supersedes` | you or Claude edit or delete the files | not stated | `bd close`, `bd update`, a `supersedes` link | not stated | edit the file |
 | Brief cut to a token budget, no model call | yes: 800 tokens by default, deterministic | first 200 lines or 25 KB of `MEMORY.md`; Claude writes auto memory | a second agent writes observations and summaries; a count limit, no token budget stated | `bd prime`; no token budget stated | not stated | no: the agent reads the whole file |
@@ -221,8 +221,9 @@ the code and hands any agent a deterministic, token-budgeted context pack built 
   the file (`pg.rs:create_task`) is stored as that symbol, and one that ends several or none is
   stored as given, covering no symbol, with a `warning:` line in the answer (`warnings` in the
   JSON of a record or a submit).
-  A symbol in a language the index does not read (any but `.py`, `.ts`, `.tsx` and `.rs`) stands
-  for its whole file: it is marked once the file changed, or is gone. So does a name the index has
+  A symbol in a language the index does not read (any but Python, TypeScript,
+  JavaScript and Rust: `.py`, `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs` and `.rs`) stands for
+  its whole file: it is marked once the file changed, or is gone. So does a name the index has
   no symbol for in a file it does read (a component inside `memo(...)`, a nested function, a
   lower-case variable), as long as the file still says that name. The path is stored from the
   repository's root: a full path below the checkout, `./x` and, in `av`, a path from the folder it
@@ -461,7 +462,7 @@ The daemon can also run on the host (`cargo run -p margincode-daemon`) against t
 | `margincode-core` | Shared types, `AvError`, the `Vcs` / `IntentStore` / `Semantic` traits every unit talks through, and the lifecycle state machine. |
 | `margincode-vcs` | The only crate that touches jj-lib (pinned `=0.46.0`). Imports a git repo, creates a jj workspace per task, snapshots, diffs and reads files by commit id. |
 | `margincode-store` | Postgres `IntentStore`: tasks, records, anchors, conventions, ledger, receipts, outbox. Migrations in `crates/margincode-store/migrations/`. |
-| `margincode-index` | Tree-sitter extraction (Rust, TypeScript, Python): symbols (functions, methods, types, and module constants: `UPPER_CASE` in Python/TypeScript, `const`/`static` in Rust), reference graph, skeletons, code chunks, stored per *scope* (`main` or a task) and updated incrementally by content hash. |
+| `margincode-index` | Tree-sitter extraction (Rust, TypeScript, JavaScript with JSX, Python; not JavaScript that is minified, marked `@generated` or `DO NOT EDIT`, or in `dist`, `.next` or `coverage`): symbols (functions, methods, types, and module constants: `UPPER_CASE` in Python/TypeScript/JavaScript, `const`/`static` in Rust), reference graph, skeletons, code chunks, stored per *scope* (`main` or a task) and updated incrementally by content hash. |
 | `margincode-semantic` | `Embedder` (TEI, Ollama, a scripted fake) and `VectorIndex` (Qdrant, an in-memory fake). |
 | `margincode-pack` | The context packer: seeds → candidates → scoring → budget → tiers → ledger and receipt. Golden-file tests. |
 | `margincode-daemon` | Wiring from environment variables, HTTP routes under `/v1`, lifecycle operations (`flow.rs`), indexing glue, the outbox worker. |
@@ -1552,7 +1553,7 @@ What counts:
 
 - **Changed files** are the files of the merge's diff (main before the merge to the merge commit)
   that existed before and still exist, are in a language the index parses (`.py`, `.ts`, `.tsx`,
-  `.rs`) and are not tests: the rule of the benchmark's gold files (`margincode_core::outcome`,
+  `.js`, `.jsx`, `.mjs`, `.cjs`, `.rs`) and are not tests: the rule of the benchmark's gold files (`margincode_core::outcome`,
   whose `indexable` and `is_test_path` `margincode-bench retrieval` uses; the benchmark takes the
   modified ones from `git diff --name-status`). Added and deleted files, test files, docs, SQL and
   other files are left out.
@@ -4231,6 +4232,14 @@ opens with a warning naming the culprit merge.
   server needs no av variables. The hooks act as the task's owner unless the server's environment
   sets `AV_AGENT`; the entry's `X-Av-Agent` names the MCP session only. Checked against OpenCode 2.3.2 with a free model
   (`integrations/opencode/README.md`).
+- **Hermes Agent** (1.1 or later): `hermes plugins install margincode-dev/open-margincode/integrations/hermes --enable`
+  installs a plugin that runs the four hooks: a session's first message carries the pack (again only
+  after a compaction that dropped it), `read_file` brings the records about the file (`pre-read`),
+  `write_file` and `patch` checkpoint (`post-edit`), and a turn that changed files and recorded nothing
+  is asked for its records once (`stop`). It adds the tools `av_record` and `av_search` and the skill
+  `margincode:setup`, works beside any Hermes memory provider, and needs no MCP entry and no
+  `av init --for`; the repository itself is added with `av init --no-claude`. Checked against Hermes
+  1.1.0 with a scripted model (`integrations/hermes/README.md`).
 - **Muse Code**: installed and its headless mode checked, but its MCP settings file was not (needs a
   login); see `integrations/muse/README.md` for what works today (`av next` with `av-wrap.sh`).
 - **Across vendors**: `scripts/relay-demo.sh` shows one memory shared by different agents. Claude

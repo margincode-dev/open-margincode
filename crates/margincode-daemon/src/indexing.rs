@@ -36,7 +36,7 @@ pub(crate) async fn index_change(
             .collect();
         let stats = state
             .index
-            .index_paths_at(repo, scope, Some(change), scope == "main", read)
+            .index_paths_unlinked(repo, scope, Some(change), scope == "main", read)
             .await?;
         total.parsed += stats.parsed;
         total.cached += stats.cached;
@@ -50,6 +50,7 @@ pub(crate) async fn index_change(
     if !gone.is_empty() {
         state.index.remove_paths(repo, scope, &gone).await?;
     }
+    state.index.link_scope(repo, scope).await?;
     state.index.set_scope_change(repo, scope, change).await?;
     Ok(total)
 }
@@ -63,7 +64,7 @@ pub(crate) async fn reindex_changed(
     head: &ChangeId,
     changed: &[String],
 ) -> Result<Vec<String>> {
-    let warnings = index_changed(state, repo, scope, head, changed).await?;
+    let warnings = index_changed(state, repo, scope, head, changed, true).await?;
     // `index_paths_at` clears the recorded change; after an incremental update at `head` the
     // scope (main after merge/revert/undo) again fully reflects that change.
     state.index.set_scope_change(repo, scope, head).await?;
@@ -71,13 +72,14 @@ pub(crate) async fn reindex_changed(
 }
 
 /// `reindex_changed` without recording that the scope reflects `head`: for a caller with more to
-/// do before that.
+/// do before that. With `link` unset it also leaves the links to the caller's `link_scope`.
 pub(crate) async fn index_changed(
     state: &AppState,
     repo: &str,
     scope: &str,
     head: &ChangeId,
     changed: &[String],
+    link: bool,
 ) -> Result<Vec<String>> {
     let mut warnings = vec![];
     let mut to_index = vec![];
@@ -107,10 +109,13 @@ pub(crate) async fn index_changed(
         state.index.remove_paths(repo, scope, &to_remove).await?;
     }
     if !to_index.is_empty() {
-        state
-            .index
-            .index_paths_at(repo, scope, Some(head), true, to_index)
-            .await?;
+        let index = &state.index;
+        if link {
+            index.index_paths_at(repo, scope, Some(head), true, to_index)
+        } else {
+            index.index_paths_unlinked(repo, scope, Some(head), true, to_index)
+        }
+        .await?;
     }
     Ok(warnings)
 }

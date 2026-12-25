@@ -65,10 +65,12 @@ jobs:
       # Every level must also merge all of its agents (100 / 100 in every run).
       MIN_MERGES_PER_S: '{"32": 0.75, "100": 0.5}'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Toolchain (from rust-toolchain.toml)
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: nightly-bench-release
       - name: Build (release, as the committed runs)
@@ -144,7 +146,7 @@ jobs:
             cat "$RUNNER_TEMP/scale/report.md" >> "$GITHUB_STEP_SUMMARY"
           fi
           cp "$RUNNER_TEMP/daemon.log" "$RUNNER_TEMP/scale/" 2>/dev/null || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: nightly-scale-${{ github.run_id }}
@@ -176,10 +178,12 @@ jobs:
       # budget: [files_named, files_code, symbols_sig], means of the `pack` rows over the 9 tasks
       E1_FLOORS: '{"300": [0.97, 0.52, 0.41], "450": [0.97, 0.80, 0.52], "600": [0.97, 0.97, 0.74]}'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Toolchain (from rust-toolchain.toml)
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: nightly-bench-release
       - name: Build (release)
@@ -243,7 +247,7 @@ jobs:
             cat "$RUNNER_TEMP/retrieval/report.md" >> "$GITHUB_STEP_SUMMARY"
           fi
           cp "$RUNNER_TEMP/daemon.log" "$RUNNER_TEMP/retrieval/" 2>/dev/null || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: nightly-retrieval-${{ github.run_id }}

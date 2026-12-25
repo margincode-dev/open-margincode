@@ -1,4 +1,4 @@
-//! tree-sitter symbol extraction for Python, TypeScript/TSX and Rust.
+//! tree-sitter symbol extraction for Python, TypeScript/TSX, JavaScript/JSX and Rust.
 
 use std::collections::BTreeSet;
 
@@ -16,7 +16,7 @@ pub enum SymbolKind {
     Function,
     Method,
     Type,
-    /// Module-level `UPPER_CASE` (Python/TS) or `const`/`static` (Rust), so users link to its module.
+    /// Module-level `UPPER_CASE` (Python/TS/JS) or `const`/`static` (Rust), so users link to its module.
     Constant,
 }
 
@@ -49,15 +49,18 @@ enum Lang {
     Python,
     TypeScript,
     Tsx,
+    JavaScript,
     Rust,
 }
 
 impl Lang {
     fn for_path(path: &str) -> Option<Lang> {
         match path.rsplit_once('.')?.1 {
+            "js" | "jsx" | "mjs" | "cjs" if is_js_output(path) => None,
             "py" => Some(Lang::Python),
             "ts" => Some(Lang::TypeScript),
             "tsx" => Some(Lang::Tsx),
+            "js" | "jsx" | "mjs" | "cjs" => Some(Lang::JavaScript),
             "rs" => Some(Lang::Rust),
             _ => None,
         }
@@ -67,7 +70,8 @@ impl Lang {
         match self {
             Lang::Python => tree_sitter_python::LANGUAGE.into(),
             Lang::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-            Lang::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
+            // the TSX grammar reads JavaScript, JSX and Flow types too (tree-sitter-typescript's README)
+            Lang::Tsx | Lang::JavaScript => tree_sitter_typescript::LANGUAGE_TSX.into(),
             Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
         }
     }
@@ -75,12 +79,32 @@ impl Lang {
     fn ref_kinds(self) -> &'static [&'static str] {
         match self {
             Lang::Python => &["identifier"],
-            Lang::TypeScript | Lang::Tsx => {
+            Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
                 &["identifier", "property_identifier", "type_identifier"]
             }
             Lang::Rust => &["identifier", "type_identifier", "field_identifier"],
         }
     }
+}
+
+/// Where build tools put the JavaScript they write. `build` and `out` are not here: projects keep
+/// scripts written by hand there, and `is_written_by_a_tool` finds the minified files.
+const JS_OUTPUT_DIRS: [&str; 3] = ["dist", ".next", "coverage"];
+
+fn is_js_output(path: &str) -> bool {
+    path.ends_with(".min.js") || path.split('/').any(|dir| JS_OUTPUT_DIRS.contains(&dir))
+}
+
+/// Whether JavaScript is minified or marked as generated: its one-letter names would link to
+/// everything. An icon or a small file with one long line is not.
+fn is_written_by_a_tool(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1_000)]).to_lowercase();
+    if head.contains("@generated") || head.contains("do not edit") {
+        return true;
+    }
+    let lines = bytes.split(|b| *b == b'\n');
+    let in_long_lines: usize = lines.clone().map(<[u8]>::len).filter(|l| *l > 5_000).sum();
+    bytes.len() > 5_000 && (bytes.len() / lines.count() > 300 || in_long_lines > bytes.len() / 2)
 }
 
 /// Whether the index has a parser for `path`'s language. A symbol named in any other file cannot
@@ -96,6 +120,9 @@ pub fn extract(path: &str, bytes: &[u8]) -> Result<Vec<Symbol>> {
         return Ok(vec![]);
     };
     if bytes.len() > MAX_FILE_BYTES || bytes.contains(&0) || std::str::from_utf8(bytes).is_err() {
+        return Ok(vec![]);
+    }
+    if matches!(lang, Lang::JavaScript) && is_written_by_a_tool(bytes) {
         return Ok(vec![]);
     }
     let mut parser = Parser::new();
@@ -117,7 +144,7 @@ pub fn extract(path: &str, bytes: &[u8]) -> Result<Vec<Symbol>> {
     };
     match lang {
         Lang::Python => w.py_block(root, "", false),
-        Lang::TypeScript | Lang::Tsx => w.ts_block(root, ""),
+        Lang::TypeScript | Lang::Tsx | Lang::JavaScript => w.ts_block(root, ""),
         Lang::Rust => w.rs_block(root, ""),
     }
     Ok(w.out)
@@ -368,9 +395,55 @@ impl<'a> Walker<'a> {
                         }
                     }
                 }
+                "expression_statement" if matches!(self.lang, Lang::JavaScript) => {
+                    self.js_assignment(child)
+                }
                 _ => {}
             }
         }
+    }
+
+    /// A function given to a name of a module or an object, as CommonJS code writes it:
+    /// `exports.load = ...` is `load`, `Cart.prototype.add = ...` is `Cart.add`, `app.use = ...` is
+    /// `app.use`.
+    fn js_assignment(&mut self, statement: Node) {
+        let Some(assign) = statement
+            .named_child(0)
+            .filter(|a| a.kind() == "assignment_expression")
+        else {
+            return;
+        };
+        let (Some(left), Some(value)) = (
+            assign.child_by_field_name("left"),
+            assign.child_by_field_name("right"),
+        ) else {
+            return;
+        };
+        if left.kind() != "member_expression"
+            || !matches!(value.kind(), "arrow_function" | "function_expression")
+        {
+            return;
+        }
+        let name = self.text(left).replace(".prototype.", ".");
+        let name = name.strip_prefix("module.").unwrap_or(&name);
+        let name = name.strip_prefix("exports.").unwrap_or(name);
+        let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.');
+        if name == "exports" || !name.chars().all(plain) {
+            return;
+        }
+        let kind = if name.contains('.') {
+            SymbolKind::Method
+        } else {
+            SymbolKind::Function
+        };
+        let header = Self::body_start(value);
+        self.push(
+            statement,
+            name.to_owned(),
+            kind,
+            header,
+            statement.end_byte(),
+        );
     }
 
     fn rs_block(&mut self, parent: Node, prefix: &str) {
@@ -437,7 +510,7 @@ impl<'a> Walker<'a> {
 }
 
 /// `BULK_QTY`, `MAX_2`: the naming convention that marks a module-level value as a constant in
-/// Python and TypeScript (where any variable may be reassigned).
+/// Python, TypeScript and JavaScript (where any variable may be reassigned).
 fn is_constant_name(name: &str) -> bool {
     name.len() >= 2
         && name.chars().any(|c| c.is_ascii_uppercase())

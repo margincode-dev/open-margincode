@@ -251,11 +251,14 @@ async fn catch_up(
             all
         }
     };
+    let many = changed.len() > BATCH_FILES;
     for batch in changed.chunks(BATCH_FILES) {
-        for w in index_changed(st, repo, "main", main, batch).await? {
+        for w in index_changed(st, repo, "main", main, batch, !many).await? {
             tracing::warn!(%repo, "advance: {w}");
         }
     }
+    // also those that a stopped import, or a reindex still running, has not made
+    st.index.link_scope(repo, "main").await?;
     crate::memory::settle(st, repo, from, main, &changed).await?;
     if let Some(from) = from {
         note_moves(st, repo, from, main).await;

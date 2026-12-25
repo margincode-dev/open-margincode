@@ -14,7 +14,7 @@ Margincode pins their decisions and dead ends to the code, and hands the next ag
 [![npm](https://img.shields.io/npm/v/margincode?color=ff6b4a)](https://www.npmjs.com/package/margincode)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Claude Code** · **Codex** · **Gemini CLI** · **Cursor** · **Grok Build** · **Antigravity** · **OpenCode** · any MCP client
+**Claude Code** · **Codex** · **Gemini CLI** · **Cursor** · **Grok Build** · **Antigravity** · **OpenCode** · **Hermes Agent** · any MCP client
 
 [Quick start](#quick-start) · [How it works](#how-it-works) · [Benchmarks](#does-it-help) · [Compare](#how-it-compares) · [Docs](docs/reference.md)
 
@@ -55,6 +55,12 @@ On Claude Code 2.1.275 or later that is one line:
 
 Then tell Claude: *"set up Margincode for this repo"*. It installs `av`, starts the daemon and
 checks that everything works.
+
+**In Hermes Agent** (1.1 or later), then tell it the same:
+
+```bash
+hermes plugins install margincode-dev/open-margincode/integrations/hermes --enable
+```
 
 **Anywhere else** (Linux, macOS, Windows through WSL), pick one:
 

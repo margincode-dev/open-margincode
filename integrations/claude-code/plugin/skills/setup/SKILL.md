@@ -18,7 +18,7 @@ step fails, stop and follow the `doctor` skill in this plugin (`/margincode:doct
 
 Run these checks together and report anything that fails:
 
-- `uname -sm`: prebuilt binaries exist for Linux x86_64 and arm64 and for macOS on Apple silicon.
+- `uname -sm`: prebuilt binaries exist for Linux x86_64 and arm64 and for macOS.
   On Windows, Margincode runs inside WSL; ask the user to open Claude Code there. On any other
   platform it must be built from source (`cargo build --release -p margincode-cli -p
   margincode-daemon` in a clone of the repository). That takes several minutes, so ask first.

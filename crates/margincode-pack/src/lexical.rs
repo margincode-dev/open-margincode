@@ -19,7 +19,7 @@ pub const MAX_TERMS: usize = 16;
 pub const MAX_NAMED: usize = 8;
 
 const FILE_EXTS: &[&str] = &[
-    "py", "rs", "ts", "tsx", "js", "md", "toml", "json", "yaml", "yml",
+    "py", "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "md", "toml", "json", "yaml", "yml",
 ];
 
 /// Identifier-aware words: each alphanumeric run lowercased, plus its camelCase parts.

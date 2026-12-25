@@ -1973,18 +1973,39 @@ mod tests {
         assert_eq!(got, vec!["gone".to_string()]);
     }
 
+    /// How long this thread has had a processor: a busy machine does not count.
+    #[cfg(unix)]
+    fn worked() -> std::time::Duration {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: the clock's answer is written to `t`, which outlives the call
+        let r = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+        assert_eq!(r, 0, "{}", std::io::Error::last_os_error());
+        std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    }
+
+    /// Without that clock, the one on the wall.
+    #[cfg(not(unix))]
+    fn worked() -> std::time::Duration {
+        static START: std::sync::LazyLock<std::time::Instant> =
+            std::sync::LazyLock::new(std::time::Instant::now);
+        START.elapsed()
+    }
+
     #[test]
     fn a_hostile_gitignore_pattern_does_not_blow_up() {
         let name = format!("src/{}.rs", "a".repeat(40));
         let doc = format!("`{name}` and `x/{}/`\n", "a".repeat(40));
-        let started = std::time::Instant::now();
+        let started = worked();
         let got = claims(&[
             ("src/lib.rs", ""),
             ("x/b.rs", ""),
             (".gitignore", "*a*a*a*a*a*a*a*a*a*a*a*b\n"),
             ("CLAUDE.md", &doc),
         ]);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(worked() - started < std::time::Duration::from_secs(2));
         assert_eq!(got.len(), 2, "{got:?}");
         let huge = format!("{}\n", "*a".repeat(50_000));
         let got = claims(&[
@@ -2023,13 +2044,10 @@ mod tests {
             (".gitignore", &text),
             ("CLAUDE.md", "`src/gone.rs`\n"),
         ]);
-        let started = std::time::Instant::now();
+        let started = worked();
         let r = check(dir.path()).unwrap();
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
-            "{:?}",
-            started.elapsed()
-        );
+        let took = worked() - started;
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
         assert_eq!((r.findings, r.truncated), (0, true));
         assert_eq!((r.walk_complete, r.ignores_complete), (true, false));
         let re = ignore_regex(&line).unwrap();

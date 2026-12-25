@@ -1254,6 +1254,7 @@ fn test_settings_are_test_files() {
 
 #[test]
 fn with_an_agent_user_the_plan_says_what_stays_open() {
+    let _g = serial();
     let Some(user) = nobody("the plan with an agent user") else {
         return;
     };

@@ -18,6 +18,9 @@ mod check_rules;
 mod doctor;
 #[path = "cli/export.rs"]
 mod export;
+#[cfg(unix)]
+#[path = "cli/hermes.rs"]
+mod hermes;
 #[path = "cli/https.rs"]
 mod https;
 #[path = "cli/import_claude_mem.rs"]
@@ -9073,6 +9076,21 @@ fn watch_starts_no_more_agents_than_the_host_has_slots() {
     assert!(dir.path().join("second").exists());
 }
 
+/// `cmd` started with the signals these tests send doing what they do by default: a script's
+/// background job, which may be the test run itself, passes SIGINT on ignored.
+fn signals_on(cmd: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    let on = || {
+        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
+            // SAFETY: signal(2) is async-signal-safe, and SIG_DFL no handler of ours
+            unsafe { libc::signal(sig, libc::SIG_DFL) };
+        }
+        Ok(())
+    };
+    // SAFETY: `on` only calls signal(2)
+    unsafe { cmd.pre_exec(on) }
+}
+
 #[test]
 fn an_interrupted_watch_ends_its_command_too() {
     use std::io::BufRead;
@@ -9096,7 +9114,7 @@ fn an_interrupted_watch_ends_its_command_too() {
             args.push("--once");
         }
         args.extend(["--", "sh", "-c", script]);
-        let mut child = watch_in(&d, dir.path(), home.path(), &args)
+        let mut child = signals_on(&mut watch_in(&d, dir.path(), home.path(), &args))
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -12250,7 +12268,7 @@ fn an_interrupted_dream_ends_its_agent_too() {
         // the agent and a child of its own, both waiting on a pipe nothing writes to
         let script = "mkfifo hold; cat hold & echo \"agent-started $$ $!\"; wait";
         args.extend(["--", "sh", "-c", script]);
-        let mut child = Command::new(env!("CARGO_BIN_EXE_av"))
+        let mut child = signals_on(&mut Command::new(env!("CARGO_BIN_EXE_av")))
             .current_dir(home)
             .env("AV_URL", &d.url)
             .env("AV_HOME", home)

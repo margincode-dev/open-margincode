@@ -20,6 +20,17 @@ the suspected cause, marked as a guess; the status.
   date is kept nowhere on the record. 3. A streamed body would take almost none.
 - **Status.** Open.
 
+## 2026-12-25: the write screen is about 70 times slower on text outside ASCII
+
+- **Where.** `margincode_core::screen::screen`, a release build, a note of 16,000 characters (a full
+  summary and body).
+- **Seen.** English 0.6 ms, Vietnamese 43 ms, emoji 60 ms. In proportion, an ordinary note of a few
+  hundred characters takes about 1 ms.
+- **Cause.** The rules use `\b`, which the regex crate matches on such text with its slowest engine.
+- **Idea.** `(?-u:\b)` where a rule only looks for ASCII words. It changes what counts as a word beside
+  a letter like `é`, so it needs the screen's own tests to say so first.
+- **Status.** Open; nobody waits on it.
+
 ## 2026-12-24: a sent project does not follow a rewritten history
 
 - **Where.** `av send` after `git commit --amend` or a rebase of the branch that was sent;
@@ -85,7 +96,9 @@ note is lost by any of them.
    empty memory map and no sign that its index is missing.
 9. **Under `nohup` two tests of the CLI do not pass**, seen in both of two runs of the whole suite:
    `an_interrupted_dream_ends_its_agent_too` fails and `an_interrupted_watch_ends_its_command_too`
-   never ends. Both send SIGHUP, which `nohup` tells every child to ignore. Run the suite without it.
+   never ends. Both send SIGHUP, which `nohup` tells every child to ignore. A script's background job
+   ignores SIGINT the same way. *Fixed 2026-12-25:* the tests start `av` with the signals they send
+   doing what they do by default.
 
 - **Status.** Open.
 
@@ -222,8 +235,12 @@ deleted by any of them; most hide one, or stop something without saying so. In t
   CPUs. The rest of the run was green.
 - **Ruled out.** Rerun alone (`cargo test -p margincode-bench --test it isolation::`): 16 of 16
   passed. The branch does not touch `margincode-bench`.
-- **Guess.** The probes run under a time limit and were killed on a loaded machine.
-- **Status.** Open.
+- **Cause.** Two test runs on one machine. The end of a session kills every process of the agent's
+  user (`AgentUser::kill_processes`), here `nobody`, the other run's too. Three copies of
+  `isolation::` at once: two of them failed, with this message. Alone under heavy load: 190 of 190.
+- **Status.** Fixed 2026-12-25: `common::serial` holds a lock across the runs on a machine, and
+  `with_an_agent_user_the_plan_says_what_stays_open`, which ran as `nobody` beside the others, takes
+  it too.
 
 ## 2026-12-16: a scrubbed copy keeps a dangling `refs/remotes/origin/HEAD`
 
@@ -247,9 +264,9 @@ deleted by any of them; most hide one, or stop something without saying so. In t
   sharing the 4 CPUs; the other 2069 tests passed. Rerun alone: passed in 13.1 s.
 - **Ruled out.** The branch changes only the git arms (`changed_files` after a baseline, cold or
   notes session); the failing assertion is about an av arm's hooks.
-- **Guess.** Timing: the post-edit hook did not finish, or did not write its line, before the
-  session ended and the working copy and home were taken back.
-- **Status.** Open.
+- **Cause.** Most likely the one of the entry "two `margincode-bench` isolation tests failed once under
+  load" above: the other run killed this session's hook. This assertion was not seen failing again.
+- **Status.** Fixed with it, 2026-12-25.
 
 ## 2026-12-15: `swarm::a_slow_checkpoint_never_overwrites_a_newer_head` failed once under load
 
@@ -260,10 +277,11 @@ deleted by any of them; most hide one, or stop something without saying so. In t
   passes, about 1.7 s each.
 - **Ruled out.** Not reproduced alone. PR 202 does not change the checkpoint path; it only sends
   the memory task (merged, no workspace) to its own reconcile.
-- **Guess.** Timing: the test's second checkpoint starts 150 ms after the first, which is stalled
-  600 ms in `changed_paths`; on a loaded machine the first may not have snapshotted yet, so the
-  order the test needs is not the order that ran.
-- **Status.** Open.
+- **Not the timing (2026-12-25).** The assertion that failed there says that both checkpoints were
+  accepted, and the test passes with the second one 0 to 1,500 ms after the first, so in either order.
+  The whole program passed under heavy load (856 tests, twelve busy loops on 4 CPUs).
+- **Guess.** The nearly full disk: a write that failed. The message was not kept.
+- **Status.** Not reproduced.
 
 ## 2026-12-12: `av why` and `av expand task:` list superseded records with no mark
 
@@ -820,9 +838,10 @@ deleted by any of them; most hide one, or stop something without saying so. In t
   5.5 s each), and the next full run passed.
 - **Ruled out.** The branch's own changes: none touches the swarm loop, the merge queue or a
   task's states.
-- **Guess.** Timing under load: the full run has many test binaries on one Postgres, and the test
-  stops waiting before the landing is done.
-- **Status.** Open; seen once.
+- **Cause.** Each of the test's two agents left after four empty seconds, also while the other was
+  still at a task that it would have to review. With one agent held up for 6 s it failed every time,
+  as seen here.
+- **Status.** Fixed 2026-12-25: they leave when everything is merged, or after a minute with nothing.
 
 ## 2026-11-23: the retrieval benchmark is not repeatable run to run
 
@@ -1556,4 +1575,46 @@ deleted by any of them; most hide one, or stop something without saying so. In t
 - **Seen.** It took 8.6 s and failed its time limit. The program it is in passed three times in a row
   on the idle machine, in about 2 s each.
 - **Guess.** The machine was busy; the limit is on wall-clock time.
+- **Status.** Open.
+
+## 2026-12-25: linking names takes most of a big repository's import
+
+- **Where.** `PgIndex::index_paths` (`rebuild_edges`), release build, 4 cores, one fresh database
+  per run, 200 files per batch.
+- **Seen.** webpack 5's `lib` (988 `.js` files, 17 MB): parsing 1.6 s, the whole index 88.6 s,
+  12,720 symbols, 355,471 links; the five batches took 5, 6, 10, 23 and 43 s. The same files named
+  `.tsx`: 86.6 s. This repository's `crates/` (265 files, 6 MB): 1.2 s and 40.2 s, 238,209 links.
+  Smaller packages: eslint's `lib` (396 files) 1.0 s, axios 0.15 s, express 0.04 s.
+- **Ruled out.** The language: `.js` and `.tsx` cost the same.
+- **Cause.** Each batch made every link of every symbol that mentions a name the batch defines
+  (`get`, `apply`, `constructor`), so nearly all earlier ones again, and counted a name's
+  candidates once per link.
+- **Status.** Fixed 2026-12-25: an import links once, after its last batch (`link_scope`), and an
+  edit makes only the links to names it defines or removes (`relink`). Same machine: webpack 81 s
+  to 10 s, three 91 s to 12 s, both as one repository 194 s to 31 s, about 12 µs a link in each.
+  The number of links itself grows faster than the files where many symbols share a name
+  (368,890, 565,014 and 1,586,420); `AV_INDEX_MAX_FANOUT` is the limit for that.
+
+## 2026-12-25: one changed line sends every symbol of its file to the embedder again
+
+- **Where.** `PgIndex::index_paths_inner`: a changed file's symbols are deleted and inserted, each
+  with an outbox row, whether its text changed or not.
+- **Seen.** By reading, and by counting on webpack 5.114's `lib`: an edit of
+  `lib/css/syntax-core.js` (746 symbols) is 746 texts, about 12 minutes at 60 a minute. In 10 of 16
+  npm packages counted a file has fewer than 7 symbols on average, where it does not matter.
+- **Status.** Fixed 2026-12-25: a symbol whose chunk text is the same keeps its row, and with it its
+  vector. A line added on top of webpack's `JavascriptParser.js` was 343 texts and is none.
+
+## 2026-12-25: a merge waits for a big project's reindex, and other projects' merges with it
+
+- **Where.** `flow::MERGE_LOCK` is one lock for all projects. A merge holds it while `finish_index`
+  completes main's index, and that waits for a reindex of the same project that is linking
+  (`lock_scope`).
+- **Seen.** three and webpack as one project (2,303 `.js` files, 1,586,420 links), release build, 4
+  cores: records to merge of one small task took 0.3 s beside a reindex that finds nothing
+  changed, and up to 26 s beside one that reads every file again. The merge then succeeds: the daemon
+  has no limit on that wait, `av` gives up after 300 s (`AV_TIMEOUT_SECS`), and a merge that is cut
+  off there is finished by the next pass. Read in the code, not timed: another project's merge
+  waits as long.
+- **Idea.** One merge lock per project.
 - **Status.** Open.

@@ -1114,7 +1114,7 @@ pub fn install_antigravity_hooks(home_dir: &Path) -> Result<PathBuf> {
             "timeout": crate::hook::stop_timeout_secs(),
         }],
     });
-    agents::edit_json(&path, |hooks| {
+    agents::edit_json(&path, false, |hooks| {
         hooks[agents::SERVER] = entry;
         Ok(())
     })?;

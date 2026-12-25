@@ -92,17 +92,14 @@ fn local(m: impl Into<String>) -> CliError {
 /// environment, so its entry holds the token and the file is then owner-only.
 pub const ENV_TOKEN: &str = "${AV_TOKEN}";
 
-fn restrict_if_held(path: &Path, token: Option<&str>) -> Result<()> {
-    match token {
-        None | Some(ENV_TOKEN) => Ok(()),
-        Some(_) => restrict_to_owner(path),
-    }
+fn held(token: Option<&str>) -> bool {
+    token.is_some_and(|t| t != ENV_TOKEN)
 }
 
 /// Codex: `[mcp_servers.av] url = …` (streamable HTTP). Codex calls itself `codex-mcp-client` in `initialize`, so a static `http_headers` entry names it `agent`
 /// for routing (checked against Codex CLI 0.166.0 on 2026-11-04, `integrations/codex/README.md`).
 pub fn install_codex(path: &Path, mcp_url: &str, agent: &str, token: Option<&str>) -> Result<()> {
-    edit_toml(path, |doc| {
+    edit_toml(path, held(token), |doc| {
         let mut server = toml_edit::Table::new();
         server["url"] = toml_edit::value(mcp_url);
         let mut headers = toml_edit::InlineTable::new();
@@ -116,13 +113,12 @@ pub fn install_codex(path: &Path, mcp_url: &str, agent: &str, token: Option<&str
         }
         mcp_servers(doc)?.insert(SERVER, toml_edit::Item::Table(server));
         Ok(())
-    })?;
-    restrict_if_held(path, token)
+    })
 }
 
 /// Grok Build: `[mcp_servers.av] url = …`; it expands [`ENV_TOKEN`] in headers when it starts.
 pub fn install_grok(path: &Path, mcp_url: &str, agent: &str, token: Option<&str>) -> Result<()> {
-    edit_toml(path, |doc| {
+    edit_toml(path, held(token), |doc| {
         let mut server = toml_edit::Table::new();
         server["url"] = toml_edit::value(mcp_url);
         // Grok sends `grok-shell-av` as its client name; the header names it for routing.
@@ -134,8 +130,7 @@ pub fn install_grok(path: &Path, mcp_url: &str, agent: &str, token: Option<&str>
         server["headers"] = toml_edit::value(headers);
         mcp_servers(doc)?.insert(SERVER, toml_edit::Item::Table(server));
         Ok(())
-    })?;
-    restrict_if_held(path, token)
+    })
 }
 
 /// Gemini CLI: `mcpServers.av.httpUrl` (streamable HTTP); it expands [`ENV_TOKEN`] in headers.
@@ -144,8 +139,7 @@ pub fn install_gemini(path: &Path, mcp_url: &str, agent: &str, token: Option<&st
     if let Some(t) = token {
         server["headers"]["Authorization"] = json!(format!("Bearer {t}"));
     }
-    put_mcp_server(path, server)?;
-    restrict_if_held(path, token)
+    put_mcp_server(path, server, held(token))
 }
 
 /// Cursor and Antigravity: `mcpServers.av.url` (streamable HTTP) with `headers`, in
@@ -164,11 +158,7 @@ pub fn install_url_server(
     if let Some(t) = token {
         server["headers"]["Authorization"] = json!(format!("Bearer {t}"));
     }
-    put_mcp_server(path, server)?;
-    if token.is_some() {
-        restrict_to_owner(path)?;
-    }
-    Ok(())
+    put_mcp_server(path, server, token.is_some())
 }
 
 /// OpenCode 2.x: `mcp.servers.av = {type: remote, url, headers}`, the shape
@@ -196,7 +186,7 @@ pub fn install_opencode(
              Add the entry by hand (integrations/opencode/README.md)"
         ))
     })?;
-    edit_json(path, |settings| {
+    edit_json(path, token.is_some(), |settings| {
         let mcp = settings
             .as_object_mut()
             .expect("checked by edit_json")
@@ -215,11 +205,7 @@ pub fn install_opencode(
         }
         servers[SERVER] = server;
         Ok(())
-    })?;
-    if token.is_some() {
-        restrict_to_owner(path)?;
-    }
-    Ok(())
+    })
 }
 
 /// The OpenCode plugin that runs `av hook …` from OpenCode's plugin API.
@@ -250,24 +236,38 @@ pub fn install_opencode_plugin(config_dir: &Path, av_bin: &Path) -> Result<PathB
     Ok(path)
 }
 
-/// For a file that holds the token itself: `path` and its `.bak` become readable by the owner
-/// alone (Unix; elsewhere nothing changes).
+/// For a file that is about to hold the token itself: `path`, made empty if it is absent, and its
+/// `.bak` become readable by the owner alone (Unix; elsewhere nothing changes).
 fn restrict_to_owner(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mut bak = path.as_os_str().to_owned();
-        bak.push(".bak");
-        for p in [path.to_path_buf(), PathBuf::from(bak)] {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let failed =
+            |p: &Path, e: std::io::Error| local(format!("cannot restrict {}: {e}", p.display()));
+        if !path.exists() {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .mode(0o600)
+                .open(path)
+                .map_err(|e| failed(path, e))?;
+        }
+        for p in [backup_of(path).as_path(), path] {
             if p.exists() {
-                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))
-                    .map_err(|e| local(format!("cannot restrict {}: {e}", p.display())))?;
+                std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|e| failed(p, e))?;
             }
         }
     }
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+fn backup_of(path: &Path) -> PathBuf {
+    let mut bak = path.as_os_str().to_owned();
+    bak.push(".bak");
+    PathBuf::from(bak)
 }
 
 /// Any `mcpServers` JSON file: `mcpServers.av` is `{type: http, url, headers: {X-Av-Agent}}`.
@@ -282,12 +282,12 @@ pub fn install_mcp_json(path: &Path, mcp_url: &str, agent: &str, token: bool) ->
     if token {
         server["headers"]["Authorization"] = json!("Bearer ${AV_TOKEN}");
     }
-    put_mcp_server(path, server)
+    put_mcp_server(path, server, false)
 }
 
 /// Sets `mcpServers.av` in a JSON config file to `server`, keeping everything else.
-fn put_mcp_server(path: &Path, server: Value) -> Result<()> {
-    edit_json(path, |settings| {
+fn put_mcp_server(path: &Path, server: Value, private: bool) -> Result<()> {
+    edit_json(path, private, |settings| {
         let servers = settings
             .as_object_mut()
             .expect("checked by edit_json")
@@ -314,6 +314,7 @@ fn mcp_servers(doc: &mut toml_edit::DocumentMut) -> Result<&mut toml_edit::Table
 
 fn edit_toml(
     path: &Path,
+    private: bool,
     change: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
 ) -> Result<()> {
     let text = read_text(path)?;
@@ -324,7 +325,7 @@ fn edit_toml(
         ))
     })?;
     change(&mut doc).map_err(|e| local(format!("{}: {e}", path.display())))?;
-    write_with_backup(path, &doc.to_string())
+    write_config(path, &doc.to_string(), private)
 }
 
 /// `path`'s text; an absent file is empty. Any other read error is an error, so a file av cannot
@@ -361,13 +362,18 @@ pub fn read_json_object(path: &Path) -> Result<Value> {
     Ok(v)
 }
 
-/// Reads `path` with [`read_json_object`], changes it, writes it back.
-pub fn edit_json(path: &Path, change: impl FnOnce(&mut Value) -> Result<()>) -> Result<()> {
+/// Reads `path` with [`read_json_object`], changes it, writes it back ([`write_config`]).
+pub fn edit_json(
+    path: &Path,
+    private: bool,
+    change: impl FnOnce(&mut Value) -> Result<()>,
+) -> Result<()> {
     let mut v = read_json_object(path)?;
     change(&mut v)?;
-    write_with_backup(
+    write_config(
         path,
         &(serde_json::to_string_pretty(&v).expect("serializable") + "\n"),
+        private,
     )
 }
 
@@ -495,19 +501,26 @@ pub fn opencode_plugin_undo(config_dir: &Path) -> (PathBuf, Result<Undo>) {
 /// existing one is never written over: either way it would hold av's own output, and for a file
 /// av made from nothing there is no earlier version to keep.
 pub fn write_with_backup(path: &Path, text: &str) -> Result<()> {
+    write_config(path, text, false)
+}
+
+/// [`write_with_backup`]; with `private`, `text` holds a token, and the file is its owner's alone
+/// before the first byte is written.
+fn write_config(path: &Path, text: &str, private: bool) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|e| local(format!("cannot create {}: {e}", dir.display())))?;
     }
-    let mut bak = path.as_os_str().to_owned();
-    bak.push(".bak");
-    let bak = PathBuf::from(bak);
+    let bak = backup_of(path);
     if !bak.exists()
         && let Ok(before) = std::fs::read_to_string(path)
         && !holds_avs(&before)
     {
         std::fs::copy(path, &bak)
             .map_err(|e| local(format!("cannot back up {}: {e}", path.display())))?;
+    }
+    if private {
+        restrict_to_owner(path)?;
     }
     std::fs::write(path, text).map_err(|e| local(format!("cannot write {}: {e}", path.display())))
 }
@@ -593,6 +606,34 @@ mod tests {
                 assert_eq!(mode & 0o777, 0o600, "{file}");
             }
         }
+    }
+
+    /// A pipe holds the write up until someone reads it, so what is seen before that came first.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_its_owners_alone_before_a_token_is_written_into_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.unwrap().success());
+        for p in [&path, &backup_of(&path)] {
+            if p != &path {
+                std::fs::write(p, "").unwrap();
+            }
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let to = path.clone();
+        let writer = std::thread::spawn(move || write_config(&to, "Bearer t0k3n", true));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while mode(&path) != 0o600 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let before = (mode(&path), mode(&backup_of(&path)));
+        assert_eq!(read(&path), "Bearer t0k3n");
+        writer.join().unwrap().unwrap();
+        assert_eq!(before, (0o600, 0o600));
     }
 
     #[test]

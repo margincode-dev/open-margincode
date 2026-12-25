@@ -315,12 +315,12 @@ impl Client {
         self.authed(req)
     }
 
-    /// A `GET` with no overall limit: each read waits at most `AV_TIMEOUT_SECS` (default
-    /// `OVERALL`), so a long answer that keeps arriving is never cut off. A hook's budget still
-    /// bounds the whole request.
-    fn idle_request(&self, path: &str) -> Result<ureq::Request> {
+    /// A request with no overall limit: each read or write waits at most `AV_TIMEOUT_SECS`
+    /// (default `OVERALL`), so a long body that keeps moving is never cut off. A hook's budget
+    /// still bounds the whole request.
+    fn idle_request(&self, method: &str, path: &str) -> Result<ureq::Request> {
         if self.budget.is_some() {
-            return self.request("GET", path, None);
+            return self.request(method, path, None);
         }
         let idle = net::builder(&self.base)
             .map_err(|e| self.unreachable(e))?
@@ -328,7 +328,7 @@ impl Client {
             .timeout_read(self.overall)
             .timeout_write(self.overall)
             .build();
-        self.authed(idle.get(&format!("{}{path}", self.base)))
+        self.authed(idle.request(method, &format!("{}{path}", self.base)))
     }
 
     /// `req` with the token and the caller credential.
@@ -470,6 +470,28 @@ impl Client {
         })
     }
 
+    /// Posts the file at `from` (`size` bytes) without reading it into memory.
+    pub fn post_file(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        from: &std::path::Path,
+        size: u64,
+    ) -> Result<Value> {
+        let file = std::fs::File::open(from)
+            .map_err(|e| CliError::Local(format!("cannot read what to send: {e}")))?;
+        self.timed(|| {
+            let mut req = self.idle_request("POST", path)?;
+            for (k, v) in query {
+                req = req.query(k, v);
+            }
+            let req = req
+                .set("content-type", "application/octet-stream")
+                .set("content-length", &size.to_string());
+            self.finish(path, req.send(file))
+        })
+    }
+
     pub fn get_bytes_with(
         &self,
         path: &str,
@@ -517,7 +539,7 @@ impl Client {
     /// silent for `AV_TIMEOUT_SECS`, however long the whole answer takes.
     pub fn get_to(&self, path: &str, out: &mut dyn std::io::Write) -> Result<()> {
         self.timed(|| {
-            let req = self.idle_request(path)?;
+            let req = self.idle_request("GET", path)?;
             match req.call() {
                 Ok(resp) => {
                     self.check_version(&resp);

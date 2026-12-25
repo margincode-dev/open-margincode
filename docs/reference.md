@@ -625,7 +625,8 @@ any directory and sends no path of this machine: it wires the agent CLIs, and it
 `--name`, else the one named after this directory's git root when the daemon has it. With
 neither it says `no repo added` and lists the daemon's repos; when none of the last 200 commits of the repo
 named after the directory is in this checkout, it is an error that asks for `--name`; a `--name` the daemon does not have
-is an error that lists them; `--source PATH` still adds PATH as the daemon sees it.
+is an error that lists them; `--source PATH` still adds PATH as the daemon sees it. To add this
+machine's repository to such a daemon, [send it](#sending-a-project-av-send).
 `--claude-plugin` leaves Claude Code's hooks to the margincode plugin: it writes none into
 `~/.claude/settings.json` and takes out av's that are there (keeping `settings.json.bak`), so
 no hook runs twice; the MCP server is still added. It is the default when
@@ -763,10 +764,8 @@ A hook looks first from the workspace its payload names (`cwd`, else `workspaceP
 
 So a login changes nothing outside the repositories bound to it, and the hooks (`av hook …`, run
 by the agent in the repository) reach the daemon with no `AV_URL` or `AV_TOKEN` in the agent's
-environment. An agent CLI that reads its MCP server's token from `AV_TOKEN` (Codex, Grok,
-Gemini, the `mcp-json` file) still needs that variable, and `av login` says so when it
-wires one; Claude Code, Cursor, Antigravity and OpenCode get
-the token written into their own configuration, as with `av init`. When a stored token is refused
+environment. Every agent it wires gets the login's token written into its own configuration, which
+is then readable by its owner only, so there is nothing to set. When a stored token is refused
 (`401`), the message says to run `av login` with the address it was signed in at. In a git repository
 no login is bound to, `av` goes to the daemon of this machine; when none answers there and a login
 is stored, the error adds the `av login` that connects this folder.
@@ -788,6 +787,95 @@ device authorization grant, RFC 8628). All bodies are JSON; `{base}` is the addr
   `expired_token` (both end the login).
 - `DELETE {base}/auth/cli/token` with `Authorization: Bearer <token>` revokes that token; `av
   logout` expects `204` (any `2xx` counts).
+- For `av start`: `POST {base}/auth/cli/setup` with `{"code": "..."}` says what a one-time code is
+  for and leaves it good: `200` with `account`, `org` and `job` (strings; `job` may be empty), or
+  `400` for a code that was used or has expired. `POST {base}/auth/cli/token` then takes that code
+  as the `device_code` (with the machine's `name` beside it) and answers at once, as the person
+  approved it by making it.
+
+### Starting from one line (`av start`)
+
+A board that offers it gives a signed-in person one line to paste in their project's directory:
+
+```bash
+curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start https://board.example.com CODE --for claude   # macOS, Linux
+irm https://open.margincode.dev/install.ps1 | iex; av start https://board.example.com CODE --for claude          # Windows (PowerShell)
+npx --yes margincode@latest start https://board.example.com CODE --for claude                                    # Node 18 or newer
+```
+
+Each installs the binaries, then runs `av start` with the same arguments (with `av` installed already,
+`av start URL CODE` alone does the rest):
+
+1. It checks this machine first and sends nothing until that passes: the address is `https://` (or
+   this machine's own), the directory is in a git repository with a commit that is not a shallow
+   clone, and the agent CLI (`--for`, default Claude Code) is installed, when `av` opens it (step 4).
+2. It asks the address what the code is for, prints the account, the project, what is sent, which
+   agent is connected and its first job, and asks once. `--yes` does not ask; without a terminal
+   it is needed. Until then the code is not used.
+3. It signs in with the code and stores the login as `av login` does, waits up to 2 minutes for a
+   workspace that is still being made, sends the project (as `av send`, below), connects the
+   agent as `av init` does, and loads the rule files and git history into the memory.
+4. It starts the agent in the project with the first job, for Claude Code, Codex, Gemini CLI and
+   Grok Build. `av` is on that agent's `PATH` and `AV_TOKEN` is set for it. The others, such as
+   Cursor's app, need no command on this machine: it says to open them there and prints the job to
+   paste. `--no-launch` does the same for every agent.
+
+A job that starts with anything but a letter or a digit is refused, so it cannot reach the agent
+CLI as an option or a command. A code works once; after a failure past the question, copy a new
+line from the board.
+
+### Sending a project (`av send`)
+
+A daemon on another machine cannot read this one's directories. `av send [--name NAME]
+[--notes-only]` sends it the project of the current directory:
+
+- **What goes:** the commits of the default branch (`origin`'s, else `main`, else `master`, else
+  the one checked out), with their whole history, as a git bundle. Of a local branch that is only
+  behind `origin`'s, the newer one goes. Files git ignores, uncommitted changes and other
+  branches stay.
+- **`--notes-only`** sends one empty commit instead: records, search and the board work, with no
+  code on the daemon, so nothing there can say whether the code under a record changed.
+- The repository is named after the directory (a linked worktree's main checkout), or `--name`; a
+  name of its own is kept with the folder's login, as `av login --name` keeps it.
+  When the daemon has another project of that name, `av send` stops, because the two would share a
+  memory.
+- At most 512 MiB. A shallow clone is refused with the command that completes it.
+
+The route is `POST /v1/repos/{name}/import/bundle?branch=B&mine_history=N`, with the bundle (one
+ref, no missing commits) as the body. It answers `202` with the import job of
+`GET /v1/repos/{name}/import`, `409` when the name is taken and `400` for a body that is no such
+bundle or is over the limit.
+
+**New commits.** The daemon keeps no path to the sender's machine, so this machine sends what is
+new. After `av send` or `av start` sent a project, each agent session that starts in it (the
+session-start hook, linked worktrees too) sends the commits the default branch gained since, in the
+background: the session does not wait, and the next pack reads the new main. `av send` does the
+same at once and says what it did. Never sent: another branch, uncommitted work, and anything of a
+project kept with `--notes-only`.
+
+- `av send --stop` ends it for the project; what was sent stays. `av logout` ends it too. Which
+  projects are sent is in `$AV_HOME/credentials.json`; what the last session's sending said is in
+  `$AV_HOME/send.log`.
+- Main only moves forward. When the daemon's main has commits this branch lacks (a task merged
+  there, a rewritten history here), nothing is sent and nothing changes on either side. The next
+  sessions start with a line that says so, until a sending works again: `av pull` first.
+- A repository the daemon imported from a path or an address of its own follows that, and takes
+  nothing from here.
+
+The route is `POST /v1/repos/{name}/trunk/bundle?branch=B`, with a bundle of `refs/heads/B` from a
+commit of main on. It answers as `POST /v1/repos/{name}/trunk/advance` (the event's `remote` is
+`a checkout (av send)`), `400` when the bundle starts from a commit the daemon lacks, and `409`
+also for a repository that was not sent.
+
+**What was merged there (`av pull`).** Brings the commits the daemon's main gained into this
+checkout, also from a repository the daemon imported by itself. They go to `margincode/<branch>`
+(a remote-tracking branch, with no remote behind it). The default branch then moves to them if it
+has no commits of its own, checked out or not; files you are working on stay, and when one is in
+the way the branch does not move. If it has commits of its own, nothing moves and `av pull` names
+the merge to make: `git merge margincode/main`. After that `av send` sends the result.
+
+The route is `GET /v1/repos/{name}/trunk/bundle?branch=B&since=COMMIT`: a bundle of `refs/heads/B`
+with what main has after `COMMIT`; `400` when main has no such commit or nothing after it.
 
 ### Behind a proxy, or on a network that checks HTTPS
 
@@ -2144,6 +2232,13 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   blocked (`stop_hook_active`), off with `AV_HOOK_MEMORY_NUDGE=0`. `post-edit` reports which
   functions the session changed, so another session in that code hears of it (see "Two agents on
   the same code").
+- What `av record`, `av ask` and `av submit --record` write is signed with `--agent` or
+  `AV_AGENT`. Without either, run in an agent CLI's own shell, in a task or not, it is signed as
+  that tool, by the name its MCP session has: `claude-code` (`CLAUDE_CODE_CHILD_SESSION`, Claude
+  Code 2.1.172 on), `codex` (`CODEX_THREAD_ID`), `cursor` (`CURSOR_AGENT`), `gemini`
+  (`GEMINI_CLI`), `grok` (`GROK_SESSION_ID`). Elsewhere, and when two of these are set (one tool
+  started the other), it is `agent`. Only the signature changes: such a command is still unnamed
+  for a task's claim.
 - MCP: `record` and `get_context` take `repo` when no task of that repository is open (with no
   `task_id`): a task the agent has open in another repository is left alone, and `record` answers
   `… in the memory of demo`. `expand` of a `rec:` id needs no task.
@@ -2185,7 +2280,7 @@ silent).
 `av init` (and `av login`, which does what it does) loads what the repository already says about
 itself, so the first session's pack is not empty. After the repo is added it calls
 `POST /v1/repos/{name}/seed` once, with `mine` set to `--mine-history` (default 200; 0 mines
-nothing), and prints one line, e.g. `Memory: 14 draft notes from CLAUDE.md, AGENTS.md (a dream
+nothing; what was mined before counts, so the next person's `av login` brings no older notes), and prints one line, e.g. `Memory: 14 draft notes from CLAUDE.md, AGENTS.md (a dream
 checks them); 187 from git commit messages`. Only the rule-file notes are drafts: notes mined
 from git are not, and dreams leave them out (they say what a commit did, not what the code does
 now); packs rank them below what agents wrote. `--no-seed` skips the rule files. A failure
@@ -3950,10 +4045,11 @@ opens with a warning naming the culprit merge.
 - **Codex, Grok Build, Gemini CLI, Cursor Agent**: `av init --for codex|grok|gemini|cursor` merges the
   MCP server into `$CODEX_HOME/config.toml` (default `~/.codex`), `~/.grok/config.toml`,
   `~/.gemini/settings.json` or `~/.cursor/mcp.json`, keeps everything else in the file and the
-  file as it was before av as `*.bak`. With a token, the file only names `AV_TOKEN` (Codex
-  `bearer_token_env_var`, Grok and Gemini `${AV_TOKEN}` in a header), never the token; Cursor's
-  holds the token itself and is then readable by its owner only, since Cursor opened from the
-  desktop does not see a shell's variables. All four also get an `X-Av-Agent` header: the `--agent` (or `AV_AGENT`) name, else `codex`, `grok`, `gemini` or `cursor`.
+  file as it was before av as `*.bak`. With `AV_TOKEN` or `--token` given, the file only names the
+  variable (Codex `bearer_token_env_var`, Grok and Gemini `${AV_TOKEN}` in a header), never the
+  token. After `av login` or `av start` that variable is not set, so they get the login's token
+  itself and their file is then readable by its owner only. Cursor's always holds the token, since
+  Cursor opened from the desktop does not see a shell's variables. All four also get an `X-Av-Agent` header: the `--agent` (or `AV_AGENT`) name, else `codex`, `grok`, `gemini` or `cursor`.
   An empty or blank config file is read as `{}`. Gemini gets no hooks: it calls `start_task`/`claim_task` and
   `get_context` itself. Cursor gets `sessionStart` (the pack as `additional_context`),
   `postToolUse` on `Write|Delete` (a checkpoint; notices as `additional_context`) and `stop` (the

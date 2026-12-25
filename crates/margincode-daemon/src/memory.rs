@@ -247,7 +247,7 @@ async fn follow_checkout(st: &AppState, repo: &str) {
     };
     let (st, repo) = (st.clone(), repo.to_owned());
     tokio::spawn(async move {
-        match crate::backup::advance_trunk(&st, &repo, &source, &branch).await {
+        match crate::backup::advance_trunk(&st, &repo, &source, &source, &branch).await {
             Ok(Advance::FastForwarded { .. } | Advance::Rewritten { .. }) => {
                 crate::backup::spawn_backup(&st, &repo);
                 if let Err(e) = follow_after_advance(&st, &repo).await {
@@ -268,7 +268,7 @@ async fn follow_checkout(st: &AppState, repo: &str) {
 }
 
 /// The memory task follows the main an advance made, as the next memory call would.
-async fn follow_after_advance(st: &AppState, repo: &str) -> Result<()> {
+pub(crate) async fn follow_after_advance(st: &AppState, repo: &str) -> Result<()> {
     if let Some(task) = holding_task(st, repo, SLUG, OWNER, TITLE).await? {
         let _guard = st.lock_task(task.id).await;
         follow_main(st, &task).await?;

@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **From a board to a working agent in one line.** The line a board gives you
+  (`curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start URL CODE`, or
+  `npx --yes margincode@latest start URL CODE`) installs `av`, signs in with the one-time code, sends
+  the project, connects the agent (`--for`, default Claude Code) and starts it with its first job. It
+  shows all of that first and asks once. With `av` installed, `av start URL CODE` does the same.
+  A tool with no command to open it with (Cursor, say) is connected all the same, and `av` prints
+  the first job to paste into it.
+- **Send a project to a daemon on another machine.** `av send` sends the default branch with its
+  history, never a file git ignores or that is not committed; `--notes-only` keeps the code here
+  and only the notes there. Until now such a daemon could only add a path or a mount of its own.
+  Each agent session that starts in the project then sends the commits that branch gained since;
+  `av send --stop` ends that. A project sent with `--name` is that one for the folder's sessions from
+  then on. `av pull` brings what was merged on the daemon back into your
+  checkout, and never touches commits or changes of your own.
+- **Codex, Grok Build and Gemini CLI stay connected after a login.** `av login` and `av start` write
+  the login's token into their configuration, once it is readable by its owner only. Before, the
+  entry read `AV_TOKEN`, which a login does not set, so Margincode's tools were refused in every
+  session started by hand. A token given in `AV_TOKEN` or `--token` is still only named there.
+- **A note is signed by the tool that wrote it.** Claude Code, Codex, Cursor, Gemini CLI and Grok
+  write their notes with `av record`, which signed them all as `agent`: one tool showed as two
+  agents, and its notes were not counted as its own. Without `--agent` or `AV_AGENT`, `av record`,
+  `av ask` and `av submit --record` now take the name of the tool whose shell runs them, such as
+  `claude-code`.
+- **A second sign-in brings no older notes.** Each `av init`, `av login` or `av start` read 200 more
+  notes from the project's git history, further back every time. What was read before counts now.
+  `av repo mine` still goes further back.
 - **A note with a password in it can be taken out for good.** `av remove rec:ID` shows the note, asks a
   person at a terminal, and takes its words out of every table: search and its vectors, packs, what
   dreams said of it, the reason it was held for. The note it had replaced stays replaced, and reading

@@ -24,6 +24,8 @@ mod import_claude_mem;
 mod import_file;
 #[path = "cli/show.rs"]
 mod show;
+#[path = "cli/start.rs"]
+mod start;
 
 /// The one bound on any wait in a test: past it, the test hung.
 const HANG: std::time::Duration = std::time::Duration::from_secs(120);
@@ -196,6 +198,11 @@ fn av_command(url: &str, cwd: &Path) -> Command {
         .env_remove("CLAUDE_ENV_FILE")
         // this process may be a Claude Code session: av's writes would speak for its conversation
         .env_remove("CLAUDE_CODE_SESSION_ID")
+        // the suite may run in an agent's shell, which would sign for it
+        .env_remove("CLAUDE_CODE_CHILD_SESSION")
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CURSOR_AGENT")
+        .env_remove("GEMINI_CLI")
         // This process may be a Grok session. Those variables would make `av hook` act as grok.
         .env_remove("GROK_HOOK_EVENT")
         .env_remove("GROK_SESSION_ID")
@@ -484,21 +491,25 @@ fn submit_with_record_flags_records_and_submits_in_one_call() {
         "class Greeter:\n    def hello(self, name):\n        return name.upper()\n",
     )
     .unwrap();
-    let stdout = ok(av(
-        &d,
-        &ws,
-        &[
+    let stdout = ok(av_command(&d.url, &ws)
+        .env("CLAUDE_CODE_CHILD_SESSION", "1")
+        .args([
             "submit",
             "--record",
             "decision: Shout the greeting @ app/greeter.py:Greeter.hello",
-        ],
-    ));
+        ])
+        .output()
+        .unwrap());
     assert!(stdout.contains("submitted (in_review)"), "{stdout}");
     assert!(
         stdout.contains("a reviewer approves it or asks for changes"),
         "the daemon's next step: {stdout}"
     );
     assert!(stdout.contains("recorded 1"), "{stdout}");
+    let all = ok(av(&d, &ws, &["export"]));
+    let line = all.lines().find(|l| l.contains("Shout the greeting"));
+    let signed = line.is_some_and(|l| l.contains(r#""author_agent":"claude-code""#));
+    assert!(signed, "by the tool that wrote it: {line:?}");
     let st = ok(av(&d, &ws, &["status"]));
     assert!(st.contains("in_review"), "{st}");
     let md = ok(av(&d, &ws, &["context", "--budget", "3000"]));
@@ -3410,6 +3421,45 @@ fn record_and_context_outside_a_task_use_the_repos_memory() {
         !d.src.join(".av-task").exists(),
         "nothing written to the checkout"
     );
+}
+
+#[test]
+fn a_record_is_signed_by_the_tool_whose_shell_writes_it() {
+    let (d, _scratch) = memory_only();
+    let author = |env: &[(&str, &str)], args: &[&str]| {
+        static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let summary = format!("signed note {n}");
+        let mut cmd = av_command(&d.url, &d.src);
+        cmd.envs(env.iter().copied()).args(args);
+        ok(cmd
+            .args(["record", "--kind", "note", "--summary", &summary])
+            .output()
+            .unwrap());
+        let all = ok(av(&d, &d.src, &["export", "--repo", "demo"]));
+        let line = all.lines().find(|l| l.contains(&summary)).unwrap();
+        serde_json::from_str::<serde_json::Value>(line).unwrap()["author_agent"].clone()
+    };
+    assert_eq!(
+        author(&[("CLAUDE_CODE_CHILD_SESSION", "1")], &[]),
+        "claude-code"
+    );
+    assert_eq!(author(&[("CODEX_THREAD_ID", "t-1")], &[]), "codex");
+    assert_eq!(author(&[("GROK_SESSION_ID", "s-1")], &[]), "grok");
+    assert_eq!(author(&[("CURSOR_AGENT", "1")], &[]), "cursor");
+    assert_eq!(author(&[("GEMINI_CLI", "1")], &[]), "gemini");
+    assert_eq!(author(&[], &[]), "agent", "a person's own terminal");
+    let both = [
+        ("CLAUDE_CODE_CHILD_SESSION", "1"),
+        ("CODEX_THREAD_ID", "t-1"),
+    ];
+    assert_eq!(
+        author(&both, &[]),
+        "agent",
+        "one started the other: which is not known"
+    );
+    assert_eq!(author(&[both[0], ("AV_AGENT", "ada")], &[]), "ada");
+    assert_eq!(author(&both[..1], &["--agent", "ada"]), "ada");
 }
 
 #[test]
@@ -13578,7 +13628,8 @@ impl LoginServer {
 
 /// A stand-in sign-in server: `POST /auth/cli/start` hands out a code, each `POST
 /// /auth/cli/token` takes the next of `polls` (the last one repeats), `DELETE /auth/cli/token`
-/// answers 204, any other request 404. It keeps each request as `METHOD PATH BEARER BODY`.
+/// answers 204, `POST /auth/cli/setup` says what a setup code is for (`USED` is over), any other
+/// request 404. It keeps each request as `METHOD PATH BEARER BODY`.
 fn login_server(polls: Vec<(u16, String)>) -> LoginServer {
     use std::io::Write as _;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -13620,6 +13671,20 @@ fn login_server(polls: Vec<(u16, String)>) -> LoginServer {
                     }
                 }
                 ("DELETE", "/auth/cli/token") => (204, String::new()),
+                ("POST", "/auth/cli/setup") if body.contains("USED") => {
+                    (400, r#"{"error":"expired_token"}"#.into())
+                }
+                ("POST", "/auth/cli/setup") => {
+                    let job = if body.contains("OPTION-JOB") {
+                        "--dangerously-skip-permissions"
+                    } else {
+                        "Read my project and write down how it works"
+                    };
+                    (
+                        200,
+                        format!(r#"{{"account":"ana@example.com","org":"acme","job":"{job}"}}"#),
+                    )
+                }
                 _ => (404, String::new()),
             };
             let _ = write!(
@@ -14771,69 +14836,35 @@ fn login_stores_no_token_for_a_plain_http_address_elsewhere() {
     assert!(credentials(home.path()).is_none());
 }
 
-const READS_AV_TOKEN: &str = "reads the token from AV_TOKEN in their own environment";
-
+/// Codex, Grok, Gemini and Cursor could read `AV_TOKEN` when they start, which a login does not set:
+/// the next session would be refused.
 #[test]
-fn login_names_the_agents_that_read_the_token_from_av_token() {
+fn a_login_leaves_no_agent_anything_to_set() {
     let (daemon, _) = header_log("[]");
     let s = login_server(vec![granted(&daemon)]);
-
     let home = TempDir::new().unwrap();
     let repo = git_repo();
-    let codex = ok(av_signed(
+    let agents = [
+        "--for", "codex", "--for", "grok", "--for", "gemini", "--for", "cursor",
+    ];
+    let out = ok(av_signed(
         home.path(),
         repo.path(),
         &[],
-        &["login", &s.url, "--no-claude", "--for", "codex"],
+        &[&["login", &s.url, "--no-claude"][..], &agents].concat(),
     ));
-    assert!(codex.contains(READS_AV_TOKEN), "{codex}");
-    assert!(codex.contains("Codex"), "{codex}");
-    assert!(
-        codex.find(READS_AV_TOKEN) < codex.find("\nNext: "),
-        "the token warning comes before the next step: {codex}"
-    );
-    assert!(!codex.contains(FAKE_LOGIN_TOKEN), "{codex}");
-
-    let home = TempDir::new().unwrap();
-    let repo = git_repo();
-    let cursor = ok(av_signed(
-        home.path(),
-        repo.path(),
-        &[],
-        &["login", &s.url, "--no-claude", "--for", "cursor"],
-    ));
-    assert!(
-        !cursor.contains("AV_TOKEN"),
-        "nothing left to set: {cursor}"
-    );
-    assert!(!cursor.contains(FAKE_LOGIN_TOKEN), "{cursor}");
-    let entry = std::fs::read_to_string(home.path().join(".cursor/mcp.json")).unwrap();
-    assert!(entry.contains(FAKE_LOGIN_TOKEN), "signed in: {entry}");
-
-    let home = TempDir::new().unwrap();
-    let bin = TempDir::new().unwrap();
-    let added = home.path().join("added");
-    write_script(
-        &bin.path().join("claude"),
-        &format!(
-            "#!/bin/sh\ncase \"$2\" in\n  get) [ -f {added} ] ;;\n  add) touch {added} ;;\nesac\n",
-            added = added.display()
-        ),
-    );
-    let path = format!(
-        "{}:{}",
-        bin.path().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let repo = git_repo();
-    let claude = ok(av_signed(
-        home.path(),
-        repo.path(),
-        &[("PATH", path.as_str())],
-        &["login", &s.url],
-    ));
-    assert!(claude.contains("MCP server `av`: added"), "{claude}");
-    assert!(!claude.contains(READS_AV_TOKEN), "{claude}");
+    assert!(!out.contains("AV_TOKEN"), "{out}");
+    assert!(!out.contains(FAKE_LOGIN_TOKEN), "{out}");
+    for file in [
+        ".codex/config.toml",
+        ".grok/config.toml",
+        ".gemini/settings.json",
+        ".cursor/mcp.json",
+    ] {
+        let now = std::fs::read_to_string(home.path().join(file)).unwrap();
+        let header = format!("Bearer {FAKE_LOGIN_TOKEN}");
+        assert!(now.contains(&header), "{file}: {now}");
+    }
 }
 
 #[test]

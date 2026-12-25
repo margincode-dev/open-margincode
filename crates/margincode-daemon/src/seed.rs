@@ -44,7 +44,7 @@ pub(crate) struct SeedBody {
     /// Read the rule files (default true); `false` with `mine` only mines.
     #[serde(default = "yes")]
     rules: bool,
-    /// Also mine at most this many records from git history.
+    /// Also mine git history until the repository has this many records of it.
     mine: Option<usize>,
 }
 
@@ -437,7 +437,7 @@ pub(crate) async fn post_seed(
         seed_rules(&st, &repo, &mut out).await?;
     }
     if let Some(n) = b.mine {
-        out.mined = Some(mine(&st, &repo, n, None).await?);
+        out.mined = Some(mine(&st, &repo, n, None, true).await?);
     }
     Ok(Json(out))
 }

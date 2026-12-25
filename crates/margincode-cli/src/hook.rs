@@ -554,6 +554,12 @@ fn session_start_in(
             _ => {}
         }
     }
+    if let Some(line) = dir
+        .as_deref()
+        .and_then(|d| crate::send::stuck(client.base(), d))
+    {
+        lines.push(line);
+    }
     match host {
         Host::Claude => {
             for line in lines {
@@ -566,6 +572,9 @@ fn session_start_in(
             json!({"injectSteps": [{"systemMessage": {"systemMessage": lines.join("\n")}}]})
         ),
         Host::Cursor => println!("{}", json!({"additional_context": lines.join("\n")})),
+    }
+    if let Some(dir) = &dir {
+        crate::send::follow(client.base(), dir);
     }
     if let Some(session) = session {
         snapshot_footprint(client, &session, start.as_deref(), task_ws_root);
@@ -623,8 +632,8 @@ fn no_memory(client: &Client, dir: &Path, via: Via, failed: Option<CliError>) ->
             let address = crate::login::stored(url).map_or_else(|| url.to_owned(), |l| l.issuer);
             Some(format!(
                 "av: this session starts without memory: {url} has no project named `{name}`. \
-                 Tell the user to add it there under that name, or to run `av login {address} \
-                 --name NAME` here with the name the project has there."
+                 Tell the user: `av send` here adds it, and if it is there under another name, \
+                 `av login {address} --name NAME` here connects it."
             ))
         }
         _ if via == Via::Default => {
@@ -2358,7 +2367,7 @@ fn draft_note(
         .collect();
     let author = match agent_named() || grok_hook() {
         true => agent,
-        false => tf.owner().unwrap_or(agent),
+        false => tf.owner().unwrap_or(author(agent)),
     };
     let draft = json!({"kind": "note", "summary": summary, "body": text, "anchors": anchors,
                        "agent": author, "draft": true, "session": tf.session,
@@ -2522,6 +2531,33 @@ pub(crate) fn agent_named() -> bool {
 /// its MCP session.
 fn grok_hook() -> bool {
     std::env::var_os("GROK_HOOK_EVENT").is_some() || std::env::var_os("GROK_SESSION_ID").is_some()
+}
+
+/// The agent CLI whose shell runs this command, by the name its MCP session has, from what each
+/// sets there and in no other terminal: Claude Code (code.claude.com/docs/en/env-vars; 2.1.172 on),
+/// Codex (`shell_environment.rs`), Cursor, Gemini CLI (docs/tools/shell.md) and Grok. `None`
+/// when two do: one started the other, and nothing says which.
+fn shell_agent() -> Option<&'static str> {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    let mut found = [
+        (set("CLAUDE_CODE_CHILD_SESSION"), "claude-code"),
+        (set("CODEX_THREAD_ID"), "codex"),
+        (set("CURSOR_AGENT"), "cursor"),
+        (set("GEMINI_CLI"), "gemini"),
+        (grok_hook(), "grok"),
+    ]
+    .into_iter()
+    .filter_map(|(here, name)| here.then_some(name));
+    found.next().filter(|_| found.next().is_none())
+}
+
+/// Who a record or a question is by: the name this command was given, else the tool that runs
+/// it. Only that: an unnamed command holds a task's claim whatever tool runs it.
+pub(crate) fn author(cli_agent: &str) -> &str {
+    if agent_named() {
+        return cli_agent;
+    }
+    shell_agent().unwrap_or(cli_agent)
 }
 
 fn agent_flag_present() -> bool {

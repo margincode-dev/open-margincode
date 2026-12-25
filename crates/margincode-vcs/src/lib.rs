@@ -1,3 +1,4 @@
+mod bundle;
 pub mod clash;
 mod jj;
 pub mod patch;
@@ -5,4 +6,5 @@ pub mod patch;
 /// paths off disk.
 pub mod sparse;
 
-pub use jj::{ExecBit, JjVcs};
+pub use bundle::{bundle_ref, bundle_since, init_bare, unbundle};
+pub use jj::{ExecBit, JjVcs, valid_component};

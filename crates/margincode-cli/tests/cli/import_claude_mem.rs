@@ -406,15 +406,17 @@ fn large_notes_are_clipped_and_paged_by_size() {
     let path = dir.path().join("claude-mem.db");
     let c = Connection::open(&path).unwrap();
     c.execute(NEW_SCHEMA, []).unwrap();
-    // four bytes a character: 520 of these, clipped, are about 33 MB of JSON
+    // six bytes a character in JSON: 200 of these, clipped, are 19 MB, more than one request takes
+    let long = "\u{1}".repeat(12_000);
     let crabs = "\u{1F980}".repeat(12_000);
     c.execute_batch("BEGIN").unwrap();
-    for id in 1..=520 {
+    for id in 1..=205 {
+        let text = if id > 200 { &crabs } else { &long };
         c.execute(
             "INSERT INTO observations (id, project, type, title, narrative, created_at,
                created_at_epoch)
              VALUES (?1, 'demo', 'change', ?2, ?3, '2026-11-02', ?4)",
-            params![id, format!("Note {id} {crabs}"), crabs, 1_767_225_600 + id],
+            params![id, format!("Note {id} {text}"), text, 1_767_225_600 + id],
         )
         .unwrap();
     }
@@ -432,21 +434,23 @@ fn large_notes_are_clipped_and_paged_by_size() {
             "600",
         ],
     ));
-    assert!(printed.contains("imported 520"), "{printed}");
+    assert!(printed.contains("imported 205"), "{printed}");
     let recs = records(&d);
-    assert_eq!(recs.len(), 520);
-    let body = recs[0]["body"].as_str().unwrap();
-    assert!(
-        body.chars().count() < 16_200,
-        "clipped: {}",
-        body.chars().count()
-    );
-    assert!(
-        body.lines()
-            .last()
-            .unwrap()
-            .starts_with("claude-mem observation demo:"),
-        "{}",
-        body.lines().last().unwrap()
-    );
+    assert_eq!(recs.len(), 205);
+    for r in &recs {
+        let body = r["body"].as_str().unwrap();
+        assert!(
+            body.chars().count() < 16_200,
+            "clipped: {}",
+            body.chars().count()
+        );
+        assert!(
+            body.lines()
+                .last()
+                .unwrap()
+                .starts_with("claude-mem observation demo:"),
+            "{}",
+            body.lines().last().unwrap()
+        );
+    }
 }

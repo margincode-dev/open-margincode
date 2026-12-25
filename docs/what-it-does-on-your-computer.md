@@ -57,8 +57,10 @@ changed by `av`. When a server on another machine holds the project, a task's co
 `.env`, are not copied. If your agent starts a task, its changes in that task's folder are saved too.
 
 **What its hooks see.** Your agent runs `av` when a session starts, when it opens or edits a file, and when
-it finishes. `av` then learns which file it was. When your agent uses the web, a shell command or another
-tool, `av` notes only that it did, not the address, the command or the result. If a task changed code and
+it finishes. `av` then learns which file it was. When your agent uses the web, downloads something with a shell
+command or uses another tool server (MCP), the hook notes only that it did, and the name of that server's tool: not
+the address, the command or the result. A check run with `av validate` is different, see
+[below](#if-you-connect-to-margincode-cloud). If a task changed code and
 nobody wrote down why, `av` saves up to 4,000 characters of the agent's last message as a draft note
 (`AV_DRAFT_NOTES=0` turns that off).
 
@@ -83,6 +85,11 @@ your computer:
 - there too: **the names of the functions your agent changed**, an id for the conversation and a hash that stands
   for the folder, so that two agents on the same code can be told of each other;
 - in a task: the code changes, and the draft note described above;
+- in a task: **the checks your agent runs with `av validate`**, which is how it shows that its tests pass: the
+  command as it was typed, whether it passed, and the last 20 lines it printed. The same goes for the checks your
+  project requires, and for a check that `av runner` runs (30 lines). Those lines can hold names, paths, or a secret
+  that a test prints;
+- in a task: that your agent used the web, a download or another tool server, and the name of that server's tool;
 - in a task: **pictures and texts of the finished work**, if your agent put any in the task's folder
   `target/av-show`: the first four, up to 2 MB a picture and the last 16 KB of a text. Everybody in your workspace
   can see them. `av` takes no picture itself. `AV_SHOW=off` turns this off;
@@ -99,8 +106,9 @@ once committed is in there, so change it first. New commits of that branch follo
 Files git ignores, changes you have not committed and other branches stay here. `av send --stop` ends the sending,
 and `--notes-only` sends no code at all.
 
-It does not send the web pages, shell commands or results your agent sees, or your model keys. A note says
-what the agent writes in it, though, so an agent can put any of that in a note, or in a text it shows with finished work.
+The hooks do not send the web addresses, shell commands or results they see, and `av` does not send your model keys.
+But a check run with `av validate` is sent as described above, and a note says what the agent writes in it, so an
+agent can put any of that in a note, or in a text it shows with finished work.
 
 On your computer, `av login` adds `~/.margincode/credentials.json`, which only your user can read, and writes
 the server's address into your agents' settings; Claude Code, Cursor, Antigravity and OpenCode also keep the

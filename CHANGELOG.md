@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **A note with a password in it can be taken out for good.** `av remove rec:ID` shows the note, asks a
+  person at a terminal, and takes its words out of every table: search and its vectors, packs, what
+  dreams said of it, the reason it was held for. The note it had replaced stays replaced, and reading
+  the same rule file, git history or claude-mem again does not bring it back. It names the notes
+  that may hold the same words and the rules made from it: those stay until a person removes them
+  too. Git, backups and exports made before, and what agents have read, are out of its reach, so
+  change a leaked password first. `POST /v1/records/{id}/remove` (`{by, dry_run}`),
+  `Guarded::RemoveRecord`, the event `record:removed`, migration 0045. No MCP tool removes a note.
+  A removed note is in no export.
 - **Your notes move with you.** `av import memory.ndjson` reads what `av export` wrote back in, on
   another computer or from your own to Margincode Cloud and back. Notes keep their ids, authors and
   times, and a corrected, disputed or held note stays so. The same file twice adds nothing, and

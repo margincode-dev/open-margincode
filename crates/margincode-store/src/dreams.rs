@@ -14,6 +14,7 @@ use crate::pg::{
     CONVENTION_COLS, NOT_HELD, NOT_SUPERSEDED, PgStore, RECORD_COLS, convention_from_row,
     enqueue_record_upsert, enqueue_supersede, insert_event, serr,
 };
+use crate::remove::refuse_removed;
 
 /// A verdict's state, by its newest review and whether a `retracted` row names it:
 /// `proposed` (no review yet, no effect), `effective` (the newest review agrees), `rejected`
@@ -586,7 +587,8 @@ impl PgStore {
     /// Writes a verdict. A `retracted` row also removes the convention the verdict it names
     /// wrote (an accepted `promote`), in the same transaction; no other convention.
     ///
-    /// A run's proposal (`dream` set, not a retraction) first locks its record's row, then
+    /// Any but a retraction, which says nothing of the record, first locks the record's row and
+    /// is refused when a person removed it (`IllegalState`). A run's proposal (`dream` set) then
     /// holds to two rules read after the lock, so a second proposal at once waits and sees the
     /// first: one verdict per record and run, and one `promote` waiting or accepted per record.
     /// Either refusal is `Conflict` with the reason.
@@ -603,12 +605,15 @@ impl PgStore {
         let id = Uuid::new_v4();
         let mut tx = self.pool().begin().await.map_err(serr)?;
         let rec = format!("rec:{}", &v.record.0.simple().to_string()[..8]);
-        if let (Some(run), None) = (v.dream, v.retracts) {
+        if v.retracts.is_none() {
             sqlx::query("SELECT 1 FROM records WHERE id = $1 FOR NO KEY UPDATE")
                 .bind(v.record.0)
                 .execute(&mut *tx)
                 .await
                 .map_err(serr)?;
+            refuse_removed(&mut tx, v.record).await?;
+        }
+        if let (Some(run), None) = (v.dream, v.retracts) {
             let judged: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM record_verdicts
                                  WHERE record_id = $1 AND dream_id = $2 AND retracts IS NULL)",
@@ -773,6 +778,7 @@ impl PgStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(serr)?;
+        refuse_removed(&mut tx, RecordId(record)).await?;
         if released && cap.is_some() {
             return Ok(SuspectHold::Released);
         }
@@ -854,6 +860,7 @@ impl PgStore {
         .await
         .map_err(serr)?
         .ok_or_else(|| AvError::NotFound(format!("record {record}")))?;
+        refuse_removed(&mut tx, record).await?;
         sqlx::query("UPDATE record_verdicts SET holds = false WHERE record_id = $1 AND holds")
             .bind(record.0)
             .execute(&mut *tx)

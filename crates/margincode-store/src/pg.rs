@@ -680,6 +680,8 @@ impl PgStore {
                 held_reason: r.try_get("held_reason").map_err(serr)?,
                 released_at: r.try_get("released_at").map_err(serr)?,
                 released_by: r.try_get("released_by").map_err(serr)?,
+                removed_at: r.try_get("removed_at").map_err(serr)?,
+                removed_by: r.try_get("removed_by").map_err(serr)?,
                 source: r.try_get("source").map_err(serr)?,
                 outside: r.try_get("outside").map_err(serr)?,
             });
@@ -740,14 +742,15 @@ impl PgStore {
         Ok((recs.into_iter().zip(slugs).collect(), truncated))
     }
 
-    /// How many records `repo` has, every kind of every task, how many of them are held now
-    /// (`Record::held`), and the export key (`created_at`, `id`) of the newest; read in one
+    /// How many records `repo` has, every kind of every task but removed ones, how many of them
+    /// are held now (`Record::held`), and the export key (`created_at`, `id`) of the newest; read in one
     /// statement.
     pub async fn export_bounds(&self, repo: &str) -> Result<(i64, i64, Option<ExportKey>)> {
         let row = sqlx::query(&format!(
             "SELECT count(*) OVER () AS n, count(*) FILTER (WHERE NOT {NOT_HELD}) OVER () AS held,
                     r.created_at, r.id
-             FROM records r JOIN tasks t ON t.id = r.task_id WHERE t.repo = $1
+             FROM records r JOIN tasks t ON t.id = r.task_id
+             WHERE t.repo = $1 AND r.removed_at IS NULL
              ORDER BY r.created_at DESC, r.id DESC LIMIT 1"
         ))
         .bind(repo)
@@ -768,7 +771,7 @@ impl PgStore {
     }
 
     /// At most `limit` records of `repo` after the key `after` and up to `last`, oldest first,
-    /// each with its task.
+    /// each with its task; none that was removed.
     pub async fn export_records(
         &self,
         repo: &str,
@@ -782,7 +785,7 @@ impl PgStore {
                      WHERE e.repo = t.repo AND e.kind = 'revert' AND e.task_id = t.id)
                       AS reverted_at
              FROM records r JOIN tasks t ON t.id = r.task_id
-             WHERE t.repo = $1
+             WHERE t.repo = $1 AND r.removed_at IS NULL
                AND ($2::timestamptz IS NULL OR (r.created_at, r.id) > ($2, $3))
                AND (r.created_at, r.id) <= ($4, $5)
              ORDER BY r.created_at, r.id LIMIT $6"
@@ -832,14 +835,17 @@ pub struct ExportTask {
 }
 
 pub(crate) const RECORD_COLS: &str = "r.id, r.task_id, r.kind, r.summary, r.body, r.change_id, r.supersedes, r.author_agent, r.created_at, r.draft,
-    r.held_reason, r.released_at, r.released_by, r.source, r.outside,
+    r.held_reason, r.released_at, r.released_by, r.removed_at, r.removed_by, r.source, r.outside,
     (SELECT n.id FROM records n WHERE n.supersedes = r.id AND (n.held_reason IS NULL OR n.released_at IS NOT NULL)
      ORDER BY n.created_at LIMIT 1) AS superseded_by";
 
-/// `r` is not held for a person (`Record::held`): what every reader for another agent adds.
-pub(crate) const NOT_HELD: &str = "(r.held_reason IS NULL OR r.released_at IS NOT NULL)";
+/// `r` is neither held for a person nor removed by one (`Record::held`): what every reader for
+/// another agent adds.
+pub(crate) const NOT_HELD: &str =
+    "(r.removed_at IS NULL AND (r.held_reason IS NULL OR r.released_at IS NOT NULL))";
 
-/// Nothing supersedes `r`. A held record supersedes nothing until it is released.
+/// Nothing supersedes `r`. A held record supersedes nothing until it is released; a removed one
+/// still does.
 pub(crate) const NOT_SUPERSEDED: &str =
     "NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id
                    AND (n.held_reason IS NULL OR n.released_at IS NOT NULL))";
@@ -3005,7 +3011,7 @@ async fn insert_record(
 /// only what `supersede_refusal` allows, and one successor per record. The old record's row is
 /// locked first, so of two inserts superseding it at once the second waits for the first to
 /// commit, then sees its record and is refused (callers that check beforehand, like the
-/// daemon, cannot tell them apart: they hold a lock per task). Records are never deleted, so
+/// daemon, cannot tell them apart: they hold a lock per task). A record's row is never deleted, so
 /// what is read here still holds when the outbox row is written.
 pub(crate) async fn superseded_task(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -3176,7 +3182,7 @@ impl PgStore {
     pub async fn held_records(&self, repo: &str) -> Result<Vec<Record>> {
         let rows = sqlx::query(&format!(
             "SELECT {RECORD_COLS} FROM records r JOIN tasks t ON t.id = r.task_id
-             WHERE t.repo = $1 AND NOT {NOT_HELD}
+             WHERE t.repo = $1 AND r.removed_at IS NULL AND NOT {NOT_HELD}
              ORDER BY r.created_at, r.id"
         ))
         .bind(repo)
@@ -3347,11 +3353,10 @@ impl PgStore {
         repo: Option<&str>,
         limit: i64,
     ) -> Result<Vec<TimelineItem>> {
-        let rows = sqlx::query(
+        let rows = sqlx::query(&format!(
             "SELECT x.at, x.kind, x.task_id, t.repo, t.slug, t.title, x.text FROM (
                  SELECT r.created_at AS at, r.kind, r.task_id,
-                        CASE WHEN r.held_reason IS NULL OR r.released_at IS NOT NULL
-                             THEN r.summary ELSE '' END AS text, r.id::text AS k
+                        CASE WHEN {NOT_HELD} THEN r.summary ELSE '' END AS text, r.id::text AS k
                  FROM records r WHERE r.author_agent = $1
                UNION ALL
                  SELECT e.at, e.kind, e.task_id, '', e.id::text
@@ -3373,8 +3378,8 @@ impl PgStore {
              ) x JOIN tasks t ON t.id = x.task_id
              WHERE ($2::text IS NULL OR t.repo = $2)
              ORDER BY x.at DESC, x.kind, x.k DESC
-             LIMIT $3",
-        )
+             LIMIT $3"
+        ))
         .bind(agent)
         .bind(repo)
         .bind(limit)

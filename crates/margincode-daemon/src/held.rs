@@ -1,26 +1,45 @@
 //! Records the write screen held (`margincode_core::screen`), a dream's `suspect` verdict or a
-//! person by hand: listed for a person, held and released by one. No MCP tool offers these
-//! routes, but any holder of the daemon's token can call them (Community has one shared token and
-//! no guard by default); a daemon built on Margincode limits who lists them with
-//! `Guarded::ReadHeld`, who holds with `Guarded::HoldRecord` and who releases with
-//! `Guarded::ReleaseHeld`.
+//! person by hand: listed for a person, held and released by one; and records a person removes
+//! for good. No MCP tool offers these routes, but any holder of the daemon's token can call them
+//! (Community has one shared token and no guard by default); a daemon built on Margincode limits
+//! who lists them with `Guarded::ReadHeld`, who holds with `Guarded::HoldRecord`, who releases
+//! with `Guarded::ReleaseHeld` and who removes with `Guarded::RemoveRecord`.
 
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use margincode_core::AvError;
+use margincode_core::{AvError, Record, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::AppState;
 use crate::api::rec_handle;
 use crate::error::ApiResult;
+use crate::{AppState, import_notes, seed};
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/repos/{name}/held", get(list))
         .route("/v1/records/{id}/release", post(release))
         .route("/v1/records/{id}/hold", post(hold))
+        .route("/v1/records/{id}/remove", post(remove))
+}
+
+/// The record a person named: `rec:<hex>`, a hex prefix or the full id.
+async fn named(st: &AppState, id: &str) -> Result<Record> {
+    let id = id.trim();
+    st.store
+        .find_record(id.strip_prefix("rec:").unwrap_or(id))
+        .await
+}
+
+pub(crate) fn not_removed(rec: &Record) -> Result<()> {
+    if rec.removed_at.is_some() {
+        let shown = rec_handle(rec.id);
+        return Err(AvError::IllegalState(format!(
+            "{shown} was removed by a person"
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -56,11 +75,8 @@ async fn hold(
         ))
         .into());
     }
-    let named = id.trim();
-    let rec = st
-        .store
-        .find_record(named.strip_prefix("rec:").unwrap_or(named))
-        .await?;
+    let rec = named(&st, &id).await?;
+    not_removed(&rec)?;
     let shown = rec_handle(rec.id);
     st.ask_guard(crate::Guarded::HoldRecord { record: &rec, by })
         .await
@@ -103,7 +119,7 @@ async fn list(State(st): State<AppState>, Path(repo): Path<String>) -> ApiResult
 
 /// The `suspect` verdicts that wait for a person and did not hold their record: past the run's
 /// cap (`why`: `cap`), or on a record a person released once (`released`, with who did).
-async fn suspected(st: &AppState, repo: &str) -> margincode_core::Result<Vec<Value>> {
+async fn suspected(st: &AppState, repo: &str) -> Result<Vec<Value>> {
     let mut out = vec![];
     for v in st
         .pg
@@ -148,11 +164,8 @@ async fn release(
     if by.is_empty() {
         return Err(AvError::Invalid("a release names who releases it (`by`)".into()).into());
     }
-    let named = id.trim();
-    let rec = st
-        .store
-        .find_record(named.strip_prefix("rec:").unwrap_or(named))
-        .await?;
+    let rec = named(&st, &id).await?;
+    not_removed(&rec)?;
     let shown = rec_handle(rec.id);
     if !rec.held() {
         return Err(AvError::IllegalState(format!("{shown} is not held for a person")).into());
@@ -180,6 +193,69 @@ async fn release(
             }
         }
         _ => {}
+    }
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct RemoveBody {
+    by: String,
+    /// Say what would go, and write nothing.
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// A person removes a record for good (`rec:<hex>`, a hex prefix or the full id;
+/// `PgStore::remove_record`): `remove` is `removed`, or `already removed`. `related` names the
+/// records that may hold the same words, which stay, and `rules` the rules made from it, which
+/// stay too. A dry run (`would be removed`) also shows the `record`. 422 when the guard refuses
+/// (`Guarded::RemoveRecord`) or the record is of a kind that cannot go.
+async fn remove(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    Json(b): Json<RemoveBody>,
+) -> ApiResult<Value> {
+    let by = b.by.trim();
+    if by.is_empty() {
+        return Err(AvError::Invalid("a removal names who removes it (`by`)".into()).into());
+    }
+    let rec = named(&st, &id).await?;
+    let shown = rec_handle(rec.id);
+    st.ask_guard(crate::Guarded::RemoveRecord { record: &rec, by })
+        .await
+        .map_err(|reason| AvError::IllegalState(format!("cannot remove {shown}: {reason}")))?;
+    let origin = match rec.author_agent.as_str() {
+        seed::AUTHOR => seed::origin(&rec.body),
+        import_notes::AUTHOR => import_notes::origin(&rec.body),
+        _ => None,
+    };
+    let done = st
+        .pg
+        .remove_record(rec.id, &origin.unwrap_or_default(), by, b.dry_run)
+        .await?;
+    let related: Vec<Value> = done
+        .related
+        .iter()
+        .map(|r| {
+            json!({"id": r.id, "handle": rec_handle(r.id), "kind": r.kind.as_str(),
+                   "summary": r.summary, "why": r.why})
+        })
+        .collect();
+    let rules: Vec<Value> = done
+        .rules
+        .iter()
+        .map(|c| json!({"handle": c.handle(), "text": c.text}))
+        .collect();
+    let mut out = json!({
+        "id": rec.id, "handle": shown, "related": related, "rules": rules,
+        "remove": match (done.already, b.dry_run) {
+            (true, _) => "already removed",
+            (false, true) => "would be removed",
+            (false, false) => "removed",
+        },
+    });
+    if b.dry_run && !done.already {
+        out["record"] = json!(rec);
     }
     Ok(Json(out))
 }

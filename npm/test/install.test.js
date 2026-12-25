@@ -222,7 +222,7 @@ test("npm and install.sh put the same line in the same start-up file, once betwe
     assert.ok(s.stderr.some((l) => l.includes(`added ${s.bin} to PATH in ${rc}`)), s.stderr.join("\n"));
     const after = fs.readFileSync(rc, "utf8");
     assert.equal(after, `\n# margincode\nexport PATH="${s.bin}:$PATH"\n`);
-    assert.ok(installSh(s, [], { SHELL }).stderr.includes(`added ${s.bin} to PATH in ${rc}`));
+    assert.ok(installSh(s, [], { SHELL }).stderr.includes(`${rc} already puts ${s.bin} on PATH`));
     assert.equal(fs.readFileSync(rc, "utf8"), after);
     fs.rmSync(rc);
     ctx.env.MARGINCODE_NO_MODIFY_PATH = "1";

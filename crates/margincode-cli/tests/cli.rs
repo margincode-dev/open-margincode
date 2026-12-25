@@ -16,8 +16,12 @@ use tokio::sync::oneshot;
 mod check_rules;
 #[path = "cli/export.rs"]
 mod export;
+#[path = "cli/https.rs"]
+mod https;
 #[path = "cli/import_claude_mem.rs"]
 mod import_claude_mem;
+#[path = "cli/import_file.rs"]
+mod import_file;
 
 /// The one bound on any wait in a test: past it, the test hung.
 const HANG: std::time::Duration = std::time::Duration::from_secs(120);

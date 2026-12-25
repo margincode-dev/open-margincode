@@ -1544,3 +1544,10 @@ deleted by any of them; most hide one, or stop something without saying so. In t
   on the idle machine, in about 2 s each.
 - **Guess.** The machine was busy; the limit is on wall-clock time.
 - **Status.** Open.
+- 2026-12-25 (29 projects tried on a first day): `av send` of a repository with SHA-256 object ids
+  (`git init --object-format=sha256`) says that the bundle is damaged. jj-lib reads SHA-1 only, so it
+  should be refused by name, as a shallow clone is (`send.rs`, `Project::here`).
+- 2026-12-25 (same): a note from git history carries the time it was imported, not the commit's, so a
+  board says "just now" of a commit from 2015. The commit's date is not kept anywhere on the record.
+- 2026-12-25 (same): `GET /v1/tasks/{id}/patch` still builds its whole answer in memory, about the size
+  of the project for a first checkout. A streamed body would take none.

@@ -173,6 +173,10 @@
 - **A first checkout of a large project needs far less memory.** `av task start --checkout` and `av
   next --checkout` made the daemon hold every file of the project beside the answer it was writing: a
   project of 370 MB took almost 1 GB, now half of that.
+- **`av send` and `av start` say what they can't take before they send it.** A committed file name that
+  is not UTF-8 is refused with its name and the way out; before, the import failed half way with
+  git's own words and left a broken project there. The code of submodules never was in the copy, and
+  now the line says so.
 
 ## 0.0.14 (2026-12-24)
 

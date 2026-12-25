@@ -41,7 +41,7 @@
   then on. `av pull` brings what was merged on the daemon back into your
   checkout, and never touches commits or changes of your own.
 - **Codex, Grok Build and Gemini CLI stay connected after a login.** `av login` and `av start` write
-  the login's token into their configuration, which is then readable by its owner only. Before, the
+  the login's token into their configuration, once it is readable by its owner only. Before, the
   entry read `AV_TOKEN`, which a login does not set, so Margincode's tools were refused in every
   session started by hand. A token given in `AV_TOKEN` or `--token` is still only named there.
 - **A note is signed by the tool that wrote it.** Claude Code, Codex, Cursor, Gemini CLI and Grok

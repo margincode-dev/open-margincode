@@ -32,7 +32,7 @@ pub const SLUG: &str = "memory";
 pub const OWNER: &str = "memory";
 pub const TITLE: &str = "Memory";
 /// Shown as the Task's Goal in every memory pack: written for the agent reading it.
-const GOAL: &str = "No task: you work in your own checkout. This is what agents learned about \
+pub const GOAL: &str = "No task: you work in your own checkout. This is what agents learned about \
                     this repository. Record what you learn with av record (no task needed).";
 
 /// How often a memory pack may start bringing main up to the checkout (`follow_checkout`).
@@ -43,7 +43,7 @@ pub const FOLLOW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 pub(crate) type Followed = std::sync::Arc<std::sync::Mutex<HashMap<String, Option<Instant>>>>;
 
 /// Two first writes at once would both make a memory task.
-static MAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static MAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The repo's memory task, made when there is none. An unknown repo is `NotFound` before
 /// anything is made.
@@ -247,7 +247,7 @@ async fn follow_checkout(st: &AppState, repo: &str) {
     };
     let (st, repo) = (st.clone(), repo.to_owned());
     tokio::spawn(async move {
-        match crate::backup::advance_trunk(&st, &repo, &source, &branch).await {
+        match crate::backup::advance_trunk(&st, &repo, &source, &source, &branch).await {
             Ok(Advance::FastForwarded { .. } | Advance::Rewritten { .. }) => {
                 crate::backup::spawn_backup(&st, &repo);
                 if let Err(e) = follow_after_advance(&st, &repo).await {
@@ -268,7 +268,7 @@ async fn follow_checkout(st: &AppState, repo: &str) {
 }
 
 /// The memory task follows the main an advance made, as the next memory call would.
-async fn follow_after_advance(st: &AppState, repo: &str) -> Result<()> {
+pub(crate) async fn follow_after_advance(st: &AppState, repo: &str) -> Result<()> {
     if let Some(task) = holding_task(st, repo, SLUG, OWNER, TITLE).await? {
         let _guard = st.lock_task(task.id).await;
         follow_main(st, &task).await?;

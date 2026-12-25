@@ -311,3 +311,30 @@ async fn a_text_the_embedder_rejects_fails_only_its_own_row() {
     assert!(env.record_hits("good note").await.contains(&good.id));
     assert!(env.record_hits("fine note").await.contains(&also_good.id));
 }
+
+#[tokio::test]
+async fn a_removed_record_has_no_vector_whether_it_was_embedded_or_only_queued() {
+    let env = Env::new().await;
+    let embedded = env.record("the password is zanzibar9", None).await;
+    env.worker().drain_once().await.unwrap();
+    assert_eq!(env.record_hits("password").await, [embedded.id]);
+    let calls = env.embedder.calls.load(Ordering::SeqCst);
+
+    let queued = env.record("the other password", None).await;
+    let claimed = env.store.claim_outbox(10).await.unwrap();
+    for id in [embedded.id, queued.id] {
+        env.store.remove_record(id, "", "ana", false).await.unwrap();
+    }
+    // a worker that claimed its row before and comes back to it after
+    PgStore::enqueue(env.store.pool(), &claimed[0].row)
+        .await
+        .unwrap();
+    env.worker().drain_once().await.unwrap();
+    assert_eq!(env.queued().await, 0);
+    assert_eq!(env.record_hits("password").await, []);
+    let searches = 1;
+    assert_eq!(env.embedder.calls.load(Ordering::SeqCst), calls + searches);
+    assert_eq!(env.store.count_embedded_records().await.unwrap(), 0);
+    let again = env.store.list_records_for_embed(None).await.unwrap();
+    assert!(again.is_empty(), "a rebuild does not embed it: {again:?}");
+}

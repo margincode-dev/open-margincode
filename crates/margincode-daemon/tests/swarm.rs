@@ -1314,6 +1314,40 @@ async fn an_undo_racing_a_retraction_of_one_of_its_verdicts_still_finishes() {
     assert_eq!(body["dream"]["status"], "undone", "{body}");
 }
 
+/// The removal holds the record while it waits for the verdict that the retraction holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removal_racing_a_retraction_of_a_verdict_on_the_note_still_finishes() {
+    let e = env().await;
+    let (verdict, vd) = proposed_promote(&e).await;
+    let record: uuid::Uuid =
+        sqlx::query_scalar("SELECT record_id FROM record_verdicts WHERE id = $1")
+            .bind(verdict)
+            .fetch_one(e.store.pool())
+            .await
+            .unwrap();
+    let hold = hold_verdict(&e, verdict).await;
+    let by = json!({"by": "vinh"});
+    let retract = spawn_post(&e, format!("/v1/verdicts/{vd}/retract"), by.clone());
+    lock_waiters(&e, "record_verdicts", 1).await;
+    let remove = spawn_post(&e, format!("/v1/records/{record}/remove"), by);
+    lock_waiters(&e, "record_verdicts", 2).await;
+    hold.commit().await.unwrap();
+    let (status, body) = retract.await.unwrap();
+    // the verdict can be gone with its note before the retraction reads it back
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::NOT_FOUND),
+        "{status}: {body}"
+    );
+    let (status, body) = remove.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM record_verdicts WHERE record_id = $1")
+        .bind(record)
+        .fetch_one(e.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
 fn spawn_call(
     e: &Env,
     method: &'static str,

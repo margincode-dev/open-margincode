@@ -100,7 +100,7 @@ fn project(client: &Client, target: &Target, cwd: &Path) -> Check {
             (Some(login), _) => Check::Broken(
                 format!("{url} has no project named {name}"),
                 format!(
-                    "Add it there under that name, or run `av login {} --name NAME` here with the \
+                    "Send it there with `av send`, or run `av login {} --name NAME` here with the \
                      name it has there.",
                     login.issuer
                 ),
@@ -108,7 +108,10 @@ fn project(client: &Client, target: &Target, cwd: &Path) -> Check {
             (None, Some(issuer)) => not_connected(issuer),
             (None, None) => Check::Broken(
                 format!("{url} does not have this project"),
-                "av init".into(),
+                match local::local_port(url) {
+                    Some(_) => "av init".into(),
+                    None => "av send".into(),
+                },
             ),
         },
     }
@@ -249,15 +252,11 @@ fn tool(agent: Agent, target: &Target, cwd: &Path, reached: bool) -> Option<(boo
                 (_, None) => {}
                 (Some(key), _) if key.contains("AV_TOKEN") => {
                     if std::env::var_os("AV_TOKEN").is_none() {
-                        let what = format!(
-                            "{name}: its av tools read their key from AV_TOKEN, which is not set \
-                             here, so they are refused"
+                        return broken(
+                            "its av tools read their key from AV_TOKEN, which is not set here, so \
+                             they are refused"
+                                .into(),
                         );
-                        let set = format!(
-                            "Start it with AV_TOKEN set to the key kept in {}",
-                            local::av_home().join("credentials.json").display()
-                        );
-                        return Some((true, Check::Broken(what, set)));
                     }
                 }
                 (key, Some(token)) if *key != Some(format!("Bearer {token}")) => {

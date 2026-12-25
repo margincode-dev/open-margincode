@@ -29,20 +29,22 @@ use crate::import_notes::{MAX_ANCHORS, MAX_BODY};
 pub const AUTHOR: &str = "rules";
 pub const TITLE: &str = "Rule files";
 pub const SLUG: &str = "rule-files";
+pub const GOAL: &str = "Sections of the repository's agent rule files (CLAUDE.md, AGENTS.md, \
+                        ...): unchecked drafts until a dream or a person confirms them.";
 /// Most rule files one seed reads, the shallowest first.
 pub const MAX_FILES: usize = 50;
 pub const MAX_FILE_BYTES: usize = 256 << 10;
 const LINE: &str = "rule file ";
 
 /// One seed at a time in this daemon: two would both see a section as new.
-static SEEDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static SEEDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Deserialize)]
 pub(crate) struct SeedBody {
     /// Read the rule files (default true); `false` with `mine` only mines.
     #[serde(default = "yes")]
     rules: bool,
-    /// Also mine at most this many records from git history.
+    /// Also mine git history until the repository has this many records of it.
     mine: Option<usize>,
 }
 
@@ -263,6 +265,14 @@ fn source_of(body: &str) -> Option<(&str, &str)> {
     body.lines().last()?.strip_prefix(LINE)?.rsplit_once(", ")
 }
 
+/// What a removed note's body keeps (`held::remove`): its file and the hash of its section, by
+/// which the next seed knows it. Not the slug, which is the heading's own words.
+pub(crate) fn origin(body: &str) -> Option<String> {
+    let (source, hash) = source_of(body)?;
+    let (file, _) = source.rsplit_once('#')?;
+    Some(format!("{LINE}{file}#, {hash}"))
+}
+
 fn hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))[..12].to_owned()
 }
@@ -321,16 +331,7 @@ async fn seed_rules(st: &AppState, repo: &str, out: &mut Seeded) -> Result<()> {
     if rule_files.is_empty() {
         return Ok(());
     }
-    let task = ensure_holding_task(
-        st,
-        repo,
-        SLUG,
-        AUTHOR,
-        TITLE,
-        "Sections of the repository's agent rule files (CLAUDE.md, AGENTS.md, ...): unchecked \
-         drafts until a dream or a person confirms them.",
-    )
-    .await?;
+    let task = ensure_holding_task(st, repo, SLUG, AUTHOR, TITLE, GOAL).await?;
     out.task = Some(format!("{repo}/{}", task.slug));
     // every section text a note was written from: a draft cannot supersede, so an edited
     // section's old note stays until a dream finds it outdated
@@ -392,7 +393,8 @@ async fn seed_rules(st: &AppState, repo: &str, out: &mut Seeded) -> Result<()> {
         };
         for (n, s) in sections(text).into_iter().enumerate() {
             let source = format!("{path}#{}", s.slug);
-            if !done.insert((source.clone(), hash(&s.raw))) {
+            let removed = (format!("{path}#"), hash(&s.raw));
+            if done.contains(&removed) || !done.insert((source.clone(), hash(&s.raw))) {
                 out.already += 1;
                 continue;
             }
@@ -435,7 +437,7 @@ pub(crate) async fn post_seed(
         seed_rules(&st, &repo, &mut out).await?;
     }
     if let Some(n) = b.mine {
-        out.mined = Some(mine(&st, &repo, n, None).await?);
+        out.mined = Some(mine(&st, &repo, n, None, true).await?);
     }
     Ok(Json(out))
 }

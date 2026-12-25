@@ -95,13 +95,7 @@ fn a_working_setup_is_all_ok_and_says_when_each_tool_last_got_notes() {
 fn a_codex_start_which_does_not_name_itself_counts_as_codex() {
     let (d, home, _dir, repo) = connected();
     wire(&d, home.path(), &repo, "codex");
-    let o = doctor(home.path(), &repo);
-    assert!(!o.status.success(), "{}", out(&o));
-    let codex = about(&out(&o), "Codex");
-    assert!(codex.contains("AV_TOKEN, which is not set"), "{codex}");
-
-    let key = [("AV_TOKEN", FAKE_LOGIN_TOKEN)];
-    let said = ok(doctor_with(home.path(), &repo, &key));
+    let said = ok(doctor(home.path(), &repo));
     let codex = about(&said, "Codex");
     assert!(
         codex.starts_with("--") && codex.contains("/hooks"),
@@ -111,8 +105,31 @@ fn a_codex_start_which_does_not_name_itself_counts_as_codex() {
     let start = serde_json::json!({"session_id": "x-1", "hook_event_name": "SessionStart",
         "source": "startup", "model": "gpt-5", "cwd": repo});
     signed_hook(home.path(), &repo, &[], "session-start", start);
-    let said = ok(doctor_with(home.path(), &repo, &key));
+    let said = ok(doctor(home.path(), &repo));
     assert!(about(&said, "Codex").contains("last got notes"), "{said}");
+}
+
+/// What `av login` wrote for Codex up to 0.0.14: a login sets no `AV_TOKEN`.
+#[test]
+fn an_entry_which_reads_its_key_from_av_token_is_written_again_by_a_login() {
+    let (d, home, _dir, repo) = connected();
+    wire(&d, home.path(), &repo, "codex");
+    let file = home.path().join(".codex/config.toml");
+    let entry = format!(
+        "[mcp_servers.av]\nurl = \"{}/mcp\"\nbearer_token_env_var = \"AV_TOKEN\"\n",
+        d.url
+    );
+    std::fs::write(&file, entry).unwrap();
+
+    let o = doctor(home.path(), &repo);
+    assert!(!o.status.success(), "{}", out(&o));
+    let codex = about(&out(&o), "Codex");
+    assert!(codex.contains("AV_TOKEN, which is not set"), "{codex}");
+    let repair = format!("av login {FAKE_ISSUER} --for codex");
+    assert!(codex.contains(&repair), "{codex}");
+
+    let key = [("AV_TOKEN", FAKE_LOGIN_TOKEN)];
+    ok(doctor_with(home.path(), &repo, &key));
 }
 
 #[test]
@@ -147,7 +164,8 @@ fn a_folder_the_daemon_has_no_project_of_says_how_to_add_it() {
     let o = doctor(home.path(), &repo);
     assert!(!o.status.success(), "{}", out(&o));
     let line = about(&out(&o), "no project named pantry");
-    assert!(line.starts_with("!!") && line.contains("--name"), "{line}");
+    assert!(line.starts_with("!!") && line.contains("av send"), "{line}");
+    assert!(line.contains("--name"), "{line}");
 
     let nowhere = TempDir::new().unwrap();
     let o = doctor(home.path(), nowhere.path());

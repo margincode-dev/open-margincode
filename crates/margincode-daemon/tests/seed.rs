@@ -266,6 +266,33 @@ async fn mine_also_mines_git_history_and_an_unknown_repo_is_404() {
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
 
+/// Each sign-in seeds (`av init`, `av login`, `av start`): the second person on a project does not
+/// bring the next, older notes of its history.
+#[tokio::test(flavor = "multi_thread")]
+async fn seeding_again_reaches_no_further_back_into_the_history() {
+    let e = env().await;
+    for (body, why) in [
+        (
+            "a",
+            "Trim names\n\nUsers paste names with spaces around them.",
+        ),
+        (
+            "b",
+            "Title-case names\n\nThe letters are sent out as they are.",
+        ),
+    ] {
+        std::fs::write(e.src_path.join("app/util.py"), body).unwrap();
+        git(&e.src_path, &["commit", "-qam", why]);
+    }
+    advance(&e).await;
+    let first = seed(&e, json!({"mine": 1})).await;
+    assert_eq!(first["mined"]["records"], 1, "{first}");
+    let again = seed(&e, json!({"mine": 1})).await;
+    assert_eq!(again["mined"]["records"], 0, "{again}");
+    let more = seed(&e, json!({"mine": 2})).await;
+    assert_eq!(more["mined"]["records"], 1, "{more}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fresh_repos_memory_pack_shows_seeded_notes_unchecked_and_dreams_check_them() {
     let e = env().await;

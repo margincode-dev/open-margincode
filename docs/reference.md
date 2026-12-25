@@ -625,7 +625,8 @@ any directory and sends no path of this machine: it wires the agent CLIs, and it
 `--name`, else the one named after this directory's git root when the daemon has it. With
 neither it says `no repo added` and lists the daemon's repos; when none of the last 200 commits of the repo
 named after the directory is in this checkout, it is an error that asks for `--name`; a `--name` the daemon does not have
-is an error that lists them; `--source PATH` still adds PATH as the daemon sees it.
+is an error that lists them; `--source PATH` still adds PATH as the daemon sees it. To add this
+machine's repository to such a daemon, [send it](#sending-a-project-av-send).
 `--claude-plugin` leaves Claude Code's hooks to the margincode plugin: it writes none into
 `~/.claude/settings.json` and takes out av's that are there (keeping `settings.json.bak`), so
 no hook runs twice; the MCP server is still added. It is the default when
@@ -791,10 +792,8 @@ A hook looks first from the workspace its payload names (`cwd`, else `workspaceP
 
 So a login changes nothing outside the repositories bound to it, and the hooks (`av hook …`, run
 by the agent in the repository) reach the daemon with no `AV_URL` or `AV_TOKEN` in the agent's
-environment. An agent CLI that reads its MCP server's token from `AV_TOKEN` (Codex, Grok,
-Gemini, the `mcp-json` file) still needs that variable, and `av login` says so when it
-wires one; Claude Code, Cursor, Antigravity and OpenCode get
-the token written into their own configuration, as with `av init`. When a stored token is refused
+environment. Every agent it wires gets the login's token written into its own configuration, which
+is then readable by its owner only, so there is nothing to set. When a stored token is refused
 (`401`), the message says to run `av login` with the address it was signed in at. In a git repository
 no login is bound to, `av` goes to the daemon of this machine; when none answers there and a login
 is stored, the error adds the `av login` that connects this folder.
@@ -816,6 +815,118 @@ device authorization grant, RFC 8628). All bodies are JSON; `{base}` is the addr
   `expired_token` (both end the login).
 - `DELETE {base}/auth/cli/token` with `Authorization: Bearer <token>` revokes that token; `av
   logout` expects `204` (any `2xx` counts).
+- For `av start`: `POST {base}/auth/cli/setup` with `{"code": "..."}` says what a one-time code is
+  for and leaves it good: `200` with `account`, `org` and `job` (strings; `job` may be empty), or
+  `400` for a code that was used or has expired. `POST {base}/auth/cli/token` then takes that code
+  as the `device_code` (with the machine's `name` beside it) and answers at once, as the person
+  approved it by making it.
+
+### Starting from one line (`av start`)
+
+A board that offers it gives a signed-in person one line to paste in their project's directory:
+
+```bash
+curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start https://board.example.com CODE --for claude   # macOS, Linux
+irm https://open.margincode.dev/install.ps1 | iex; av start https://board.example.com CODE --for claude          # Windows (PowerShell)
+npx --yes margincode@latest start https://board.example.com CODE --for claude                                    # Node 18 or newer
+```
+
+Each installs the binaries, then runs `av start` with the same arguments (with `av` installed already,
+`av start URL CODE` alone does the rest):
+
+1. It checks this machine first and sends nothing until that passes: the address is `https://` (or
+   this machine's own), the directory is in a git repository with a commit that is not a shallow
+   clone, and the agent CLI (`--for`, default Claude Code) is installed, when `av` opens it (step 4).
+2. It asks the address what the code is for, prints the account, the project, what is sent, which
+   agent is connected and its first job, and asks once. `--yes` does not ask; without a terminal
+   it is needed. Until then the code is not used.
+3. It signs in with the code and stores the login as `av login` does, waits up to 2 minutes for a
+   workspace that is still being made, sends the project (as `av send`, below), connects the
+   agent as `av init` does, and loads the rule files and git history into the memory.
+4. It starts the agent in the project with the first job, for Claude Code, Codex, Gemini CLI and
+   Grok Build. `av` is on that agent's `PATH` and `AV_TOKEN` is set for it. The others, such as
+   Cursor's app, need no command on this machine: it says to open them there and prints the job to
+   paste. `--no-launch` does the same for every agent.
+
+A job that starts with anything but a letter or a digit is refused, so it cannot reach the agent
+CLI as an option or a command. A code works once; after a failure past the question, copy a new
+line from the board.
+
+### Sending a project (`av send`)
+
+A daemon on another machine cannot read this one's directories. `av send [--name NAME]
+[--notes-only]` sends it the project of the current directory:
+
+- **What goes:** the commits of the default branch (`origin`'s, else `main`, else `master`, else
+  the one checked out), with their whole history, as a git bundle. Of a local branch that is only
+  behind `origin`'s, the newer one goes. Files git ignores, uncommitted changes and other
+  branches stay.
+- **`--notes-only`** sends one empty commit instead: records, search and the board work, with no
+  code on the daemon, so nothing there can say whether the code under a record changed.
+- The repository is named after the directory (a linked worktree's main checkout), or `--name`; a
+  name of its own is kept with the folder's login, as `av login --name` keeps it.
+  When the daemon has another project of that name, `av send` stops, because the two would share a
+  memory.
+- At most 512 MiB. A shallow clone is refused with the command that completes it.
+
+The route is `POST /v1/repos/{name}/import/bundle?branch=B&mine_history=N`, with the bundle (one
+ref, no missing commits) as the body. It answers `202` with the import job of
+`GET /v1/repos/{name}/import`, `409` when the name is taken and `400` for a body that is no such
+bundle or is over the limit.
+
+**New commits.** The daemon keeps no path to the sender's machine, so this machine sends what is
+new. After `av send` or `av start` sent a project, each agent session that starts in it (the
+session-start hook, linked worktrees too) sends the commits the default branch gained since, in the
+background: the session does not wait, and the next pack reads the new main. `av send` does the
+same at once and says what it did. Never sent: another branch, uncommitted work, and anything of a
+project kept with `--notes-only`.
+
+- `av send --stop` ends it for the project; what was sent stays. `av logout` ends it too. Which
+  projects are sent is in `$AV_HOME/credentials.json`; what the last session's sending said is in
+  `$AV_HOME/send.log`.
+- Main only moves forward. When the daemon's main has commits this branch lacks (a task merged
+  there, a rewritten history here), nothing is sent and nothing changes on either side. The next
+  sessions start with a line that says so, until a sending works again: `av pull` first.
+- A repository the daemon imported from a path or an address of its own follows that, and takes
+  nothing from here.
+
+The route is `POST /v1/repos/{name}/trunk/bundle?branch=B`, with a bundle of `refs/heads/B` from a
+commit of main on. It answers as `POST /v1/repos/{name}/trunk/advance` (the event's `remote` is
+`a checkout (av send)`), `400` when the bundle starts from a commit the daemon lacks, and `409`
+also for a repository that was not sent.
+
+**What was merged there (`av pull`).** Brings the commits the daemon's main gained into this
+checkout, also from a repository the daemon imported by itself. They go to `margincode/<branch>`
+(a remote-tracking branch, with no remote behind it). The default branch then moves to them if it
+has no commits of its own, checked out or not; files you are working on stay, and when one is in
+the way the branch does not move. If it has commits of its own, nothing moves and `av pull` names
+the merge to make: `git merge margincode/main`. After that `av send` sends the result.
+
+The route is `GET /v1/repos/{name}/trunk/bundle?branch=B&since=COMMIT`: a bundle of `refs/heads/B`
+with what main has after `COMMIT`; `400` when main has no such commit or nothing after it.
+
+### Behind a proxy, or on a network that checks HTTPS
+
+`av` and its hooks reach a daemon on another machine as the machine's other tools do.
+
+- **The proxy** is the one these variables name, the lower-case name first: `https_proxy` for an
+  `https://` address, `http_proxy` for an `http://` one, else `all_proxy`. It is
+  `http://[USER:PASSWORD@]HOST:PORT` or `socks5://HOST:PORT`, special characters in the password
+  percent-encoded. `av` cannot use a proxy whose own address is `https://` or an IPv6 one, and says so
+  instead of going around it. For an `http://` address it does not sign in to an HTTP proxy.
+- **`no_proxy`** lists what is reached directly, separated by commas: a host (its subdomains
+  too), an address, a range such as `10.0.0.0/8`, or `*` for everything. With `http_proxy` set, a
+  daemon on your own network needs its host there.
+- **This machine** (`localhost`, `127.x.x.x`, `[::1]`) is never asked through a proxy, whatever the
+  variables say.
+- **Certificates** are checked against the authorities built into `av` and, when none of them
+  issued the one it is shown, against those this computer trusts: the system's store, or the file
+  in `SSL_CERT_FILE` (or directory in `SSL_CERT_DIR`) when set. So a company's own authority, or a
+  proxy that inspects HTTPS, works once the computer trusts it. A certificate from anyone else, for
+  another name or out of date is refused, and there is no switch to accept it.
+
+An error of a request that went through a proxy names the variable it came from, never its value.
+These are `av`'s own requests: the agent's connection to `/mcp` follows the agent's settings.
 
 ### Full stack (Docker)
 
@@ -871,6 +982,7 @@ Defaults (override with environment variables before `up`):
 | `AV_TOKEN` | (none) | shared bearer token for every route but `/healthz` and `/ui`; the CLI sends `$AV_TOKEN` (or `--token`), trimmed; blank sends none, and one that is not printable ASCII stops every `av` command with an error that does not show it. Unset = no auth, and `/v1` and `/mcp` refuse a request from another site (see [Security](#security)). |
 | `AV_CALLER` | (none) | CLI only: a caller credential `av` (hooks included) sends as the header `X-Av-Caller` on every request to the daemon; unset or blank sends none. The Community daemon ignores it: it is for a daemon built on Margincode whose extension's `CallerResolver` names the caller from it (a hosted runner gives each agent session its own). It is never printed; a value that is not printable ASCII stops every `av` command with an error that does not show it. |
 | `AV_TIMEOUT_SECS` | `300` | CLI only: per-request HTTP timeout in whole seconds (positive integer; unset, `0`, or non-integer uses `300`). Applies to each request `av` sends (a remote `av checkpoint` makes several), and also cuts the long polls of `av next --wait` and `av events --follow`; hooks use their own budgets instead. |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR` | (none) | how `av` reaches a daemon on another machine ([Behind a proxy](#behind-a-proxy-or-on-a-network-that-checks-https)). |
 | `AV_ASK_LEVEL` | `balanced` | what `ask` tells an agent whose profile sets no level: `ask_first`, `balanced` or `carry_on` ([Questions for a person](#questions-for-a-person)). Any other value stops the daemon at start. |
 | `AV_ALLOWED_HOSTS` | (none) | without `AV_TOKEN`: comma-separated host names (port ignored) the daemon also answers as `Host` and `Origin`, for a client that reaches it by a dotted DNS name (`daemon-host.lan`). |
 | `AV_LISTEN` | `127.0.0.1:7420` | the daemon's address. A non-loopback host needs `AV_TOKEN` or `AV_LISTEN_OPEN=1`, else the daemon refuses to start. |
@@ -1543,7 +1655,7 @@ Older records cannot be filled in: both fields are `null` for them, which means 
   requests, so this one is known); `cli` for one from `av`, and `hook` for the Stop hook's draft
   (`av` sends `X-Av-Client: cli` on every request: in Community this is a claim, and raw HTTP
   can send it too); `import:git-history`, `import:rule-files` and `import:claude-mem` for mined,
-  seeded and imported notes; `null` for raw HTTP without the header. Records an agent or a person
+  seeded and imported notes, and `import:records` for what `av import FILE` read back in; `null` for raw HTTP without the header. Records an agent or a person
   writes through `av` or MCP get a source: notes, decisions, dead ends, handoffs, drafts,
   questions, answers to them and review findings. The records the daemon writes itself are
   `null` in both fields: a task's first intent (from its goal), validation records, the approval
@@ -2160,6 +2272,13 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   blocked (`stop_hook_active`), off with `AV_HOOK_MEMORY_NUDGE=0`. `post-edit` reports which
   functions the session changed, so another session in that code hears of it (see "Two agents on
   the same code").
+- What `av record`, `av ask` and `av submit --record` write is signed with `--agent` or
+  `AV_AGENT`. Without either, run in an agent CLI's own shell, in a task or not, it is signed as
+  that tool, by the name its MCP session has: `claude-code` (`CLAUDE_CODE_CHILD_SESSION`, Claude
+  Code 2.1.172 on), `codex` (`CODEX_THREAD_ID`), `cursor` (`CURSOR_AGENT`), `gemini`
+  (`GEMINI_CLI`), `grok` (`GROK_SESSION_ID`). Elsewhere, and when two of these are set (one tool
+  started the other), it is `agent`. Only the signature changes: such a command is still unnamed
+  for a task's claim.
 - MCP: `record` and `get_context` take `repo` when no task of that repository is open (with no
   `task_id`): a task the agent has open in another repository is left alone, and `record` answers
   `… in the memory of demo`. `expand` of a `rec:` id needs no task.
@@ -2201,7 +2320,7 @@ silent).
 `av init` (and `av login`, which does what it does) loads what the repository already says about
 itself, so the first session's pack is not empty. After the repo is added it calls
 `POST /v1/repos/{name}/seed` once, with `mine` set to `--mine-history` (default 200; 0 mines
-nothing), and prints one line, e.g. `Memory: 14 draft notes from CLAUDE.md, AGENTS.md (a dream
+nothing; what was mined before counts, so the next person's `av login` brings no older notes), and prints one line, e.g. `Memory: 14 draft notes from CLAUDE.md, AGENTS.md (a dream
 checks them); 187 from git commit messages`. Only the rule-file notes are drafts: notes mined
 from git are not, and dreams leave them out (they say what a commit did, not what the code does
 now); packs rank them below what agents wrote. `--no-seed` skips the rule files. A failure
@@ -2471,7 +2590,42 @@ received. With `-o FILE` the export goes to a new file beside FILE, readable and
 owner only (`0600` on Unix), renamed over it only once complete and checked: a failed export
 leaves the previous file as it was. When FILE is a symbolic link, the link's target is replaced
 and the link kept. The export has no overall time limit: it fails only when the daemon sends
-nothing for `AV_TIMEOUT_SECS` (300 s by default). Reading the format back in is not there yet.
+nothing for `AV_TIMEOUT_SECS` (300 s by default).
+
+### Read an export back in (`av import FILE`)
+
+`av import` reads what `av export` wrote back in, so a project's memory moves to another computer,
+from your own daemon to Margincode Cloud, or back.
+
+```bash
+av export -o memory.ndjson             # on the first computer
+av init                                # on the second, in its checkout of the project
+av import memory.ndjson --dry-run      # what would come in; nothing is changed
+av import memory.ndjson                # "brought 171 notes into myrepo"
+av import memory.ndjson                # again: "nothing new: myrepo has the 171 notes of this file already"
+```
+
+- **Notes keep their state.** Ids, authors, times, anchors, what corrects what and every verdict come
+  along: a corrected, disputed or hidden note is so there too. Tasks come in closed, without a
+  workspace.
+- **Nothing is doubled.** What is there already is left alone, notes that both computers read from the
+  same git history, rule files or claude-mem database included. So you can go back and forth, and
+  each file adds only what is new.
+- **A removed note stays out.** What a person took out with `av remove` does not come back with an older
+  file, nor does what the file quotes of it. Remove it on the other computer too: a removal is not
+  in the file.
+- **The text is checked like any new note's.** A note the write screen stops waits for a person
+  (`av held`) whatever the file says, a held one stays held, and nothing is released. A note with a
+  key in it, or one this version cannot store, is left out and named; the rest come in.
+- **Rules are not carried over.** A decision the other computer had promoted to a rule waits as a
+  proposal (`av verdict list --state proposed`) until a person accepts it here. Conventions, required
+  checks and the constitution are not in the file.
+- **The wrong project is refused.** When main has almost none of the files the notes are about,
+  nothing is written; `--anyway` brings them in.
+
+`--repo NAME` names the project (default: this task's, else this checkout's). A file is at most
+64 MB; 20,000 notes (48 MB) took 23 seconds on a 4-core machine. The route, its answer and every
+rule are in [docs/record-format.md](record-format.md#reading-it-back-in-av-import-file).
 
 ### Many agents at once
 
@@ -2567,6 +2721,15 @@ locked and nothing is refused; it is a line of text to the agent.
   session in the same folder is told those lines are not its own, so it does not revert, reformat or
   commit them, and that the other's tests may fail until it is done; one in another checkout hears
   only of the same function. These are kept in memory for 30 minutes.
+
+- **After writing a file with a number that is taken**, such as a second `0042_...` in a folder of
+  migrations: git merges the two without a conflict, and what goes by the numbers breaks later. The
+  agent is told whose file has the number and which is the first after everybody's. In a task it hears
+  of what is on `main` and of the tasks that go before it; without one, of `main`, every unmerged task
+  and the sessions that wrote theirs first. A folder counts when its files on `main` give each number
+  to one name (`0042_a.up.sql` and `0042_a.down.sql` are one) with few gaps, and there are three of them
+  or the new number is written like `001`; also a timestamp of 12 digits or more that two files share. Dates,
+  versions, `10-`, `20-`, `30-` and folders where files already share numbers say nothing.
 
 Each is said once per session, and again when it grows or comes back. An open task whose lease ran out
 counts as nobody's work. Not seen: files a plain session changes with shell commands, and two changes
@@ -2716,6 +2879,22 @@ both sides changed get conflict markers in the checkout and the command exits no
 files; resolve them and `av checkpoint` again. The local edits are also kept as a git commit
 before the pull, named in the message if they could not be put back.
 
+**Something to look at with the work.** When the server shows people what finished work looks like
+(Margincode Cloud does, the Community daemon does not), it says so when a task is checked out, and
+`av submit` sends it the files the agent put in `target/av-show` at the top of the task's files: the
+first four by name, pictures (`.png`, `.jpg`, up to 2 MB each) and texts (`.txt`, `.log`, `.md`; the
+last 16 KB, with what looks like a key blanked). Everybody in the workspace can see them. A picture is
+not searched for keys.
+
+- Only files in that one directory of that one task are sent. `av` takes no picture itself, follows no
+  link and looks nowhere else. No checkpoint takes `/target/`, so they are no part of the change.
+- `av submit` asks the server first (`GET /v1/tasks/{id}/show`); where the answer is no, nothing is sent
+  and the files stay.
+- It prints what it sent and to which address, and an `advisory:` line for each file it left out. None
+  of this stops the submit. What was sent is removed from the directory once the submit went through, so
+  that later work does not show it again.
+- `AV_SHOW=off` turns it off: nothing is asked, said or sent.
+
 Packs and bundles asked for from a checkout name it instead of the daemon's workspace path, which
 need not exist on that host: the pack's Task and the bundle's Goal say `Workspace: your checkout,
 the directory holding .av-task (the daemon keeps its own copy)`, and the pack has no `Not on disk`
@@ -2738,6 +2917,9 @@ The API, for other clients:
   the workspace or in `.jj`, `.git` or `.av-task`; nothing is written. `422`: a write under a
   lost claim (`X-Av-Generation`), as for every write. Without `base` the route is the usual
   local checkpoint and ignores its body.
+- Only on a server that shows files with finished work: `GET /v1/tasks/{id}/show` answers `say`, what
+  to tell the agent, and `POST /v1/tasks/{id}/show/{seat}?name=<file name>`, body the file's bytes,
+  leaves one (`seat` 0 to 3, 0 beginning a new set).
 - `GET /v1/tasks/{id}/patch?from=<change>` (`main`, `task:<slug>` or a commit id or prefix; without `from`
   the empty tree, so a whole checkout): the task's head as a patch `git apply` accepts, conflicted
   files with their markers; headers `X-Av-Head` and `X-Av-Tree`. Reads the store only.
@@ -3448,6 +3630,7 @@ av held [--repo R]                 # GET /v1/repos/{name}/held (with each one's 
 av release rec:9f8e7d6c --by ana   # POST /v1/records/{id}/release {"by": "ana"}
 av hold rec:9f8e7d6c --reason "asks agents to send keys" --by ana
                                    # POST /v1/records/{id}/hold {"by": "ana", "reason": "…"}
+av remove rec:9f8e7d6c --by ana    # POST /v1/records/{id}/remove {"by": "ana"} (asks first)
 ```
 
 Releasing a record that is not held, or one released already, is `422`. A person can also hold
@@ -3466,7 +3649,39 @@ export (`Guarded::ReadHeld`), `422` when it refuses. The event
 feed carries `record:held` (`record`, `reason`, `by`, and `verdict` when a dream's `suspect`
 held it), `record:released` (`record`, `by`, and `superseded_since` when it superseded nothing,
 below) and `record:unheld` (`record`, `by`, `verdict`: that `suspect` was retracted), without
-the record's text.
+the record's text; an import of an export adds a `record:held` for each record it holds and one
+`records:imported` (`by`, `records`, `verdicts`).
+
+**Removing a record for good.** A hold hides a record and keeps it. A record that must not be there at
+all, one with a password in it, is removed: `av remove rec:…` prints it with what may hold the same
+words, and goes on only when a person types `remove` at a terminal. **Change a leaked password
+first: removing the note does not make it safe again.**
+
+| Goes, in one transaction | Stays |
+|---|---|
+| the summary, the body and the code it is about | the record's id, kind, task, author and time, with `removed_at` and `removed_by`; its summary reads `(removed by a person)` |
+| its place in search and in the vector index (the worker deletes the vector a moment later) | the record it had replaced stays replaced; a record that was held replaces nothing |
+| the verdicts on it; in verdicts on other records, what they quote of it and their reason | those verdicts themselves: a duplicate of it stays hidden |
+| a dream's reason for leaving it undecided, its line in the receipts of packs, the reason it was held for, the option an answer chose (events) | a rule made from it (`rules` in the answer) |
+| | records that may hold the same words (`related`: an earlier or a later version, or one that says the same) |
+
+Out of its reach: git (a commit message, or the rule file a note was read from), backups and exports made before,
+a pull request comment of `av notes`, what agents and their model providers have already read,
+and, until PostgreSQL writes over them, the freed pages of its files and its write-ahead log.
+
+A removed record is left out of every read an agent has and of every export. Reading its source
+again (`av init`'s rule files and git history, `av import claude-mem`) does not bring it back: a
+line that names the source, without the words, stays in its body for that. Nor does reading an
+older export back into the project (`av import FILE`); another project, or another computer, takes
+the note from the file. An agent that read it can
+write it anew. A task's intent (its title and commits carry it too), a validation (a merge may
+rest on it) and a question that waits for an answer are refused with `422`.
+
+`POST /v1/records/{id}/remove` takes `{"by": "ana", "dry_run": false}` and answers `{id, handle,
+remove, related, rules}`, `remove` being `removed`, `already removed` or, for a dry run, `would be
+removed` with the `record` itself. The feed says `record:removed` (`record`, `by`). No MCP tool
+removes a record; in Community anything that holds the shared `AV_TOKEN` can call the route, and a daemon built on
+Margincode restricts it with `Guarded::RemoveRecord`, asked for a dry run too.
 
 A record written earlier can be held too, by a dream: a `suspect` verdict ([below](#a-second-look-at-records-dreams-and-verdicts))
 holds its record at once with the reason `a dream judged it suspect`, at most
@@ -3870,10 +4085,11 @@ opens with a warning naming the culprit merge.
 - **Codex, Grok Build, Gemini CLI, Cursor Agent**: `av init --for codex|grok|gemini|cursor` merges the
   MCP server into `$CODEX_HOME/config.toml` (default `~/.codex`), `~/.grok/config.toml`,
   `~/.gemini/settings.json` or `~/.cursor/mcp.json`, keeps everything else in the file and the
-  file as it was before av as `*.bak`. With a token, the file only names `AV_TOKEN` (Codex
-  `bearer_token_env_var`, Grok and Gemini `${AV_TOKEN}` in a header), never the token; Cursor's
-  holds the token itself and is then readable by its owner only, since Cursor opened from the
-  desktop does not see a shell's variables. All four also get an `X-Av-Agent` header: the `--agent` (or `AV_AGENT`) name, else `codex`, `grok`, `gemini` or `cursor`.
+  file as it was before av as `*.bak`. With `AV_TOKEN` or `--token` given, the file only names the
+  variable (Codex `bearer_token_env_var`, Grok and Gemini `${AV_TOKEN}` in a header), never the
+  token. After `av login` or `av start` that variable is not set, so they get the login's token
+  itself and their file is then readable by its owner only. Cursor's always holds the token, since
+  Cursor opened from the desktop does not see a shell's variables. All four also get an `X-Av-Agent` header: the `--agent` (or `AV_AGENT`) name, else `codex`, `grok`, `gemini` or `cursor`.
   An empty or blank config file is read as `{}`. Gemini gets no hooks: it calls `start_task`/`claim_task` and
   `get_context` itself. Cursor gets `sessionStart` (the pack as `additional_context`),
   `postToolUse` on `Write|Delete` (a checkpoint; notices as `additional_context`) and `stop` (the

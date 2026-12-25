@@ -46,7 +46,8 @@ pub(crate) async fn run_backup(st: &AppState, repo: &str) -> Result<BackupState>
     };
     if state.advance {
         // a failed or refused advance is logged; the push goes on as it would without it
-        match advance_trunk(st, repo, &remote, ADVANCE_BRANCH).await {
+        let shown = without_credentials(&remote);
+        match advance_trunk(st, repo, &remote, &shown, ADVANCE_BRANCH).await {
             Ok(Advance::Diverged {
                 trunk,
                 remote: theirs,
@@ -172,7 +173,7 @@ pub(crate) async fn push_backup(
 }
 
 /// Asks the `MergeGuard` about a caller's change to `repo`'s backup (`Guarded::Backup`).
-async fn guard(st: &AppState, repo: &str, action: BackupAction<'_>) -> Result<()> {
+pub(crate) async fn guard(st: &AppState, repo: &str, action: BackupAction<'_>) -> Result<()> {
     st.ask_guard(Guarded::Backup { repo, action })
         .await
         .map_err(|reason| AvError::IllegalState(format!("cannot change the backup: {reason}")))
@@ -181,21 +182,22 @@ async fn guard(st: &AppState, repo: &str, action: BackupAction<'_>) -> Result<()
 /// The remote branch trunk advances from when none is named.
 pub const ADVANCE_BRANCH: &str = "main";
 
-/// Advances `repo`'s trunk from `branch` of `remote` (`Vcs::advance_trunk`) under the merge
-/// lock. When trunk moved it does for main what a merge does: a `trunk:advanced` event (with
-/// `rewritten: true` when that was no fast-forward), and main's index and the lean-build config
-/// brought to the new trunk, whatever the outcome (`finish_index`).
+/// Advances `repo`'s trunk from `branch` of `remote` (`Vcs::advance_trunk`), which the event calls
+/// `shown`, under the merge lock. When trunk moved it does for main what a merge does: a
+/// `trunk:advanced` event (with `rewritten: true` when that was no fast-forward), and main's index
+/// and the lean-build config brought to the new trunk, whatever the outcome (`finish_index`).
 pub(crate) async fn advance_trunk(
     st: &AppState,
     repo: &str,
     remote: &str,
+    shown: &str,
     branch: &str,
 ) -> Result<Advance> {
     let _guard = crate::flow::MERGE_LOCK.lock().await;
     let outcome = st.vcs.advance_trunk(repo, remote, branch).await?;
     if let Advance::FastForwarded { from, to } | Advance::Rewritten { from, to } = &outcome {
         let mut payload = json!({
-            "from": from, "to": to, "remote": without_credentials(remote), "branch": branch,
+            "from": from, "to": to, "remote": shown, "branch": branch,
         });
         if matches!(outcome, Advance::Rewritten { .. }) {
             tracing::info!(%repo, from = %from.0, to = %to.0, "main followed a rewritten history");
@@ -308,7 +310,12 @@ pub(crate) async fn post_advance(
         branch,
     };
     guard(&st, &repo, action).await?;
-    let outcome = advance_trunk(&st, &repo, &remote, branch).await?;
+    let outcome = advance_trunk(&st, &repo, &remote, &shown_remote, branch).await?;
+    Ok(advanced(&st, &repo, branch, outcome))
+}
+
+/// The answer to an advance; a trunk that moved is pushed to the backup.
+pub(crate) fn advanced(st: &AppState, repo: &str, branch: &str, outcome: Advance) -> Response {
     if let Advance::Diverged {
         trunk,
         remote: theirs,
@@ -320,15 +327,15 @@ pub(crate) async fn post_advance(
             short(&theirs.0)
         );
         let body = json!({"outcome": "diverged", "trunk": trunk, "remote": theirs, "error": error});
-        return Ok((StatusCode::CONFLICT, Json(body)).into_response());
+        return (StatusCode::CONFLICT, Json(body)).into_response();
     }
     if matches!(
         outcome,
         Advance::FastForwarded { .. } | Advance::Rewritten { .. }
     ) {
-        spawn_backup(&st, &repo);
+        spawn_backup(st, repo);
     }
-    Ok(Json(outcome).into_response())
+    Json(outcome).into_response()
 }
 
 fn short(hex: &str) -> &str {

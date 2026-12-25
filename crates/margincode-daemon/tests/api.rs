@@ -2478,6 +2478,7 @@ impl margincode_daemon::MergeGuard for BackupGuard {
             BackupAction::Advance { remote, branch } => {
                 format!("{repo}: advance from {remote} {branch}")
             }
+            BackupAction::Sent { branch } => format!("{repo}: sent {branch}"),
         };
         self.asked.lock().unwrap().push(what);
         if self.allow {
@@ -5487,7 +5488,9 @@ impl margincode_daemon::MergeGuard for Refuse {
             | margincode_daemon::Guarded::ReleaseHeld { .. }
             | margincode_daemon::Guarded::ReadHeld { .. }
             | margincode_daemon::Guarded::HoldRecord { .. }
+            | margincode_daemon::Guarded::RemoveRecord { .. }
             | margincode_daemon::Guarded::ReadSessions { .. }
+            | margincode_daemon::Guarded::ImportRecords { .. }
             | margincode_daemon::Guarded::ActAs { .. } => {
                 return Ok(());
             }
@@ -8147,4 +8150,61 @@ async fn submit_review_and_handoff_tell_their_writer_what_was_held() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(says_held(&body["held"]), "{body}");
+}
+
+#[tokio::test]
+async fn a_person_puts_a_task_back_for_the_next_agent() {
+    let e = env().await;
+    let t = start_task(&e, "Greet by name").await;
+    let tid = margincode_core::TaskId(id(&t).parse().unwrap());
+    // the agent holds it and has recorded nothing: neither keeps a person from it
+    let task = e.state.put_back(tid, "Maya").await.unwrap();
+    assert_eq!(task.status.as_str(), "handed_off");
+    assert_eq!((task.owner_agent.as_str(), task.generation), ("Maya", 2));
+    let records = e.store.task_records(tid).await.unwrap();
+    let last = records.iter().max_by_key(|r| r.created_at).unwrap();
+    assert_eq!(
+        (last.kind.as_str(), last.author_agent.as_str()),
+        ("handoff", "Maya")
+    );
+    assert_eq!(
+        last.summary,
+        "Maya took claude off this task: any agent may take it"
+    );
+
+    let uri = format!("/v1/tasks/{tid}/records");
+    let note = json!({"kind": "note", "summary": "late", "agent": "claude"});
+    let (s, b) = call_as(&e.app, "POST", &uri, Some(note), Some(1)).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert!(
+        b["error"].as_str().unwrap().contains("claim lost: Maya"),
+        "{b}"
+    );
+
+    // the agent it was taken from may have it again, through `next`, with what it left
+    let ask = json!({"agent": "claude", "session": "s-next", "repo": "demo"});
+    let (s, b) = call(&e.app, "POST", "/v1/backlog/next", Some(ask)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(
+        (b["from"].as_str(), b["task"]["id"].as_str()),
+        (Some("handoff"), t["task"]["id"].as_str()),
+        "{b}"
+    );
+    assert!(
+        b["bundle"]
+            .to_string()
+            .contains("Go on from the code and the notes claude left."),
+        "{b}"
+    );
+
+    let done = json!({"agent": "claude"});
+    call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{tid}/abandon"),
+        Some(done),
+    )
+    .await;
+    let refused = e.state.put_back(tid, "Maya").await.unwrap_err();
+    assert!(refused.to_string().contains("abandoned"), "{refused}");
 }

@@ -16,6 +16,51 @@
   `av constitution`; both now work in a checkout without `--repo`, and a repository holds up to
   twenty articles instead of ten. `av` does not read what you type: the agent is told at the start
   of its session.
+- **From a board to a working agent in one line.** The line a board gives you
+  (`curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start URL CODE`, or
+  `npx --yes margincode@latest start URL CODE`) installs `av`, signs in with the one-time code, sends
+  the project, connects the agent (`--for`, default Claude Code) and starts it with its first job. It
+  shows all of that first and asks once. With `av` installed, `av start URL CODE` does the same.
+  A tool with no command to open it with (Cursor, say) is connected all the same, and `av` prints
+  the first job to paste into it.
+- **Send a project to a daemon on another machine.** `av send` sends the default branch with its
+  history, never a file git ignores or that is not committed; `--notes-only` keeps the code here
+  and only the notes there. Until now such a daemon could only add a path or a mount of its own.
+  Each agent session that starts in the project then sends the commits that branch gained since;
+  `av send --stop` ends that. A project sent with `--name` is that one for the folder's sessions from
+  then on. `av pull` brings what was merged on the daemon back into your
+  checkout, and never touches commits or changes of your own.
+- **Codex, Grok Build and Gemini CLI stay connected after a login.** `av login` and `av start` write
+  the login's token into their configuration, once it is readable by its owner only. Before, the
+  entry read `AV_TOKEN`, which a login does not set, so Margincode's tools were refused in every
+  session started by hand. A token given in `AV_TOKEN` or `--token` is still only named there.
+- **A note is signed by the tool that wrote it.** Claude Code, Codex, Cursor, Gemini CLI and Grok
+  write their notes with `av record`, which signed them all as `agent`: one tool showed as two
+  agents, and its notes were not counted as its own. Without `--agent` or `AV_AGENT`, `av record`,
+  `av ask` and `av submit --record` now take the name of the tool whose shell runs them, such as
+  `claude-code`.
+- **A second sign-in brings no older notes.** Each `av init`, `av login` or `av start` read 200 more
+  notes from the project's git history, further back every time. What was read before counts now.
+  `av repo mine` still goes further back.
+- **A note with a password in it can be taken out for good.** `av remove rec:ID` shows the note, asks a
+  person at a terminal, and takes its words out of every table: search and its vectors, packs, what
+  dreams said of it, the reason it was held for. The note it had replaced stays replaced, and reading
+  the same rule file, git history or claude-mem again does not bring it back, nor does an older
+  export (`av import FILE`). It names the notes
+  that may hold the same words and the rules made from it: those stay until a person removes them
+  too. Git, backups and exports made before, and what agents have read, are out of its reach, so
+  change a leaked password first. `POST /v1/records/{id}/remove` (`{by, dry_run}`),
+  `Guarded::RemoveRecord`, the event `record:removed`, migration 0045. No MCP tool removes a note.
+  A removed note is in no export.
+- **Your notes move with you.** `av import memory.ndjson` reads what `av export` wrote back in, on
+  another computer or from your own to Margincode Cloud and back. Notes keep their ids, authors and
+  times, and a corrected, disputed or held note stays so. The same file twice adds nothing, and
+  neither do notes both computers read from the same git history. Every note passes the write screen
+  and the secret check again, whatever the file says; a rule agreed on elsewhere waits for a person
+  here; a file that looks like another project's is refused unless you add `--anyway`. `--dry-run`
+  says what would come in. The export now also carries when a task was reverted (`reverted_at`) and
+  the code a verdict was judged against (`anchor_hashes`). For code built on the daemon:
+  `Guarded::ImportRecords` is new.
 - **A project keeps following a branch whose history was rewritten.** `git commit --amend` or a
   rebase, then a forced push, stopped main for good: every advance answered `diverged`, and the
   records were judged against the old code. Main now goes with the rewritten branch, and with a
@@ -78,6 +123,11 @@
   mistake and reverts them. The hooks send the daemon the file's path, the names of the functions and
   a hash that stands for the folder, never the code. No new hook to install; for OpenCode run `av init
   --for opencode` again.
+- **Two agents that take the same next number are told.** Two migrations both called `0042_...` merge
+  without a conflict, and the database breaks later. The later agent now hears it right after it
+  writes the file, with the other's file and the next number nobody has; also when `main` gave the
+  number out meanwhile. It works in any folder that counts up, one file or folder for each number
+  (migrations, decision records, specs), and says nothing where numbers are dates, versions or shared.
 - **`av next` gives out work that overlaps nobody first.** A queued item whose goal names a
   function or file somebody is changing goes behind the others of its priority, and a new task's
   pack names the functions being changed. `overlap_wait_secs` on `POST /v1/backlog/next` holds such
@@ -111,6 +161,21 @@
 - **Lite mode starts at once after a hard stop.** When a machine or a container was cut off, the number
   Postgres left in its pid file could be another program's after the restart. The daemon asked that
   program to stop, waited two minutes, and failed to start. It now leaves that program alone.
+- **`av` works behind a proxy, and trusts what your computer trusts.** It ignored `HTTPS_PROXY`,
+  `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, and knew only the certificate authorities built into it. So
+  on a network that inspects HTTPS, or in a cloud sandbox, every command and hook failed with
+  `UnknownIssuer` or no connection at all while `curl` worked. It now follows those settings, and also
+  accepts a certificate from an authority in the system's store or in `SSL_CERT_FILE`. Certificates are
+  checked as strictly as before, a daemon on this machine is never asked through a proxy, and a
+  failed request says which setting it went through. With `HTTP_PROXY` set, put the host of a daemon
+  on your own network in `NO_PROXY`
+  ([reference](docs/reference.md#behind-a-proxy-or-on-a-network-that-checks-https)).
+- **An agent on your own computer can show what it made.** With a Margincode Cloud workspace, `av
+  submit` sends the pictures and texts the agent put in `target/av-show` of its task (four at most),
+  and the person who decides on the work sees them above the code. Only files in that directory are
+  sent, never through a link, with keys in a text blanked; `av` prints what it sent and where, and
+  `AV_SHOW=off` turns it off. Nothing is sent to a server that can't show them, such as the Community
+  daemon.
 
 ## 0.0.14 (2026-12-24)
 

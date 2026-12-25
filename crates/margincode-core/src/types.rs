@@ -406,6 +406,12 @@ pub struct Record {
     pub released_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub released_by: Option<String>,
+    /// When and by whom a person removed its text for good (`screen::REMOVED_TEXT` is its
+    /// summary since).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_by: Option<String>,
     /// See `NewRecord::source`.
     #[serde(default)]
     pub source: Option<String>,
@@ -415,9 +421,9 @@ pub struct Record {
 }
 
 impl Record {
-    /// Held for a person and not yet released: no other agent is shown it.
+    /// Held for a person and not yet released, or removed by one: no other agent is shown it.
     pub fn held(&self) -> bool {
-        self.held_reason.is_some() && self.released_at.is_none()
+        self.removed_at.is_some() || (self.held_reason.is_some() && self.released_at.is_none())
     }
 }
 

@@ -18,14 +18,21 @@ margincode-agentrun = { path = "../margincode-agentrun" }
 margincode-core = { path = "../margincode-core" }
 chrono.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
+ipnet = "2"
+percent-encoding = "2"
 regex = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
-ureq = { version = "2", features = ["json"] }
+ureq = { version = "2", features = ["json", "socks-proxy"] }
+url = "2"
+webpki-roots = "1"
 uuid.workspace = true
 toml_edit = "0.22"
 rusqlite = { version = "0.32", features = ["bundled"] }
+tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -36,8 +43,8 @@ margincode-index = { path = "../margincode-index" }
 margincode-store = { path = "../margincode-store" }
 margincode-testutil = { path = "../margincode-testutil" }
 margincode-vcs = { path = "../margincode-vcs" }
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 axum.workspace = true
-tempfile = "3"
 tokio.workspace = true
 
 # cargo-binstall: fetch the release archive instead of compiling (names as release.yml builds them).

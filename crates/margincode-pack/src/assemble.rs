@@ -160,6 +160,7 @@ struct Structural {
     seed_set: HashSet<SymbolId>,
     seed_paths: BTreeSet<String>,
     neighbor_paths: BTreeSet<String>,
+    named_paths: BTreeSet<String>,
     contents: HashMap<String, String>,
     /// `sym:` id → test-file factor applied on top of `code_score`.
     code_factor: HashMap<String, f32>,
@@ -229,6 +230,8 @@ const MAX_NEIGHBORS: usize = 40;
 /// stand in for seeds, so what they reference comes in too.
 const HIT_SEEDS: usize = 2;
 const FOCUS_LIMIT: usize = 10;
+/// Files one file name in the goal may mean.
+const NAMED_PER_FILE: usize = 3;
 /// Symbols one identifier named in the goal may seed (a method name shared by many classes).
 const NAMED_PER_IDENT: usize = 4;
 /// How many of the live tasks are read to name the functions they change.
@@ -1249,6 +1252,18 @@ async fn gather_structural(
         .map(|l| l.sym.symbol.path.clone())
         .collect();
     let our_paths: Vec<String> = seed_paths.iter().cloned().collect();
+    let tree_change = if has_head {
+        Some(&task.head_change)
+    } else if has_base {
+        Some(&task.base_change)
+    } else {
+        None
+    };
+    let files = match tree_change {
+        Some(change) => d.vcs.list_files(repo, change).await,
+        None => Ok(vec![]),
+    };
+    let named_paths = paths_named(&named_files, files.as_deref().unwrap_or_default());
 
     let wanted: BTreeSet<String> = located.iter().map(|l| l.sym.symbol.path.clone()).collect();
     let mut contents: HashMap<String, String> = HashMap::new();
@@ -1409,10 +1424,8 @@ async fn gather_structural(
     own.retain(|r| !r.held());
     let (asked, answers) = question_items(&own);
     items.extend(asked);
-    let anchored = d
-        .store
-        .records_anchored_to(repo, &our_paths, &qnames)
-        .await?;
+    let about: Vec<String> = seed_paths.union(&named_paths).cloned().collect();
+    let anchored = d.store.records_anchored_to(repo, &about, &qnames).await?;
     // a repo's memory with no focus has no code to anchor on: what the repo learned last
     let recent = if own_checkout && focus.is_none() {
         d.store
@@ -1438,6 +1451,7 @@ async fn gather_structural(
         hops_by_sym: &hops_by_sym,
         seed_paths: &seed_paths,
         neighbor_paths: &neighbor_paths,
+        named_paths: &named_paths,
     };
     // A merge into main that did not apply: its paths, and what the other side recorded about them.
     let conflicts: BTreeSet<String> = if task.status == TaskStatus::Conflicted {
@@ -1468,12 +1482,12 @@ async fn gather_structural(
         if origins.hidden(rec, reader) {
             continue;
         }
-        let (hops, stale, on_seed, changed) =
+        let (hops, stale, on_seed, changed, gone) =
             anchors.standing(&origins.judged(rec, reader)).await?;
         let origin = origins.of(rec, reader);
         let draft = origins.unchecked_draft(rec, reader);
         let (id, texts) = record_texts(rec, stale, changed, origins.whence(rec, reader));
-        let factor = record_factor(rec, task, changed, origin, draft);
+        let factor = record_factor(rec, task, changed, origin, draft) * gone_factor(rec, gone);
         if rec.kind == RecordKind::Intent && rec.task_id == task.id {
             items.push(rec_item(rec, id, Section::Task, 0.9, texts).because("task"));
         } else if rec.kind == RecordKind::Review && rec.task_id == task.id && owner_at_work {
@@ -1696,18 +1710,9 @@ async fn gather_structural(
             .because("map"),
         );
     }
-    let tree_change = if has_head {
-        Some(&task.head_change)
-    } else if has_base {
-        Some(&task.base_change)
-    } else {
-        None
-    };
-    if let Some(change) = tree_change {
-        match d.vcs.list_files(repo, change).await {
-            Ok(files) => items.extend(repo_tree_item(&files, &skeleton_paths)),
-            Err(e) => degraded.push(format!("repo layout unavailable: {e}")),
-        }
+    match &files {
+        Ok(files) => items.extend(repo_tree_item(files, &skeleton_paths)),
+        Err(e) => degraded.push(format!("repo layout unavailable: {e}")),
     }
 
     Ok(Structural {
@@ -1720,6 +1725,7 @@ async fn gather_structural(
         seed_set,
         seed_paths,
         neighbor_paths,
+        named_paths,
         contents,
         code_factor,
         located: located.into_iter().map(|l| l.sym).collect(),
@@ -1988,8 +1994,8 @@ async fn include_record(
             * record_factor(rec, task, false, origin, draft);
         return Ok(());
     }
-    let (hops, stale, on_seed, changed) = if rec.anchors.is_empty() {
-        (score::FAR_HOPS, false, false, false)
+    let (hops, stale, on_seed, changed, gone) = if rec.anchors.is_empty() {
+        (score::FAR_HOPS, false, false, false, false)
     } else {
         AnchorCtx {
             index: d.index,
@@ -2001,12 +2007,13 @@ async fn include_record(
             hops_by_sym: &parts.hops_by_sym,
             seed_paths: &parts.seed_paths,
             neighbor_paths: &parts.neighbor_paths,
+            named_paths: &parts.named_paths,
         }
         .standing(&parts.origins.judged(rec, parts.reader))
         .await?
     };
     let (id, texts) = record_texts(rec, stale, changed, parts.origins.whence(rec, parts.reader));
-    let factor = record_factor(rec, task, changed, origin, draft);
+    let factor = record_factor(rec, task, changed, origin, draft) * gone_factor(rec, gone);
     if rec.kind == RecordKind::Intent && rec.task_id == task.id {
         parts.gathered.items.push(
             rec_item(
@@ -2128,6 +2135,7 @@ struct AnchorCtx<'a> {
     hops_by_sym: &'a HashMap<SymbolId, u8>,
     seed_paths: &'a BTreeSet<String>,
     neighbor_paths: &'a BTreeSet<String>,
+    named_paths: &'a BTreeSet<String>,
 }
 
 /// Resolves one anchor at `head` in `(repo, scope)` and reports
@@ -2183,14 +2191,17 @@ pub(crate) async fn record_flags(
 
 impl AnchorCtx<'_> {
     /// (hops from the seeds, any anchor stale, anchored directly on a seed symbol, any anchored code
-    /// changed since the record was written)
-    async fn standing(&self, rec: &Record) -> Result<(u8, bool, bool, bool)> {
+    /// changed since the record was written, no anchored file left)
+    async fn standing(&self, rec: &Record) -> Result<(u8, bool, bool, bool, bool)> {
         if rec.anchors.is_empty() {
-            return Ok((1, false, false, false));
+            return Ok((1, false, false, false, false));
         }
         let (mut best, mut stale, mut on_seed, mut changed) = (FAR_HOPS, false, false, false);
+        let mut gone = true;
         let path_only = |path: &str| {
-            if self.seed_paths.contains(path) {
+            if self.named_paths.contains(path) {
+                0
+            } else if self.seed_paths.contains(path) {
                 1
             } else if self.neighbor_paths.contains(path) {
                 2
@@ -2206,6 +2217,7 @@ impl AnchorCtx<'_> {
             .await?;
             stale |= s;
             changed |= c;
+            gone &= !exists;
             match res {
                 AnchorResolution::Symbol(id) => {
                     on_seed |= self.seed_set.contains(&id);
@@ -2221,7 +2233,7 @@ impl AnchorCtx<'_> {
                 AnchorResolution::Stale => {}
             }
         }
-        Ok((best, stale, on_seed, changed))
+        Ok((best, stale, on_seed, changed, gone))
     }
 }
 
@@ -2300,6 +2312,28 @@ fn record_factor(
         f *= origin.factor;
     }
     f
+}
+
+/// A commit's note about files that are all gone tells how the project was, not how it is: it ranks
+/// below one about code that is there. What an agent or a person wrote keeps its rank.
+fn gone_factor(rec: &Record, gone: bool) -> f32 {
+    if gone && history::is_mined(&rec.author_agent) {
+        score::GONE_FACTOR
+    } else {
+        1.0
+    }
+}
+
+/// The files of the project the goal names. A name alone that fits many of them (`index.ts`) names
+/// none.
+fn paths_named(named: &[String], files: &[String]) -> BTreeSet<String> {
+    named
+        .iter()
+        .map(|n| files.iter().filter(|f| lexical::names_file(n, f)))
+        .filter(|fits| fits.clone().count() <= NAMED_PER_FILE)
+        .flatten()
+        .cloned()
+        .collect()
 }
 
 /// Top-level entries with file counts, and each top directory's direct children; files already shown as skeletons are not repeated.

@@ -162,6 +162,17 @@
   sent, never through a link, with keys in a text blanked; `av` prints what it sent and where, and
   `AV_SHOW=off` turns it off. Nothing is sent to a server that can't show them, such as the Community
   daemon.
+- **The first agent on a project reads about the code that is there.** Notes that come from git
+  history were ranked by age alone, so the context of a first task was mostly about files deleted
+  years ago. A commit's note whose files are all gone now comes after the others, and notes on a file
+  the task's goal names (`README.md`, `src/cart.py`) come first, also when av reads no functions in
+  that file.
+- **The newest commit is the newest note.** Notes from git history were saved newest commit first, so
+  every list that shows the newest note on top (`av context` without a task, a board's memory page)
+  opened with the oldest commits.
+- **A first checkout of a large project needs far less memory.** `av task start --checkout` and `av
+  next --checkout` made the daemon hold every file of the project beside the answer it was writing: a
+  project of 370 MB took almost 1 GB, now half of that.
 
 ## 0.0.14 (2026-12-24)
 

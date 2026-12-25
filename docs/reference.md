@@ -2465,7 +2465,7 @@ own work start a task by itself.
   -- <command>` ([Many agents at once](#many-agents-at-once)).
 
 `av next` takes the next task by hand, and `av next --item ID` one certain task (a backlog item's or
-a task's id); it fails when that one is not waiting for you.
+a task's id), whatever its tags and whichever agent it is kept for, since you picked it.
 
 **Where the files are.** With the daemon on this computer, in its workspace of the task. With a
 daemon on another machine (Margincode Cloud, a team's server), `av next`, `claim`, `task start` and
@@ -2651,7 +2651,8 @@ agent is reserved for it for 10 minutes. `wait_secs` (MCP `wait`, CLI `--wait`, 
 the call until something fits; `dry_run` says what it would give without taking it, which is what
 `av watch` polls: `would`, then `waiting`, the first five that fit the caller now, in order, and
 `waiting_total`, how many there are. `item` (a backlog item's or a task's id, CLI `--item`) limits
-the call to that one. `skip_tasks` (a list of task ids, at most 64, CLI `--skip`) makes that one call
+the call to that one, and gives it whatever its tags and reserve window: a person picked it.
+`skip_tasks` (a list of task ids, at most 64, CLI `--skip`) makes that one call
 pass over those tasks: it does not offer, claim, resume or reserve them, and a waiting call does
 not answer with one. Nothing about them changes; the next call without the list may get them.
 More than 64 is a `400`, an entry that is not a task id a `422`, and an id that names no task is

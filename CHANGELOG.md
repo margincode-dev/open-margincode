@@ -18,7 +18,7 @@
   of the project under `.av/tasks/<task>` inside it, hidden from git, and `av submit` there sends
   your changes. An agent connected over MCP is told how to get it. The copy of a task that ended is
   removed a day later when all of its work was sent. `av remote clone ID` needs no folder any more.
-- **`av next --item ID`** takes one certain task. `POST /v1/backlog/next` takes `item`, and its
+- **`av next --item ID`** takes one certain task, whatever its tags. `POST /v1/backlog/next` takes `item`, and its
   `dry_run` answers `waiting` (the first five that fit) and `waiting_total` beside `would`.
 - **A project keeps following a branch whose history was rewritten.** `git commit --amend` or a
   rebase, then a forced push, stopped main for good: every advance answered `diverged`, and the

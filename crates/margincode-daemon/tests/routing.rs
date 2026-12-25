@@ -2738,6 +2738,13 @@ async fn next_of_one_item_gives_that_item_or_nothing() {
     assert_eq!(body["backlog_id"], second["id"], "{body}");
     let body = next_with(&e, "muse", one).await;
     assert_eq!(body, json!({"task": null, "queued": 1}), "it is taken");
+
+    // its tags and the time it is kept for another agent say who is offered it, not who may do it
+    put_agent(&e, "grok", &["rust"], &[], 1).await;
+    let rust = post_item(&e, "demo", "in rust", &["rust"], 600).await;
+    assert_eq!(peek(&e, "muse").await["waiting_total"], 1);
+    let body = next_with(&e, "muse", json!({"item": rust["id"]})).await;
+    assert_eq!(body["backlog_id"], rust["id"], "{body}");
 }
 
 /// Who is looking for work, for a page that says who will take a queued task.

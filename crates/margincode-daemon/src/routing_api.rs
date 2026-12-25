@@ -572,7 +572,8 @@ struct NextBody {
     /// such an item is only offered after the others of its priority.
     #[serde(default)]
     overlap_wait_secs: u64,
-    /// Only this one: a backlog item or an existing task, by id.
+    /// Only this one: a backlog item or an existing task, by id. A person picked it for the caller,
+    /// which gets it whatever its tags and whoever it is kept for.
     item: Option<Uuid>,
     /// The caller works in its own checkout (`av next --checkout`): the pack or bundle names it
     /// instead of the daemon's workspace path.
@@ -763,12 +764,14 @@ enum Kind {
 
 /// Everything `agent` may be given now, best first (reviews and merges, the agent's own tasks sent
 /// back with requested changes and its own conflicted tasks, then handoffs and backlog items in the
-/// order of `routing::order_for`), and how many items are queued.
-pub(crate) async fn choose(
+/// order of `routing::order_for`), and how many items are queued. `named`: a person picked this one
+/// for the agent, so neither its tags nor the time it is kept for another agent hold it back.
+async fn choose(
     st: &AppState,
     agent: &str,
     repo: Option<&str>,
     profiles: &[Profile],
+    named: Option<Uuid>,
 ) -> Result<(Vec<Choice>, usize)> {
     let mut choices = review_choices(st, agent, repo, profiles).await?;
 
@@ -888,6 +891,10 @@ pub(crate) async fn choose(
             kind.insert(c.task.id.0, Kind::Conflicted);
             items.push(task_item(&c.task, needs, None, c.since, 0));
         }
+    }
+    if let Some(item) = items.iter_mut().find(|i| Some(i.id) == named) {
+        item.needs.clear();
+        item.reserve_secs = 0;
     }
     for item in routing::order_for_excluding(agent, &items, profiles, now, &excluded) {
         choices.push(match kind.get(&item.id) {
@@ -1087,7 +1094,8 @@ async fn next(
         }
         // profiles are read again on each look: one may change while an agent waits
         let profiles = st.store.list_profiles().await?;
-        let (mut choices, queued) = choose(&st, &agent, b.repo.as_deref(), &profiles).await?;
+        let (mut choices, queued) =
+            choose(&st, &agent, b.repo.as_deref(), &profiles, b.item).await?;
         if !b.take.is_empty() {
             choices.retain(|c| b.take.contains(&c.kind()));
         }

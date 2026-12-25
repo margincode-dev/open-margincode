@@ -25,6 +25,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -35,6 +36,9 @@ use crate::ready::Ready;
 use margincode_agentrun::slots;
 
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
+/// How often a busy watch looks at the latest: the daemon forgets who looks after 90 s
+/// (`AppState::looking`).
+const STILL_HERE: Duration = Duration::from_secs(45);
 /// The watch already waits for work, so a watched command's Stop hook (`hook::stop`) must not.
 const HOOK_WAIT: &str = "AV_HOOK_WAIT_SECS";
 
@@ -119,6 +123,24 @@ fn peek(client: &Client, w: &Watch, skip: &[String]) -> Result<Option<Value>> {
         Err(CliError::Api { body, .. }) if body["asleep"] == true => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// Goes on looking while `run` does a task, so that whoever adds the next one is told that this
+/// watch takes it.
+fn while_busy<T>(client: &Client, w: &Watch, skip: &[String], run: impl FnOnce() -> T) -> T {
+    let (done, wait) = mpsc::channel::<()>();
+    let looks = client.in_background();
+    let every = w.every.min(STILL_HERE);
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            while wait.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
+                let _ = peek(&looks, w, skip);
+            }
+        });
+        let ran = run();
+        drop(done);
+        ran
+    })
 }
 
 /// Runs the command and waits for it. `Ok(false)`: it failed. `Err` when a signal came while it
@@ -270,7 +292,7 @@ pub fn run(client: &Client, w: &Watch) -> Result<()> {
             }
             Work::Tasks(ready) => match ready.take(client, &skip) {
                 Ok(Some(task)) => {
-                    let command = ready.command(&task);
+                    let command = ready.command(&task)?;
                     given = Some((ready, task));
                     (command, ready.tool_name().to_owned())
                 }
@@ -297,7 +319,12 @@ pub fn run(client: &Client, w: &Watch) -> Result<()> {
         if std::env::var_os(HOOK_WAIT).is_none() {
             command.env(HOOK_WAIT, "0");
         }
-        let ran = run_command(command, &shown);
+        let last = w.once || w.max_runs.is_some_and(|m| runs + 1 >= m);
+        let ran = if last {
+            run_command(command, &shown)
+        } else {
+            while_busy(client, w, &skip, || run_command(command, &shown))
+        };
         if let (Err(_), Some((ready, task))) = (&ran, &given) {
             ready.kept(task);
         }

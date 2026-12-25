@@ -117,7 +117,7 @@ fn a_new_session_tells_its_person_what_waits_and_its_agent_not_to_start_it() {
     let took = ok(c.av(&["next", "--item", id], &[]).output().unwrap());
     assert!(took.contains(".av/tasks/improve-greeting"), "{took}");
     let gone = ok(c.av(&["next", "--item", id], &[]).output().unwrap());
-    assert!(gone.contains("is not waiting for you"), "{gone}");
+    assert!(gone.contains("is not waiting: "), "{gone}");
 }
 
 #[test]

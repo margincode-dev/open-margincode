@@ -1,8 +1,9 @@
 //! `av watch` without a command: this computer takes a project's tasks as they are added, and the
 //! person's own Claude Code or Codex does them, one at a time, with nobody at the keyboard.
 
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use serde_json::{Value, json};
 
@@ -17,7 +18,7 @@ struct Tool {
     program: &'static str,
     /// The name its MCP session has here (its `clientInfo`), so that its hooks have the same.
     name: &'static str,
-    /// Before the prompt.
+    /// To read the prompt from its standard input.
     args: &'static [&'static str],
 }
 
@@ -42,7 +43,7 @@ const TOOLS: [Tool; 2] = [
         agent: Agent::Codex,
         program: "codex",
         name: "codex",
-        args: &["exec", "--approve-for-me"],
+        args: &["exec", "--approve-for-me", "-"],
     },
 ];
 
@@ -51,6 +52,7 @@ pub struct Ready {
     pub agent: String,
     root: PathBuf,
     tool: &'static Tool,
+    program: PathBuf,
 }
 
 /// A task this computer took.
@@ -66,21 +68,34 @@ fn fail(m: impl Into<String>) -> CliError {
     CliError::Local(m.into())
 }
 
-fn on_path(program: &str) -> bool {
-    let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(&name).is_file()))
+/// `program` in a directory of the `PATH`, with a Windows ending there.
+fn find(program: &str) -> Option<PathBuf> {
+    let endings: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .flat_map(|dir| {
+            endings
+                .iter()
+                .map(move |e| dir.join(format!("{program}{e}")))
+        })
+        .find(|p| p.is_file())
 }
 
-fn tool(asked: Option<Agent>) -> Result<&'static Tool> {
+fn tool(asked: Option<Agent>) -> Result<(&'static Tool, PathBuf)> {
     let Some(asked) = asked else {
-        return TOOLS.iter().find(|t| on_path(t.program)).ok_or_else(|| {
-            fail(
-                "neither Claude Code nor Codex is installed here (no `claude` or `codex` \
-                 command). Another agent CLI works with its own command: `av watch --agent NAME \
-                 -- <command>`",
-            )
-        });
+        return TOOLS
+            .iter()
+            .find_map(|t| Some((t, find(t.program)?)))
+            .ok_or_else(|| {
+                fail(
+                    "neither Claude Code nor Codex is installed here (no `claude` or `codex` \
+                     command). Another agent CLI works with its own command: `av watch --agent \
+                     NAME -- <command>`",
+                )
+            });
     };
     let Some(tool) = TOOLS.iter().find(|t| t.agent == asked) else {
         return Err(fail(format!(
@@ -89,14 +104,14 @@ fn tool(asked: Option<Agent>) -> Result<&'static Tool> {
             asked.name()
         )));
     };
-    if !on_path(tool.program) {
-        return Err(fail(format!(
+    match find(tool.program) {
+        Some(program) => Ok((tool, program)),
+        None => Err(fail(format!(
             "{} is not installed here (no `{}` command)",
             asked.name(),
             tool.program
-        )));
+        ))),
     }
-    Ok(tool)
 }
 
 impl Ready {
@@ -108,7 +123,7 @@ impl Ready {
         named: Option<&str>,
         cwd: &Path,
     ) -> Result<Ready> {
-        let tool = tool(asked)?;
+        let (tool, program) = tool(asked)?;
         let Some((root, here)) = local::known_repo(client, cwd)? else {
             return Err(fail(format!(
                 "this folder is not a project of {}: run av watch in your project's folder",
@@ -125,6 +140,7 @@ impl Ready {
             agent: named.unwrap_or(tool.name).to_owned(),
             root,
             tool,
+            program,
         })
     }
 
@@ -166,14 +182,20 @@ impl Ready {
         }))
     }
 
-    pub fn command(&self, task: &Given) -> Command {
-        let mut command = Command::new(self.tool.program);
+    /// The prompt goes in as a file: an argument has a length limit, and the host's other users
+    /// can read it.
+    pub fn command(&self, task: &Given) -> Result<Command> {
+        let mut prompt = tempfile::tempfile().map_err(|e| fail(e.to_string()))?;
+        prompt
+            .write_all(task.prompt.as_bytes())
+            .and_then(|()| prompt.rewind())
+            .map_err(|e| fail(e.to_string()))?;
+        let mut command = Command::new(&self.program);
         command
             .args(self.tool.args)
-            .arg(&task.prompt)
             .current_dir(&task.dir)
-            .stdin(Stdio::null());
-        command
+            .stdin(prompt);
+        Ok(command)
     }
 
     /// Where the work of a task that is still open is, and how to go on with it.
@@ -219,7 +241,7 @@ impl Ready {
     }
 }
 
-/// What the tool is told. Its words come before the pack, so the call never starts with a `-`.
+/// What the tool is told.
 fn prompt(title: &str, r: &Value, handed: &Handed, folder: &Folder) -> String {
     let given = if handed.bundle { "bundle" } else { "pack" };
     let pack = r[given]["markdown"].as_str().unwrap_or_default();

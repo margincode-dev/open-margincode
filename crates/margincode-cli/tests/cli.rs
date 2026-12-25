@@ -2635,7 +2635,7 @@ fn init_leaves_the_hooks_to_the_claude_code_plugin() {
     std::fs::write(&settings, older(r#"{"margincode@margincode":false}"#)).unwrap();
     let shown = ok(av_env(&url, repo.path(), &env, &["init", "--name", "demo"]));
     assert!(!shown.contains("margincode plugin"), "{shown}");
-    assert_eq!(av_hooks(&read()), 6, "{}", read());
+    assert_eq!(av_hooks(&read()), 8, "{}", read());
 }
 
 /// The plugin's SessionStart hook, run as Claude Code runs it: one line when `av` is missing or
@@ -6061,7 +6061,7 @@ fn hooks_find_av_when_the_agents_path_lacks_it() {
     assert_eq!(first, commands, "a second install changes nothing");
     assert_eq!(
         commands.iter().map(Vec::len).collect::<Vec<_>>(),
-        [6, 4, 3, 3],
+        [8, 4, 3, 3],
         "0.0.12's entries are replaced: {commands:?}"
     );
     let shared = read(&repo.join(".cursor/hooks.json"));

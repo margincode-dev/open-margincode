@@ -4995,8 +4995,8 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 && r["task"].is_null()
             {
                 println!(
-                    "{item} is not waiting for you: it is taken or gone, waits for another task, \
-                     or is held for another agent for now. `av backlog` lists what is there."
+                    "{item} is not waiting: it is taken or gone, or it waits for another task. \
+                     `av backlog` lists what is there."
                 );
                 return Ok(());
             }

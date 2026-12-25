@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::agents::Agent;
 use crate::client::{CliError, Client, Result};
 use crate::handed::{Folder, Handed};
+use crate::start::find;
 use crate::{local, remote, waiting};
 
 /// A tool whose documentation gives a way to work alone that still checks what it runs.
@@ -66,22 +67,6 @@ pub struct Given {
 
 fn fail(m: impl Into<String>) -> CliError {
     CliError::Local(m.into())
-}
-
-/// `program` in a directory of the `PATH`, with a Windows ending there.
-fn find(program: &str) -> Option<PathBuf> {
-    let endings: &[&str] = if cfg!(windows) {
-        &[".exe", ".cmd", ".bat"]
-    } else {
-        &[""]
-    };
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .flat_map(|dir| {
-            endings
-                .iter()
-                .map(move |e| dir.join(format!("{program}{e}")))
-        })
-        .find(|p| p.is_file())
 }
 
 fn tool(asked: Option<Agent>) -> Result<(&'static Tool, PathBuf)> {

@@ -19,6 +19,7 @@ mod ext;
 mod flow;
 mod held;
 mod history;
+mod import_bundle;
 mod import_notes;
 mod indexing;
 mod live;
@@ -427,6 +428,18 @@ impl AppState {
         id: margincode_core::ConventionId,
     ) -> margincode_core::Result<()> {
         self.store.remove_convention(repo, id).await
+    }
+
+    /// Takes task `id` from its agent and puts it up for the next one, with its code and records,
+    /// as `by`, a person: neither the agent's lease nor its records are asked for, and what it
+    /// writes afterwards is refused ("claim lost"). Any agent may claim it, the last one too.
+    /// `IllegalState` unless it is open or conflicted. Without asking the guard.
+    pub async fn put_back(
+        &self,
+        id: TaskId,
+        by: &str,
+    ) -> margincode_core::Result<margincode_core::Task> {
+        flow::put_back(self, id, by).await
     }
 
     pub(crate) fn work_changed(&self) {

@@ -14,6 +14,7 @@ mod export;
 mod follow;
 mod history;
 mod hosts;
+mod import_bundle;
 mod import_notes;
 mod live;
 mod mcp;

@@ -5,7 +5,7 @@
 //! Points: `router_with` (routes), `with_extension` (typed services), `subscribe_events` (with
 //! `events_after` and `last_event_id` to catch up after a lag or a restart), `MergeGuard`,
 //! `CallerResolver` (who sent a request, told to the guard's `check_as`, and the name its agent goes by),
-//! `with_mcp_tools`, `UsageSink`, `CheckpointHook`, `put_profile`, the constitution's reads (`constitution`,
+//! `with_mcp_tools`, `UsageSink`, `CheckpointHook`, `put_profile`, `put_back` (a person takes a task from its agent), the constitution's reads (`constitution`,
 //! `constitution_history`) and the unguarded rule writes (`amend_constitution`, `amend_shared_constitution`,
 //! `add_convention`, `remove_convention`), and `migrate_extension` then `pool` for the
 //! extension's own tables. `AppState::shutdown` turns `true` when the daemon stops, for `customize`'s background tasks.
@@ -186,6 +186,9 @@ pub enum BackupAction<'a> {
     /// `POST /v1/repos/{name}/trunk/advance`: trunk fast-forwarded to `branch` of `remote` when
     /// that descends from it.
     Advance { remote: &'a str, branch: &'a str },
+    /// `POST /v1/repos/{name}/trunk/bundle`: trunk fast-forwarded to the commits a checkout on
+    /// another machine sent, when they descend from it. Only a repository that was itself sent.
+    Sent { branch: &'a str },
 }
 
 /// A write to a repository's shared memory, as `Guarded::MemoryWrite` names it.

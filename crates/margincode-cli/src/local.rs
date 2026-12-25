@@ -39,7 +39,7 @@ fn local(m: impl Into<String>) -> CliError {
     CliError::Local(m.into())
 }
 
-fn healthy(client: &Client) -> bool {
+pub(crate) fn healthy(client: &Client) -> bool {
     client.get_text("/healthz").is_ok()
 }
 
@@ -549,24 +549,24 @@ fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<
     if let Some(repo) = name {
         return Err(local(format!(
             "the daemon at {url} has no repo `{repo}` (it has: {has}). It reads paths on its own \
-             machine, so `av init` adds no repo from this one: pass --name with a repo it has, or \
-             --source PATH with the path as the daemon sees it"
+             machine, so `av init` adds no repo from this one: pass --name with a repo it has, \
+             send this one with `av send`, or pass --source PATH with the path as the daemon sees \
+             it"
         )));
     }
     if let Some(repo) = &wanted
         && some
     {
         println!(
-            "no repo added: {url} has no repo named `{repo}` (it has: {has}). Add this project \
-             there under that name, or run this again with --name and the one this folder holds"
+            "no repo added: {url} has no repo named `{repo}` (it has: {has}). Send this project \
+             there with `av send`, or run this again with --name and the one this folder holds"
         );
         return Ok(None);
     }
-    let named = wanted.map_or_else(String::new, |repo| format!(" under the name `{repo}`"));
     println!(
         "no repo added: {url} does not have this project yet (it has: {has}), so nothing is \
-         remembered for it. Add it there{named}, then start your agent again. (If that machine \
-         can read the project at a path of its own: --source PATH)"
+         remembered for it. Send it there with `av send`, then start your agent again. (If that \
+         machine can read the project at a path of its own: --source PATH)"
     );
     Ok(None)
 }
@@ -599,8 +599,46 @@ pub fn init(
     } else {
         Some(add_repo(client, url, name, source)?)
     };
+    wire(
+        url,
+        token,
+        agents,
+        mcp_json,
+        agent_name,
+        claude_plugin,
+        cursor_project,
+    )?;
+    if agents.contains(&Agent::Claude) {
+        println!(
+            "A one-shot run (claude -p) waits at its end for more work: run it with AV_HOOK_WAIT_SECS=0"
+        );
+    }
+    println!(
+        "Other MCP clients: streamable HTTP at {}, or\n  \
+         av --agent NAME init --for mcp-json --path FILE",
+        mcp_url(url)
+    );
+    Ok(repo)
+}
+
+fn mcp_url(url: &str) -> String {
+    format!("{}/mcp", url.trim_end_matches('/'))
+}
+
+/// Writes av's hooks and MCP server into the config of each of `agents`; the arguments are
+/// `init`'s.
+pub(crate) fn wire(
+    url: &str,
+    token: Option<&str>,
+    agents: &[Agent],
+    mcp_json: Option<&Path>,
+    agent_name: &str,
+    claude_plugin: bool,
+    cursor_project: bool,
+) -> Result<()> {
+    const READS_ENV: &str = " (reads the token from AV_TOKEN when it starts)";
     let named = (agent_name != DEFAULT_AGENT).then_some(agent_name);
-    let mcp_url = format!("{}/mcp", url.trim_end_matches('/'));
+    let mcp_url = mcp_url(url);
     let codex_home = env_path("CODEX_HOME");
     let xdg_config_home = env_path("XDG_CONFIG_HOME");
     let claude_plugin =
@@ -615,6 +653,12 @@ pub fn init(
                 .expect("every agent but mcp-json has a home config"),
         };
         let token_set = token.is_some();
+        // a login's token is in no agent's environment, so the entry holds it; one given with
+        // --token or AV_TOKEN is only named
+        let entry_token = token.map(|t| match crate::login::stored(url) {
+            Some(login) if login.token == t => t,
+            _ => agents::ENV_TOKEN,
+        });
         match agent {
             Agent::Claude => {
                 if !claude_plugin {
@@ -629,9 +673,6 @@ pub fn init(
                 } else {
                     println!("Claude Code hooks: the margincode plugin runs them");
                 }
-                println!(
-                    "  a one-shot run (claude -p) waits at its end for more work: run it with AV_HOOK_WAIT_SECS=0"
-                );
                 // the default name is no one's: MCP then names the session after the client
                 claude_mcp(&mcp_url, token, named);
             }
@@ -642,10 +683,10 @@ pub fn init(
                     "Codex hooks: {} (Codex runs them once you trust them: type /hooks in codex)",
                     hooks_path.display()
                 );
-                agents::install_codex(&path, &mcp_url, named.unwrap_or("codex"), token_set)?
+                agents::install_codex(&path, &mcp_url, named.unwrap_or("codex"), entry_token)?
             }
             Agent::Grok => {
-                agents::install_grok(&path, &mcp_url, named.unwrap_or("grok"), token_set)?;
+                agents::install_grok(&path, &mcp_url, named.unwrap_or("grok"), entry_token)?;
                 let home_dir = home();
                 let hooks_path = home_dir.join(".grok/hooks/av.json");
                 let claude_hooks = agents.contains(&Agent::Claude).then_some(!claude_plugin);
@@ -659,7 +700,7 @@ pub fn init(
                 }
             }
             Agent::Gemini => {
-                agents::install_gemini(&path, &mcp_url, named.unwrap_or("gemini"), token_set)?
+                agents::install_gemini(&path, &mcp_url, named.unwrap_or("gemini"), entry_token)?
             }
             Agent::Cursor => {
                 let name = named.unwrap_or("cursor");
@@ -701,10 +742,15 @@ pub fn init(
         if agent != Agent::Claude {
             let note = match (agent, token_set) {
                 (_, false) => "",
-                (Agent::Cursor | Agent::Antigravity | Agent::Opencode, true) => {
+                (Agent::Codex | Agent::Grok | Agent::Gemini, true)
+                    if entry_token == Some(agents::ENV_TOKEN) =>
+                {
+                    READS_ENV
+                }
+                (Agent::McpJson, true) => READS_ENV,
+                (_, true) => {
                     " (the token is written into the file: run `av init` again when it changes)"
                 }
-                (_, true) => " (reads the token from AV_TOKEN when it starts)",
             };
             println!(
                 "{} MCP server `{}`: {}{note}",
@@ -722,11 +768,7 @@ pub fn init(
             );
         }
     }
-    println!(
-        "Other MCP clients: streamable HTTP at {mcp_url}, or\n  \
-         av --agent NAME init --for mcp-json --path FILE"
-    );
-    Ok(repo)
+    Ok(())
 }
 
 /// The end of `av init` and `av login`: what to do next, after everything they set up. `repo` is
@@ -2396,15 +2438,15 @@ mod tests {
         match agent {
             Agent::Claude => install_claude_hooks(&path).unwrap(),
             Agent::Codex => {
-                agents::install_codex(&path, URL, "codex", true).unwrap();
+                agents::install_codex(&path, URL, "codex", Some("t0k3n")).unwrap();
                 install_codex_hooks(path.parent().unwrap()).unwrap();
             }
             Agent::Grok => {
-                agents::install_grok(&path, URL, "grok", true).unwrap();
+                agents::install_grok(&path, URL, "grok", Some("t0k3n")).unwrap();
                 // false, and no hooks file, when Claude's settings already load av's hooks
                 install_grok_hooks(home, None).unwrap();
             }
-            Agent::Gemini => agents::install_gemini(&path, URL, "gemini", true).unwrap(),
+            Agent::Gemini => agents::install_gemini(&path, URL, "gemini", Some("t0k3n")).unwrap(),
             Agent::Cursor => {
                 agents::install_url_server(&path, URL, "cursor", Some("t0k3n")).unwrap();
                 install_cursor_hooks(path.parent().unwrap(), "cursor", false).unwrap();

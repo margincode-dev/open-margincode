@@ -125,6 +125,10 @@ pub(crate) fn routes() -> Router<AppState> {
             )),
         )
         .route(
+            "/v1/repos/{name}/import/bundle",
+            post(crate::import_bundle::post_bundle),
+        )
+        .route(
             "/v1/reindex",
             post(crate::reindex::reindex).get(crate::reindex::reindex_job),
         )
@@ -204,6 +208,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(
             "/v1/repos/{name}/trunk/advance",
             post(crate::backup::post_advance),
+        )
+        .route(
+            "/v1/repos/{name}/trunk/bundle",
+            get(crate::import_bundle::get_newer).post(crate::import_bundle::post_newer),
         )
         .route("/v1/maintenance/prune", post(prune))
         .route("/v1/repos/{name}/outbox", get(outbox))
@@ -308,6 +316,7 @@ pub async fn sync_repos(st: &AppState) -> Result<usize> {
         .into_iter()
         .map(|r| r.name)
         .collect();
+    crate::import_bundle::clear_staging(st);
     let mut added = 0;
     for name in st.vcs.list_repos().await? {
         if !known.contains(&name) {
@@ -332,51 +341,7 @@ async fn add_repo(
     }
     // before any job, so `wait: false` (what `av repo add` sends) gets the hint as its answer
     visible_source(&req.git_source)?;
-    let job = ImportJob {
-        name: req.name.clone(),
-        state: "running",
-        main_change: None,
-        indexed_files: None,
-        mined_records: None,
-        error: None,
-        started_at: chrono::Utc::now(),
-        finished_at: None,
-    };
-    {
-        let mut jobs = st.imports.lock().unwrap_or_else(|e| e.into_inner());
-        if jobs.get(&req.name).is_some_and(|j| j.state == "running") {
-            return Err(AvError::IllegalState(format!(
-                "an import of {} is already running; poll GET /v1/repos/{}/import",
-                req.name, req.name
-            ))
-            .into());
-        }
-        jobs.insert(req.name.clone(), job.clone());
-    }
-    let run = {
-        let st = st.clone();
-        let (name, src, mine) = (req.name.clone(), req.git_source.clone(), req.mine_history);
-        tokio::spawn(async move {
-            let done = import(&st, &name, &src, mine).await;
-            let mut jobs = st.imports.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(job) = jobs.get_mut(&name) {
-                job.finished_at = Some(chrono::Utc::now());
-                match &done {
-                    Ok((main, files, mined)) => {
-                        job.state = "done";
-                        job.main_change = Some(main.clone());
-                        job.indexed_files = Some(*files);
-                        job.mined_records = *mined;
-                    }
-                    Err(e) => {
-                        job.state = "failed";
-                        job.error = Some(e.to_string());
-                    }
-                }
-            }
-            done
-        })
-    };
+    let (job, run) = start_import(&st, &req.name, req.git_source, None, req.mine_history)?;
     if !req.wait {
         return Ok((axum::http::StatusCode::ACCEPTED, Json(job)));
     }
@@ -388,6 +353,62 @@ async fn add_repo(
         Ok(Err(e)) => Err(e.into()),
         Err(e) => Err(AvError::Index(format!("import of {} stopped: {e}", req.name)).into()),
     }
+}
+
+type Imported = (ChangeId, usize, Option<usize>);
+
+/// Imports the git repository `src` as `name` on its own task. `staging` is the directory `src`
+/// is in when it was sent by a client: `src` is then no path to remember, and the directory goes
+/// when the import ends.
+pub(crate) fn start_import(
+    st: &AppState,
+    name: &str,
+    src: PathBuf,
+    staging: Option<tempfile::TempDir>,
+    mine_history: usize,
+) -> Result<(ImportJob, tokio::task::JoinHandle<Result<Imported>>)> {
+    let job = ImportJob {
+        name: name.to_owned(),
+        state: "running",
+        main_change: None,
+        indexed_files: None,
+        mined_records: None,
+        error: None,
+        started_at: chrono::Utc::now(),
+        finished_at: None,
+    };
+    {
+        let mut jobs = st.imports.lock().unwrap_or_else(|e| e.into_inner());
+        if jobs.get(name).is_some_and(|j| j.state == "running") {
+            return Err(AvError::IllegalState(format!(
+                "an import of {name} is already running; poll GET /v1/repos/{name}/import"
+            )));
+        }
+        jobs.insert(name.to_owned(), job.clone());
+    }
+    let (st, name) = (st.clone(), name.to_owned());
+    let run = tokio::spawn(async move {
+        let done = import(&st, &name, &src, staging.is_none(), mine_history).await;
+        drop(staging);
+        let mut jobs = st.imports.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(job) = jobs.get_mut(&name) {
+            job.finished_at = Some(chrono::Utc::now());
+            match &done {
+                Ok((main, files, mined)) => {
+                    job.state = "done";
+                    job.main_change = Some(main.clone());
+                    job.indexed_files = Some(*files);
+                    job.mined_records = *mined;
+                }
+                Err(e) => {
+                    job.state = "failed";
+                    job.error = Some(e.to_string());
+                }
+            }
+        }
+        done
+    });
+    Ok((job, run))
 }
 
 /// Refuses a `git_source` the daemon cannot see: missing, not a directory, or neither a git work tree nor a bare
@@ -430,9 +451,11 @@ async fn import(
     st: &AppState,
     name: &str,
     src: &std::path::Path,
+    remember_source: bool,
     mine_history: usize,
-) -> Result<(ChangeId, usize, Option<usize>)> {
-    let source = src.canonicalize().ok();
+) -> Result<Imported> {
+    // the path as imported, for a repository that was not sent here
+    let source = remember_source.then(|| src.canonicalize().ok()).flatten();
     let source = source.as_deref().and_then(|p| p.to_str());
     let main = match cut_off(st, name, source).await? {
         Some(main) => main,
@@ -442,7 +465,7 @@ async fn import(
     crate::build_cache::ensure_logged(st, name).await;
     // mining is no reason for an import to fail: that is logged (`av repo mine` can try again)
     let mined = if mine_history > 0 {
-        match crate::history::mine(st, name, mine_history, None).await {
+        match crate::history::mine(st, name, mine_history, None, true).await {
             Ok(m) => Some(m.records),
             Err(e) => {
                 tracing::warn!(repo = name, error = %e, "mining git history failed");

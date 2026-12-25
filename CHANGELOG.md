@@ -20,6 +20,27 @@
   removed a day later when all of its work was sent. `av remote clone ID` needs no folder any more.
 - **`av next --item ID`** takes one certain task, whatever its tags. `POST /v1/backlog/next` takes `item`, and its
   `dry_run` answers `waiting` (the first five that fit) and `waiting_total` beside `would`.
+- **From a board to a working agent in one line.** The line a board gives you
+  (`curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start URL CODE`, or
+  `npx --yes margincode@latest start URL CODE`) installs `av`, signs in with the one-time code, sends
+  the project, connects the agent (`--for`, default Claude Code) and starts it with its first job. It
+  shows all of that first and asks once. With `av` installed, `av start URL CODE` does the same.
+  A tool with no command to open it with (Cursor, say) is connected all the same, and `av` prints
+  the first job to paste into it.
+- **Send a project to a daemon on another machine.** `av send` sends the default branch with its
+  history, never a file git ignores or that is not committed; `--notes-only` keeps the code here
+  and only the notes there. Until now such a daemon could only add a path or a mount of its own.
+  Each agent session that starts in the project then sends the commits that branch gained since;
+  `av send --stop` ends that. A project sent with `--name` is that one for the folder's sessions from
+  then on. `av pull` brings what was merged on the daemon back into your
+  checkout, and never touches commits or changes of your own.
+- **Codex, Grok Build and Gemini CLI stay connected after a login.** `av login` and `av start` write
+  the login's token into their configuration, which is then readable by its owner only. Before, the
+  entry read `AV_TOKEN`, which a login does not set, so Margincode's tools were refused in every
+  session started by hand. A token given in `AV_TOKEN` or `--token` is still only named there.
+- **A second sign-in brings no older notes.** Each `av init`, `av login` or `av start` read 200 more
+  notes from the project's git history, further back every time. What was read before counts now.
+  `av repo mine` still goes further back.
 - **A project keeps following a branch whose history was rewritten.** `git commit --amend` or a
   rebase, then a forced push, stopped main for good: every advance answered `diverged`, and the
   records were judged against the old code. Main now goes with the rewritten branch, and with a

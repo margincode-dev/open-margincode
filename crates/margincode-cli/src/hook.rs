@@ -567,6 +567,12 @@ fn session_start_in(
             None
         }
     };
+    if let Some(line) = dir
+        .as_deref()
+        .and_then(|d| crate::send::stuck(client.base(), d))
+    {
+        lines.push(line);
+    }
     match host {
         Host::Claude if shown.is_some() => println!(
             "{}",
@@ -584,6 +590,9 @@ fn session_start_in(
             json!({"injectSteps": [{"systemMessage": {"systemMessage": lines.join("\n")}}]})
         ),
         Host::Cursor => println!("{}", json!({"additional_context": lines.join("\n")})),
+    }
+    if let Some(dir) = &dir {
+        crate::send::follow(client.base(), dir);
     }
     if let Some(session) = session {
         snapshot_footprint(client, &session, start.as_deref(), task_ws_root);
@@ -812,8 +821,8 @@ fn no_memory(client: &Client, dir: &Path, via: Via, failed: Option<CliError>) ->
             let address = crate::login::stored(url).map_or_else(|| url.to_owned(), |l| l.issuer);
             Some(format!(
                 "av: this session starts without memory: {url} has no project named `{name}`. \
-                 Tell the user to add it there under that name, or to run `av login {address} \
-                 --name NAME` here with the name the project has there."
+                 Tell the user: `av send` here adds it, and if it is there under another name, \
+                 `av login {address} --name NAME` here connects it."
             ))
         }
         _ if via == Via::Default => {

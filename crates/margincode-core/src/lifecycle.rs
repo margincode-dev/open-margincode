@@ -19,12 +19,14 @@ pub enum Event {
     /// A merged task's change was reverted on main; the task goes back to its owner.
     Revert,
     Abandon,
+    /// A person takes the task from its agent and puts it up for the next one.
+    PutBack,
 }
 
 impl Event {
     pub fn feed_kind(self) -> &'static str {
         match self {
-            Event::Handoff => "handoff",
+            Event::Handoff | Event::PutBack => "handoff",
             Event::Claim => "claim",
             Event::Submit => "submit",
             Event::RequestChanges => "request_changes",
@@ -44,6 +46,7 @@ pub fn next(status: TaskStatus, event: Event) -> Result<TaskStatus> {
     use TaskStatus as S;
     match (status, event) {
         (S::Open, E::Handoff) => Ok(S::HandedOff),
+        (S::Open | S::Conflicted, E::PutBack) => Ok(S::HandedOff),
         (S::HandedOff, E::Claim) => Ok(S::Open),
         (S::Open, E::Submit) => Ok(S::InReview),
         (S::InReview, E::RequestChanges) => Ok(S::Open),
@@ -69,7 +72,7 @@ mod tests {
 
     const ALL_STATUSES: [TaskStatus; 6] =
         [Open, HandedOff, InReview, Conflicted, Merged, Abandoned];
-    const ALL_EVENTS: [Event; 10] = [
+    const ALL_EVENTS: [Event; 11] = [
         Event::Handoff,
         Event::Claim,
         Event::Submit,
@@ -80,6 +83,7 @@ mod tests {
         Event::Resolve,
         Event::Undo,
         Event::Abandon,
+        Event::PutBack,
     ];
 
     #[test]
@@ -98,6 +102,8 @@ mod tests {
             (HandedOff, Event::Abandon, Abandoned),
             (InReview, Event::Abandon, Abandoned),
             (Conflicted, Event::Abandon, Abandoned),
+            (Open, Event::PutBack, HandedOff),
+            (Conflicted, Event::PutBack, HandedOff),
         ];
         for (from, ev, to) in table {
             assert_eq!(next(from, ev).unwrap(), to, "{from:?} --{ev:?}-->");

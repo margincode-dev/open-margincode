@@ -7,6 +7,27 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-24: a sent project does not follow a rewritten history
+
+- **Where.** `av send` after `git commit --amend` or a rebase of the branch that was sent;
+  `import_bundle::post_newer`, pull request 241. Known from the code: `advance_to` keeps nothing as seen
+  of a bundle, so it answers `409`, `diverged`.
+- **Why it stays so.** Two checkouts can send to one project, and one of them must not take the other's
+  commits off main. To follow, the daemon has to know which checkout sent what.
+- **Way round.** Send it under another name (`av send --name`).
+
+## 2026-12-23: new commits of a partial clone may not be sent
+
+- **Where.** `av send` in a clone made with `--filter=blob:none`, when the newer commits are only
+  in `origin/main` (fetched, not checked out); `newer_bundle` in `crates/margincode-cli/src/send.rs`,
+  pull request 241. Seen with the same git commands by hand, git's own files as the remote.
+- **Seen.** `fatal: unable to read <blob>`, `error: pack-objects died`. Nothing is sent; the next
+  session is told why.
+- **Cause.** The bundle is made in a temporary repository that borrows the clone's objects, and that
+  one has no promisor remote to fetch the missing files from. In the clone itself the same bundle is
+  made.
+- **Way round.** `git checkout main && git pull`, which fetches those files.
+
 ## 2026-12-24: what the fixes of following, imports, dreams and anchors left open
 
 Seen by reading the code while the entry below this one was worked on, unless it says otherwise. No

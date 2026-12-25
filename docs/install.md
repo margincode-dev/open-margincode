@@ -45,7 +45,8 @@ scoop install margincode/margincode
 
 Then point `av` at a daemon. One of:
 
-- **Margincode Cloud:** `av login https://ADDRESS`, with the address in your invitation.
+- **Margincode Cloud:** `av login https://ADDRESS`, with the address in your invitation, then
+  `av send` in your repository.
 - **Docker Desktop:** the [Docker](#docker) command below, then `av init` in your repository; see
   "Native av.exe on Windows" in the [reference](reference.md) for the mounts a Windows checkout
   needs.

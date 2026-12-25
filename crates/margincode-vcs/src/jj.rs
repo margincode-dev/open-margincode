@@ -307,7 +307,7 @@ fn remote_program(kind: RemoteKind, program: &str) -> Option<String> {
     (kind == RemoteKind::Path).then(|| format!("--{program}=git {NO_PROGRAMS} {program}"))
 }
 
-fn git_cmd(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git_cmd(dir: &Path, args: &[&str]) -> Result<String> {
     let out = git_command(dir).args(args).output().map_err(verr)?;
     if !out.status.success() {
         return Err(AvError::Vcs(without_credentials(&format!(
@@ -328,7 +328,7 @@ fn remote_arg(remote_url: &str) -> Result<(&str, RemoteKind)> {
     Ok((url, margincode_core::check_backup_remote(url)?))
 }
 
-fn branch_ref(git_dir: &Path, branch: &str) -> Result<String> {
+pub(crate) fn branch_ref(git_dir: &Path, branch: &str) -> Result<String> {
     margincode_core::check_backup_branch(branch)?;
     let full = format!("refs/heads/{branch}");
     // git has the last word on what a branch name is
@@ -366,7 +366,11 @@ fn set_seen(git_dir: &Path, url: &str, branch: &str, commit: &str) -> Result<()>
 }
 
 /// `git_cmd` for network operations, killed after `timeout`.
-fn git_cmd_timeout(dir: &Path, args: &[&str], timeout: std::time::Duration) -> Result<String> {
+pub(crate) fn git_cmd_timeout(
+    dir: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<String> {
     let mut child = git_command(dir)
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -398,7 +402,7 @@ fn git_cmd_timeout(dir: &Path, args: &[&str], timeout: std::time::Duration) -> R
 
 /// Repo names and workspace slugs become directory names under the store / workspace roots, so they
 /// must be a single plain path component. Unicode is fine (slugs derive from task titles).
-fn valid_component(kind: &str, s: &str) -> Result<()> {
+pub fn valid_component(kind: &str, s: &str) -> Result<()> {
     let bad = s.is_empty()
         || s.len() > 100
         || s.starts_with('.')
@@ -1396,7 +1400,8 @@ impl Inner {
         else {
             return Ok(outcome);
         };
-        if last_seen.as_ref() != Some(&on_trunk.0) {
+        // a bundle is a file read once: it has no branch to follow
+        if last_seen.as_ref() != Some(&on_trunk.0) && !Path::new(url).is_file() {
             set_seen(&self.repo_dir(repo).join("git"), url, branch, &on_trunk.0)?;
         }
         Ok(outcome)

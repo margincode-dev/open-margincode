@@ -14,8 +14,9 @@ keeping the rest of the file and the previous version as `*.bak`:
 }
 ```
 
-MCP over streamable HTTP (`httpUrl`); Gemini expands `${VAR}` in settings, so the file never
-holds the token. Without a token the `Authorization` header is left out. The `X-Av-Agent` header
+MCP over streamable HTTP (`httpUrl`); Gemini expands `${VAR}` in settings, so the file
+does not hold a token given in `AV_TOKEN`. After `av login` or `av start` it holds the login's token
+itself, and only you can read it. Without a token the `Authorization` header is left out. The `X-Av-Agent` header
 names it `gemini` for routing, whatever name the client gives itself.
 
 **Trust the workspaces folder.** Gemini CLI has folder trust on by default

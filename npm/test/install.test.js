@@ -275,7 +275,7 @@ test("install.sh puts av on PATH in the shell's start-up file, once", async (t) 
   assert.ok(first.stderr.endsWith(`\n\n    ${line}\n\n`), first.stderr);
   const after = fs.readFileSync(rc, "utf8");
   assert.ok(after.startsWith("alias ll='ls -l'\n") && after.split("\n").includes(line), after);
-  assert.equal(installSh(s, [], { SHELL: "/bin/zsh" }).status, 0);
+  assert.ok(installSh(s, [], { SHELL: "/bin/zsh" }).stderr.includes(`${rc} already puts ${s.bin} on PATH`));
   assert.equal(fs.readFileSync(rc, "utf8"), after);
 });
 
@@ -293,6 +293,15 @@ test("install.sh leaves the start-up files alone when told to, for a shell it do
   assert.deepEqual(fs.readdirSync(s.home).filter((f) => /rc$|profile$/.test(f)), []);
 });
 
+test("install.sh writes the whole path of a folder given as a relative one", async (t) => {
+  if (!ownTarget || ownTarget.windows) return t.skip("no fake release for this platform");
+  const s = await setup(t);
+  const { status, stderr } = installSh(s, [], { SHELL: "/bin/zsh", MARGINCODE_INSTALL_DIR: "relbin" });
+  assert.equal(status, 0, stderr);
+  const line = `export PATH="${fs.realpathSync(s.repo)}/relbin:$PATH"`;
+  assert.ok(fs.readFileSync(path.join(s.home, ".zshrc"), "utf8").includes(line));
+});
+
 test("install.sh start hands the board's line to av start, and says nothing of av init", async (t) => {
   if (!ownTarget || ownTarget.windows) return t.skip("no fake release for this platform");
   const s = await setup(t);
@@ -301,6 +310,7 @@ test("install.sh start hands the board's line to av start, and says nothing of a
   assert.equal(avRuns(s.log), "start https://board.example BCDF-GHJK --for codex\n");
   assert.deepEqual(fs.readdirSync(s.tmp), []);
   assert.doesNotMatch(stderr, /av init/);
+  assert.ok(stderr.includes(`\n    export PATH="${s.bin}:$PATH"\n`), stderr);
 });
 
 test("install.sh leaves nothing behind when the binaries do not run on this system", async (t) => {

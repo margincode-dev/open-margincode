@@ -17,7 +17,8 @@
   - What a task says is an instruction to your agent, so on a board with members `av watch` takes only
     what you added or accepted; `av watch --anyone` also takes what other people and agents wrote. A
     session names who wrote a task when it was not you, and one that finished a task goes on by
-    itself only with yours. `POST /v1/backlog/next` has `own` for it, and the extension trait
+    itself only with yours. Characters nobody can see are taken out of a task when it is added, so
+    you accept all of what your agent is told. `POST /v1/backlog/next` has `own` for it, and the extension trait
     `CallerResolver` has `author` and `is_own`, both with a default.
 - **The files of a task come along when the server is on another machine.** `av next`, `av claim`
   and `av task start` printed a folder that did not exist on your computer. They now make a copy

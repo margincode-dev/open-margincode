@@ -1335,7 +1335,9 @@ joined by U+200D shows as its parts, and one after a Devanagari virama is remove
 U+FE0F (text or emoji presentation) is kept right after a character that can take one: an emoji
 or symbol (a character outside ASCII that is not a letter, a space or a control), or a digit, `#`
 or `*` (keycaps); a second one in a row, one at the start or one after a letter is removed. Where a record is shown, the same characters are removed
-again, so a record stored before this rule is covered. Nothing is refused for any of it.
+again, so a record stored before this rule is covered. Nothing is refused for any of it. The title,
+goal and `why` of a backlog item lose the same characters when it is added, so that whoever accepts
+it reads all that an agent is given.
 
 Known limits: task titles and goals, backlog items, conventions and the rules' text, and an
 anchor's path and symbol are not checked for pack structure (an anchor is kept on one line); the

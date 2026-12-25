@@ -2208,6 +2208,13 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   blocked (`stop_hook_active`), off with `AV_HOOK_MEMORY_NUDGE=0`. `post-edit` reports which
   functions the session changed, so another session in that code hears of it (see "Two agents on
   the same code").
+- What `av record`, `av ask` and `av submit --record` write is signed with `--agent` or
+  `AV_AGENT`. Without either, run in an agent CLI's own shell, in a task or not, it is signed as
+  that tool, by the name its MCP session has: `claude-code` (`CLAUDE_CODE_CHILD_SESSION`, Claude
+  Code 2.1.172 on), `codex` (`CODEX_THREAD_ID`), `cursor` (`CURSOR_AGENT`), `gemini`
+  (`GEMINI_CLI`), `grok` (`GROK_SESSION_ID`). Elsewhere, and when two of these are set (one tool
+  started the other), it is `agent`. Only the signature changes: such a command is still unnamed
+  for a task's claim.
 - MCP: `record` and `get_context` take `repo` when no task of that repository is open (with no
   `task_id`): a task the agent has open in another repository is left alone, and `record` answers
   `… in the memory of demo`. `expand` of a `rec:` id needs no task.

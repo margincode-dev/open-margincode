@@ -14,6 +14,7 @@ use crate::client::{CliError, Client};
 use crate::containers;
 use crate::footprint;
 use crate::taskfile::{self, TaskFile};
+use crate::waiting::{self, Offer, Told};
 
 const DEBOUNCE_MS: u64 = 2_000;
 
@@ -496,6 +497,7 @@ fn session_start_in(
         .as_ref()
         .and_then(|(dir, _)| dir.parent()?.parent().map(Path::to_path_buf));
     let mut lines = Vec::new();
+    let mut offer = None;
     if let Some((dir, tf)) = found {
         let task = tf.task.clone();
         collect_pack(
@@ -549,12 +551,28 @@ fn session_start_in(
                 if let Some(session) = &session {
                     remember_memory_start(client, session, &root, &repo, input["source"].as_str());
                 }
+                offer = offer_waiting(client, agent, &repo, &input);
             }
             missing if !off => lines.extend(no_memory(client, dir, via, missing.err())),
             _ => {}
         }
     }
+    let shown = match offer {
+        Some(offer) if Who::of(&input).tool.as_deref() == Some("claude-code") => {
+            lines.push(offer.agent);
+            Some(offer.person)
+        }
+        offer => {
+            lines.extend(offer.map(|o| o.agent_tells));
+            None
+        }
+    };
     match host {
+        Host::Claude if shown.is_some() => println!(
+            "{}",
+            json!({"systemMessage": shown, "hookSpecificOutput": {
+                "hookEventName": "SessionStart", "additionalContext": lines.join("\n")}})
+        ),
         Host::Claude => {
             for line in lines {
                 println!("{line}");
@@ -570,6 +588,177 @@ fn session_start_in(
     if let Some(session) = session {
         snapshot_footprint(client, &session, start.as_deref(), task_ws_root);
     }
+}
+
+/// A session of an agent its person opened for their own work: not one that was given a name
+/// (`av watch`, a runner), nor Claude Code with nobody at it (`claude -p`).
+fn attended() -> bool {
+    !agent_named() && std::env::var("CLAUDE_CODE_SESSION_ATTENDED").map_or(true, |v| v != "0")
+}
+
+/// `AV_HOOK_WAITING=0`: nothing about waiting tasks is said here.
+fn tells_waiting() -> bool {
+    std::env::var("AV_HOOK_WAITING").map_or(true, |v| v.trim() != "0")
+}
+
+/// What a session that starts without a task says about the ones that wait.
+fn offer_waiting(client: &Client, agent: &str, repo: &str, input: &Value) -> Option<Offer> {
+    let starts = !matches!(input["source"].as_str(), Some("resume" | "compact"));
+    if !starts || !attended() || !tells_waiting() || client.given_up().is_some() {
+        return None;
+    }
+    let left = client.budget_left().unwrap_or_default();
+    let quick = client.with_budget(left.min(Duration::from_secs(LOOK_SECS)));
+    match waiting::look(&quick, agent, repo, "av-start") {
+        Ok(found) => waiting::at_start(&found, repo, &Told::here()),
+        Err(e) => {
+            eprintln!("av: hook session-start: {e}");
+            None
+        }
+    }
+}
+
+/// How long an idle window looks for new tasks. The agent then reads its conversation again, and
+/// Anthropic keeps that ready for an hour on a subscription, for five minutes with an API key
+/// (code.claude.com/docs/en/prompt-caching); later the question would cost many times as much.
+const IDLE_SECS: u64 = 50 * 60;
+const IDLE_API_KEY_SECS: u64 = 4 * 60;
+const IDLE_EVERY_SECS: u64 = 20;
+/// After ten minutes: less often, and behind a window that was used since.
+const IDLE_LATER_SECS: u64 = 60;
+/// Claude Code still writes the end of a turn after its Stop hooks started.
+const IDLE_SETTLE_SECS: u64 = 3;
+/// What `av hook idle` exits with to wake the window; the installed command turns it into the 2
+/// Claude Code waits for. An `av` without this hook exits 2 by itself.
+pub const WAKE: i32 = 10;
+
+fn idle_off_file() -> PathBuf {
+    crate::local::av_home().join("no-idle-questions")
+}
+
+/// `av hook idle --off` and `--on`.
+pub fn idle_switch(on: bool) -> std::io::Result<()> {
+    let file = idle_off_file();
+    if !on {
+        std::fs::create_dir_all(crate::local::av_home())?;
+        return std::fs::write(file, "");
+    }
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// In the background of an idle Claude Code window without a task: waits for a task that nobody
+/// here was told of. True, with the question for the agent on stderr, when there is one: Claude
+/// Code then wakes the agent (`asyncRewake`), which asks its person. It asks once per task, and in
+/// one window not again until its person has said something. It ends when the window is used.
+pub fn idle(client: &Client, agent: &str) -> bool {
+    let input = hook_input();
+    let with_key = [
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+    ]
+    .iter()
+    .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
+    let limit = env_number(
+        "AV_HOOK_IDLE_SECS",
+        if with_key {
+            IDLE_API_KEY_SECS
+        } else {
+            IDLE_SECS
+        },
+    );
+    // the variable came after `asyncRewake` (2.1.292 has both, 2.1.233 only the hook): without it
+    // this may be a Claude Code, or another tool that reads its settings, that waits for the hook
+    let here = std::env::var("CLAUDE_CODE_SESSION_ATTENDED").is_ok_and(|v| v == "1")
+        && Who::of(&input).tool.as_deref() == Some("claude-code");
+    if limit == 0
+        || !here
+        || !attended()
+        || !tells_waiting()
+        || idle_off_file().exists()
+        || input["source"] == "compact"
+        || !first_copy("idle", &input)
+    {
+        return false;
+    }
+    let (Some(session), Some(dir)) = (session_id_of(&input), start_dir(&input)) else {
+        return false;
+    };
+    if taskfile::find(&dir).is_some() || crate::local::checkout_root(&dir).is_none() {
+        return false;
+    }
+    // the answer to the question ends in a Stop too, a continued one; so does one that another
+    // Stop hook asked for, which is no reason to be quiet
+    let asked = session_file(&session, "asked");
+    if !continued(&input) {
+        let _ = std::fs::remove_file(&asked);
+    } else if asked.exists() {
+        return false;
+    }
+
+    let started = Instant::now();
+    let every = env_number("AV_HOOK_IDLE_EVERY_SECS", IDLE_EVERY_SECS).max(1);
+    let client = client.in_background();
+    std::thread::sleep(Duration::from_secs(IDLE_SETTLE_SECS.min(every)));
+    let conversation = input["transcript_path"].as_str().map(PathBuf::from);
+    let now = || conversation.as_deref().and_then(last_written);
+    let before = now();
+    let mut repo = None;
+    loop {
+        let pause = match started.elapsed().as_secs() {
+            0..600 => every,
+            _ => every.max(IDLE_LATER_SECS),
+        };
+        std::thread::sleep(Duration::from_secs(pause));
+        if started.elapsed().as_secs() >= limit || now() != before || window_closed() {
+            return false;
+        }
+        let client = client.with_budget(Duration::from_secs(STOP_SECS));
+        if repo.is_none() {
+            repo = match crate::local::known_repo(&client, &dir) {
+                Ok(Some((_, repo))) => Some(repo),
+                Ok(None) => return false,
+                Err(_) => None, // out of reach, or asleep: it is asked again
+            };
+        }
+        let Some(repo) = &repo else { continue };
+        let Ok(found) = waiting::look(&client, agent, repo, "av-idle") else {
+            continue;
+        };
+        if now() != before {
+            return false;
+        }
+        if let Some(question) = waiting::while_idle(&found, &Told::here()) {
+            let noted = asked.parent().map_or(Ok(()), std::fs::create_dir_all);
+            let _ = noted.and_then(|()| std::fs::write(&asked, ""));
+            eprintln!("{question}");
+            return true;
+        }
+    }
+}
+
+/// When `file` was last written, and its size: that a conversation went on, never what it says.
+fn last_written(file: &Path) -> Option<(SystemTime, u64)> {
+    let meta = file.metadata().ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Whether the Claude Code that started this hook is gone, for one that could not end its hooks.
+#[cfg(unix)]
+fn window_closed() -> bool {
+    let pid = std::env::var("CLAUDE_PID")
+        .ok()
+        .and_then(|p| p.parse().ok());
+    // SAFETY: signal 0 sends nothing, it only asks whether the process exists
+    pid.is_some_and(|pid: i32| pid > 0 && unsafe { libc::kill(pid, 0) } != 0)
+}
+
+#[cfg(not(unix))]
+fn window_closed() -> bool {
+    false
 }
 
 /// How a hook outside a task came to its daemon's address. Hooks run in every folder of the
@@ -2073,6 +2262,7 @@ pub fn timeout_secs(sub: &str) -> u64 {
         "pre-read" => env_number("AV_HOOK_PRE_READ_SECS", PRE_READ_SECS).saturating_add(7),
         "post-edit" => env_number("AV_HOOK_POST_EDIT_SECS", POST_EDIT_SECS).saturating_add(25),
         "outside" => env_number("AV_HOOK_OUTSIDE_SECS", OUTSIDE_SECS).saturating_add(8),
+        "idle" => stop_timeout_for(env_number("AV_HOOK_IDLE_SECS", IDLE_SECS)),
         _ => stop_timeout_secs(),
     }
 }

@@ -22,6 +22,7 @@ mod history;
 mod import_notes;
 mod indexing;
 mod live;
+pub mod looking;
 mod mcp;
 mod memory;
 mod memory_graph;
@@ -143,6 +144,7 @@ pub struct AppState {
     /// Reviews offered by `next`, by task: who was offered it and until when.
     pub(crate) reviews: routing_api::Reviews,
     pub(crate) overlaps: overlap::Waiting,
+    pub(crate) seen_looking: looking::Seen,
     pub(crate) max_wait: std::time::Duration,
     pub(crate) wait_tick: std::time::Duration,
     /// How often a memory pack may start bringing its repo's trunk up to the checkout it was
@@ -226,6 +228,7 @@ impl AppState {
             exports: Arc::default(),
             reviews: Arc::default(),
             overlaps: Arc::default(),
+            seen_looking: Arc::default(),
             max_wait: std::time::Duration::from_secs(routing_api::MAX_WAIT_SECS),
             wait_tick: routing_api::WAIT_TICK,
             follow_interval: memory::FOLLOW_INTERVAL,

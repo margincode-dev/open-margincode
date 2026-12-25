@@ -21,6 +21,7 @@ mod runner;
 mod target_dir;
 mod taskfile;
 mod trust;
+mod waiting;
 mod watch;
 
 use std::path::{Path, PathBuf};
@@ -728,6 +729,9 @@ enum Cmd {
         /// comma-separate, at most 64.
         #[arg(long, value_name = "TASK_ID", value_delimiter = ',')]
         skip: Vec<uuid::Uuid>,
+        /// Only this backlog item or task (its id).
+        #[arg(long, value_name = "ID")]
+        item: Option<uuid::Uuid>,
         /// Work in a checkout in DIR on this host instead of the daemon's workspace, as `task
         /// start --checkout` does. A review is printed as without it.
         #[arg(long, value_name = "DIR", value_parser = parse_local_path)]
@@ -1051,6 +1055,18 @@ enum HookCmd {
     /// then, if av has work that fits this agent, keep it going (waits up to AV_HOOK_WAIT_SECS,
     /// default 600, 0 = off; at most AV_HOOK_MAX_CONTINUES, default 20, continues per session).
     Stop,
+    /// In the background of an idle Claude Code window without a task: when a task is added to its
+    /// project, wake the agent so that it asks whether to do it. Once per task on this computer;
+    /// it uses your model for that one question. For up to AV_HOOK_IDLE_SECS (default 3000, 240
+    /// with an API key, 0 = off) after the window was last used.
+    Idle {
+        /// Never ask this on this computer.
+        #[arg(long, conflicts_with = "on")]
+        off: bool,
+        /// Ask again.
+        #[arg(long)]
+        on: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -4023,6 +4039,22 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             HookCmd::PreRead => hook::pre_read(&client),
             HookCmd::Outside => hook::outside(&client),
             HookCmd::Stop => hook::stop(&client, &hook::hook_agent(&cli.agent)),
+            HookCmd::Idle { off: true, .. } => {
+                hook::idle_switch(false).map_err(|e| CliError::Local(e.to_string()))?;
+                println!(
+                    "An idle Claude Code window on this computer no longer asks about new tasks. \
+                     `av hook idle --on` brings the questions back."
+                );
+            }
+            HookCmd::Idle { on: true, .. } => {
+                hook::idle_switch(true).map_err(|e| CliError::Local(e.to_string()))?;
+                println!("An idle Claude Code window on this computer asks about new tasks again.");
+            }
+            HookCmd::Idle { .. } => {
+                if hook::idle(&client, &hook::hook_agent(&cli.agent)) {
+                    std::process::exit(hook::WAKE);
+                }
+            }
         },
         Cmd::Search { query, repo, limit } => {
             let repo = match read_repo(&cli, &client, repo) {
@@ -4957,6 +4989,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             wait,
             take,
             skip,
+            item,
             checkout,
         } => {
             if let Some(dir) = checkout {
@@ -4969,7 +5002,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             let r = client.post_naming_owner(
                 "/v1/backlog/next",
                 &json!({"repo": repo, "agent": cli.agent, "session": session, "budget": budget,
-                        "wait_secs": wait, "take": take, "skip_tasks": skip,
+                        "wait_secs": wait, "take": take, "skip_tasks": skip, "item": item,
                         "remote_checkout": checkout.is_some()}),
             )?;
             if r["task"].is_null() && r["at_capacity"].is_object() {
@@ -4978,6 +5011,15 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                     "You hold {open} open task{}, your limit: submit or hand off one before \
                      taking new work. Reviews of others' work are still offered.",
                     if open == 1 { "" } else { "s" }
+                );
+                return Ok(());
+            }
+            if let Some(item) = item
+                && r["task"].is_null()
+            {
+                println!(
+                    "{item} is not waiting for you: it is taken or gone, waits for another task, \
+                     or is held for another agent for now. `av backlog` lists what is there."
                 );
                 return Ok(());
             }

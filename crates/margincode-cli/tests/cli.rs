@@ -18,6 +18,8 @@ mod check_rules;
 mod export;
 #[path = "cli/import_claude_mem.rs"]
 mod import_claude_mem;
+#[path = "cli/waiting.rs"]
+mod waiting;
 
 /// The one bound on any wait in a test: past it, the test hung.
 const HANG: std::time::Duration = std::time::Duration::from_secs(120);
@@ -197,6 +199,8 @@ fn av_command(url: &str, cwd: &Path) -> Command {
         .env_remove("CLAUDE_ENV_FILE")
         // this process may be a Claude Code session: av's writes would speak for its conversation
         .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("CLAUDE_CODE_SESSION_ATTENDED")
+        .env_remove("CLAUDE_PID")
         // This process may be a Grok session. Those variables would make `av hook` act as grok.
         .env_remove("GROK_HOOK_EVENT")
         .env_remove("GROK_SESSION_ID")

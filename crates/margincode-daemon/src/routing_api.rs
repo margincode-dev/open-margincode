@@ -572,6 +572,8 @@ struct NextBody {
     /// such an item is only offered after the others of its priority.
     #[serde(default)]
     overlap_wait_secs: u64,
+    /// Only this one: a backlog item or an existing task, by id.
+    item: Option<Uuid>,
     /// The caller works in its own checkout (`av next --checkout`): the pack or bundle names it
     /// instead of the daemon's workspace path.
     #[serde(default)]
@@ -580,6 +582,9 @@ struct NextBody {
 
 /// The most task ids one `next` call may skip.
 pub const MAX_SKIP_TASKS: usize = 64;
+
+/// The most a dry run lists under `waiting`.
+const MAX_WAITING: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -628,6 +633,13 @@ impl Choice {
             | Choice::Handoff(i)
             | Choice::Abandoned(i) => Some(i.id),
             Choice::Backlog(_) => None,
+        }
+    }
+
+    fn id(&self) -> Uuid {
+        match self {
+            Choice::Backlog(i) => i.id,
+            other => other.task_id().expect("only a backlog item has no task"),
         }
     }
 }
@@ -1035,7 +1047,8 @@ async fn offer_review(st: &AppState, task: Task, approved: bool, agent: &str) ->
 /// The one item that fits the caller, made into its task: a queued backlog item is started (a
 /// workspace and a first pack, like `start_task`), a handed-off task that names tags is claimed
 /// (the handoff bundle, like `claim_task`). With nothing to give it returns `{"task": null,
-/// "queued": N}`: N queued items, none of which the caller may take now.
+/// "queued": N}`: N queued items, none of which the caller may take now. A dry run answers `would`,
+/// the one it would give, and `waiting`: that one and those after it, `waiting_total` in all.
 async fn next(
     State(st): State<AppState>,
     headers: axum::http::HeaderMap,
@@ -1067,7 +1080,11 @@ async fn next(
     } else {
         Some(Wake::new(&st, b.repo.clone()).await?)
     };
+    let looking = crate::looking::of(&agent, b.repo.as_deref(), &b.session, wake.is_some());
     loop {
+        if let Some(who) = &looking {
+            st.saw_looking(who.clone());
+        }
         // profiles are read again on each look: one may change while an agent waits
         let profiles = st.store.list_profiles().await?;
         let (mut choices, queued) = choose(&st, &agent, b.repo.as_deref(), &profiles).await?;
@@ -1079,6 +1096,9 @@ async fn next(
         }
         if !b.skip_tasks.is_empty() {
             choices.retain(|c| c.task_id().is_none_or(|t| !b.skip_tasks.contains(&t)));
+        }
+        if let Some(item) = b.item {
+            choices.retain(|c| c.id() == item);
         }
         let (choices, full) = within_limit(&st, &agent, &profiles, choices).await?;
         let wait = Duration::from_secs(b.overlap_wait_secs);
@@ -1095,13 +1115,22 @@ async fn next(
             v
         };
         if b.dry_run {
-            return Ok(Json(match choices.first() {
-                Some(c) => json!({ "would": would(&st, c).await? }),
+            let mut waiting = Vec::new();
+            for c in choices.iter().take(MAX_WAITING) {
+                waiting.push(would(&st, c).await?);
+            }
+            return Ok(Json(match waiting.first() {
+                Some(first) => {
+                    json!({ "would": first, "waiting": waiting, "waiting_total": choices.len() })
+                }
                 None => nothing("would"),
             }));
         }
         let named = crate::task_file::names_owner(&ext, &headers);
         if let Some(v) = act(&st, &agent, &b, choices, named).await? {
+            if let Some(who) = &looking {
+                st.stopped_looking(who);
+            }
             // a claim or a resume named the owner as it handed out the file; a start from the
             // backlog names it now (no previous owner is in a new workspace)
             if named

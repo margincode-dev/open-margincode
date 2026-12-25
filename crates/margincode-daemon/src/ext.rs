@@ -311,7 +311,7 @@ pub trait MergeGuard: Send + Sync {
 
 /// Who sent a request, beyond the shared `AV_TOKEN`, as an extension's `CallerResolver` names
 /// it. The daemon only hands it on: to `MergeGuard::check_as`, and to `current_caller`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Caller {
     /// The extension's own namespace for `id` (a persona, a member, a runner).
     pub kind: String,

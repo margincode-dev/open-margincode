@@ -2,14 +2,17 @@
 //! refill of an index that lost its notes.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use margincode_core::{Anchor, AvError, NewOutbox, OutboxOp, Result, SemanticKind, TaskId};
+use margincode_core::{
+    Anchor, AvError, ChangeId, NewOutbox, OutboxOp, Result, SemanticKind, TaskId,
+};
 use margincode_index::{IndexStats, is_indexable};
+use margincode_pack::{code_hash, symbol_hashes};
 use margincode_store::PgStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -291,30 +294,68 @@ async fn refresh_repo(st: &AppState, repo: &str) -> Result<IndexStats> {
     Ok(stats)
 }
 
-/// Once at start-up, before anything is served: a version that could not read a file kept the hash
-/// of the whole file for a note on one of its functions. Where that is still the code on main, or
-/// at the head of the note's open task, the function's own hash takes its place. Returns how many
-/// anchors it looked at.
-pub async fn rehash_newly_read(st: &AppState) -> Result<usize> {
-    let mut anchors = st.pg.symbol_anchors_not_indexed().await?;
-    anchors.retain(|(_, a, _)| is_indexable(&a.path));
-    for (repo, a, head) in &anchors {
-        let file = Anchor {
-            path: a.path.clone(),
-            symbol: None,
-        };
-        let both = [file, a.clone()];
-        let trunk = st.vcs.trunk(repo).await.ok();
-        for change in trunk.iter().chain(head) {
-            let hashes = st.packer.anchor_hashes_on_main(repo, change, &both).await;
-            if let [Some(was), Some(now)] = &hashes[..]
-                && was != now
-            {
-                st.pg.rehash_anchor(repo, a, was, now).await?;
+/// At start-up, before anything is served: a version that could not read a file kept the hash of
+/// the whole file for a note on one of its functions. Where that is still the code on main, or at
+/// the head of the note's open task, the function's own hash takes its place. A file is read once
+/// per commit, and parsed only while a note still has its old hash: 900
+/// notes in 300 files took 2.8 s at the first start and 10 ms at each later one.
+pub async fn rehash_newly_read(st: &AppState) -> Result<()> {
+    type Files = BTreeMap<String, Vec<(String, String)>>;
+    let mut repos: BTreeMap<String, HashMap<Option<ChangeId>, Files>> = BTreeMap::new();
+    for a in st.pg.symbol_anchors_not_indexed().await? {
+        if !is_indexable(&a.path) {
+            continue;
+        }
+        let heads = repos.entry(a.repo).or_default();
+        // `None` is trunk
+        for change in [None].into_iter().chain(a.head.map(Some)) {
+            let files = heads.entry(change).or_default();
+            let of = files.entry(a.path.clone()).or_default();
+            of.push((a.symbol.clone(), a.hashes.clone()));
+        }
+    }
+    for (repo, heads) in repos {
+        for (change, files) in heads {
+            if let Err(e) = rehash_at(st, &repo, change, &files).await {
+                tracing::warn!(repo, error = %e, "old hashes of notes not looked at");
             }
         }
     }
-    Ok(anchors.len())
+    Ok(())
+}
+
+/// `files`: by path, the symbols noted there with the hashes kept of them.
+async fn rehash_at(
+    st: &AppState,
+    repo: &str,
+    change: Option<ChangeId>,
+    files: &BTreeMap<String, Vec<(String, String)>>,
+) -> Result<()> {
+    let change = match change {
+        Some(head) => head,
+        None => st.vcs.trunk(repo).await?,
+    };
+    let paths: Vec<String> = files.keys().cloned().collect();
+    for (path, bytes) in st.vcs.read_files(repo, &change, &paths).await? {
+        let Ok(bytes) = bytes else { continue };
+        let was = code_hash(&bytes);
+        let old = files[&path].iter().filter(|(_, kept)| kept.contains(&was));
+        let old: BTreeSet<&String> = old.map(|(symbol, _)| symbol).collect();
+        if old.is_empty() {
+            continue;
+        }
+        let own = symbol_hashes(&path, &bytes);
+        for symbol in old {
+            if let Some(now) = own.get(symbol).filter(|now| **now != was) {
+                let symbol = Some(symbol.clone());
+                let path = path.clone();
+                st.pg
+                    .rehash_anchor(repo, &Anchor { path, symbol }, &was, now)
+                    .await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every embeddable entity of `repo` (or all repos), as upserts. Code chunks follow the

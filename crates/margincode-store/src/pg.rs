@@ -904,16 +904,27 @@ impl PgStore {
     }
 }
 
+/// One record's anchor on a symbol (`PgStore::symbol_anchors_not_indexed`).
+pub struct UnindexedAnchor {
+    pub repo: String,
+    pub path: String,
+    pub symbol: String,
+    /// The head of the record's task while that is open.
+    pub head: Option<ChangeId>,
+    /// Every hash kept of the record's code, its own and its verdicts', as text to search.
+    pub hashes: String,
+}
+
 impl PgStore {
-    /// The symbols that records are anchored to in files main's index does not hold, each with its
-    /// repo and the head of the record's task while that is open.
-    pub async fn symbol_anchors_not_indexed(
-        &self,
-    ) -> Result<Vec<(String, Anchor, Option<ChangeId>)>> {
-        let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
-            "SELECT DISTINCT t.repo, a.path, a.symbol,
+    /// The symbols that records are anchored to in files main's index does not hold.
+    pub async fn symbol_anchors_not_indexed(&self) -> Result<Vec<UnindexedAnchor>> {
+        sqlx::query_as(
+            "SELECT t.repo, a.path, a.symbol,
                     CASE WHEN t.status NOT IN ('merged', 'abandoned')
-                         THEN nullif(t.head_change, '') END
+                         THEN nullif(t.head_change, '') END AS head,
+                    concat_ws(' ', a.content_hash,
+                              (SELECT string_agg(v.anchor_hashes::text, ' ')
+                               FROM record_verdicts v WHERE v.record_id = r.id)) AS hashes
              FROM anchors a
              JOIN records r ON r.id = a.record_id
              JOIN tasks t ON t.id = r.task_id
@@ -923,12 +934,22 @@ impl PgStore {
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(serr)?;
-        let row = |(repo, path, symbol, head): (_, _, _, Option<_>)| {
-            let symbol = Some(symbol);
-            (repo, Anchor { path, symbol }, head.map(ChangeId))
-        };
-        Ok(rows.into_iter().map(row).collect())
+        .map(
+            |rows: Vec<(String, String, String, Option<String>, String)>| {
+                let row = |(repo, path, symbol, head, hashes): (_, _, _, Option<_>, _)| {
+                    let head = head.map(ChangeId);
+                    UnindexedAnchor {
+                        repo,
+                        path,
+                        symbol,
+                        head,
+                        hashes,
+                    }
+                };
+                rows.into_iter().map(row).collect()
+            },
+        )
+        .map_err(serr)
     }
 
     /// Where a record of `repo` or a verdict on one saw `a` as `was`, it saw it as `now`: the same

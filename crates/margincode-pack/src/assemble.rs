@@ -9,7 +9,7 @@ use margincode_core::standing::{
 };
 use margincode_core::*;
 use margincode_index::{
-    AnchorResolution, AnchoredCode, CodeIndex, IndexedSymbol, ScopeView, anchored_code,
+    AnchorResolution, AnchoredCode, CodeIndex, IndexedSymbol, ScopeView, anchored_code, extract,
 };
 
 use crate::budget::{Item, Section};
@@ -2260,9 +2260,36 @@ pub(crate) async fn anchor_hash(
     change: &ChangeId,
     a: &Anchor,
 ) -> Option<String> {
-    use sha2::{Digest, Sha256};
     let (hashed, _) = anchored_text(vcs, index, repo, scope, change, a).await?;
-    Some(format!("{:x}", Sha256::digest(&hashed)))
+    Some(code_hash(&hashed))
+}
+
+/// The hash a note keeps of code: SHA-256 (hex) of its bytes.
+pub fn code_hash(code: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(code))
+}
+
+/// `anchor_hash` of every symbol of a file that holds `bytes`, by qualified name, without the index.
+pub fn symbol_hashes(path: &str, bytes: &[u8]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for s in extract(path, bytes).unwrap_or_default() {
+        // of a name used twice the index keeps the first
+        out.entry(s.qname)
+            .or_insert_with(|| code_hash(&lines_of(bytes, s.start_line, s.end_line)));
+    }
+    out
+}
+
+fn lines_of(bytes: &[u8], start: u32, end: u32) -> Vec<u8> {
+    let (start, end) = (start as usize, end as usize);
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .skip(start.saturating_sub(1))
+        .take(end.saturating_sub(start) + 1)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into_bytes()
 }
 
 /// The bytes `a` points at in `change`, and whether they are the whole file: the anchored symbol's
@@ -2296,15 +2323,7 @@ pub(crate) async fn anchored_text(
     let AnchoredCode::Lines(start, end) = code else {
         return Some((bytes, true));
     };
-    let (start, end) = (start as usize, end as usize);
-    let text = String::from_utf8_lossy(&bytes)
-        .lines()
-        .skip(start.saturating_sub(1))
-        .take(end.saturating_sub(start) + 1)
-        .collect::<Vec<_>>()
-        .join("\n")
-        .into_bytes();
-    Some((text, false))
+    Some((lines_of(&bytes, start, end), false))
 }
 
 /// Multiplier on a History record's score: changed anchors, other tasks' intents, what was mined

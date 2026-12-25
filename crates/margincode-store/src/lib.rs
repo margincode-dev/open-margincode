@@ -13,6 +13,8 @@ pub use dreams::{
 };
 pub use import::{ImportCounts, ImportFile, ImportRecord, ImportReview, ImportTask, ImportVerdict};
 pub use outcomes::{NewOutcome, OutcomeRow, TaskPacks};
-pub use pg::{ExportKey, ExportTask, PgStore, TaskInFlight, TaskSummary, check_scope_glob};
+pub use pg::{
+    ExportKey, ExportTask, PgStore, TaskInFlight, TaskSummary, UnindexedAnchor, check_scope_glob,
+};
 pub use remove::{Related, Removal};
 pub use sessions::AgentSession;

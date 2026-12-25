@@ -125,6 +125,12 @@ pub(crate) fn routes() -> Router<AppState> {
             )),
         )
         .route(
+            "/v1/repos/{name}/import/records",
+            post(crate::import_records::post_import).layer(axum::extract::DefaultBodyLimit::max(
+                crate::import_records::MAX_REQUEST_BYTES,
+            )),
+        )
+        .route(
             "/v1/reindex",
             post(crate::reindex::reindex).get(crate::reindex::reindex_job),
         )

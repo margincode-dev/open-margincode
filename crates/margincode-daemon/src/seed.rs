@@ -29,13 +29,15 @@ use crate::import_notes::{MAX_ANCHORS, MAX_BODY};
 pub const AUTHOR: &str = "rules";
 pub const TITLE: &str = "Rule files";
 pub const SLUG: &str = "rule-files";
+pub const GOAL: &str = "Sections of the repository's agent rule files (CLAUDE.md, AGENTS.md, \
+                        ...): unchecked drafts until a dream or a person confirms them.";
 /// Most rule files one seed reads, the shallowest first.
 pub const MAX_FILES: usize = 50;
 pub const MAX_FILE_BYTES: usize = 256 << 10;
 const LINE: &str = "rule file ";
 
 /// One seed at a time in this daemon: two would both see a section as new.
-static SEEDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static SEEDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Deserialize)]
 pub(crate) struct SeedBody {
@@ -329,16 +331,7 @@ async fn seed_rules(st: &AppState, repo: &str, out: &mut Seeded) -> Result<()> {
     if rule_files.is_empty() {
         return Ok(());
     }
-    let task = ensure_holding_task(
-        st,
-        repo,
-        SLUG,
-        AUTHOR,
-        TITLE,
-        "Sections of the repository's agent rule files (CLAUDE.md, AGENTS.md, ...): unchecked \
-         drafts until a dream or a person confirms them.",
-    )
-    .await?;
+    let task = ensure_holding_task(st, repo, SLUG, AUTHOR, TITLE, GOAL).await?;
     out.task = Some(format!("{repo}/{}", task.slug));
     // every section text a note was written from: a draft cannot supersede, so an edited
     // section's old note stays until a dream finds it outdated

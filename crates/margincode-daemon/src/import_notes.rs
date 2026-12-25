@@ -25,6 +25,8 @@ pub const SOURCE: &str = "claude-mem";
 pub const AUTHOR: &str = "claude-mem";
 pub const TITLE: &str = "claude-mem import";
 pub const SLUG: &str = "claude-mem-import";
+pub const GOAL: &str = "Notes imported from claude-mem: unchecked drafts until a dream or a person \
+                        confirms them, anchored to the files they name that main has.";
 /// Most items one call takes: the CLI pages.
 pub const MAX_ITEMS: usize = 500;
 /// Most anchors one note gets.
@@ -41,7 +43,7 @@ const LINE: &str = "claude-mem observation ";
 const KEY_PREFIX: &str = "claude-mem:";
 
 /// One import at a time in this daemon: two would both see an item as new.
-static IMPORTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static IMPORTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Deserialize)]
 pub(crate) struct ImportBody {
@@ -114,7 +116,7 @@ pub(crate) fn origin(body: &str) -> Option<String> {
 
 /// One line of at most `max` characters, private text stripped and `<` and `>` dropped: a
 /// client's field that goes into the last line, where no tag may open.
-fn one_line(text: &str, max: usize) -> String {
+pub(crate) fn one_line(text: &str, max: usize) -> String {
     let flat = private::strip(text)
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -198,16 +200,7 @@ fn note(it: &Item, task: margincode_core::TaskId, on_main: &HashSet<String>) -> 
 async fn import(st: &AppState, repo: &str, items: Vec<Item>) -> Result<Imported> {
     let trunk = st.vcs.trunk(repo).await?;
     let _one = IMPORTING.lock().await;
-    let task = ensure_holding_task(
-        st,
-        repo,
-        SLUG,
-        AUTHOR,
-        TITLE,
-        "Notes imported from claude-mem: unchecked drafts until a dream or a person confirms \
-         them, anchored to the files they name that main has.",
-    )
-    .await?;
+    let task = ensure_holding_task(st, repo, SLUG, AUTHOR, TITLE, GOAL).await?;
     let mut done: HashSet<String> = st
         .store
         .task_records(task.id)

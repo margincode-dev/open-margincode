@@ -191,7 +191,9 @@ async fn lines(
     let mut verdicts: HashMap<RecordId, Vec<Value>> = HashMap::new();
     for (v, reviews) in st.pg.verdicts_on(&ids).await? {
         let on = verdicts.entry(v.record_id).or_default();
+        let hashes = v.anchor_hashes.clone();
         let mut v = json!(v);
+        v["anchor_hashes"] = hashes;
         clean_quotes(st, &mut v["evidence"]);
         v["reviews"] = json!(reviews);
         for r in v["reviews"].as_array_mut().into_iter().flatten() {

@@ -176,6 +176,8 @@ and its Postgres, unless you connect a project to a server elsewhere (`av login`
 `av send`): then its notes go there, and its code if you send it. **No telemetry.** The installers contact GitHub, for the
 archive and its checksum. Before that, npx gets the installer from npm's registry, and
 `open.margincode.dev/install.sh` sends you to the script on GitHub. Margincode never sees your model keys.
+Every file it changes, every address it contacts and how to check both:
+[What Margincode does on your computer](docs/what-it-does-on-your-computer.md).
 
 ## About
 

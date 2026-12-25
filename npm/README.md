@@ -25,7 +25,8 @@ npx margincode@latest install                    # installs av and connects Clau
 npx margincode@latest install --for claude --for codex --for cursor   # connect several agents
 ```
 
-Restart your agent. Free, open source (MIT), no account, no Docker, no telemetry.
+Restart your agent. Free, open source (MIT), no account, no Docker, no telemetry:
+[what Margincode does on your computer](https://github.com/margincode-dev/open-margincode/blob/main/docs/what-it-does-on-your-computer.md).
 
 ## What it does
 

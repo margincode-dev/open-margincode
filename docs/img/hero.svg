@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 502" width="860" height="502" role="img" aria-labelledby="t">
+<title id="t">Claude Code records a dead end and a decision; Codex's next session starts with both</title>
+<style>
+text{font:13.5px ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;white-space:pre}
+.sans{font:13.5px -apple-system,"Segoe UI",Inter,Helvetica,Arial,sans-serif}
+.cover{fill:#0f1116;transform:translateX(860px)}
+@media (prefers-reduced-motion:no-preference){
+@keyframes a0{0%,1.00%{opacity:0}2.00%,98%{opacity:1}100%{opacity:0}}.a0{animation:a0 20.0s linear infinite}
+@keyframes t1{0%,3.00%{transform:none;animation-timing-function:steps(32)}10.00%,100%{transform:translateX(275px)}}.t1{animation:t1 20.0s infinite}
+@keyframes a2{0%,3.00%{opacity:0}4.00%,98%{opacity:1}100%{opacity:0}}.a2{animation:a2 20.0s linear infinite}
+@keyframes a3{0%,12.00%{opacity:0}13.00%,98%{opacity:1}100%{opacity:0}}.a3{animation:a3 20.0s linear infinite}
+@keyframes a4{0%,21.00%{opacity:0}22.00%,98%{opacity:1}100%{opacity:0}}.a4{animation:a4 20.0s linear infinite}
+@keyframes t5{0%,24.00%{transform:none;animation-timing-function:steps(57)}28.00%,100%{transform:translateX(478px)}}.t5{animation:t5 20.0s infinite}
+@keyframes a6{0%,24.00%{opacity:0}25.00%,98%{opacity:1}100%{opacity:0}}.a6{animation:a6 20.0s linear infinite}
+@keyframes t7{0%,28.00%{transform:none;animation-timing-function:steps(56)}32.00%,100%{transform:translateX(470px)}}.t7{animation:t7 20.0s infinite}
+@keyframes a8{0%,28.00%{opacity:0}29.00%,98%{opacity:1}100%{opacity:0}}.a8{animation:a8 20.0s linear infinite}
+@keyframes a9{0%,33.00%{opacity:0}34.00%,98%{opacity:1}100%{opacity:0}}.a9{animation:a9 20.0s linear infinite}
+@keyframes t10{0%,37.00%{transform:none;animation-timing-function:steps(63)}41.00%,100%{transform:translateX(526px)}}.t10{animation:t10 20.0s infinite}
+@keyframes a11{0%,37.00%{opacity:0}38.00%,98%{opacity:1}100%{opacity:0}}.a11{animation:a11 20.0s linear infinite}
+@keyframes t12{0%,41.00%{transform:none;animation-timing-function:steps(56)}45.00%,100%{transform:translateX(470px)}}.t12{animation:t12 20.0s infinite}
+@keyframes a13{0%,41.00%{opacity:0}42.00%,98%{opacity:1}100%{opacity:0}}.a13{animation:a13 20.0s linear infinite}
+@keyframes a14{0%,46.00%{opacity:0}47.00%,98%{opacity:1}100%{opacity:0}}.a14{animation:a14 20.0s linear infinite}
+@keyframes a15{0%,52.00%{opacity:0}53.00%,98%{opacity:1}100%{opacity:0}}.a15{animation:a15 20.0s linear infinite}
+@keyframes a16{0%,55.00%{opacity:0}56.00%,98%{opacity:1}100%{opacity:0}}.a16{animation:a16 20.0s linear infinite}
+@keyframes a17{0%,58.00%{opacity:0}59.00%,98%{opacity:1}100%{opacity:0}}.a17{animation:a17 20.0s linear infinite}
+@keyframes a18{0%,58.00%{opacity:0}59.00%,98%{opacity:1}100%{opacity:0}}.a18{animation:a18 20.0s linear infinite}
+@keyframes a19{0%,62.00%{opacity:0}63.00%,98%{opacity:1}100%{opacity:0}}.a19{animation:a19 20.0s linear infinite}
+@keyframes a20{0%,62.00%{opacity:0}63.00%,98%{opacity:1}100%{opacity:0}}.a20{animation:a20 20.0s linear infinite}
+@keyframes a21{0%,62.00%{opacity:0}63.00%,98%{opacity:1}100%{opacity:0}}.a21{animation:a21 20.0s linear infinite}
+@keyframes a22{0%,66.00%{opacity:0}67.00%,98%{opacity:1}100%{opacity:0}}.a22{animation:a22 20.0s linear infinite}
+}
+</style>
+<clipPath id="w"><rect width="860" height="502" rx="12"/></clipPath>
+<g clip-path="url(#w)">
+<rect width="860" height="502" fill="#0f1116"/>
+<rect width="860" height="34" fill="#181b22"/>
+<circle cx="22" cy="17" r="5.5" fill="#ff5f57"/><circle cx="41" cy="17" r="5.5" fill="#febc2e"/><circle cx="60" cy="17" r="5.5" fill="#28c840"/>
+<text x="430.0" y="22" fill="#8b8e99" text-anchor="middle">~/shop</text>
+<g class="a0"><rect x="28" y="56" width="45" height="23" rx="11.5" fill="#7fd1a0" fill-opacity=".16"/><text class="sans" x="39" y="72" fill="#7fd1a0" font-weight="600">You</text><text class="sans" x="83" y="72" fill="#8b8e99">once, in your repository</text></g>
+<g class="a2"><text x="28" y="99" fill="#7fd1a0">$</text><text x="44.2" y="99" fill="#e9e7e1" textLength="259.2">av init --for claude --for codex</text><rect class="cover t1" x="44.2" y="84" width="275" height="20"/></g>
+<text class="a3" x="28.0" y="120" fill="#8b8e99" textLength="696.6">Memory: 3 draft notes from CLAUDE.md (a dream checks them); 4 from git commit messages</text>
+<g class="a4"><rect x="28" y="139" width="106" height="23" rx="11.5" fill="#ff7a5c" fill-opacity=".16"/><text class="sans" x="39" y="155" fill="#ff7a5c" font-weight="600">Claude Code</text><text class="sans" x="144" y="155" fill="#8b8e99">finds out what does not work, and leaves two notes</text></g>
+<g class="a6"><text x="28" y="182" fill="#7fd1a0">$</text><text x="44.2" y="182" fill="#e9e7e1" textLength="461.7">av record --kind attempt --anchor shop/pricing.py:total \</text><rect class="cover t5" x="44.2" y="167" width="478" height="20"/></g>
+<g class="a8"><text x="28" y="203" fill="#7fd1a0"> </text><text x="44.2" y="203" fill="#e9e7e1" textLength="453.6">  --summary &quot;Bulk discount in Cart.checkout_total miss…&quot;</text><rect class="cover t7" x="44.2" y="188" width="470" height="20"/></g>
+<text class="a9" x="28.0" y="224" fill="#8b8e99" textLength="251.1">recorded rec:43e2266f (attempt)</text>
+<g class="a11"><text x="28" y="245" fill="#7fd1a0">$</text><text x="44.2" y="245" fill="#e9e7e1" textLength="510.3">av record --kind decision --anchor shop/pricing.py:line_total \</text><rect class="cover t10" x="44.2" y="230" width="526" height="20"/></g>
+<g class="a13"><text x="28" y="266" fill="#7fd1a0"> </text><text x="44.2" y="266" fill="#e9e7e1" textLength="453.6">  --summary &quot;Bulk discount goes in pricing.line_total,…&quot;</text><rect class="cover t12" x="44.2" y="251" width="470" height="20"/></g>
+<text class="a14" x="28.0" y="287" fill="#8b8e99" textLength="259.2">recorded rec:a7abe2f0 (decision)</text>
+<g class="a15"><rect x="28" y="306" width="60" height="23" rx="11.5" fill="#8fb0ff" fill-opacity=".16"/><text class="sans" x="39" y="322" fill="#8fb0ff" font-weight="600">Codex</text><text class="sans" x="98" y="322" fill="#8b8e99">the next session starts with this, before it reads a file</text></g>
+<text class="a16" x="28.0" y="349" fill="#e9e7e1" font-weight="600" textLength="194.4">## Decisions &amp; dead ends</text>
+<text class="a17" x="28.0" y="370" fill="#7fd1a0" textLength="761.4">- rec:a7abe2f0 decision: Bulk discount goes in pricing.line_total, so carts and invoices agree</text>
+<text class="a18" x="44.2" y="391" fill="#8b8e99" textLength="283.5">anchors: shop/pricing.py:line_total</text>
+<text class="a19" x="28.0" y="412" fill="#ff7a5c" textLength="704.7">- rec:43e2266f attempt: Bulk discount in Cart.checkout_total misses invoices: they call</text>
+<text class="a20" x="44.2" y="433" fill="#ff7a5c" textLength="178.2">pricing.total directly</text>
+<text class="a21" x="44.2" y="454" fill="#8b8e99" textLength="243.0">anchors: shop/pricing.py:total</text>
+<text class="a22" x="28.0" y="475" fill="#8b8e99" textLength="121.5">tokens: 523/800</text>
+</g>
+</svg>

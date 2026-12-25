@@ -8,7 +8,9 @@ use margincode_core::standing::{
     VerdictKind, hides_record, standing, unchecked_draft, without_origin,
 };
 use margincode_core::*;
-use margincode_index::{AnchorResolution, CodeIndex, IndexedSymbol, ScopeView, is_indexable};
+use margincode_index::{
+    AnchorResolution, AnchoredCode, CodeIndex, IndexedSymbol, ScopeView, anchored_code,
+};
 
 use crate::budget::{Item, Section};
 use crate::lexical;
@@ -2156,7 +2158,10 @@ async fn resolve_anchor(
                 None => None,
             };
             match (bytes, symbol) {
-                (Some(bytes), Some(symbol)) => (true, !stands_for_file(&a.path, symbol, &bytes)),
+                (Some(bytes), Some(symbol)) => {
+                    let there = anchored_code(&a.path, symbol, &bytes, true).is_some();
+                    (true, !there)
+                }
                 (Some(_), None) => (true, false),
                 (None, _) => (matches!(res, AnchorResolution::PathOnly(_)), true),
             }
@@ -2229,21 +2234,6 @@ impl AnchorCtx<'_> {
     }
 }
 
-/// Whether an anchor on `symbol`, which the index does not know in `path`, stands for the whole
-/// file: always in a language the index does not read, else while the file still says the name (the
-/// index takes no symbol for a nested function, a component inside `memo(...)`, a lower-case
-/// variable, nor from a file that is too large or does not parse).
-fn stands_for_file(path: &str, symbol: &str, bytes: &[u8]) -> bool {
-    let in_name = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-    let name = symbol.rsplit(|c| !in_name(c)).find(|n| !n.is_empty());
-    !is_indexable(path)
-        || name.is_some_and(|name| {
-            String::from_utf8_lossy(bytes)
-                .split(|c| !in_name(c))
-                .any(|word| word == name)
-        })
-}
-
 /// SHA-256 (hex) of what `a` points at in `change` (`anchored_text`). `None` when the file or
 /// symbol does not exist there.
 pub(crate) async fn anchor_hash(
@@ -2260,7 +2250,8 @@ pub(crate) async fn anchor_hash(
 }
 
 /// The bytes `a` points at in `change`, and whether they are the whole file: the anchored symbol's
-/// source lines, or the file for a path anchor and for a symbol that `stands_for_file`.
+/// source lines, or the file for a path anchor and for a symbol whose file stands for it
+/// (`anchored_code`).
 pub(crate) async fn anchored_text(
     vcs: &dyn Vcs,
     index: &dyn CodeIndex,
@@ -2277,11 +2268,19 @@ pub(crate) async fn anchored_text(
         return Some((bytes, true));
     };
     let res = index.resolve(&ScopeView::new(repo, scope), a).await.ok()?;
-    let AnchorResolution::Symbol(id) = res else {
-        return stands_for_file(&a.path, symbol, &bytes).then_some((bytes, true));
+    let code = match res {
+        AnchorResolution::Symbol(id) => {
+            let known = index.get_symbols(&[id]).await.ok()?;
+            let s = known.into_iter().next()?.symbol;
+            AnchoredCode::Lines(s.start_line, s.end_line)
+        }
+        AnchorResolution::PathOnly(_) => anchored_code(&a.path, symbol, &bytes, true)?,
+        AnchorResolution::Stale => anchored_code(&a.path, symbol, &bytes, false)?,
     };
-    let sym = index.get_symbols(&[id]).await.ok()?.into_iter().next()?;
-    let (start, end) = (sym.symbol.start_line as usize, sym.symbol.end_line as usize);
+    let AnchoredCode::Lines(start, end) = code else {
+        return Some((bytes, true));
+    };
+    let (start, end) = (start as usize, end as usize);
     let text = String::from_utf8_lossy(&bytes)
         .lines()
         .skip(start.saturating_sub(1))

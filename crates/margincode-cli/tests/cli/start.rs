@@ -320,6 +320,50 @@ fn send_refuses_a_shallow_clone_with_the_command_that_mends_it() {
     assert!(err(&o).contains("git fetch --unshallow"), "{}", err(&o));
 }
 
+/// What the daemon can't read is said before anything is sent, so no half-made project stays there.
+#[cfg(target_os = "linux")]
+#[test]
+fn send_refuses_a_file_name_that_is_not_utf8_and_names_it() {
+    use std::os::unix::ffi::OsStrExt;
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    signed_in(&d, home.path(), repo.path());
+    let name = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+    std::fs::write(repo.path().join(name), "menu\n").unwrap();
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-qm", "the menu"]);
+
+    let o = av_signed(home.path(), repo.path(), &[], &["send"]);
+    assert!(!o.status.success());
+    let said = err(&o);
+    assert!(
+        said.contains("caf\u{fffd}.txt") && said.contains("git mv"),
+        "{said}"
+    );
+    assert!(!repo_names(&d, home.path(), repo.path()).contains(&name_of(&repo)));
+}
+
+#[test]
+fn send_says_that_the_code_of_a_submodule_stays_out() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    signed_in(&d, home.path(), repo.path());
+    let id = "1".repeat(40);
+    let entry = format!("160000,{id},third_party/zlib");
+    git(
+        repo.path(),
+        &["update-index", "--add", "--cacheinfo", &entry],
+    );
+    git(repo.path(), &["commit", "-qm", "zlib as a submodule"]);
+
+    let said = ok(av_signed(home.path(), repo.path(), &[], &["send"]));
+    assert!(said.contains("1 file and 2 commits of main"), "{said}");
+    assert!(
+        said.contains("without the code of its submodule third_party/zlib"),
+        "{said}"
+    );
+}
+
 fn commit(repo: &Path, file: &str) {
     std::fs::write(repo.join(file), "new\n").unwrap();
     git(repo, &["add", "-A"]);

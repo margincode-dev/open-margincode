@@ -177,6 +177,14 @@ async fn import_mines_commits_worth_keeping_into_anchored_notes() {
                 .contains(&format!("Mined from git commit {}", &sha[..12]))
         );
     }
+    let mut by_age: Vec<_> = recs.iter().collect();
+    by_age.sort_by_key(|r| r.created_at);
+    let by_age: Vec<&str> = by_age.iter().map(|r| r.summary.as_str()).collect();
+    assert_eq!(
+        (by_age.first(), by_age.last()),
+        (Some(&TOML), Some(&DEFAULTS)),
+        "the newest commit is the newest note: {by_age:?}"
+    );
     let toml = recs.iter().find(|r| r.summary == TOML).unwrap();
     assert!(
         toml.body.starts_with("Users already write TOML"),

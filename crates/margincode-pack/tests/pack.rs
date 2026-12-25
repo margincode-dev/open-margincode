@@ -2991,6 +2991,50 @@ async fn a_record_mined_from_git_history_does_not_lead_even_when_it_matches_best
     );
 }
 
+/// A first task on a project just imported: all there is to know is its git history.
+#[tokio::test]
+async fn of_git_history_what_is_about_the_file_the_goal_names_comes_first_and_removed_files_last() {
+    let fx = fixture().await;
+    let holding = fx.store.create_task(new_task("Git history")).await.unwrap();
+    let mut mined = vec![];
+    for (summary, file) in [
+        ("Greet in the old way", "app/removed.py"),
+        ("Greet the world", "app/util.py"),
+        ("Say how to install it", "README.md"),
+    ] {
+        let mut r = record(
+            holding.id,
+            RecordKind::Note,
+            summary,
+            "",
+            vec![anchor(file, None)],
+        );
+        r.author_agent = history::MINED_AUTHOR.into();
+        mined.push(fx.store.add_record(r).await.unwrap());
+    }
+    let [removed, util, readme] = &mined[..] else {
+        unreachable!()
+    };
+    // the README's own note is no hit of the search: the goal names the file
+    let sem = Arc::new(FakeSemantic {
+        hits: vec![record_hit(removed, 0.6), record_hit(util, 0.4)],
+        fail: false,
+        delay: Duration::ZERO,
+        calls: AtomicUsize::new(0),
+    });
+    let task = task_with_goal(&fx, "Readme", "Greet the reader in README.md").await;
+    let pack = packer_with(&fx, sem)
+        .build(req(&task, 3000, "first"))
+        .await
+        .unwrap();
+    assert_eq!(
+        record_ids(section(&pack.markdown, "## Decisions & dead ends")),
+        vec![short(readme), short(util), short(removed)],
+        "{}",
+        pack.markdown
+    );
+}
+
 async fn reasons(fx: &Fx, pack: &Pack) -> std::collections::HashMap<String, String> {
     let id = pack.receipt.clone().expect("pack carries a receipt id");
     let r = fx.store.get_receipt(&id[4..]).await.unwrap();

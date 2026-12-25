@@ -83,7 +83,8 @@ fn line(out: &mut Vec<u8>, s: &str) {
     out.push(b'\n');
 }
 
-fn render_one(out: &mut Vec<u8>, d: &FileDiff) {
+/// Adds one file to a patch: a caller that reads file after file need not hold them all.
+pub fn render_one(out: &mut Vec<u8>, d: &FileDiff) {
     let (before, after) = (d.before.as_ref(), d.after.as_ref());
     if before == after {
         return;

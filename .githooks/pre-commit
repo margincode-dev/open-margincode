@@ -1,0 +1,32 @@
+#!/bin/sh
+# Refuses a commit that changes a merged migration, or that adds a word this clone keeps out.
+# Switch it on with: git config core.hooksPath .githooks
+# Keep a word out (any case, in a file's name or an added line), such as a private project's name:
+#   git config --add margincode.keepOut WORD
+# scripts/hooks.test.sh tests it.
+set -eu
+git rev-parse -q --verify HEAD >/dev/null || exit 0
+
+# Databases store a merged migration's checksum and refuse to start when the file differs.
+if git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
+    changed=$(git diff --cached --name-only --no-renames --diff-filter=MD HEAD -- 'crates/margincode-store/migrations/*.sql')
+    for f in $changed; do
+        merged=$(git rev-parse -q --verify "refs/remotes/origin/main:$f") || continue
+        [ "$merged" != "$(git rev-parse -q --verify ":$f")" ] || continue
+        echo "pre-commit: $f is merged, so it never changes. Add a new migration instead." >&2
+        exit 1
+    done
+fi
+
+# Both sides of a merge were checked when they were committed.
+words=$(git config --get-all margincode.keepOut) || exit 0
+! git rev-parse -q --verify MERGE_HEAD >/dev/null || exit 0
+added=$(
+    git diff --cached --name-only --no-renames --diff-filter=A HEAD
+    git diff --cached --no-ext-diff --no-color --text -U0 HEAD | grep '^+' | grep -v '^+++ ' || true
+)
+if found=$(printf '%s\n' "$added" | grep -iF -e "$words"); then
+    echo "pre-commit: this clone keeps these words out (git config --get-all margincode.keepOut):" >&2
+    printf '%s\n' "$found" | cut -c1-160 | head -n 10 >&2
+    exit 1
+fi

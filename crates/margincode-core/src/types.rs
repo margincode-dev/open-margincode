@@ -406,6 +406,12 @@ pub struct Record {
     pub released_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub released_by: Option<String>,
+    /// When and by whom a person removed its text for good (`screen::REMOVED_TEXT` is its
+    /// summary since).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_by: Option<String>,
     /// See `NewRecord::source`.
     #[serde(default)]
     pub source: Option<String>,
@@ -415,9 +421,9 @@ pub struct Record {
 }
 
 impl Record {
-    /// Held for a person and not yet released: no other agent is shown it.
+    /// Held for a person and not yet released, or removed by one: no other agent is shown it.
     pub fn held(&self) -> bool {
-        self.held_reason.is_some() && self.released_at.is_none()
+        self.removed_at.is_some() || (self.held_reason.is_some() && self.released_at.is_none())
     }
 }
 
@@ -621,12 +627,16 @@ pub struct BackupState {
 }
 
 /// Result of advancing trunk from a remote branch (`Vcs::advance_trunk`). Only
-/// `FastForwarded` changes anything.
+/// `FastForwarded` and `Rewritten` change anything.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Advance {
     /// The remote branch descended from trunk; trunk now points at it.
     FastForwarded { from: ChangeId, to: ChangeId },
+    /// The remote branch was rewritten (an amend or a rebase, then a forced push) or put back to
+    /// an older commit, and trunk held nothing the branch did not have before: trunk now points
+    /// at it, and commits up to `from` may be on trunk no more.
+    Rewritten { from: ChangeId, to: ChangeId },
     /// The remote branch is trunk.
     UpToDate { head: ChangeId },
     /// The remote branch is behind trunk (an ancestor of it): nothing to take.

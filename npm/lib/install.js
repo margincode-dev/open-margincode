@@ -11,14 +11,18 @@ const BUILD_FROM_SOURCE = "cargo build --release -p margincode-cli -p margincode
 const OTHER_ROUTES = `Docker and building from source: https://github.com/${REPO}/blob/main/docs/install.md`;
 
 export const USAGE = `usage: npx margincode@latest install [--for AGENT]... [--dir PATH] [--version TAG] [--no-init]
+       npx --yes margincode@latest start URL CODE [--for AGENT] [--notes-only] [--yes]
 
-Downloads margincode, av and margincode-daemon from the GitHub release of ${REPO},
+install downloads margincode, av and margincode-daemon from the GitHub release of ${REPO},
 checks their SHA-256, installs them, then runs \`av init\` when the current directory is in a
 git repository (--for is passed to it; --no-init skips it).
 
+start (the line a Margincode board gives you) installs them the same way, then runs
+\`av start\` with the same arguments: it signs in, sends this project and starts your agent.
+
   --dir PATH      where the binaries go (else MARGINCODE_INSTALL_DIR, else ~/.local/bin;
                   on Windows %LOCALAPPDATA%\\margincode\\bin)
-  --version TAG   a release tag such as release/0.0.13 (else MARGINCODE_VERSION, else the
+  --version TAG   a release tag such as release/0.0.14 (else MARGINCODE_VERSION, else the
                   release of this package's version)`;
 
 class InstallError extends Error {}
@@ -136,7 +140,8 @@ export function onPath(dir, env, platform) {
     .some((p) => p && norm(p) === want);
 }
 
-async function install(opts, ctx) {
+// Installs the release's binaries: the directory they are in and whether this is Windows.
+async function fetchBinaries(opts, ctx) {
   const say = (msg) => ctx.log(`margincode install: ${msg}`);
   const target = targetFor(ctx.platform, ctx.arch);
   if (!target) {
@@ -189,9 +194,24 @@ async function install(opts, ctx) {
       ? `${dir} is not on PATH; add it in the user environment variables`
       : `${dir} is not on PATH; add it, e.g.: export PATH="${dir}:$PATH"`);
   }
+  return { dir, windows: target.windows };
+}
 
+const sayStar = (ctx) =>
+  ctx.log(`margincode install: if Margincode helps, a star helps others find it: https://github.com/${REPO}`);
+
+async function start(args, ctx) {
+  const { dir, windows } = await fetchBinaries({}, ctx);
+  const code = await run(path.join(dir, windows ? "av.exe" : "av"), ["start", ...args], ctx.cwd, ctx.env);
+  if (code === 0) sayStar(ctx);
+  return code;
+}
+
+async function install(opts, ctx) {
+  const say = (msg) => ctx.log(`margincode install: ${msg}`);
+  const { dir, windows } = await fetchBinaries(opts, ctx);
   let code = 0;
-  if (target.windows) {
+  if (windows) {
     say("Windows gets the CLI only: run the daemon elsewhere (Docker or WSL), set AV_URL, then run: av init");
   } else if (opts["no-init"]) {
     say("next: if a page gave you this line, go back to it. Otherwise, in your project's folder, run: av init");
@@ -206,7 +226,7 @@ async function install(opts, ctx) {
       if (code !== 0) say(`av init failed (exit ${code}); the binaries are installed, run it again with: av init`);
     }
   }
-  say(`if Margincode helps, a star helps others find it: https://github.com/${REPO}`);
+  sayStar(ctx);
   return code;
 }
 
@@ -221,6 +241,12 @@ export async function main(argv, ctx = {}) {
     log: (line) => process.stderr.write(`${line}\n`),
     ...ctx,
   };
+  if (argv[0] === "start" && !argv.includes("--help") && !argv.includes("-h")) {
+    // the rest are av's own options: MARGINCODE_INSTALL_DIR and MARGINCODE_VERSION set install's
+    if (argv.length >= 3) return attempt(() => start(argv.slice(1), ctx), ctx);
+    ctx.log(USAGE);
+    return 1;
+  }
   let parsed;
   try {
     parsed = parseArgs({
@@ -248,8 +274,12 @@ export async function main(argv, ctx = {}) {
     ctx.log(USAGE);
     return 1;
   }
+  return attempt(() => install(values, ctx), ctx);
+}
+
+async function attempt(work, ctx) {
   try {
-    return await install(values, ctx);
+    return await work();
   } catch (e) {
     if (!(e instanceof InstallError)) throw e;
     ctx.log(`margincode install: ${e.message}`);

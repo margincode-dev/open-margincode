@@ -17,7 +17,7 @@ use crate::AppState;
 use crate::error::ApiResult;
 use crate::flow::fence;
 use crate::indexing::{
-    index_change, init_task_overlay, overlay_needs_reconcile, reconcile_task_overlay,
+    index_change, init_task_overlay, overlay_head, overlay_needs_reconcile, reconcile_task_overlay,
     update_overlay_changed,
 };
 use crate::sessions::Seen;
@@ -124,7 +124,20 @@ pub(crate) fn routes() -> Router<AppState> {
                 crate::import_notes::MAX_REQUEST_BYTES,
             )),
         )
-        .route("/v1/reindex", post(crate::reindex::reindex))
+        .route(
+            "/v1/repos/{name}/import/bundle",
+            post(crate::import_bundle::post_bundle),
+        )
+        .route(
+            "/v1/repos/{name}/import/records",
+            post(crate::import_records::post_import).layer(axum::extract::DefaultBodyLimit::max(
+                crate::import_records::MAX_REQUEST_BYTES,
+            )),
+        )
+        .route(
+            "/v1/reindex",
+            post(crate::reindex::reindex).get(crate::reindex::reindex_job),
+        )
         .route("/v1/tasks", post(start_task).get(list_tasks))
         .route("/v1/tasks/{id}", get(get_task))
         .route(
@@ -202,6 +215,10 @@ pub(crate) fn routes() -> Router<AppState> {
             "/v1/repos/{name}/trunk/advance",
             post(crate::backup::post_advance),
         )
+        .route(
+            "/v1/repos/{name}/trunk/bundle",
+            get(crate::import_bundle::get_newer).post(crate::import_bundle::post_newer),
+        )
         .route("/v1/maintenance/prune", post(prune))
         .route("/v1/repos/{name}/outbox", get(outbox))
         .merge(crate::routing_api::routes())
@@ -212,6 +229,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(crate::dream::routes())
         .merge(crate::constitution::routes())
         .merge(crate::outcomes::routes())
+        .merge(crate::live::routes())
         .merge(crate::questions::routes())
         .merge(crate::held::routes())
 }
@@ -304,6 +322,7 @@ pub async fn sync_repos(st: &AppState) -> Result<usize> {
         .into_iter()
         .map(|r| r.name)
         .collect();
+    crate::import_bundle::clear_staging(st);
     let mut added = 0;
     for name in st.vcs.list_repos().await? {
         if !known.contains(&name) {
@@ -328,51 +347,7 @@ async fn add_repo(
     }
     // before any job, so `wait: false` (what `av repo add` sends) gets the hint as its answer
     visible_source(&req.git_source)?;
-    let job = ImportJob {
-        name: req.name.clone(),
-        state: "running",
-        main_change: None,
-        indexed_files: None,
-        mined_records: None,
-        error: None,
-        started_at: chrono::Utc::now(),
-        finished_at: None,
-    };
-    {
-        let mut jobs = st.imports.lock().unwrap_or_else(|e| e.into_inner());
-        if jobs.get(&req.name).is_some_and(|j| j.state == "running") {
-            return Err(AvError::IllegalState(format!(
-                "an import of {} is already running; poll GET /v1/repos/{}/import",
-                req.name, req.name
-            ))
-            .into());
-        }
-        jobs.insert(req.name.clone(), job.clone());
-    }
-    let run = {
-        let st = st.clone();
-        let (name, src, mine) = (req.name.clone(), req.git_source.clone(), req.mine_history);
-        tokio::spawn(async move {
-            let done = import(&st, &name, &src, mine).await;
-            let mut jobs = st.imports.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(job) = jobs.get_mut(&name) {
-                job.finished_at = Some(chrono::Utc::now());
-                match &done {
-                    Ok((main, files, mined)) => {
-                        job.state = "done";
-                        job.main_change = Some(main.clone());
-                        job.indexed_files = Some(*files);
-                        job.mined_records = *mined;
-                    }
-                    Err(e) => {
-                        job.state = "failed";
-                        job.error = Some(e.to_string());
-                    }
-                }
-            }
-            done
-        })
-    };
+    let (job, run) = start_import(&st, &req.name, req.git_source, None, req.mine_history)?;
     if !req.wait {
         return Ok((axum::http::StatusCode::ACCEPTED, Json(job)));
     }
@@ -384,6 +359,62 @@ async fn add_repo(
         Ok(Err(e)) => Err(e.into()),
         Err(e) => Err(AvError::Index(format!("import of {} stopped: {e}", req.name)).into()),
     }
+}
+
+type Imported = (ChangeId, usize, Option<usize>);
+
+/// Imports the git repository `src` as `name` on its own task. `staging` is the directory `src`
+/// is in when it was sent by a client: `src` is then no path to remember, and the directory goes
+/// when the import ends.
+pub(crate) fn start_import(
+    st: &AppState,
+    name: &str,
+    src: PathBuf,
+    staging: Option<tempfile::TempDir>,
+    mine_history: usize,
+) -> Result<(ImportJob, tokio::task::JoinHandle<Result<Imported>>)> {
+    let job = ImportJob {
+        name: name.to_owned(),
+        state: "running",
+        main_change: None,
+        indexed_files: None,
+        mined_records: None,
+        error: None,
+        started_at: chrono::Utc::now(),
+        finished_at: None,
+    };
+    {
+        let mut jobs = st.imports.lock().unwrap_or_else(|e| e.into_inner());
+        if jobs.get(name).is_some_and(|j| j.state == "running") {
+            return Err(AvError::IllegalState(format!(
+                "an import of {name} is already running; poll GET /v1/repos/{name}/import"
+            )));
+        }
+        jobs.insert(name.to_owned(), job.clone());
+    }
+    let (st, name) = (st.clone(), name.to_owned());
+    let run = tokio::spawn(async move {
+        let done = import(&st, &name, &src, staging.is_none(), mine_history).await;
+        drop(staging);
+        let mut jobs = st.imports.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(job) = jobs.get_mut(&name) {
+            job.finished_at = Some(chrono::Utc::now());
+            match &done {
+                Ok((main, files, mined)) => {
+                    job.state = "done";
+                    job.main_change = Some(main.clone());
+                    job.indexed_files = Some(*files);
+                    job.mined_records = *mined;
+                }
+                Err(e) => {
+                    job.state = "failed";
+                    job.error = Some(e.to_string());
+                }
+            }
+        }
+        done
+    });
+    Ok((job, run))
 }
 
 /// Refuses a `git_source` the daemon cannot see: missing, not a directory, or neither a git work tree nor a bare
@@ -410,24 +441,37 @@ fn visible_source(src: &std::path::Path) -> Result<()> {
     )))
 }
 
+/// Main of `name` when an import of it from `source` stopped before main's index was whole: the
+/// same import again goes on from there.
+async fn cut_off(st: &AppState, name: &str, source: Option<&str>) -> Result<Option<ChangeId>> {
+    let mut repos = st.store.list_repos().await?.into_iter();
+    let same =
+        repos.any(|r| r.name == name && source.is_some() && r.git_source.as_deref() == source);
+    if !same || st.index.scope_change(name, "main").await?.is_some() {
+        return Ok(None);
+    }
+    Ok(st.vcs.trunk(name).await.ok())
+}
+
 async fn import(
     st: &AppState,
     name: &str,
     src: &std::path::Path,
+    remember_source: bool,
     mine_history: usize,
-) -> Result<(ChangeId, usize, Option<usize>)> {
-    let main = st.vcs.init_repo(name, src).await?;
-    // the path as imported: init_repo has checked it is an existing directory
-    let source = src.canonicalize().ok();
-    st.store
-        .register_repo(name, source.as_deref().and_then(|p| p.to_str()))
-        .await?;
+) -> Result<Imported> {
+    // the path as imported, for a repository that was not sent here
+    let source = remember_source.then(|| src.canonicalize().ok()).flatten();
+    let source = source.as_deref().and_then(|p| p.to_str());
+    let main = match cut_off(st, name, source).await? {
+        Some(main) => main,
+        None => st.vcs.init_repo(name, src).await?,
+    };
+    st.store.register_repo(name, source).await?;
     crate::build_cache::ensure_logged(st, name).await;
-    let stats = index_change(st, name, "main", &main).await?;
-    // the repo is imported and indexed whatever mining does: a failure is logged, not fatal
-    // (`av repo mine` can try again)
+    // mining is no reason for an import to fail: that is logged (`av repo mine` can try again)
     let mined = if mine_history > 0 {
-        match crate::history::mine(st, name, mine_history).await {
+        match crate::history::mine(st, name, mine_history, None, true).await {
             Ok(m) => Some(m.records),
             Err(e) => {
                 tracing::warn!(repo = name, error = %e, "mining git history failed");
@@ -437,6 +481,8 @@ async fn import(
     } else {
         None
     };
+    // last: main's index is what says that the import is whole (`cut_off`)
+    let stats = index_change(st, name, "main", &main).await?;
     Ok((main, stats.parsed + stats.cached, mined))
 }
 
@@ -450,7 +496,8 @@ fn import_job(st: &AppState, name: &str) -> Result<ImportJob> {
 }
 
 /// The state of a repo's import: `running`, `done` (with `main_change` and `indexed_files`) or
-/// `failed` (with `error`; the half-made repo is gone, so the same name can be imported again).
+/// `failed` (with `error`; the same import can be sent again, and goes on where it stopped when
+/// the copy was made).
 async fn get_import(State(st): State<AppState>, Path(name): Path<String>) -> ApiResult<ImportJob> {
     Ok(Json(import_job(&st, &name)?))
 }
@@ -501,8 +548,9 @@ pub(crate) async fn pause_before_pack(st: &AppState) {
 async fn start_task(
     State(st): State<AppState>,
     ext: axum::http::Extensions,
-    Json(req): Json<StartTask>,
+    Json(mut req): Json<StartTask>,
 ) -> ApiResult<Started> {
+    st.own_name(&mut req.agent).await?;
     st.may_act_as(&req.agent).await?;
     // Wait for a turn before anything is written: a client that gives up while queued leaves
     // nothing behind. Then the task is made on a task of its own, so a client that leaves during
@@ -849,6 +897,9 @@ pub(crate) struct RecordsAtQuery {
     /// The agent tool asking (`claude-code`, `codex`, ...), noted with the session.
     pub(crate) tool: Option<String>,
     pub(crate) model: Option<String>,
+    /// Without a task: which agent asks and in which checkout (`live::EditsBody`).
+    pub(crate) by: Option<String>,
+    pub(crate) checkout: Option<String>,
 }
 
 /// What other tasks recorded about one file: for a hook to show an agent as it opens the file, so the why
@@ -860,7 +911,12 @@ async fn records_at(
 ) -> ApiResult<margincode_pack::RecordsAt> {
     let session = q.session.as_deref().filter(|s| !s.trim().is_empty());
     let path = q.path.trim().trim_start_matches("./");
-    let answer = st.packer.records_at(task_id(id), path, session).await?;
+    let mut answer = st.packer.records_at(task_id(id), path, session).await?;
+    if let Some(session) = session {
+        let task = st.store.get_task(task_id(id)).await?;
+        let reader = crate::live::Reader::Task(&task);
+        crate::live::before_edit(&st, &task.repo, path, reader, session, &mut answer).await;
+    }
     // without a session it is not an agent opening the file (`av notes` asks for each changed one)
     if let Some(seen) = Seen::of(session, q.tool.as_deref(), q.model.as_deref()) {
         crate::outcomes::note_read(&st, task_id(id), path, false);
@@ -893,8 +949,7 @@ async fn checkpoint(
     }
     let (head, changed, warnings) = snapshot_and_index(&st, &task).await?;
     let answer = json!({ "head_change": head, "changed": changed, "warnings": warnings });
-    let answer =
-        crate::ext::with_hook(st.checkpoint_hook.as_ref(), &task, &head, &changed, answer).await;
+    let answer = crate::live::after_checkpoint(&st, &task, &head, &changed, answer).await;
     Ok(Json(answer).into_response())
 }
 
@@ -932,7 +987,7 @@ pub(crate) struct RecordBody {
     body: Option<String>,
     anchors: Option<Vec<Anchor>>,
     pub(crate) agent: String,
-    change_id: Option<ChangeId>,
+    pub(crate) change_id: Option<ChangeId>,
     /// The record this one corrects: the `rec:<hex>` handle a pack prints, a prefix of the id
     /// (6 or more hex characters, hyphens optional) or the full id.
     pub(crate) supersedes: Option<String>,
@@ -1141,7 +1196,8 @@ pub(crate) async fn write_record(
     if let (true, Some(old)) = (anchors.is_empty(), &old) {
         anchors = old.anchors.clone();
     }
-    let warnings = qualify_anchors(st, task, &mut anchors).await?;
+    let mut warnings = own_paths(st, task, &mut anchors).await?;
+    warnings.extend(qualify_anchors(st, task, &mut anchors).await?);
     let hashes = st.packer.anchor_hashes(task.id, &anchors).await?;
     let stamp = writer
         .stamp(st, task, b.session.as_deref(), b.draft, b.outside_lost)
@@ -1179,6 +1235,64 @@ pub(crate) async fn write_record(
         }
     }
     Ok((record, warnings))
+}
+
+/// Names each anchor's file as the repository does: `./` goes, and so does what a full path has in
+/// front of it (agents' own file tools use full paths): the root of the task's workspace or of the
+/// checkout the repo was imported from, else, for a checkout elsewhere, all up to a folder named
+/// as the repo, when the rest is a file of it. Answers the full paths that are left as given.
+pub(crate) async fn own_paths(
+    st: &AppState,
+    task: &Task,
+    anchors: &mut [Anchor],
+) -> Result<Vec<String>> {
+    let mut warnings = vec![];
+    for a in anchors {
+        let mut path = a.path.replace('\\', "/");
+        while let Some(rest) = path.strip_prefix("./") {
+            path = rest.to_owned();
+        }
+        if path.starts_with('/') || path.get(1..3) == Some(":/") {
+            match below_root(st, task, &path).await? {
+                Some(own) => path = own,
+                None => warnings.push(format!(
+                    "anchor `{path}`: this path is not in the project; the record is kept, but \
+                     reading the file will not show it (name the file from the repository's root, \
+                     e.g. `src/app.py`)"
+                )),
+            }
+        }
+        a.path = path;
+    }
+    Ok(warnings)
+}
+
+async fn below_root(st: &AppState, task: &Task, path: &str) -> Result<Option<String>> {
+    let mut repos = st.store.list_repos().await?.into_iter();
+    let source = repos
+        .find(|r| r.name == task.repo)
+        .and_then(|r| r.git_source);
+    let workspace = task.workspace_path.to_string_lossy();
+    for root in [Some(&*workspace), source.as_deref()].into_iter().flatten() {
+        if let Some(rest) = path.strip_prefix(root).and_then(|r| r.strip_prefix('/'))
+            && !root.is_empty()
+        {
+            return Ok(Some(rest.to_owned()));
+        }
+    }
+    let folder = format!("/{}/", task.repo);
+    for (at, _) in path.match_indices(&folder) {
+        let rest = &path[at + folder.len()..];
+        if st
+            .vcs
+            .read_file(&task.repo, overlay_head(task), rest)
+            .await
+            .is_ok()
+        {
+            return Ok(Some(rest.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 /// An anchor names a symbol by its qualified name (`PgStore.create_task`), and `unrecorded` and
@@ -1231,8 +1345,9 @@ async fn add_record(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
-    Json(b): Json<RecordBody>,
+    Json(mut b): Json<RecordBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     refuse_question(b.kind)?;
     margincode_core::check_draft(b.draft, b.kind, b.supersedes.is_some())?;
     let _guard = st.lock_task(task_id(id)).await;
@@ -1466,6 +1581,8 @@ pub(crate) async fn with_main_health(st: &AppState, task: TaskId, mut pack: Pack
 }
 
 const MAX_SEARCH: usize = 20;
+/// Most records a search answers when none has every word: past the best few they are noise.
+const MAX_SOME_WORDS: usize = 5;
 const MAX_LOG: usize = 200;
 
 #[derive(Deserialize)]
@@ -1475,14 +1592,34 @@ struct SearchQuery {
     limit: Option<usize>,
 }
 
-/// Full-text search over the repo's records; superseded ones are hidden.
+/// The words of a query, and of one like `retry.backoff` or `config/flags.yaml` its parts too.
+fn words_and_parts(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .flat_map(|word| std::iter::once(word).chain(word.split(['.', '/', '_', '-'])))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Full-text search over the repo's records; superseded ones are hidden. When no record has
+/// every word, the best of those with some of them, and `some_words` is true.
 async fn search(
     State(st): State<AppState>,
     Path(repo): Path<String>,
     Query(q): Query<SearchQuery>,
 ) -> ApiResult<Value> {
     let limit = q.limit.unwrap_or(10).clamp(1, MAX_SEARCH);
-    let records = st.store.search_records_fts(&repo, &q.q, limit).await?;
+    let mut records = st.store.search_records_fts(&repo, &q.q, limit).await?;
+    let mut some_words = false;
+    if records.is_empty() {
+        let no_task = TaskId(Uuid::nil());
+        let words = words_and_parts(&q.q);
+        records = st
+            .store
+            .search_records_any_word(&repo, no_task, &words, limit.min(MAX_SOME_WORDS))
+            .await?;
+        some_words = !records.is_empty();
+    }
     let mut homes = HashMap::new();
     for r in &records {
         if let std::collections::hash_map::Entry::Vacant(slot) = homes.entry(r.task_id) {
@@ -1496,7 +1633,7 @@ async fn search(
             hit["home"] = json!(home);
         }
     }
-    Ok(Json(json!({ "records": hits })))
+    Ok(Json(json!({ "records": hits, "some_words": some_words })))
 }
 
 #[derive(Deserialize)]

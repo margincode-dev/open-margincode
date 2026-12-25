@@ -2,8 +2,9 @@
 # Installs the prebuilt `margincode` CLI, its alias `av` and `margincode-daemon` from a GitHub release:
 #
 #   curl -fsSL https://open.margincode.dev/install.sh | sh
+#   curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start URL CODE   # then av start
 #
-# MARGINCODE_VERSION   a release tag (`release/0.0.13`, `v0.1.0`); default: the newest release,
+# MARGINCODE_VERSION   a release tag (`release/0.0.14`, `v0.1.0`); default: the newest release,
 #                    pre-releases included
 # MARGINCODE_INSTALL_DIR  where the binaries go; default: ~/.local/bin
 #
@@ -87,6 +88,12 @@ case ":$PATH:" in
     *":$dir:"*) ;;
     *) say "$dir is not on PATH; add it, e.g.: export PATH=\"$dir:\$PATH\"" ;;
 esac
+if [ "${1:-}" = start ]; then
+    rm -rf "$tmp" # exec runs no trap
+    # stdin is this script; av start asks its question at the terminal
+    if (: </dev/tty) 2>/dev/null; then exec "$dir/av" "$@" </dev/tty; fi
+    exec "$dir/av" "$@"
+fi
 say "next: if a page gave you this line, go back to it. Otherwise, in your project's folder, run: av init"
 say "or, in Claude Code: claude plugin marketplace add margincode-dev/open-margincode && claude plugin install margincode@margincode, then ask Claude to set up Margincode"
 say "if Margincode helps, a star helps others find it: https://github.com/margincode-dev/open-margincode"

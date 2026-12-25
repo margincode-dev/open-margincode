@@ -45,7 +45,8 @@ scoop install margincode/margincode
 
 Then point `av` at a daemon. One of:
 
-- **Margincode Cloud:** `av login https://ADDRESS`, with the address in your invitation.
+- **Margincode Cloud:** `av login https://ADDRESS`, with the address in your invitation, then
+  `av send` in your repository.
 - **Docker Desktop:** the [Docker](#docker) command below, then `av init` in your repository; see
   "Native av.exe on Windows" in the [reference](reference.md) for the mounts a Windows checkout
   needs.
@@ -143,7 +144,13 @@ to start. Publish the port wider only with a token.
 The image holds `margincode-daemon`, `margincode` and `av`. With no `AV_DATABASE_URL` the daemon runs
 its own Postgres under `/data/pg` (lite mode); keep `/data` on a volume. The dashboard is at
 `http://localhost:7420/ui`. To use Compose with a separate Postgres and Qdrant, see
-`deploy/docker-compose.yml`. Tags: the release version (e.g. `0.0.13`) and `latest`.
+`deploy/docker-compose.yml`. Tags: the release version (e.g. `0.0.14`) and `latest`.
+
+## Update
+
+Install the new version the way you installed the old one, then run `av up`: a daemon that `av up`
+or `av init` started goes on running the old version until then, and `av up` replaces it. For the
+Docker image, pull the new one and make the container again; the data is in the volume.
 
 ## Uninstall
 

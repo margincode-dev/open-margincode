@@ -257,6 +257,7 @@ pub fn clone(client: &Client, task: &str, dir: &Path, session: &str) -> Result<V
         remote: Some(Remote {
             base: head.clone(),
             commit,
+            url: Some(client.base().to_owned()),
         }),
     };
     taskfile::write(dir, &tf).map_err(local)?;
@@ -320,6 +321,7 @@ fn pull_locked(client: &Client, dir: &Path) -> Result<Pulled> {
     tf.remote = Some(Remote {
         base: head.clone(),
         commit,
+        url: Some(client.base().to_owned()),
     });
     taskfile::write(dir, &tf).map_err(local)?;
     let mut conflicts = vec![];
@@ -397,7 +399,11 @@ pub fn checkpoint(client: &Client, dir: &Path, generation: Option<i64>) -> Resul
             git.run(&["reset", "-q", &c])?;
             c
         };
-        tf.remote = Some(Remote { base: head, commit });
+        tf.remote = Some(Remote {
+            base: head,
+            commit,
+            url: Some(client.base().to_owned()),
+        });
         taskfile::write(dir, &tf).map_err(local)?;
         return Ok(v);
     }
@@ -443,7 +449,7 @@ pub fn push_if_remote(
 ) -> Result<bool> {
     match taskfile::find(cwd) {
         Some((dir, tf)) if tf.task == task && tf.remote.is_some() => {
-            checkpoint(client, &dir, generation)?;
+            crate::print_notices(&checkpoint(client, &dir, generation)?);
             Ok(true)
         }
         _ => Ok(false),

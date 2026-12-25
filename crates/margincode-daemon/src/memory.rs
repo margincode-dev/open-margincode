@@ -4,17 +4,20 @@
 //! As mining does (`history.rs`), the records live on one task per repo (`memory`, owned by
 //! `memory`, merged at once, no workspace). Before every write and every pack the task's head is
 //! set to `main` and its index overlay is kept empty (`follow_main`), so anchors are resolved and
-//! hashed and code is read at `main`, and a record written today is flagged once `main` changes
-//! its code. `POST /v1/repos/{name}/records` takes decisions, dead ends and notes and `GET` counts
-//! them; `GET /v1/repos/{name}/context` is the pack; `GET /v1/repos/{name}/records/at` what the
+//! hashed and code is read at `main`, and a record is flagged once `main` changes its code, but
+//! not by the push that brings in the code it was written with (`settle`).
+//! `POST /v1/repos/{name}/records` takes decisions, dead ends and notes and `GET` counts them;
+//! `GET /v1/repos/{name}/context` is the pack; `GET /v1/repos/{name}/records/at` what the
 //! pre-read hook shows; `GET /v1/repos/{name}/items/{id}` expands an id either showed.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use margincode_core::{Advance, AvError, RecordKind, Result, Task, without_credentials};
+use margincode_core::{
+    Advance, Anchor, AvError, ChangeId, Record, RecordKind, Result, Task, without_credentials,
+};
 use margincode_pack::{Pack, PackRequest};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::AppState;
@@ -29,7 +32,7 @@ pub const SLUG: &str = "memory";
 pub const OWNER: &str = "memory";
 pub const TITLE: &str = "Memory";
 /// Shown as the Task's Goal in every memory pack: written for the agent reading it.
-const GOAL: &str = "No task: you work in your own checkout. This is what agents learned about \
+pub const GOAL: &str = "No task: you work in your own checkout. This is what agents learned about \
                     this repository. Record what you learn with av record (no task needed).";
 
 /// How often a memory pack may start bringing main up to the checkout (`follow_checkout`).
@@ -40,7 +43,7 @@ pub const FOLLOW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 pub(crate) type Followed = std::sync::Arc<std::sync::Mutex<HashMap<String, Option<Instant>>>>;
 
 /// Two first writes at once would both make a memory task.
-static MAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static MAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The repo's memory task, made when there is none. An unknown repo is `NotFound` before
 /// anything is made.
@@ -92,6 +95,7 @@ pub(crate) async fn post_record(
     refuse_question(b.kind)?;
     memory_kind(b.kind)?;
     margincode_core::check_draft(b.draft, b.kind, b.supersedes.is_some())?;
+    st.own_name(&mut b.agent).await?;
     b.agent = b.agent.trim().to_owned();
     let agent = b.agent.clone();
     if agent.is_empty() {
@@ -101,6 +105,8 @@ pub(crate) async fn post_record(
     let task = memory_task(&st, &repo).await?;
     let _guard = st.lock_task(task.id).await;
     let task = follow_main(&st, &task).await?;
+    // the main its anchors are hashed at, for `settle`
+    b.change_id.get_or_insert_with(|| task.head_change.clone());
     if let Some(named) = b.supersedes.as_deref() {
         let old = superseded_by_task(&st, &task, named, b.kind, &agent).await?;
         crate::api::guard_supersede(&st, &task, &old, &agent, false).await?;
@@ -171,7 +177,12 @@ pub(crate) async fn records_at(
     }
     let session = q.session.as_deref().filter(|s| !s.trim().is_empty());
     let path = q.path.trim().trim_start_matches("./");
-    let answer = st.packer.memory_records_at(task.id, path, session).await?;
+    let mut answer = st.packer.memory_records_at(task.id, path, session).await?;
+    if let (Some(session), Some(by)) = (session, q.by.as_deref()) {
+        let checkout = q.checkout.as_deref().unwrap_or_default();
+        let reader = crate::live::Reader::Session { by, checkout };
+        crate::live::before_edit(&st, &repo, path, reader, session, &mut answer).await;
+    }
     if let Some(seen) = crate::sessions::Seen::of(session, q.tool.as_deref(), q.model.as_deref()) {
         crate::outcomes::note_read(&st, task.id, path, false);
         seen.note(&st, task.id, Some((path, &answer.shown)));
@@ -197,7 +208,7 @@ pub(crate) async fn expand(
 
 /// Without tasks main only moves when someone advances it, while the person commits in the
 /// checkout the repo was imported from. So a memory pack starts, at most once per
-/// `follow_interval`, a background fast-forward of trunk from that checkout's trunk branch:
+/// `follow_interval`, a background advance of trunk from that checkout's trunk branch:
 /// the next pack reads the new main. Only a source on this machine (`local_remote`: a path, a
 /// Windows drive or `file://`): a repo imported from a network URL keeps its main. The daemon's
 /// own advance, as before a backup push, so the guard is not asked. A diverged checkout or a
@@ -236,8 +247,8 @@ async fn follow_checkout(st: &AppState, repo: &str) {
     };
     let (st, repo) = (st.clone(), repo.to_owned());
     tokio::spawn(async move {
-        match crate::backup::advance_trunk(&st, &repo, &source, &branch).await {
-            Ok(Advance::FastForwarded { .. }) => {
+        match crate::backup::advance_trunk(&st, &repo, &source, &source, &branch).await {
+            Ok(Advance::FastForwarded { .. } | Advance::Rewritten { .. }) => {
                 crate::backup::spawn_backup(&st, &repo);
                 if let Err(e) = follow_after_advance(&st, &repo).await {
                     tracing::warn!(%repo, error = %e, "memory did not follow the advance");
@@ -257,12 +268,80 @@ async fn follow_checkout(st: &AppState, repo: &str) {
 }
 
 /// The memory task follows the main an advance made, as the next memory call would.
-async fn follow_after_advance(st: &AppState, repo: &str) -> Result<()> {
+pub(crate) async fn follow_after_advance(st: &AppState, repo: &str) -> Result<()> {
     if let Some(task) = holding_task(st, repo, SLUG, OWNER, TITLE).await? {
         let _guard = st.lock_task(task.id).await;
         follow_main(st, &task).await?;
     }
     Ok(())
+}
+
+/// How long after a record its code may still be on its way to main: in this repository's own
+/// history 97% of the commits were merged within a day, half of them after another merge.
+const SETTLE: chrono::Duration = chrono::Duration::days(1);
+
+/// An agent records what it learned about the code in its own checkout, and main gets that code
+/// only with a later push. So the first change main brings to an anchor's file within `SETTLE` is
+/// taken as that code: the anchor is hashed again at `main`, and the change after it flags the
+/// record. An anchor main did not have yet is hashed when it arrives, however late; one whose code
+/// is gone keeps its hash. `changed` are the paths between `from`, the commit main's index was at
+/// (`None`: not known), and `main`; the index already has them.
+pub(crate) async fn settle(
+    st: &AppState,
+    repo: &str,
+    from: Option<&ChangeId>,
+    main: &ChangeId,
+    changed: &[String],
+) -> Result<()> {
+    let Some(task) = holding_task(st, repo, SLUG, OWNER, TITLE).await? else {
+        return Ok(());
+    };
+    let changed: HashSet<&String> = changed.iter().collect();
+    for rec in st.store.task_records(task.id).await? {
+        let recent = chrono::Utc::now() - rec.created_at < SETTLE;
+        let mut hashes = rec.anchor_hashes.clone();
+        for (a, hash) in rec.anchors.iter().zip(&mut hashes) {
+            if !changed.contains(&a.path) {
+                continue;
+            }
+            if hash.is_some() && !(recent && first_change(st, &rec, repo, a, from, main).await) {
+                continue;
+            }
+            let now = st
+                .packer
+                .anchor_hashes_on_main(repo, main, std::slice::from_ref(a))
+                .await;
+            if let Some(now) = now.into_iter().flatten().next() {
+                *hash = Some(now);
+            }
+        }
+        if hashes != rec.anchor_hashes {
+            st.store.set_anchor_hashes(rec.id, &hashes).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether main, up to `from`, had not changed `a`'s file since `rec` was written.
+async fn first_change(
+    st: &AppState,
+    rec: &Record,
+    repo: &str,
+    a: &Anchor,
+    from: Option<&ChangeId>,
+    main: &ChangeId,
+) -> bool {
+    match (&rec.change_id, from) {
+        // no agent in a checkout wrote it: it is about main's code
+        (None, _) => false,
+        (Some(_), None) => true,
+        // written after main moved and before its index did: hashed over the wrong lines
+        (Some(at), _) if at == main => true,
+        (Some(at), Some(from)) => {
+            let before = st.vcs.changed_paths(repo, at, from).await;
+            before.is_ok_and(|paths| !paths.contains(&a.path))
+        }
+    }
 }
 
 /// What a repo's memory takes: an intent, a review and the rest belong to a task.

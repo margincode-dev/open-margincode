@@ -9,9 +9,14 @@ use axum::Router;
 use tokio::net::TcpListener;
 
 use crate::{
-    AppState, BACKUP_TICK, Config, EmbedChoice, EmbeddedPg, backup_tick, build_state, router_with,
-    start_backups, sync_repos, worker_tick,
+    AppState, BACKUP_TICK, Config, EmbedChoice, EmbeddedPg, backup_tick, build_state,
+    refill_if_lost, router_with, start_backups, sync_repos, worker_tick,
 };
+
+/// How often the vector index is compared with Postgres ([`refill_if_lost`]), and how long to
+/// wait after a try that failed.
+const LOST_INDEX_TICK: Duration = Duration::from_secs(600);
+const LOST_INDEX_RETRY: Duration = Duration::from_secs(60);
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -32,7 +37,8 @@ where
 
 /// Starts the daemon on `listener` and serves until `shutdown` completes.
 ///
-/// Order: Postgres (lite mode starts its own when `cfg.database_url` is unset), the core state,
+/// Order: Postgres (lite mode starts its own when `cfg.database_url` is unset, starts it again when
+/// it dies, and ends with an error when it cannot), the core state,
 /// the `repos` table sync, then `customize`, which gets the built state and returns it (with any
 /// `with_extension`, `with_merge_guard`, `with_caller_resolver`, `with_usage_sink`, `with_mcp_tools`,
 /// `with_vcs_layer` added, and after any `migrate_extension`) plus extra routes. Those are served through [`router_with`], behind the
@@ -56,18 +62,23 @@ where
 {
     std::fs::create_dir_all(&cfg.store_root)?;
     std::fs::create_dir_all(&cfg.ws_root)?;
-    let (database_url, embedded) = match &cfg.database_url {
-        Some(url) => (url.clone(), None),
-        None => {
-            let pg = EmbeddedPg::start(&cfg.pg_dir, cfg.pg_install_dir.clone()).await?;
-            tracing::info!(dir = %cfg.pg_dir.display(), "lite mode: embedded postgres started");
-            (pg.url().to_owned(), Some(pg))
-        }
-    };
-    let served = serve_state(&cfg, &database_url, listener, customize, shutdown).await;
-    if let Some(pg) = embedded {
-        pg.stop().await?;
+    if let Some(url) = &cfg.database_url {
+        return serve_state(&cfg, url, listener, customize, shutdown).await;
     }
+    let mut pg = EmbeddedPg::start(&cfg.pg_dir, cfg.pg_install_dir.clone()).await?;
+    tracing::info!(dir = %cfg.pg_dir.display(), "lite mode: embedded postgres started");
+    let url = pg.url().to_owned();
+    // a daemon that is stopping leaves the server alone: the next one may be starting its own
+    let (stopping, stopped) = tokio::sync::oneshot::channel::<()>();
+    let shutdown = async move {
+        shutdown.await;
+        let _ = stopping.send(());
+    };
+    let served = tokio::select! {
+        served = serve_state(&cfg, &url, listener, customize, shutdown) => served,
+        e = pg.keep_up(stopped) => return Err(e.into()),
+    };
+    pg.stop().await?;
     served
 }
 
@@ -112,11 +123,20 @@ where
     let drain = match state.worker() {
         Some(worker) => {
             tracing::info!(qdrant = ?cfg.qdrant_url, "semantic layer on: outbox worker started");
-            let pool = state.pool().clone();
+            let state = state.clone();
             Some(tokio::spawn(async move {
+                let mut look = tokio::time::Instant::now();
                 loop {
-                    if let Err(e) = worker_tick(&pool, &worker).await {
+                    if let Err(e) = worker_tick(state.pool(), &worker).await {
                         tracing::warn!(error = %e, "outbox drain failed");
+                    }
+                    if look <= tokio::time::Instant::now() {
+                        // an index that does not answer may still be starting
+                        let wait = match refill_if_lost(&state).await {
+                            Ok(_) => LOST_INDEX_TICK,
+                            Err(_) => LOST_INDEX_RETRY,
+                        };
+                        look = tokio::time::Instant::now() + wait;
                     }
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }

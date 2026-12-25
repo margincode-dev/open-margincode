@@ -2,18 +2,241 @@
 
 ## Unreleased
 
-- **Plugin for Claude Code: ready for memory without tasks.** After installing, the setup skill says to
-  keep working as usual and offers a task as an option, and the plugin has its own README, icon and
-  privacy link. On Claude Code 2.1.275 or later it installs in one line:
-  `claude plugin install margincode --marketplace margincode-dev/open-margincode`.
+- **From a board to a working agent in one line.** The line a board gives you
+  (`curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start URL CODE`, or
+  `npx --yes margincode@latest start URL CODE`) installs `av`, signs in with the one-time code, sends
+  the project, connects the agent (`--for`, default Claude Code) and starts it with its first job. It
+  shows all of that first and asks once. With `av` installed, `av start URL CODE` does the same.
+  A tool with no command to open it with (Cursor, say) is connected all the same, and `av` prints
+  the first job to paste into it.
+- **Send a project to a daemon on another machine.** `av send` sends the default branch with its
+  history, never a file git ignores or that is not committed; `--notes-only` keeps the code here
+  and only the notes there. Until now such a daemon could only add a path or a mount of its own.
+  Each agent session that starts in the project then sends the commits that branch gained since;
+  `av send --stop` ends that. A project sent with `--name` is that one for the folder's sessions from
+  then on. `av pull` brings what was merged on the daemon back into your
+  checkout, and never touches commits or changes of your own.
+- **Codex, Grok Build and Gemini CLI stay connected after a login.** `av login` and `av start` write
+  the login's token into their configuration, once it is readable by its owner only. Before, the
+  entry read `AV_TOKEN`, which a login does not set, so Margincode's tools were refused in every
+  session started by hand. A token given in `AV_TOKEN` or `--token` is still only named there.
+- **A note is signed by the tool that wrote it.** Claude Code, Codex, Cursor, Gemini CLI and Grok
+  write their notes with `av record`, which signed them all as `agent`: one tool showed as two
+  agents, and its notes were not counted as its own. Without `--agent` or `AV_AGENT`, `av record`,
+  `av ask` and `av submit --record` now take the name of the tool whose shell runs them, such as
+  `claude-code`.
+- **A second sign-in brings no older notes.** Each `av init`, `av login` or `av start` read 200 more
+  notes from the project's git history, further back every time. What was read before counts now.
+  `av repo mine` still goes further back.
+- **A note with a password in it can be taken out for good.** `av remove rec:ID` shows the note, asks a
+  person at a terminal, and takes its words out of every table: search and its vectors, packs, what
+  dreams said of it, the reason it was held for. The note it had replaced stays replaced, and reading
+  the same rule file, git history or claude-mem again does not bring it back, nor does an older
+  export (`av import FILE`). It names the notes
+  that may hold the same words and the rules made from it: those stay until a person removes them
+  too. Git, backups and exports made before, and what agents have read, are out of its reach, so
+  change a leaked password first. `POST /v1/records/{id}/remove` (`{by, dry_run}`),
+  `Guarded::RemoveRecord`, the event `record:removed`, migration 0045. No MCP tool removes a note.
+  A removed note is in no export.
+- **Your notes move with you.** `av import memory.ndjson` reads what `av export` wrote back in, on
+  another computer or from your own to Margincode Cloud and back. Notes keep their ids, authors and
+  times, and a corrected, disputed or held note stays so. The same file twice adds nothing, and
+  neither do notes both computers read from the same git history. Every note passes the write screen
+  and the secret check again, whatever the file says; a rule agreed on elsewhere waits for a person
+  here; a file that looks like another project's is refused unless you add `--anyway`. `--dry-run`
+  says what would come in. The export now also carries when a task was reverted (`reverted_at`) and
+  the code a verdict was judged against (`anchor_hashes`). For code built on the daemon:
+  `Guarded::ImportRecords` is new.
+- **A project keeps following a branch whose history was rewritten.** `git commit --amend` or a
+  rebase, then a forced push, stopped main for good: every advance answered `diverged`, and the
+  records were judged against the old code. Main now goes with the rewritten branch, and with a
+  branch put back to an older commit, as long as main holds nothing the branch never had; with
+  work merged here it still answers `409` and stays. `POST /v1/repos/{name}/trunk/advance`
+  answers `outcome: "rewritten"` with `from` and `to`, and the `trunk:advanced` event carries
+  `rewritten: true`. Open tasks keep their work and take the new main at `av sync`. A backup
+  branch of its own name, such as `av-main`, goes along when it still holds what was pushed last
+  (after an `undo` too, which it refused before); a branch named as main is never forced.
+- **A stop in the middle of a merge or a pull leaves no hole in the index.** Main had moved and its
+  symbols had not; a later merge, revert or undo then called the index current. Each now finishes
+  what was cut off first, as an advance does. `av reindex` also drops the files main no longer has.
+- **An import cut off by a restart can be finished.** It left the name taken (`repo already
+  exists`) and the project with no index. The same `av repo add` again, same name and same source,
+  now goes on where it stopped; another source, or a project that is whole, is refused as before.
+- **Commits that arrive later become notes too.** Only the first `av init` or `av login` read the
+  git history. In a project whose history was read once, each pull now adds a note for every new
+  commit worth one, by the same rules; a project that never asked for it gets none.
+- **Notes on code in any language are judged by its file.** A note on `app.js:greet` read as if its
+  code had left main from its first minute, and a real change of it was never noticed: `av` reads
+  symbols in Python, TypeScript and Rust only. In any other language such a note now stands for the
+  whole file: no mark while the file is as it was, `changed since recorded` after an edit.
+- **A note anchored with a full path or `./` is shown when its file is read.** The path is stored
+  from the repository's root, for `av` and for MCP clients; a full path outside the project is
+  kept with a warning.
+- **A moved file keeps its notes.** After `git mv` and a push, or a merge, the notes of the file's old
+  path are shown when it is read at its new one, marked only when their code changed. Files that
+  moved before this version are not found.
+- **A dream no longer hides a note because its code is not on `main` yet.** A decision written
+  beside new code, in your checkout or in a task, could be judged `outdated` before that code was
+  pushed or merged, and stayed hidden after it was. A dream is now told that the code is on its way,
+  and an `outdated` or `disputed` on such a note is refused.
+- **A note a dream hid is looked at again when its code changes.** Before, `outdated` was for good.
+  Notes that older versions hid are looked at once more, so a wrong verdict can be put right.
+- **Two notes that say the same are never both hidden.** When a dream judged each a duplicate of the
+  other, or judged the one it kept `outdated` later, agents saw neither. Now one always stays: a
+  duplicate is shown again while the note kept for it is hidden, and `av verdict accept` refuses a
+  duplicate of a note that is no longer shown.
+- **One bad character no longer costs a whole dream.** When the agent's file is not valid JSON (often an
+  unescaped quote mark), or it wrote none, `av dream` hands it the error and asks again, as it does
+  for a refused verdict; before, the run failed and its work was lost.
+- **Two projects whose folders have the same name keep their memories apart.** `~/a/app` and
+  `~/b/app` used to share the project `app` without a word. `av init` now adds the second one as
+  `b-app` and says so, and `av login` does not connect a folder to a project of its name that
+  shares no commit with it: it asks for `--name`. Clones, worktrees and moved folders stay the
+  project they are.
+- **A second workspace on one computer.** `av login URL --workspace NAME` signs in to another
+  workspace beside the first, or goes back to one already signed in to. It took an `av logout`, which
+  disconnected every folder. With several stored, `av login` picks the one this folder uses or whose workspace has
+  its project.
+- **Two agents on the same code hear of each other while they work.** Before, a clash was found at
+  the merge, after both had done the work. Now an agent that opens a file is told who is changing it,
+  which functions, and what for; and an edit that will not merge with another agent's is reported
+  with the lines, right after it is made or at the next `av validate`, `av submit` or stop. The agent
+  that came first carries on, the later one is asked to fit around it. Agents in different functions
+  of one file hear nothing after an edit. Nothing is locked, no model is called, and an agent nobody
+  overlaps reads nothing new.
+- **It works in one ordinary folder too, without tasks.** Two sessions in the same checkout are told
+  which functions the other one just changed, so neither takes the other's half-done lines for a
+  mistake and reverts them. The hooks send the daemon the file's path, the names of the functions and
+  a hash that stands for the folder, never the code. No new hook to install; for OpenCode run `av init
+  --for opencode` again.
+- **Two agents that take the same next number are told.** Two migrations both called `0042_...` merge
+  without a conflict, and the database breaks later. The later agent now hears it right after it
+  writes the file, with the other's file and the next number nobody has; also when `main` gave the
+  number out meanwhile. It works in any folder that counts up, one file or folder for each number
+  (migrations, decision records, specs), and says nothing where numbers are dates, versions or shared.
+- **`av next` gives out work that overlaps nobody first.** A queued item whose goal names a
+  function or file somebody is changing goes behind the others of its priority, and a new task's
+  pack names the functions being changed. `overlap_wait_secs` on `POST /v1/backlog/next` holds such
+  an item back until the other task is out of the way, at most that long.
+- **What was left out is said.** `av import claude-mem` says how many older notes its `--limit`
+  left out; `av record --json` that stops at a refused record says which records of the list are
+  stored and which are not. `av import claude-mem` in a folder whose project the daemon does not have
+  now says to run `av init`.
+- **`av up` after an update starts the new version.** The daemon of before the update went on
+  running, and `av up` said only that one was running. It now stops an older daemon that `av up`
+  started and starts this version; one it did not start (Docker, a service) it names with its
+  version. The warning other commands print about a daemon of another version says what to do.
+- **The write screen holds fewer honest notes.** A sign-in form's rule ("do not tell the user their
+  email is unknown on login") and a service whose webhook is verified with a secret ("Stripe sends
+  to https://…") are no longer held for a person. A held correction now says `to supersede rec:… once
+  released`: until then agents are shown the old record.
+- **A lost search index comes back by itself.** When Qdrant lost its data, packs went on without the
+  older notes and nothing said so. The daemon now compares the index with Postgres at its start and
+  every 10 minutes, and fills it again. `av reindex` no longer gives up after 5 minutes: the daemon does
+  the work (`POST /v1/reindex` with `"wait": false`, then `GET /v1/reindex`), and goes on when the
+  command is stopped.
+- **Two callers' agents need not share a name.** For extensions: `CallerResolver` has a new method,
+  `agent_name(caller, name)`, asked wherever a request names its own agent, before the guard is. The
+  name it answers is the one stored, so a daemon that tells people apart can give the second
+  person's agent a name of its own instead of refusing it. `GET /v1/agents` lists the name asked for as an
+  alias of the given one to that caller, so `av` and its hooks go on in the checkout. The default
+  answers the same name: the Community daemon behaves as before.
+- **Work for a project that does not exist is refused.** `POST /v1/backlog` (`av post`) and
+  `POST /v1/targets` (`av target add`) took any project name. Such work could never start: each
+  agent that asked for work took it and put it back. An unknown project is a `404` now.
+- **Lite mode starts at once after a hard stop.** When a machine or a container was cut off, the number
+  Postgres left in its pid file could be another program's after the restart. The daemon asked that
+  program to stop, waited two minutes, and failed to start. It now leaves that program alone.
+- **`av` works behind a proxy, and trusts what your computer trusts.** It ignored `HTTPS_PROXY`,
+  `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, and knew only the certificate authorities built into it. So
+  on a network that inspects HTTPS, or in a cloud sandbox, every command and hook failed with
+  `UnknownIssuer` or no connection at all while `curl` worked. It now follows those settings, and also
+  accepts a certificate from an authority in the system's store or in `SSL_CERT_FILE`. Certificates are
+  checked as strictly as before, a daemon on this machine is never asked through a proxy, and a
+  failed request says which setting it went through. With `HTTP_PROXY` set, put the host of a daemon
+  on your own network in `NO_PROXY`
+  ([reference](docs/reference.md#behind-a-proxy-or-on-a-network-that-checks-https)).
+- **An agent on your own computer can show what it made.** With a Margincode Cloud workspace, `av
+  submit` sends the pictures and texts the agent put in `target/av-show` of its task (four at most),
+  and the person who decides on the work sees them above the code. Only files in that directory are
+  sent, never through a link, with keys in a text blanked; `av` prints what it sent and where, and
+  `AV_SHOW=off` turns it off. Nothing is sent to a server that can't show them, such as the Community
+  daemon.
+
+## 0.0.14 (2026-12-24)
+
+`av` looks at less of your computer and sends less from it: we recorded what it opens and sends, and fixed
+what did not belong there. A folder made by `av task start --checkout` works after `av login`, and lite
+mode's database comes back when it dies. After the update, stop and start your daemon (`av down`, then
+`av up`).
+
+- **Lite mode's Postgres comes back when it dies.** When its own Postgres was killed (memory ran out,
+  the disk was full), the daemon ran on without it: `av up` said it was running, and every command
+  failed after 30 s until a restart. The daemon now starts it again within a few seconds, on the same
+  data. When it cannot, the daemon ends and says why in `daemon.log`, so that `av up` (or the
+  container's restart policy) starts both.
+- **A task checkout uses the server you signed in to.** After `av login`, `av task start --checkout DIR`
+  with a DIR outside the project printed `cd DIR` as the next step, and there the hooks and
+  `av status` went to this machine's own daemon and did not find the task. The checkout now
+  remembers the address it was made from. For one made before this version, run `av login ADDRESS`
+  in it, or make it again.
+- **The list of large folders and Docker containers stays on your computer.** After each reply the hooks
+  sent the daemon the paths of build folders that had grown and the names of new containers, also
+  when that daemon was on another machine. Only a daemon on this machine gets them now.
+- **`av` no longer looks through your home folder.** To find large build folders it listed the names
+  of the files in the home folder, four levels down, `~/.ssh` and `~/.aws` included (it did not open
+  them). It now looks in the session's project and the temp folder only; `AV_FOOTPRINT_ROOTS` adds
+  others.
+- **Other accounts on the computer can't open `av`'s own database.** Its password was in a file any
+  account could read (`~/.margincode/pg/password`), where the home folder lets them in. Only you can
+  open `~/.margincode/pg` now; an existing install gets this at the daemon's next start.
 
 ## 0.0.13 (2026-12-24)
 
-`av` installs on more machines, and Cursor and Antigravity remember. The install works on older Linux,
-on Windows in one line and on Intel Macs. After `av login`, sessions in Cursor and Antigravity start
-with the project's memory; in 0.0.12 they started without it and said nothing. Run `av login` again for
-Cursor once you have updated.
+`av` keeps what agents write, and installs on more machines. A power cut no longer loses the last notes,
+and a session that has to start without memory says so. Cursor, Antigravity and OpenCode sessions start
+with the project's memory; in 0.0.12 they started without it and said nothing. The install works on older
+Linux, on Windows in one line and on Intel Macs. After the update, stop and start your daemon (`av down`,
+then `av up`) and run `av login`, or `av init`, once more: that puts the new hooks in place.
 
+- **Lite mode's own Postgres writes safely.** It ran with `fsync` off, so a power cut or a system
+  crash could lose the last notes, or leave a database that did not start. It now syncs each write
+  to the disk. An existing database gets this at the daemon's next start (`av down`, then `av up`).
+- **A session that starts without memory says so, and why.** When the workspace does not answer,
+  refuses the login, or has no project under the folder's name, the session-start hook tells the
+  agent in one line, with what to do (`av login …`, `av up`, `av context`); before, it said nothing.
+  In a folder that is not connected, while a workspace you are signed in to has a project of its
+  name, it names the `av login` to run. A folder that has nothing to do with av still hears
+  nothing. The hook now waits up to 35 s (it was 15) for a daemon on another machine, so a sleeping
+  workspace has time to wake up, and such a session is still asked for its records at the end. Run
+  `av login` or `av init` again to get the longer hook limit too; Codex then asks to trust the hooks
+  again.
+- **OpenCode sessions get the project's memory.** Outside an `av` task the plugin threw the
+  session-start pack away and left the notes on a file out when it was read; both now reach the
+  model. Run `av login --for opencode` or `av init --for opencode` again to get the new plugin.
+- **Hooks find `av` when the agent's `PATH` lacks it.** An agent opened from the desktop, or a
+  terminal without the installer's `export PATH=…` line, ran none of av's hooks and said nothing.
+  On macOS and Linux the hooks that `av login` and `av init` write for Claude Code, Codex, Grok
+  Build, Cursor and Antigravity now carry the directory of `av`. Run either again to replace the
+  old ones.
+- **`av login --name NAME` works in a folder of another name.** The name is now kept with the
+  folder's login, so the hooks, `av record` and `av context` use that project there and in its git
+  worktrees. Before, it changed nothing: they went by the folder's name, and found no project or,
+  when another project had that name, the wrong one.
+- **In a folder that is not connected, `av` names the login to run.** With a login stored and no
+  daemon on this machine, `av record`, `av context` and the other commands said only to start one
+  with `av up`; they now add the `av login …` that connects the folder.
+- **No version warning about a server you cannot update.** `av` warned on every command when a
+  server elsewhere ran another version. It now warns only for a daemon on this machine; a command
+  that a server is too old for still says so.
+- **MCP connects again by itself after a restart of the daemon.** A session the daemon no longer
+  knows is now refused as MCP clients expect it (`404`, code `-32001`, `Session not found`), so an
+  agent such as Claude Code opens a new one instead of failing every tool until it is restarted.
+- **A note for one project never lands in another's task.** The MCP tools `record` and
+  `get_context` given `repo` used the agent's one open task even when it was in another project.
+  They now use a task of the named project, else that project's memory, and `record` answers which
+  memory kept the note. A `repo` the daemon does not have is now refused there, also with a task
+  open.
 - **`av init` ends with one next step.** The last lines of `av init` and `av login` now say to
   restart the agent and ask it what it remembers about the project; tasks come below, as optional.
   Outside a git repository, the error says how to fix it: go to the project's folder, or run
@@ -45,6 +268,10 @@ Cursor once you have updated.
 - **Intel macOS builds.** Releases now include `x86_64-apple-darwin` (CLI and daemon);
   `install.sh`, npm and cargo-binstall pick it up, and the Homebrew formula with the release that
   first has it.
+- **Plugin for Claude Code: ready for memory without tasks.** After installing, the setup skill says to
+  keep working as usual and offers a task as an option, and the plugin has its own README, icon and
+  privacy link. On Claude Code 2.1.275 or later it installs in one line:
+  `claude plugin install margincode --marketplace margincode-dev/open-margincode`.
 - **A short one-line install.** `curl -fsSL https://open.margincode.dev/install.sh | sh` (the
   site redirects to `scripts/install.sh` on `main`); the README lists every install route in one place.
 - **Embeddings from any OpenAI-compatible endpoint.** `AV_EMBED_PROVIDER=openai` with
@@ -57,6 +284,29 @@ Cursor once you have updated.
   left out, not listed in the footer. A pack of 600 tokens or more with no record for History or
   Conflicts says `Nothing known here: no recorded decision or dead end fits this task.` instead of
   leaving the section out. Packer version 24.
+- **A task's pack keeps its memory when semantic search is late or down.** The pack then takes in
+  the records that share any word with the goal, as it does with no semantic layer; before, a
+  record needed every word of the goal, so the pack mostly had none and said `Nothing known here`.
+  It no longer says that when semantic search did not answer.
+- **The newest notes come first at session start.** A session with no task now opens with the 3
+  newest records an agent or a person wrote, whatever their kind, then the ranking as before.
+  Before, a note written today was missing once a project had about 30 records, because decisions
+  and dead ends rank above notes. When the pack cannot list everything it left out, its last line
+  now names `av search`. Packer version 25.
+- **`av search` finds notes when not every word matches.** When no record has every word of the
+  query, `av search` and MCP `search_history` say so and show the best 5 that have some of them;
+  before, they said that nothing matches. The route's answer has a new field, `some_words`.
+- **New notes are searchable by meaning during an import.** The embedding queue now takes records
+  and conventions before code, so a note written while a repository is being imported no longer
+  waits for all of its code.
+- **A push no longer marks the notes written with its code as changed.** An agent records while it
+  writes the code, before `main` has it. The first change that following a checkout or a remote
+  brings to a note's file within a day is now taken as the code the note is about; the next one
+  marks it `(changed since recorded)`. A note about a file `main` did not have yet is marked too
+  once that file changes again; before, it never was.
+- **An advance of `main` that was cut off is finished by the next one.** When the daemon stopped
+  after `main` moved and before its code index did, the index stayed behind for good, deleted
+  files included. The next advance now indexes what is missing.
 - **Agents are asked to say where a fact lives and how to check it.** The session-start line's
   example record now has a body (`where: src/app.py:changed_fn; check: pytest -k changed_fn`),
   and the Stop hook's requests, the MCP `record` tool's description and `av record --body`'s help

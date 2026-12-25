@@ -38,6 +38,9 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const PARSE_ERROR: i64 = -32700;
 const INTERNAL_ERROR: i64 = -32603;
+/// The code the MCP SDKs give for an unknown session; clients look for it (and for the words
+/// "Session not found") before they initialize again by themselves.
+const SESSION_NOT_FOUND: i64 = -32001;
 
 #[derive(Clone)]
 pub(crate) struct McpSession {
@@ -130,7 +133,8 @@ fn tools() -> Value {
     let at =
         json!({"type": "string", "description": "main (default), task:<slug> or a commit id."});
     let checkout = json!({"type": "boolean"});
-    let memory = json!({"type": "string", "description": "No task: this repo's memory."});
+    let memory =
+        json!({"type": "string", "description": "This repo's open task, else its memory."});
     let anchors = json!({"type": "array", "description": "Code the record is about.", "items": {
         "type": "object", "required": ["path"],
         "properties": {"path": {"type": "string"}, "symbol": {"type": "string"}}}});
@@ -621,31 +625,46 @@ async fn target(
     s: &McpSession,
     args: &Value,
 ) -> Result<(String, Option<i64>), RpcError> {
-    target_or_none(st, s, args)
+    target_or_none(st, s, args, None)
         .await?
         .ok_or_else(|| invalid(NO_TASK))
 }
 
 const NO_TASK: &str = "no task: pass `task_id`, or call start_task or claim_task first";
 
-/// `target`, with `None` where the session and its agent hold no task at all.
+/// `target`, with `None` where the session and its agent hold no task at all. With `repo`, only
+/// tasks of that repo count: a note about one project never lands in a task of another.
 async fn target_or_none(
     st: &AppState,
     s: &McpSession,
     args: &Value,
+    repo: Option<&str>,
 ) -> Result<Option<(String, Option<i64>)>, RpcError> {
     if let Some(t) = str_arg(args, "task_id") {
         let generation = s.tasks.iter().find(|(id, _)| id == t).and_then(|(_, g)| *g);
         return Ok(Some((t.to_owned(), generation)));
     }
-    let Some(last) = s.tasks.last() else {
-        return agents_open_task(st, s).await;
+    let mut tasks = s.tasks.clone();
+    if let Some(repo) = repo {
+        let mut there = Vec::new();
+        for t in tasks {
+            let Ok(id) = t.0.parse().map(margincode_core::TaskId) else {
+                continue;
+            };
+            if st.store.get_task(id).await.is_ok_and(|t| t.repo == repo) {
+                there.push(t);
+            }
+        }
+        tasks = there;
+    }
+    let Some(last) = tasks.last() else {
+        return agents_open_task(st, s, repo).await;
     };
-    if s.tasks.len() == 1 {
+    if tasks.len() == 1 {
         return Ok(Some(last.clone()));
     }
     let mut open = Vec::new();
-    for (id, generation) in &s.tasks {
+    for (id, generation) in &tasks {
         let Ok(uuid) = id.parse::<Uuid>() else {
             continue;
         };
@@ -677,13 +696,15 @@ async fn target_or_none(
 }
 
 /// The one open task the session's agent owns, written to as with `task_id`: under no claim
-/// generation, and remembered nowhere, so a second open task is seen by the next call.
+/// generation, and remembered nowhere, so a second open task is seen by the next call. With
+/// `repo`, its one open task there.
 async fn agents_open_task(
     st: &AppState,
     s: &McpSession,
+    repo: Option<&str>,
 ) -> Result<Option<(String, Option<i64>)>, RpcError> {
     // An unnamed session has its client's name, which every session of that client shares.
-    let open = if s.named {
+    let mut open = if s.named {
         st.pg
             .open_tasks_of(&s.agent)
             .await
@@ -691,6 +712,7 @@ async fn agents_open_task(
     } else {
         Vec::new()
     };
+    open.retain(|t| repo.is_none_or(|r| t.repo == r));
     match open.as_slice() {
         [task] => Ok(Some((task.id.to_string(), None))),
         [] => Ok(None),
@@ -725,8 +747,17 @@ fn recorded(r: &Value) -> String {
         short(&r["id"]),
         r["kind"].as_str().unwrap_or_default()
     );
+    // `demo/memory`: only the answer of a repo's memory names its task
+    if let Some((repo, _)) = r["task"].as_str().and_then(|t| t.rsplit_once('/')) {
+        said.push_str(&format!(" in the memory of {repo}"));
+    }
     if r["supersedes"].is_string() {
-        said.push_str(&format!(", supersedes rec:{}", short(&r["supersedes"])));
+        let old = short(&r["supersedes"]);
+        said.push_str(&if r["held"].is_string() {
+            format!(", to supersede rec:{old} once released")
+        } else {
+            format!(", supersedes rec:{old}")
+        });
     }
     for w in r["warnings"].as_array().into_iter().flatten() {
         said.push_str(&format!("\nwarning: {}", w.as_str().unwrap_or_default()));
@@ -764,8 +795,8 @@ fn pack_text(r: &Value) -> String {
     text
 }
 
-/// A tool called with no task anywhere: `record` and `get_context` given `repo` use that repo's
-/// memory (`memory.rs`), and `expand` of a record goes to its repo's memory expand route. The
+/// A tool called with no task anywhere, or none in the `repo` it names: `record` and
+/// `get_context` given `repo` use that repo's memory (`memory.rs`), and `expand` of a record goes to its repo's memory expand route. The
 /// rest need a task.
 async fn memory_call(
     st: &AppState,
@@ -1000,7 +1031,8 @@ async fn run_tool(
                     if hits.is_empty() {
                         return "no matching records".to_owned();
                     }
-                    hits.iter()
+                    let mut lines: Vec<String> = hits
+                        .iter()
                         .map(|h| {
                             format!(
                                 "- rec:{} {}: {}{}",
@@ -1010,8 +1042,12 @@ async fn run_tool(
                                 margincode_core::standing::verdict_mark_from_json(h),
                             )
                         })
-                        .collect::<Vec<_>>()
-                        .join("\n")
+                        .collect();
+                    if r["some_words"] == true {
+                        let note = "no record has all of these words; these have some:";
+                        lines.insert(0, note.to_owned());
+                    }
+                    lines.join("\n")
                 },
             )
         }
@@ -1246,7 +1282,10 @@ async fn run_tool(
             pretty,
         ),
         _ => 'call: {
-            let Some((task, generation)) = target_or_none(st, s, args).await? else {
+            let repo = matches!(name, "record" | "get_context")
+                .then(|| str_arg(args, "repo"))
+                .flatten();
+            let Some((task, generation)) = target_or_none(st, s, args, repo).await? else {
                 break 'call memory_call(st, sid, s.client.as_deref(), agent, name, args).await?;
             };
             let t = enc(&task);
@@ -1760,12 +1799,15 @@ async fn initialize(
         .unwrap_or("mcp")
         .to_owned();
     // Resolve profile aliases (`av agent set --alias`) so routing, ownership and fencing use one name.
-    let agent = match st.store.list_profiles().await {
+    let mut agent = match st.store.list_profiles().await {
         Ok(profiles) => margincode_core::routing::resolve(&profiles, &agent)
             .map(|p| p.name.clone())
             .unwrap_or(agent),
         Err(_) => agent,
     };
+    st.own_name(&mut agent)
+        .await
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, invalid(e.to_string())))?;
     st.may_act_as(&agent)
         .await
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, invalid(e.to_string())))?;
@@ -1862,8 +1904,8 @@ pub(crate) async fn post(State(st): State<AppState>, headers: HeaderMap, body: B
             reply(
                 &id.unwrap_or(Value::Null),
                 Err(RpcError {
-                    code: INVALID_REQUEST,
-                    message: "unknown or expired session: initialize again".into(),
+                    code: SESSION_NOT_FOUND,
+                    message: "Session not found: initialize again".into(),
                 }),
             ),
         );

@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures::future::join_all;
 use margincode_core::standing::{
     DRAFT_MARK, EffectiveVerdict, OUTSIDE_MARK, Origin, OriginFacts, Overruling, Standing,
     VerdictKind, hides_record, standing, unchecked_draft, without_origin,
 };
 use margincode_core::*;
-use margincode_index::{AnchorResolution, CodeIndex, IndexedSymbol, ScopeView};
+use margincode_index::{AnchorResolution, CodeIndex, IndexedSymbol, ScopeView, is_indexable};
 
 use crate::budget::{Item, Section};
 use crate::lexical;
@@ -181,6 +181,9 @@ struct RecordFacts {
     /// Mined records, unchecked drafts and other tasks' intents never lead (see
     /// `lead_goal_matches`).
     may_lead: bool,
+    /// When it was written, for a record that may be one of the newest that lead a session start
+    /// (`lead_newest`).
+    newest: Option<DateTime<Utc>>,
     /// Its `record_factor`, applied to a lead's score too.
     factor: f32,
     foreign: bool,
@@ -201,9 +204,14 @@ impl RecordFacts {
         near: bool,
     ) -> Self {
         let foreign_intent = rec.kind == RecordKind::Intent && rec.task_id != task.id;
+        let may_lead = !history::is_mined(&rec.author_agent) && !foreign_intent && !draft;
+        // seeds and imports are stored as drafts, and stay ones here when a dream confirmed them;
+        // a lowered standing is a disputed claim or one of work that failed
+        let doubted = rec.draft || origin.is_some_and(|o| o.factor < 1.0);
         RecordFacts {
             text: format!("{} {}", rec.summary, rec.body),
-            may_lead: !history::is_mined(&rec.author_agent) && !foreign_intent && !draft,
+            may_lead,
+            newest: (may_lead && !doubted).then_some(rec.created_at),
             factor: record_factor(rec, task, changed, origin, draft),
             foreign: is_claim(rec, reader),
             near,
@@ -223,6 +231,8 @@ const HIT_SEEDS: usize = 2;
 const FOCUS_LIMIT: usize = 10;
 /// Symbols one identifier named in the goal may seed (a method name shared by many classes).
 const NAMED_PER_IDENT: usize = 4;
+/// How many of the live tasks are read to name the functions they change.
+const LIVE_WITH_FUNCTIONS: usize = 5;
 const MAX_CODE_LINES: usize = 120;
 const MAX_SKELETON_LINES: usize = 30;
 /// Children listed per top-level directory in the full repo map, so a large directory early in
@@ -582,6 +592,25 @@ pub(crate) async fn changed_symbols(
     Ok(out)
 }
 
+/// The first functions `task` changes in `path`; none when either version cannot be read.
+async fn changed_functions(vcs: &dyn Vcs, task: &Task, path: &str) -> Vec<String> {
+    let (base, head) = futures::join!(
+        vcs.read_file(&task.repo, &task.base_change, path),
+        vcs.read_file(&task.repo, &task.head_change, path)
+    );
+    let text = |r: Result<Vec<u8>>| match r {
+        Ok(bytes) => String::from_utf8(bytes).ok(),
+        Err(AvError::NotFound(_)) => Some(String::new()),
+        Err(_) => None,
+    };
+    let (Some(base), Some(head)) = (text(base), text(head)) else {
+        return vec![];
+    };
+    let mut names = crate::diff::changed_definitions(path, &base, &head);
+    names.truncate(6);
+    names
+}
+
 /// 1-based inclusive line ranges of `path` at head that differ from base. `None` = no usable base (a new
 /// file, or unreadable): treat the whole file as changed.
 async fn changed_ranges_of(
@@ -601,7 +630,7 @@ async fn changed_ranges_of(
     Some(line_ranges(&base, &head))
 }
 
-fn line_ranges(base: &str, head: &str) -> Vec<(u32, u32)> {
+pub(crate) fn line_ranges(base: &str, head: &str) -> Vec<(u32, u32)> {
     use similar::{DiffOp, DiffableStr};
     // A file whose line endings were rewritten (CRLF <-> LF) has no changed line. Lines are split
     // as `from_lines` splits them, so the line numbers stay those of `head`.
@@ -717,25 +746,17 @@ pub(crate) async fn gather(
         .into_iter()
         .take(lexical::MAX_TERMS)
         .collect();
-    // With no semantic layer, this is the only way a record anchored away from the task's code
-    // comes in (bench/results/2026-12-no-embeddings). As many as the semantic search would give:
-    // `ts_rank` has no document frequency, so a template note repeating a common goal word ties
-    // with the note that matters; `lead_goal_matches` tells them apart.
-    let record_words = async {
-        if d.semantic.is_some() {
-            return None;
-        }
-        Some(
-            d.store
-                .search_records_any_word(
-                    &task.repo,
-                    task.id,
-                    &terms,
-                    score::record_hit_limit(limit),
-                )
-                .await,
-        )
-    };
+    // Without a semantic answer (no layer, or late, or failed), this is the only way a record
+    // anchored away from the task's code comes in (bench/results/2026-12-no-embeddings). Run
+    // beside the semantic search, which is known to have failed only when its time is up. As many
+    // as that search would give: `ts_rank` has no document frequency, so a template note repeating
+    // a common goal word ties with the note that matters; `lead_goal_matches` tells them apart.
+    let record_words = d.store.search_records_any_word(
+        &task.repo,
+        task.id,
+        &terms,
+        score::record_hit_limit(limit),
+    );
     let view = ScopeView::new(&task.repo, &task.slug);
     let (search_out, lexical_out, record_words_out, structural) = tokio::join!(
         tokio::time::timeout(score::SEMANTIC_TIMEOUT, search),
@@ -745,16 +766,25 @@ pub(crate) async fn gather(
     );
     let mut parts = structural?;
     apply_lexical(d, task, lexical_out, limit, &mut parts).await?;
-    apply_semantic(d, task, query.as_deref(), search_out, limit, &mut parts).await?;
-    if let Some(found) = record_words_out {
-        apply_record_words(d, task, found, &mut parts).await?;
+    if let Ok(Some(Ok(hits))) = search_out {
+        merge_hits(d, task, hits, limit, &mut parts).await?;
+    } else {
+        if !matches!(search_out, Ok(None)) {
+            parts.gathered.degraded.push("semantic".to_owned());
+        }
+        apply_record_words(d, task, record_words_out, &mut parts).await?;
     }
     if parts.seed_set.is_empty() {
         expand_best_hits(d, task, limit, &mut parts).await?;
     }
     lead_goal_matches(query.as_deref(), &mut parts);
+    if own_checkout && focus.is_none() {
+        lead_newest(&mut parts);
+    }
     leave_out_weak_records(query.as_deref(), &mut parts);
-    if budget >= score::NOTHING_KNOWN_MIN_BUDGET {
+    // a failed search is no answer: something may be known
+    let searched = !parts.gathered.degraded.iter().any(|d| d == "semantic");
+    if searched && budget >= score::NOTHING_KNOWN_MIN_BUDGET {
         say_when_nothing_is_known(&mut parts.gathered.items);
     }
     favour_named_files(&lexical::named_files(&task.goal), &mut parts.gathered.items);
@@ -855,6 +885,27 @@ fn lead_goal_matches(query: Option<&str>, parts: &mut Structural) {
         let item = &mut parts.gathered.items[at[k]];
         item.score = (score::GOAL_LEAD_SCORE + fused) * factor;
         item.reason = "goal-lead";
+    }
+}
+
+/// The `score::NEWEST_LEADS` newest records an agent or a person wrote lead History, newest
+/// first, whatever their kind; one whose anchored code changed since sorts below the others, as
+/// a goal lead does.
+fn lead_newest(parts: &mut Structural) {
+    let mut newest: Vec<(DateTime<Utc>, &mut Item, f32)> = parts
+        .gathered
+        .items
+        .iter_mut()
+        .filter_map(|i| {
+            let facts = parts.records.get(&i.id)?;
+            Some((facts.newest?, i, facts.factor))
+        })
+        .collect();
+    newest.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+    for (_, item, factor) in newest.into_iter().take(score::NEWEST_LEADS) {
+        // equal scores put the newer record first (`rec_item`)
+        item.score = score::GOAL_LEAD_SCORE * factor;
+        item.reason = "newest";
     }
 }
 
@@ -1565,36 +1616,34 @@ async fn gather_structural(
         );
     }
 
-    if !our_paths.is_empty() {
-        let ours: BTreeSet<&String> = our_paths.iter().collect();
-        let mut others = d
-            .store
-            .live_tasks_touching(repo, &our_paths, task.id)
-            .await?;
-        margincode_core::screen::shown_tasks(d.store, others.iter_mut()).await?;
-        for other in others {
-            let touched = d.store.touched_paths(other.id).await?;
-            let overlap: Vec<&str> = touched
-                .iter()
-                .filter(|p| ours.contains(p))
-                .take(5)
-                .map(String::as_str)
-                .collect();
-            if overlap.is_empty() {
-                continue;
-            }
+    if !our_paths.is_empty() || !named_files.is_empty() {
+        let mut others = d.store.live_tasks(repo).await?;
+        for (_, touched) in &mut others {
+            touched.retain(|p| seed_paths.contains(p) || in_named_file(p));
+            touched.truncate(5);
+        }
+        others.retain(|(other, overlap)| other.id != task.id && !overlap.is_empty());
+        margincode_core::screen::shown_tasks(d.store, others.iter_mut().map(|(t, _)| t)).await?;
+        for (n, (other, overlap)) in others.iter().enumerate() {
             // a task past `open` is closer to main, so say where it is
             let status = match other.status {
                 TaskStatus::Open => String::new(),
                 s => format!(" ({})", s.as_str().replace('_', " ")),
             };
-            let handle = format!(
-                "- ⚠ live:{}{status} also touches {}",
-                other.slug,
-                overlap.join(", ")
-            );
+            let live = format!("- ⚠ live:{}{status} also touches", other.slug);
+            let handle = format!("{live} {}", overlap.join(", "));
+            let mut files = overlap.clone();
+            if n < LIVE_WITH_FUNCTIONS {
+                for file in &mut files {
+                    let functions = changed_functions(d.vcs, other, file).await;
+                    if !functions.is_empty() {
+                        file.push_str(&format!(" ({})", functions.join(", ")));
+                    }
+                }
+            }
             let full = format!(
-                "{handle} (owner {}; \"{}\")",
+                "{live} {} (owner {}; \"{}\")",
+                files.join(", "),
                 other.owner_agent,
                 clip(&other.title, 60)
             );
@@ -1700,40 +1749,8 @@ fn hit_id(hit: &SemanticHit) -> String {
     }
 }
 
-async fn apply_semantic(
-    d: &Deps<'_>,
-    task: &Task,
-    query: Option<&str>,
-    search_out: std::result::Result<Option<Result<Vec<SemanticHit>>>, tokio::time::error::Elapsed>,
-    limit: usize,
-    parts: &mut Structural,
-) -> Result<()> {
-    match search_out {
-        Ok(None) => Ok(()),
-        Ok(Some(Ok(hits))) => merge_hits(d, task, hits, limit, parts).await,
-        Ok(Some(Err(_))) | Err(_) => {
-            parts.gathered.degraded.push("semantic".to_owned());
-            if let Some(q) = query
-                && let Ok(recs) = d
-                    .store
-                    .search_records_fts(&task.repo, q, score::SEMANTIC_LIMIT)
-                    .await
-            {
-                parts
-                    .origins
-                    .extend(d.store, recs.iter().map(|r| r.id).collect())
-                    .await?;
-                for rec in recs {
-                    include_record(d, task, parts, &rec, 0.0, "fts").await?;
-                }
-            }
-            Ok(())
-        }
-    }
-}
-
-/// Records that share a word with the query, when there is no semantic layer. They come in with
-/// no similarity, as the degraded fallback's do; `lead_goal_matches` ranks them by their words.
+/// Records that share a word with the query, when there is no semantic answer. They come in with
+/// no similarity; `lead_goal_matches` ranks them by their words.
 async fn apply_record_words(
     d: &Deps<'_>,
     task: &Task,
@@ -2136,7 +2153,7 @@ async fn resolve_anchor(
         AnchorResolution::PathOnly(_) => (true, a.symbol.is_some()),
         AnchorResolution::Stale => match head {
             Some(head) if vcs.read_file(repo, head, &a.path).await.is_ok() => {
-                (true, a.symbol.is_some())
+                (true, a.symbol.is_some() && is_indexable(&a.path))
             }
             _ => (false, true),
         },
@@ -2209,7 +2226,8 @@ impl AnchorCtx<'_> {
 }
 
 /// SHA-256 (hex) of what `a` points at in `change`: the anchored symbol's source lines, or the whole
-/// file for a path anchor. `None` when the file or symbol does not exist there.
+/// file for a path anchor and for a symbol in a language the index does not read. `None` when the
+/// file or symbol does not exist there.
 pub(crate) async fn anchor_hash(
     vcs: &dyn Vcs,
     index: &dyn CodeIndex,
@@ -2237,8 +2255,7 @@ pub(crate) async fn anchored_text(
     }
     let bytes = vcs.read_file(repo, change, &a.path).await.ok()?;
     let text = match &a.symbol {
-        None => bytes,
-        Some(_) => {
+        Some(_) if is_indexable(&a.path) => {
             let AnchorResolution::Symbol(id) =
                 index.resolve(&ScopeView::new(repo, scope), a).await.ok()?
             else {
@@ -2254,6 +2271,7 @@ pub(crate) async fn anchored_text(
                 .join("\n")
                 .into_bytes()
         }
+        _ => bytes,
     };
     Some(text)
 }
@@ -2383,6 +2401,8 @@ mod tests {
             anchor_hashes: vec![],
             draft: false,
             held_reason: None,
+            removed_at: None,
+            removed_by: None,
             released_at: None,
             released_by: None,
             source: None,

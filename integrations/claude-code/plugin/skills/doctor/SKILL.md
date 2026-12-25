@@ -82,7 +82,8 @@ then open Claude Code in the workspace it prints.
 ## 6. Are requests refused with 401?
 
 The daemon was started with `AV_TOKEN`, and the client does not send it. Export the same
-`AV_TOKEN` in the shell that runs `av` and the agents. The agents' configs name the variable,
+`AV_TOKEN` in the shell that runs `av` and the agents. Signed in with `av login`? Run it again
+instead: it renews the token in every agent's config that holds one. The agents' configs name the variable,
 never the token itself, except Antigravity's (`~/.gemini/config/mcp_config.json`) and
 OpenCode's (`~/.config/opencode/opencode.json`), which hold the token: after changing it, run
 `av init --for antigravity` or `av init --for opencode` again. For `claude mcp add`, add

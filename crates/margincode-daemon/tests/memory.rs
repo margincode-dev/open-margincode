@@ -1010,33 +1010,237 @@ fn seen(counting: &Arc<Mutex<Vec<&'static str>>>, method: &str) -> usize {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_memory_pack_brings_main_up_to_the_checkout() {
     let e = env_with(|s| s.with_follow_interval(std::time::Duration::ZERO)).await;
+    let followed = async |head: String| {
+        eventually("trunk to follow the checkout", async || {
+            trunk(&e).await == head
+        })
+        .await;
+        eventually("the memory task to follow main", async || {
+            e.store
+                .task_by_slug("demo", "memory")
+                .await
+                .unwrap()
+                .head_change
+                .0
+                == head
+        })
+        .await;
+    };
     remember(&e, decision("names are title case")).await;
     let head = commit_to_source(&e, "app/util.py", UPPER);
     let pack = memory_pack(&e, "f-1").await;
     assert!(!pack.contains("changed since recorded"), "{pack}");
-    eventually("trunk to follow the checkout", async || {
-        trunk(&e).await == head
-    })
-    .await;
-    eventually("the memory task to follow main", async || {
-        e.store
-            .task_by_slug("demo", "memory")
-            .await
-            .unwrap()
-            .head_change
-            .0
-            == head
-    })
-    .await;
-    let pack = memory_pack(&e, "f-2").await;
-    let line = pack
-        .lines()
-        .find(|l| l.contains("names are title case"))
-        .unwrap_or_else(|| panic!("{pack}"));
+    followed(head).await;
+    // this commit came after the record: it is taken as the code the record is about
+    let head = commit_to_source(&e, "app/util.py", PARSE);
+    let line = memory_line(&e, "f-2", "names are title case").await;
+    assert!(!line.contains("changed since recorded"), "{line}");
+    followed(head).await;
+    let line = memory_line(&e, "f-3", "names are title case").await;
     assert!(line.contains("changed since recorded"), "{line}");
     let (status, events) = call(&e.app, "GET", "/v1/events?repo=demo&since=0", None).await;
     assert_eq!(status, StatusCode::OK, "{events}");
     assert!(events.to_string().contains("trunk:advanced"), "{events}");
+}
+
+/// A memory pack's line with `summary`.
+async fn memory_line(e: &Env, session: &str, summary: &str) -> String {
+    let pack = memory_pack(e, session).await;
+    let line = pack.lines().find(|l| l.contains(summary));
+    line.unwrap_or_else(|| panic!("no {summary}: {pack}"))
+        .to_owned()
+}
+
+/// Commits `files` in the source checkout (`None` deletes one) and answers the commit.
+pub(crate) fn push(e: &Env, files: &[(&str, Option<&str>)]) -> String {
+    for (path, text) in files {
+        match text {
+            Some(text) => std::fs::write(e.src_path.join(path), text).unwrap(),
+            None => std::fs::remove_file(e.src_path.join(path)).unwrap(),
+        }
+    }
+    git(&e.src_path, &["add", "-A"]);
+    git(&e.src_path, &["commit", "-qm", "work"]);
+    git_out(&e.src_path, &["rev-parse", "HEAD"])
+}
+
+/// Advances main to `head`, unless the follow a memory pack starts was there first.
+pub(crate) async fn advance(e: &Env, head: &str) {
+    let body = json!({"remote": e.src_path.to_str().unwrap()});
+    let (status, r) = call(&e.app, "POST", "/v1/repos/demo/trunk/advance", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert!(r["to"] == head || r["head"] == head, "{r}");
+}
+
+const SHOUT: &str = "def shout(n):\n    return n + '!'\n";
+
+fn on(path: &str, symbol: &str, summary: &str) -> Value {
+    json!({"kind": "decision", "summary": summary, "agent": "claude",
+           "anchors": [{"path": path, "symbol": symbol}]})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_does_not_flag_the_records_written_with_its_code_and_the_next_one_does() {
+    let e = env().await;
+    remember(&e, decision("names are upper case")).await;
+    remember(&e, on("app/shout.py", "shout", "shouting adds one mark")).await;
+    let head = push(
+        &e,
+        &[("app/util.py", Some(UPPER)), ("app/shout.py", Some(SHOUT))],
+    );
+    advance(&e, &head).await;
+    let pack = memory_pack(&e, "p-1").await;
+    for summary in ["names are upper case", "shouting adds one mark"] {
+        assert!(pack.contains(&format!("{summary}\n")), "no mark: {pack}");
+    }
+
+    let head = push(
+        &e,
+        &[
+            ("app/util.py", Some(PARSE)),
+            ("app/shout.py", Some(&SHOUT.replace("'!'", "'!!'"))),
+        ],
+    );
+    advance(&e, &head).await;
+    let pack = memory_pack(&e, "p-2").await;
+    for summary in ["names are upper case", "shouting adds one mark"] {
+        let flagged = format!("{summary} (changed since recorded)");
+        assert!(pack.contains(&flagged), "{pack}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_of_other_code_does_not_use_up_a_records_own_push() {
+    let e = env().await;
+    remember(&e, decision("names are upper case")).await;
+    let head = push(&e, &[("app/greeter.py", Some("print('theirs')\n"))]);
+    advance(&e, &head).await;
+    let head = push(&e, &[("app/util.py", Some(UPPER))]);
+    advance(&e, &head).await;
+    let line = memory_line(&e, "o-1", "names are upper case").await;
+    assert!(!line.contains("changed since recorded"), "{line}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_a_day_old_or_not_from_a_checkout_is_flagged_by_the_first_change() {
+    let e = env().await;
+    remember(&e, decision("names are title case")).await;
+    remember(&e, decision("a dream wrote this at main")).await;
+    for old_or_none in [
+        "UPDATE records SET created_at = now() - interval '25 hours' WHERE summary LIKE 'names%'",
+        "UPDATE records SET change_id = NULL WHERE summary LIKE 'a dream%'",
+    ] {
+        sqlx::query(old_or_none)
+            .execute(e.store.pool())
+            .await
+            .unwrap();
+    }
+    let head = push(&e, &[("app/util.py", Some(UPPER))]);
+    advance(&e, &head).await;
+    let pack = memory_pack(&e, "d-1").await;
+    for summary in ["names are title case", "a dream wrote this at main"] {
+        let flagged = format!("{summary} (changed since recorded)");
+        assert!(pack.contains(&flagged), "{pack}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_that_deletes_a_records_code_keeps_the_hash_it_had() {
+    let e = env().await;
+    remember(&e, decision("names are title case")).await;
+    let hashes = async || {
+        let task = e.store.task_by_slug("demo", "memory").await.unwrap();
+        e.store.task_records(task.id).await.unwrap()[0]
+            .anchor_hashes
+            .clone()
+    };
+    let before = hashes().await;
+    assert!(before[0].is_some());
+    let head = push(&e, &[("app/util.py", Some(SHOUT))]);
+    advance(&e, &head).await;
+    assert_eq!(hashes().await, before);
+}
+
+/// An env and its Vcs, whose `advance_trunk` moves main and does nothing else: what is left of
+/// an advance the daemon did not live to finish.
+async fn env_and_vcs() -> (Env, Arc<dyn margincode_core::Vcs>) {
+    let slot = Arc::new(Mutex::new(None));
+    let kept = slot.clone();
+    let e = env_with_vcs(
+        move |vcs| {
+            *kept.lock().unwrap() = Some(vcs.clone());
+            vcs
+        },
+        |s| s,
+    )
+    .await;
+    let vcs = slot.lock().unwrap().take().unwrap();
+    (e, vcs)
+}
+
+async fn indexed(e: &Env) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT path || ':' || qname FROM symbols WHERE repo = 'demo' AND scope = 'main'
+         ORDER BY 1",
+    )
+    .fetch_all(e.store.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_advance_cut_off_after_it_moved_main_is_finished_by_the_next_pass() {
+    // the index still at the commit before, and forgotten: cut before and while it was indexing
+    for forgotten in [false, true] {
+        let (e, vcs) = env_and_vcs().await;
+        remember(&e, decision("names are upper case")).await;
+        let head = push(
+            &e,
+            &[("app/util.py", Some(PARSE)), ("app/greeter.py", None)],
+        );
+        let src = e.src_path.to_str().unwrap();
+        vcs.advance_trunk("demo", src, "main").await.unwrap();
+        if forgotten {
+            sqlx::query("DELETE FROM index_scopes")
+                .execute(e.store.pool())
+                .await
+                .unwrap();
+        }
+        assert!(indexed(&e).await.contains(&"app/greeter.py:Greeter".into()));
+        // main's file and the index's line numbers do not match now
+        remember(&e, decision("names are stripped first")).await;
+
+        advance(&e, &head).await;
+        assert_eq!(
+            indexed(&e).await,
+            ["app/util.py:format_name", "app/util.py:parse_name"],
+            "forgotten: {forgotten}"
+        );
+        let at: String = sqlx::query_scalar("SELECT change_id FROM index_scopes")
+            .fetch_one(e.store.pool())
+            .await
+            .unwrap();
+        assert_eq!(at, head);
+        let pack = memory_pack(&e, "c-1").await;
+        assert!(pack.contains("names are upper case"), "{pack}");
+        assert!(pack.contains("names are stripped first"), "{pack}");
+        assert!(!pack.contains("changed since recorded"), "{pack}");
+
+        let head = push(&e, &[("app/util.py", Some(UPPER))]);
+        advance(&e, &head).await;
+        let line = memory_line(&e, "c-2", "names are upper case").await;
+        assert!(line.contains("changed since recorded"), "{line}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_with_nothing_to_do_reads_no_file_and_no_diff() {
+    let (e, seen_calls) = counted(|s| s).await;
+    remember(&e, decision("names are title case")).await;
+    let head = trunk(&e).await;
+    seen_calls.lock().unwrap().clear();
+    advance(&e, &head).await;
+    assert_eq!(*seen_calls.lock().unwrap(), ["advance_trunk"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1149,6 +1353,55 @@ async fn a_vcs_that_cannot_name_trunks_branch_is_logged_once_per_repo() {
         .collect();
     assert_eq!(warned.len(), 1, "{text}");
     assert!(warned[0].contains("demo"), "{text}");
+}
+
+async fn search(e: &Env, query: &str) -> (Vec<String>, bool) {
+    let path = format!("/v1/repos/demo/search?q={}", query.replace(' ', "%20"));
+    let (status, body) = call(&e.app, "GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let found = body["records"].as_array().unwrap().iter();
+    let summary = |r: &Value| r["summary"].as_str().unwrap().to_owned();
+    (
+        found.map(summary).collect(),
+        body["some_words"].as_bool().unwrap(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_no_record_answers_in_full_finds_those_with_some_of_its_words() {
+    let e = env().await;
+    let capped = "retry.backoff is capped at 30 seconds";
+    let flags = "Feature flags are read at start-up only";
+    for summary in [capped, flags, "pytest needs Redis"] {
+        let (status, r) = remember(&e, decision(summary)).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+    }
+    let some = |s: &str| (vec![s.to_owned()], true);
+    assert_eq!(
+        search(&e, "why is the retry backoff capped").await,
+        some(capped)
+    );
+    // a path or an identifier also counts by its parts
+    assert_eq!(search(&e, "config/flags.yaml").await, some(flags));
+    assert_eq!(search(&e, "parse_flags").await, some(flags));
+    // every word matches: that record alone, as before
+    assert_eq!(
+        search(&e, "backoff retry.backoff capped").await,
+        some(capped)
+    );
+    assert_eq!(
+        search(&e, "capped seconds").await,
+        (vec![capped.to_owned()], false)
+    );
+    for none in ["giraffe", "%20", "the"] {
+        assert_eq!(search(&e, none).await, (vec![], false), "{none}");
+    }
+    // the tail of such an answer is noise: only the best few
+    for i in 0..9 {
+        remember(&e, decision(&format!("migration step {i} is done"))).await;
+    }
+    let (found, some_words) = search(&e, "undo the migration").await;
+    assert_eq!((found.len(), some_words), (5, true), "{found:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -10,7 +10,7 @@ use margincode_core::{MAX_SUMMARY_CHARS, fit_summary};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::client::Client;
+use crate::client::{CliError, Client};
 use crate::containers;
 use crate::footprint;
 use crate::taskfile::{self, TaskFile};
@@ -23,6 +23,10 @@ const DEBOUNCE_MS: u64 = 2_000;
 /// 1926 ms; the slowest other call, record, 2133 ms). Healthy hook times alone are in
 /// bench/results/2026-11-28-hooks-fail-open/.
 const SESSION_START_SECS: u64 = 15;
+/// For a daemon elsewhere: a sleeping workspace takes about 15 s to wake up and answer.
+const SESSION_START_AWAY_SECS: u64 = 35;
+/// For a look at a workspace that may have nothing to do with this folder.
+const LOOK_SECS: u64 = 3;
 const PRE_READ_SECS: u64 = 3;
 const POST_EDIT_SECS: u64 = 5;
 /// One small write the daemon answers at once; a mark not sent costs a record its `outside`, not
@@ -373,6 +377,20 @@ fn patch_paths(input: &Value) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The files a tool call reads or edits.
+fn tool_files(input: &Value) -> Vec<PathBuf> {
+    match input["tool_input"]["file_path"].as_str() {
+        Some(file) => vec![PathBuf::from(file)],
+        None => patch_paths(input),
+    }
+}
+
+/// `file` as the daemon names it, when it is under `root`.
+fn repo_path(file: &Path, root: &Path) -> Option<String> {
+    let path = file.strip_prefix(root).ok()?.to_str()?;
+    Some(path.replace('\\', "/"))
+}
+
 fn start_dir(input: &Value) -> Option<PathBuf> {
     let tool_file = input["tool_input"]["file_path"]
         .as_str()
@@ -403,9 +421,12 @@ fn now_ms() -> u64 {
 /// docker labels that make the task's containers part of its footprint (`$AV_DOCKER_LABELS`)
 /// and, task or not, takes the footprint snapshot the Stop hook compares against (Plan 11).
 /// `outside_hook`: the install that wrote this hook also has `av hook outside`, so the daemon is
-/// told the session is covered (`provenance::outside_of`).
+/// told the session is covered (`provenance::outside_of`). `url_given`: the daemon's address came
+/// from `--url` or `AV_URL`.
+#[allow(clippy::too_many_arguments)]
 pub fn session_start(
     client: &Client,
+    url_given: bool,
     agent: &str,
     budget: u32,
     code: &str,
@@ -416,14 +437,34 @@ pub fn session_start(
     budgeted(
         client,
         "AV_HOOK_SESSION_START_SECS",
-        SESSION_START_SECS,
+        session_start_secs(client.base()),
         false,
-        |c| session_start_in(c, agent, budget, code, map, max_code, outside_hook),
+        |c| {
+            session_start_in(
+                c,
+                url_given,
+                agent,
+                budget,
+                code,
+                map,
+                max_code,
+                outside_hook,
+            )
+        },
     );
 }
 
+fn session_start_secs(base: &str) -> u64 {
+    match crate::local::local_port(base) {
+        Some(_) => SESSION_START_SECS,
+        None => SESSION_START_AWAY_SECS,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn session_start_in(
     client: &Client,
+    url_given: bool,
     agent: &str,
     budget: u32,
     code: &str,
@@ -447,6 +488,7 @@ fn session_start_in(
     let seen = conversation.and_then(|c| vouched(&home, &c));
     let host = host_of(&input);
     let dir = start_dir(&input);
+    let start = dir.clone();
     let found = dir.as_deref().and_then(taskfile::find);
     let session =
         session_id_of(&input).or_else(|| found.as_ref().map(|(_, tf)| tf.session.clone()));
@@ -481,27 +523,40 @@ fn session_start_in(
             // session a Rust task after a Python one
             export_target_dir();
         }
-    } else if let Some((root, repo)) = dir
-        .as_deref()
-        .and_then(|d| crate::local::known_repo(client, d).ok().flatten())
-    {
-        let ledger = session
-            .as_deref()
-            .map(|s| memory_ledger(s, input["source"].as_str()));
-        let who = Who::of(&input);
-        let pack = PackArgs {
-            budget,
-            code,
-            map,
-            max_code,
-            who: &who,
-        };
-        collect_memory_pack(client, &repo, ledger.as_deref(), pack, &mut lines);
-        if let Some(session) = &session {
-            remember_memory_start(client, session, &root, &repo, input["source"].as_str());
+    } else if let Some(dir) = dir.as_deref() {
+        let off = client.given_up().is_some();
+        let via = Via::of(client, url_given, dir);
+        // OpenCode holds the first prompt for this hook, in unrelated folders too
+        let quick = (via == Via::Integration && crate::local::local_port(client.base()).is_none())
+            .then(|| {
+                let left = client.budget_left().unwrap_or_default();
+                client.with_budget(left.min(Duration::from_secs(LOOK_SECS)))
+            });
+        match crate::local::known_repo(quick.as_ref().unwrap_or(client), dir) {
+            Ok(Some((root, repo))) => {
+                let ledger = session
+                    .as_deref()
+                    .map(|s| memory_ledger(s, input["source"].as_str()));
+                let who = Who::of(&input);
+                let pack = PackArgs {
+                    budget,
+                    code,
+                    map,
+                    max_code,
+                    who: &who,
+                };
+                collect_memory_pack(client, &repo, ledger.as_deref(), pack, &mut lines);
+                if let Some(session) = &session {
+                    remember_memory_start(client, session, &root, &repo, input["source"].as_str());
+                }
+            }
+            missing if !off => lines.extend(no_memory(client, dir, via, missing.err())),
+            _ => {}
         }
-    } else if std::env::var_os("AV_HOOK_SETUP_HINT").is_some()
-        && let Some(line) = dir.as_deref().and_then(|d| setup_hint(client, d))
+    }
+    if let Some(line) = dir
+        .as_deref()
+        .and_then(|d| crate::send::stuck(client.base(), d))
     {
         lines.push(line);
     }
@@ -518,20 +573,130 @@ fn session_start_in(
         ),
         Host::Cursor => println!("{}", json!({"additional_context": lines.join("\n")})),
     }
-    if let Some(session) = session {
-        snapshot_footprint(client, &session, task_ws_root);
+    if let Some(dir) = &dir {
+        crate::send::follow(client.base(), dir);
     }
+    if let Some(session) = session {
+        snapshot_footprint(client, &session, start.as_deref(), task_ws_root);
+    }
+}
+
+/// How a hook outside a task came to its daemon's address. Hooks run in every folder of the
+/// account, and a session in one that has nothing to do with av is told nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Via {
+    /// The login bound to the folder.
+    Login,
+    /// `--url` or `AV_URL`.
+    Given,
+    /// `AV_URL` from OpenCode's config, set by its plugin (`AV_HOOK_TOOL`) in every folder.
+    Integration,
+    /// Nothing names one: the daemon of this machine.
+    Default,
+}
+
+impl Via {
+    fn of(client: &Client, url_given: bool, dir: &Path) -> Via {
+        if crate::login::is_bound_to(dir, client.base()) {
+            Via::Login
+        } else if !url_given {
+            Via::Default
+        } else if std::env::var_os("AV_HOOK_TOOL").is_some() {
+            Via::Integration
+        } else {
+            Via::Given
+        }
+    }
+}
+
+/// Outside a task, in a folder without a project: why its session starts without memory, in one
+/// line for the agent. `failed`: the daemon did not answer or refused; else it has no project of
+/// this folder. `None` where nothing says the folder has to do with av.
+fn no_memory(client: &Client, dir: &Path, via: Via, failed: Option<CliError>) -> Option<String> {
+    let root = crate::local::checkout_root(dir)?;
+    if via != Via::Login
+        && std::env::var_os("AV_HOOK_SETUP_HINT").is_some()
+        && let Some(line) = setup_hint(client, dir)
+    {
+        return Some(line);
+    }
+    let url = client.base();
+    let expected = matches!(via, Via::Login | Via::Given) || crate::local::in_lite_store(url, root);
+    let name = crate::local::project_name(url, root);
+    match failed {
+        Some(e) if expected => {
+            eprintln!("av: hook session-start: {e}");
+            Some(without_memory(client, &e))
+        }
+        None if via == Via::Login => {
+            let address = crate::login::stored(url).map_or_else(|| url.to_owned(), |l| l.issuer);
+            Some(format!(
+                "av: this session starts without memory: {url} has no project named `{name}`. \
+                 Tell the user: `av send` here adds it, and if it is there under another name, \
+                 `av login {address} --name NAME` here connects it."
+            ))
+        }
+        _ if via == Via::Default => {
+            let address = crate::login::workspace_with(root, Duration::from_secs(LOOK_SECS))?;
+            Some(format!(
+                "av: this session starts without memory: your workspace at {address} has a \
+                 project named `{name}`, but this folder is not connected to it. If this is that \
+                 project, tell the user to run `av login {address}` here."
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The line for a session whose project's memory did not load because of `e`: the reason in a few
+/// words and the way out.
+fn without_memory(client: &Client, e: &CliError) -> String {
+    const RETRY: &str = "Tell the user, and run `av context` in a minute to try again.";
+    let url = client.base();
+    let (why, cure) = match e {
+        CliError::Api { status: 401, .. } => {
+            match crate::login::stored(url).filter(|l| client.token() == Some(l.token.trim())) {
+                Some(login) => (
+                    format!("the login for {url} was refused (expired or revoked)"),
+                    format!(
+                        "Tell the user to run `av login {}` here; then `av context` loads it.",
+                        login.issuer
+                    ),
+                ),
+                None => (
+                    format!("{url} refused the token in AV_TOKEN"),
+                    "Tell the user.".to_owned(),
+                ),
+            }
+        }
+        CliError::Api { status, body, .. } => {
+            let said = body["error"].as_str().and_then(|m| m.lines().next());
+            let said: String = said.unwrap_or_default().chars().take(200).collect();
+            let why = if said.is_empty() {
+                format!("{url} answered with HTTP {status}")
+            } else {
+                format!("{url} answered: {said} (HTTP {status})")
+            };
+            (why, RETRY.to_owned())
+        }
+        _ if client.timed_out() => (format!("{url} did not answer in time"), RETRY.to_owned()),
+        CliError::Unreachable { .. } if crate::local::local_port(url).is_some() => (
+            format!("the av daemon on this machine is not running ({url})"),
+            "Tell the user; `av up` starts it, then `av context` loads it.".to_owned(),
+        ),
+        _ => (format!("{url} cannot be reached"), RETRY.to_owned()),
+    };
+    format!("av: this session starts without this project's memory: {why}. {cure}")
 }
 
 /// For the Claude Code plugin's SessionStart hook (`AV_HOOK_SETUP_HINT`), which runs before
 /// `av init` may have: one line when `dir` is in a git repository that no daemon here has. A
 /// daemon on another machine names repositories its own way, so there only its answer counts.
 fn setup_hint(client: &Client, dir: &Path) -> Option<String> {
-    let root = dir.ancestors().find(|d| d.join(".git").exists())?;
+    let root = crate::local::checkout_root(dir)?;
     if client.get_text("/healthz").is_ok() {
         crate::local::local_port(client.base())?;
-        let repos = client.get("/v1/repos", &[]).ok()?;
-        if crate::local::repo_in(&repos, root).is_some() {
+        if crate::local::known_repo(client, root).ok()?.is_some() {
             return None;
         }
     }
@@ -656,7 +821,10 @@ fn collect_memory_pack(
                 lines.push(record_learned());
             }
         }
-        Err(e) => eprintln!("av: hook session-start: {e}"),
+        Err(e) => {
+            eprintln!("av: hook session-start: {e}");
+            lines.push(without_memory(client, &e));
+        }
     }
 }
 
@@ -727,8 +895,9 @@ fn prune_session_files() {
 }
 
 /// What the Stop hook of a session with no task compares against (`memory_nudge`): the
-/// checkout's HEAD and how many records the repo's memory held when the session started. Kept
-/// over a compaction, `/clear` or a resume, so their changes still count.
+/// checkout's HEAD and how many records the repo's memory held when the session started (at its
+/// first read, when the daemon did not answer the start). Kept over a compaction, `/clear` or a
+/// resume, so their changes still count.
 fn remember_memory_start(
     client: &Client,
     session: &str,
@@ -1001,9 +1170,17 @@ fn env_dir(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn footprint_roots() -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = crate::local::home_dir().into_iter().collect();
-    roots.push(std::env::temp_dir());
+/// The project the session is in and the temp dir, never the home folder: it holds places like
+/// `~/.ssh` that av has no business listing. `AV_FOOTPRINT_ROOTS` adds what the user names.
+fn footprint_roots(dir: Option<&Path>) -> Vec<PathBuf> {
+    let home = crate::local::home_dir();
+    let mut roots: Vec<PathBuf> = dir
+        .and_then(crate::local::checkout_root)
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain([std::env::temp_dir()])
+        .filter(|root| !home.as_ref().is_some_and(|h| h.starts_with(root)))
+        .collect();
     if let Some(more) = std::env::var_os("AV_FOOTPRINT_ROOTS") {
         roots.extend(std::env::split_paths(&more).filter(|p| !p.as_os_str().is_empty()));
     }
@@ -1081,13 +1258,18 @@ fn paths_of(v: &Value) -> Vec<PathBuf> {
 
 /// Saved for the Stop hook; only when the daemon answers and the footprint is on. Docker goes
 /// first, within the same deadline, so a long directory scan cannot crowd it out.
-fn snapshot_footprint(client: &Client, session: &str, task_ws_root: Option<PathBuf>) {
+fn snapshot_footprint(
+    client: &Client,
+    session: &str,
+    dir: Option<&Path>,
+    task_ws_root: Option<PathBuf>,
+) {
     if !footprint_on() || client.get_text("/healthz").is_err() {
         return;
     }
     let deadline = footprint_deadline();
     let ids = containers::docker().and_then(|d| containers::container_ids(&d, deadline));
-    let roots = footprint_roots();
+    let roots = footprint_roots(dir);
     let exclude = footprint_exclude(task_ws_root);
     let scan = footprint::scan(&roots, &exclude, deadline);
     let file = footprint_file(session);
@@ -1121,8 +1303,8 @@ fn snapshot_footprint(client: &Client, session: &str, task_ws_root: Option<PathB
 /// ids). Blocks once per session (the snapshot's `warned`) when the additions reach
 /// `AV_FOOTPRINT_WARN_MB`, and once (`containers_warned`) when more than
 /// `AV_FOOTPRINT_CONTAINERS` (default 0) containers still run, labelled and unlabelled counted
-/// together, naming them, never stopping them. Reports both to the daemon (`GET /v1/disk` shows
-/// them under `outside`). Returns whether it blocked.
+/// together, naming them, never stopping them. Reports both to a daemon on this machine (`GET
+/// /v1/disk` shows them under `outside`), never to one elsewhere. Returns whether it blocked.
 fn footprint_stop(
     client: &Client,
     agent: &str,
@@ -1205,6 +1387,10 @@ fn footprint_stop(
             }
             Err(e) => eprintln!("av: hook stop: cannot update {}: {e}", file.display()),
         }
+    }
+    // folder paths and container names of this machine are not for a daemon on another one
+    if crate::local::local_port(client.base()).is_none() {
+        return blocked;
     }
     let mut body = json!({
         "session": session,
@@ -1327,26 +1513,25 @@ fn pre_read_in(client: &Client) {
             let Ok(Some((root, repo))) = crate::local::known_repo(client, &start) else {
                 return;
             };
+            // for a session whose start got no answer, so its stop still asks for records
+            remember_memory_start(client, &session, &root, &repo, None);
             let route = format!("/v1/repos/{}/records/at", crate::urlencode(&repo));
             (root, route, memory_ledger(&session, None))
         }
     };
-    let files = match input["tool_input"]["file_path"].as_str() {
-        Some(file) => vec![PathBuf::from(file)],
-        None => patch_paths(&input),
-    };
     let who = Who::of(&input);
+    let (by, checkout) = (by(&input).unwrap_or_default(), checkout_id(&dir));
     let mut found = Vec::new();
-    for file in files {
-        let Some(path) = file
-            .strip_prefix(&dir)
-            .ok()
-            .and_then(|p| p.to_str())
-            .map(|p| p.replace('\\', "/"))
-        else {
+    for file in tool_files(&input) {
+        let Some(path) = repo_path(&file, &dir) else {
             continue;
         };
-        let mut query = vec![("path", path.as_str()), ("session", session.as_str())];
+        let mut query = vec![
+            ("path", path.as_str()),
+            ("session", session.as_str()),
+            ("by", by.as_str()),
+            ("checkout", checkout.as_str()),
+        ];
         who.add_to(&mut query);
         match client.get(&route, &query) {
             Ok(r) => {
@@ -1716,7 +1901,10 @@ fn post_edit_in(client: &Client, agent: &str) {
 
 /// What the agent is told after the edit, if anything.
 fn post_edit_body(client: &Client, agent: &str, input: &Value) -> Option<String> {
-    let (dir, mut tf) = start_dir(input).and_then(|d| taskfile::find(&d))?;
+    let start = start_dir(input)?;
+    let Some((dir, mut tf)) = taskfile::find(&start) else {
+        return report_edits(client, input, &start);
+    };
     // a named agent whose claim was taken over checkpoints nothing, and is told on every edit:
     // a refusal on stderr reaches nobody
     let generation = match claim(&tf, agent) {
@@ -1754,7 +1942,81 @@ fn post_edit_body(client: &Client, agent: &str, input: &Value) -> Option<String>
     }
 }
 
-fn notices_text(answer: &Value) -> Option<String> {
+/// Without a task: tells the daemon which functions the edit changed, by name, and the agent who
+/// else is changing them.
+fn report_edits(client: &Client, input: &Value, start: &Path) -> Option<String> {
+    let by = by(input)?;
+    let session = memory_ledger(&session_id_of(input)?, None);
+    let (root, repo) = crate::local::known_repo(client, start).ok()??;
+    let route = format!("/v1/repos/{}/edits", crate::urlencode(&repo));
+    let checkout = checkout_id(&root);
+    let tool = Who::of(input).tool;
+    let mut notices = vec![];
+    for file in tool_files(input) {
+        let Some(path) = repo_path(&file, &root) else {
+            continue;
+        };
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let functions = crate::edited::functions(input, &file, &path, &text);
+        let edit = json!({"by": by, "session": session, "checkout": checkout, "tool": tool,
+                          "path": path, "functions": functions});
+        match client.post(&route, &edit) {
+            Ok(answer) => notices.extend(answer["notices"].as_array().cloned().unwrap_or_default()),
+            Err(e) => {
+                eprintln!("av: hook post-edit: {e}");
+                break;
+            }
+        }
+    }
+    notices_text(&json!({ "notices": notices }))
+}
+
+/// Which agent this is among those that edit without a task: the conversation, with the agent
+/// behind it for one that conversation sent (Claude Code's `agent_id`).
+fn by(input: &Value) -> Option<String> {
+    let session = session_id_of(input)?;
+    Some(match input["agent_id"].as_str() {
+        Some(agent) => format!("{session}/{agent}"),
+        None => session,
+    })
+}
+
+/// Names the folder `root` on this machine without telling its path: two sessions with one id
+/// write to the same files. Empty when it cannot be known.
+fn checkout_id(root: &Path) -> String {
+    let file = crate::local::av_home().join("machine");
+    let read = || {
+        std::fs::read_to_string(&file)
+            .ok()
+            .filter(|id| !id.is_empty())
+    };
+    let machine = read().or_else(|| {
+        std::fs::create_dir_all(crate::local::av_home()).ok()?;
+        let new = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file);
+        match new {
+            Ok(mut f) => {
+                let id = uuid::Uuid::new_v4().to_string();
+                f.write_all(id.as_bytes()).ok()?;
+                Some(id)
+            }
+            Err(_) => read(),
+        }
+    });
+    let (Some(machine), Some(root)) = (machine, crate::local::real(root)) else {
+        return String::new();
+    };
+    Sha256::digest(format!("{machine}\n{}", root.display()))
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What a checkpoint's or a submit's answer has for the agent about others on the same code.
+pub fn notices_text(answer: &Value) -> Option<String> {
     let lines: Vec<&str> = answer["notices"]
         .as_array()?
         .iter()
@@ -1806,14 +2068,15 @@ pub fn stop_timeout_secs() -> u64 {
     stop_timeout_for(env_number("AV_HOOK_WAIT_SECS", DEFAULT_WAIT_SECS))
 }
 
-/// The timeout `av init` gives the hook `sub`, in seconds: its budget on the daemon plus what it
+/// The timeout `av init` gives the hook `sub`, in seconds: its budget on the daemon (at session
+/// start the longer one, since a later `av login` changes the address, not this file) plus what it
 /// does on this machine besides, so the host never cancels a hook that is still within its
 /// budget (a cancelled hook's output is lost) and a hung one stops the agent for less than the
 /// hosts' default 600 s. Session start adds the footprint snapshot (`AV_FOOTPRINT_SECS`);
 /// post-edit a remote checkout's git steps; pre-read starting up.
 pub fn timeout_secs(sub: &str) -> u64 {
     match sub {
-        "session-start" => env_number("AV_HOOK_SESSION_START_SECS", SESSION_START_SECS)
+        "session-start" => env_number("AV_HOOK_SESSION_START_SECS", SESSION_START_AWAY_SECS)
             .saturating_add(env_number("AV_FOOTPRINT_SECS", 20))
             .saturating_add(10),
         "pre-read" => env_number("AV_HOOK_PRE_READ_SECS", PRE_READ_SECS).saturating_add(7),
@@ -1949,10 +2212,13 @@ fn nudge_to_record(
         taskfile::Claim::Holds(generation) => generation,
         taskfile::Claim::TakenBy(_) => return false,
     };
-    if let Err(e) = crate::remote::checkpoint_task(client, &tf.task, generation, dir) {
-        eprintln!("av: hook stop: checkpoint failed: {e}");
-        return false;
-    }
+    let notices = match crate::remote::checkpoint_task(client, &tf.task, generation, dir) {
+        Ok(answer) => notices_text(&answer),
+        Err(e) => {
+            eprintln!("av: hook stop: checkpoint failed: {e}");
+            return false;
+        }
+    };
     let r = match client.get(&format!("/v1/tasks/{}/unrecorded", tf.task), &[]) {
         Ok(r) => r,
         Err(e) => {
@@ -1965,7 +2231,10 @@ fn nudge_to_record(
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     if r["status"] != "open" || syms.is_empty() {
-        return false;
+        if let Some(notices) = &notices {
+            print_stop_continue(host, notices);
+        }
+        return notices.is_some();
     }
     let words = last_message(input)
         .filter(|_| drafts_on())
@@ -1982,13 +2251,14 @@ fn nudge_to_record(
     if syms.len() > NUDGE_SYMBOLS {
         names.push_str(&format!(" and {} more", syms.len() - NUDGE_SYMBOLS));
     }
-    let reason = format!(
+    let mut reason = notices.map(|n| n + "\n").unwrap_or_default();
+    reason.push_str(&format!(
         "av: no record explains your changes to {names}. Record why in one call so the next \
          agent does not redo or undo it: `av record --json -` with [{{kind, summary, anchors}}] \
          (summary ≤ {MAX_SUMMARY_CHARS} chars, rest in body: {CHECK_ASK}; kind attempt for a dead end), or \
          `av submit --record \"decision: ... @ path:Symbol\"` if done. Then end your turn in a \
          line; do not recap. If nothing is worth recording, say so and stop."
-    );
+    ));
     print_stop_continue(host, &reason);
     true
 }
@@ -2097,7 +2367,7 @@ fn draft_note(
         .collect();
     let author = match agent_named() || grok_hook() {
         true => agent,
-        false => tf.owner().unwrap_or(agent),
+        false => tf.owner().unwrap_or(author(agent)),
     };
     let draft = json!({"kind": "note", "summary": summary, "body": text, "anchors": anchors,
                        "agent": author, "draft": true, "session": tf.session,
@@ -2263,6 +2533,33 @@ fn grok_hook() -> bool {
     std::env::var_os("GROK_HOOK_EVENT").is_some() || std::env::var_os("GROK_SESSION_ID").is_some()
 }
 
+/// The agent CLI whose shell runs this command, by the name its MCP session has, from what each
+/// sets there and in no other terminal: Claude Code (code.claude.com/docs/en/env-vars; 2.1.172 on),
+/// Codex (`shell_environment.rs`), Cursor, Gemini CLI (docs/tools/shell.md) and Grok. `None`
+/// when two do: one started the other, and nothing says which.
+fn shell_agent() -> Option<&'static str> {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    let mut found = [
+        (set("CLAUDE_CODE_CHILD_SESSION"), "claude-code"),
+        (set("CODEX_THREAD_ID"), "codex"),
+        (set("CURSOR_AGENT"), "cursor"),
+        (set("GEMINI_CLI"), "gemini"),
+        (grok_hook(), "grok"),
+    ]
+    .into_iter()
+    .filter_map(|(here, name)| here.then_some(name));
+    found.next().filter(|_| found.next().is_none())
+}
+
+/// Who a record or a question is by: the name this command was given, else the tool that runs
+/// it. Only that: an unnamed command holds a task's claim whatever tool runs it.
+pub(crate) fn author(cli_agent: &str) -> &str {
+    if agent_named() {
+        return cli_agent;
+    }
+    shell_agent().unwrap_or(cli_agent)
+}
+
 fn agent_flag_present() -> bool {
     for arg in std::env::args().skip(1) {
         if arg == "--" {
@@ -2278,6 +2575,13 @@ fn agent_flag_present() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_start_waits_longer_for_a_workspace_that_may_have_to_wake_up() {
+        assert_eq!(session_start_secs("http://127.0.0.1:7420"), 15);
+        assert_eq!(session_start_secs("https://cloud.example.com/o/acme"), 35);
+        assert_eq!(timeout_secs("session-start"), 65, "35 + 20 footprint + 10");
+    }
 
     fn post(tool: &str, tool_input: Value) -> Value {
         json!({"session_id": "cc-1", "hook_event_name": "PostToolUse", "tool_name": tool,

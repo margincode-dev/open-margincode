@@ -121,13 +121,6 @@ async function avHook(name, payload, { env = {}, limitMs = LIMIT_MS, signal } = 
   });
 }
 
-function inTask(dir) {
-  for (let d = dir; ; d = path.dirname(d)) {
-    if (fs.existsSync(path.join(d, ".av-task"))) return true;
-    if (path.dirname(d) === d) return false;
-  }
-}
-
 // As OpenCode itself turns a tool result into the model's content.
 function contentOf(result) {
   if (typeof result.content === "string") return [{ type: "text", text: result.content }];
@@ -177,8 +170,6 @@ export default {
           if (session.parentID) return;
           const dir = session.location.directory;
           const payload = { session_id: id, source: afterCompaction ? "compact" : "startup", cwd: dir };
-          // no pack to wait for outside a task; the footprint snapshot still needs the call
-          if (!inTask(dir)) return void avHook("session-start", payload);
           // the entry outlives this plugin instance: a resumed session or a reload has it already
           if (!afterCompaction) {
             const entries = await ctx.session.instructions.entry.list({ sessionID: id });
@@ -207,8 +198,8 @@ export default {
           const tool_input = typeof file === "string" ? { file_path: path.resolve(dir, file) } : {};
           const out =
             event.tool === "read"
-              ? await avHook("pre-read", { tool_input, hook_event_name: "PreToolUse" })
-              : await avHook("post-edit", { cwd: dir, tool_input });
+              ? await avHook("pre-read", { session_id: event.sessionID, cwd: dir, tool_input, hook_event_name: "PreToolUse" })
+              : await avHook("post-edit", { session_id: event.sessionID, cwd: dir, tool_input });
           const text = additionalContext(out);
           if (text) event.result.content = [...contentOf(event.result), { type: "text", text }];
         } catch (e) {

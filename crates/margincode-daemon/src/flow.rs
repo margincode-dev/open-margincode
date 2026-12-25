@@ -213,6 +213,9 @@ pub(crate) struct SubmitReport {
     /// One line for each that is held for a person (`held_lines`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     held: Vec<String>,
+    /// What no checkpoint told its agent yet about other work on the same code (`live.rs`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notices: Vec<String>,
     next: &'static str,
 }
 
@@ -239,8 +242,9 @@ pub(crate) async fn submit(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
-    Json(body): Json<SubmitBody>,
+    Json(mut body): Json<SubmitBody>,
 ) -> ApiResult<SubmitReport> {
+    st.own_name(&mut body.agent).await?;
     // held until the transition, so no checkpoint moves the head between the gate and the status
     let _guard = st.lock_task(margincode_core::TaskId(id)).await;
     let mut task = st.store.get_task(TaskId(id)).await?;
@@ -319,6 +323,7 @@ pub(crate) async fn submit(
     let unrecorded = gate(&st, &task, "submitting").await?;
     let status = st.store.transition(task.id, Event::Submit).await?;
     carry_approval(&st, &st.store.get_task(task.id).await?).await?;
+    let notices = crate::live::notices(&st, &task, &head, &changed).await;
     Ok(Json(SubmitReport {
         status: status.as_str().to_owned(),
         head: head.0,
@@ -327,6 +332,7 @@ pub(crate) async fn submit(
         recorded,
         warnings,
         held: held_lines(&written),
+        notices,
         next: NEXT_IN_REVIEW,
     }))
 }
@@ -452,6 +458,7 @@ pub(crate) async fn validate(
     headers: HeaderMap,
     Json(mut b): Json<ValidateBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     // the command's output is the program's, not the agent's: blanked, not refused; the
     // command itself (in the summary) stays under the store's refusal
     b.output_tail = st.pg.blank_secrets(&b.output_tail).into_owned();
@@ -1034,6 +1041,7 @@ pub(crate) async fn review(
     ext: axum::http::Extensions,
     Json(mut b): Json<ReviewBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.reviewer).await?;
     b.findings = as_stored(b.findings)?;
     // two reviews of one task never interleave: the second sees the first one's verdict
     let _task_guard = st.lock_task(TaskId(id)).await;
@@ -1131,7 +1139,8 @@ pub(crate) async fn review(
         .stamp_foreign(&st, &task)
         .await?;
     let mut findings = vec![];
-    for f in b.findings {
+    for mut f in b.findings {
+        crate::api::own_paths(&st, &task, &mut f.anchors).await?;
         let key = (f.summary, f.body, sorted_anchors(f.anchors));
         if stored.contains(&key) {
             continue;
@@ -1264,8 +1273,9 @@ const RECOVERY_DEPTH: usize = 50;
 pub(crate) async fn merge(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(b): Json<AgentBody>,
+    Json(mut b): Json<AgentBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     let _guard = MERGE_LOCK.lock().await;
     // merge snapshots the workspace: no checkpoint of the owner may run alongside
     let _task_guard = st.lock_task(TaskId(id)).await;
@@ -1371,7 +1381,9 @@ async fn record_merge(
     crate::backup::spawn_backup(st, &task.repo);
     drop_task_scope(st, task).await;
     let changed = st.vcs.changed_paths(&task.repo, &pre_merge, &main).await?;
+    crate::backup::finish_index(st, &task.repo, &pre_merge).await?;
     let warnings = reindex_changed(st, &task.repo, "main", &main, &changed).await?;
+    crate::backup::note_moves(st, &task.repo, &pre_merge, &main).await;
     let (workspace, build) = crate::disk::reclaim_task(st, task).await;
     Ok(json!({
         "status": status.as_str(),
@@ -1401,8 +1413,9 @@ pub(crate) struct RevertBody {
 pub(crate) async fn revert(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(b): Json<RevertBody>,
+    Json(mut b): Json<RevertBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     let _guard = MERGE_LOCK.lock().await;
     // the workspace may come back: no reclaim of it may run alongside
     let _task_guard = st.lock_task(TaskId(id)).await;
@@ -1480,7 +1493,9 @@ pub(crate) async fn revert(
     crate::backup::spawn_backup(&st, &task.repo);
     // Restore main's index first so the task overlay diffs against the post-revert tip.
     let changed = st.vcs.changed_paths(&task.repo, &pre, &main).await?;
+    crate::backup::finish_index(&st, &task.repo, &pre).await?;
     reindex_changed(&st, &task.repo, "main", &main, &changed).await?;
+    crate::backup::note_moves(&st, &task.repo, &pre, &main).await;
     if let Err(e) = rebuild_task_overlay(&st, &task).await {
         tracing::warn!(task = %task.slug, error = %e, "rebuilding the reverted task overlay failed");
     }
@@ -1492,8 +1507,9 @@ pub(crate) async fn revert(
 pub(crate) async fn undo(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(b): Json<AgentBody>,
+    Json(mut b): Json<AgentBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     let _guard = MERGE_LOCK.lock().await;
     // the workspace may come back: no reclaim of it may run alongside
     let _task_guard = st.lock_task(TaskId(id)).await;
@@ -1519,7 +1535,9 @@ pub(crate) async fn undo(
     crate::backup::spawn_backup(&st, &task.repo);
     // Restore main's index first so the task overlay diffs against the undone tip.
     let changed = st.vcs.changed_paths(&task.repo, &pre, &merged).await?;
+    crate::backup::finish_index(&st, &task.repo, &merged).await?;
     reindex_changed(&st, &task.repo, "main", &pre, &changed).await?;
+    crate::backup::note_moves(&st, &task.repo, &merged, &pre).await;
     if let Err(e) = rebuild_task_overlay(&st, &task).await {
         tracing::warn!(task = %task.slug, error = %e, "rebuilding the undone task overlay failed");
     }
@@ -1548,8 +1566,9 @@ pub(crate) async fn abandon(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    Json(b): Json<AgentBody>,
+    Json(mut b): Json<AgentBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     let _guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     fence(&st, &task, &headers).await?;
@@ -1628,6 +1647,7 @@ pub(crate) async fn handoff(
     ext: axum::http::Extensions,
     Json(mut b): Json<HandoffBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     // as stored, before the summary is picked and cut
     for text in [
         &mut b.state.done,
@@ -1732,6 +1752,42 @@ pub(crate) async fn handoff(
     Ok(Json(out))
 }
 
+/// `AppState::put_back`.
+pub(crate) async fn put_back(st: &AppState, id: TaskId, by: &str) -> Result<Task> {
+    let _guard = st.lock_task(id).await;
+    let task = st.store.get_task(id).await?;
+    let state = HandoffState {
+        remaining: format!(
+            "Go on from the code and the notes {} left.",
+            task.owner_agent
+        ),
+        broken: match task.status {
+            TaskStatus::Conflicted => "It clashes with changes merged since: sync it first.".into(),
+            _ => String::new(),
+        },
+        ..Default::default()
+    };
+    let summary = format!(
+        "{by} took {} off this task: any agent may take it",
+        task.owner_agent
+    );
+    st.pg
+        .put_back(NewRecord {
+            task_id: id,
+            kind: RecordKind::Handoff,
+            summary: summary.chars().take(200).collect(),
+            body: serde_json::to_string(&state).map_err(|e| AvError::Store(e.to_string()))?,
+            change_id: Some(task.head_change),
+            supersedes: None,
+            author_agent: by.to_owned(),
+            anchors: vec![],
+            draft: false,
+            source: None,
+            outside: None,
+        })
+        .await
+}
+
 #[derive(Deserialize)]
 pub(crate) struct ClaimBody {
     agent: String,
@@ -1750,8 +1806,9 @@ pub(crate) async fn claim(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
-    Json(b): Json<ClaimBody>,
+    Json(mut b): Json<ClaimBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     st.may_act_as(&b.agent).await?;
     let named = crate::task_file::names_owner(&ext, &headers);
     let claimed = claim_as(

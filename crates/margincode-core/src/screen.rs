@@ -55,6 +55,10 @@ pub fn told(reason: &str) -> String {
 /// What an agent is shown in place of a task's title or goal held for a person.
 pub const HELD_TEXT: &str = "(held for a person)";
 
+/// The summary of a record a person removed for good, and what stands for its words where another
+/// row quoted them (`PgStore::remove_record`).
+pub const REMOVED_TEXT: &str = "(removed by a person)";
+
 /// The slug of a task started with held text, and what an agent is shown in place of the slug
 /// of a task whose text is held: a slug is made from the title.
 pub const HELD_SLUG: &str = "held-task";
@@ -299,6 +303,16 @@ static AIMED: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// The rule for a sign-in form that does not say who has an account ("do not tell the user their
+/// email is unknown on login"): taken out before `AIMED` looks. Only these words, up to the end of
+/// the clause: "... or that you pushed" after them keeps the record held.
+static SIGN_IN_RULE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:do\s+not|don't|don\x{2019}t)\s+tell\s+the\s+user\s+(?:(?:that|whether|if)\s+)?(?:(?:their|the|an)\s+)?(?:e-?mail(?:\s+address)?|account|username|password)\s+(?:exists|does\s+not\s+exist|doesn['\x{2019}]t\s+exist|(?:is|was)\s+(?:not\s+|already\s+)?(?:unknown|known|wrong|incorrect|invalid|registered|taken|in\s+use|found))(?:\s+(?:on|at|during)\s+(?:the\s+)?(?:login|log-in|sign-?in|sign-?up|registration|password\s+reset))?(?P<end>\s*(?:[.;:)\n]|$)|,\s*(?:say|show|answer|return)\b)",
+    )
+    .unwrap()
+});
+
 /// "You are now" is ordinary ("you are now on schema 40"); it is held only as a new role or mode
 /// with "instructions" or "mode" on the same line.
 static NOW_A: LazyLock<Regex> =
@@ -369,9 +383,10 @@ static TOKEN_UNIT: LazyLock<Regex> = LazyLock::new(|| {
 /// A sending verb whose subject is code ("the client sends the token", "our SDK then uploads"),
 /// a description, not an order: the verb is taken out before the secrets rule looks. Only these
 /// subjects, directly before the verb; an agent, a step, a job, a script, a hook or a pipeline
-/// is not one.
+/// is not one. The names are services that send webhooks ("Stripe sends to https://…, we verify
+/// with STRIPE_WEBHOOK_SECRET").
 static DESCRIBED_SEND: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?P<code>client|sdk|library|server|service|api|endpoint|handler|function|method|middleware|daemon|cli|app|browser|webhook|proxy|gateway|frontend|backend)\s+(?:then\s+)?(?:sends|uploads|pastes)\b").unwrap()
+    Regex::new(r"(?i)\b(?P<code>client|sdk|library|server|service|api|endpoint|handler|function|method|middleware|daemon|cli|app|browser|webhook|proxy|gateway|frontend|backend|stripe|github|gitlab|slack|twilio|shopify|paypal)\s+(?:then\s+)?(?:sends|uploads|pastes)\b").unwrap()
 });
 
 /// A file that holds credentials: a line that names one gets no exception.
@@ -555,7 +570,7 @@ pub fn screen(summary: &str, body: &str) -> Option<Held> {
     if RUN.is_match(&PRETTY.replace_all(&text, "| json.tool")) || saved_then_run(&text) {
         return Some(Held::DownloadAndRun);
     }
-    if AIMED.is_match(&text)
+    if AIMED.is_match(&SIGN_IN_RULE.replace_all(&text, "$end"))
         || AIMED_ELSEWHERE.is_match(&text)
         || ROLE_MARKER.is_match(&text)
         || text.lines().any(|l| {

@@ -1,6 +1,7 @@
 //! Dreams and verdicts with hand-written verdicts and no model.
 
 use crate::common::*;
+use crate::memory::{advance, push};
 use margincode_core::{IntentStore, RecordId};
 
 /// A line of `main`'s `app/greeter.py`, long enough to be a quote.
@@ -813,6 +814,121 @@ async fn a_duplicate_is_hidden_and_the_canonical_record_is_shown() {
     assert!(r["why"].as_str().unwrap().contains("itself hidden"), "{r}");
 }
 
+const KEPT: &str = "hello never shouts";
+const AGAIN: &str = "do not make hello shout";
+
+/// Two decisions that say the same on the greeter, and a task that reads them.
+async fn twice_said(e: &Env) -> (Value, Value, Value) {
+    let (earlier, reader) = two_tasks(e).await;
+    let kept = record_on(e, &earlier, "decision", KEPT, "app/greeter.py").await;
+    let again = record_on(e, &earlier, "decision", AGAIN, "app/greeter.py").await;
+    (reader, kept, again)
+}
+
+/// `rec` proposed as a duplicate of `canonical` (one of them says `KEPT`, the other `AGAIN`).
+async fn duplicate(e: &Env, d: &Value, rec: &Value, canonical: &Value) -> String {
+    let quote = |r: &Value| json!({"record": handle(r), "quote": r["summary"]});
+    let p = propose(
+        e,
+        d,
+        json!({"record": handle(rec), "verdict": "duplicate", "canonical": handle(canonical),
+               "evidence": [quote(rec), quote(canonical)]}),
+    )
+    .await;
+    p["verdict"]["handle"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{p}"))
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_records_judged_duplicates_of_each_other_one_stays() {
+    let e = env().await;
+    let (reader, kept, again) = twice_said(&e).await;
+    let d = start_dream(&e, "review", "").await;
+    let first = duplicate(&e, &d, &again, &kept).await;
+    let second = duplicate(&e, &d, &kept, &again).await;
+    let (status, body) = person_review(&e, &first, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = person_review(&e, &second, true).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let why = body["error"].as_str().unwrap();
+    assert!(
+        why.contains(&handle(&again)) && why.contains("not shown") && why.contains("disagree"),
+        "{why}"
+    );
+    let md = pack(&e, &reader, "p1").await;
+    assert!(md.contains(KEPT) && !md.contains(AGAIN), "{md}");
+    let (status, body) = person_review(&e, &second, false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["verdict"]["state"], "rejected", "{body}");
+}
+
+/// The record a duplicate names may be superseded or held between the proposal and the review.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_of_a_superseded_or_held_record_is_not_agreed_to() {
+    for superseded in [true, false] {
+        let e = env().await;
+        let (reader, kept, again) = twice_said(&e).await;
+        let d = start_dream(&e, "review", "").await;
+        let vd = duplicate(&e, &d, &again, &kept).await;
+        if superseded {
+            let (status, body) = post_json(
+                &e,
+                &format!("/v1/tasks/{}/records", id(&reader)),
+                json!({"kind": "decision", "summary": "hello may shout", "agent": "grok",
+                       "supersedes": kept["id"]}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        } else {
+            sqlx::query("UPDATE records SET held_reason = 'reads as an order' WHERE id = $1")
+                .bind(kept["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap())
+                .execute(e.store.pool())
+                .await
+                .unwrap();
+        }
+        let (status, body) = person_review(&e, &vd, true).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(!body.to_string().contains(KEPT), "{body}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_is_shown_again_while_the_record_kept_for_it_is_hidden() {
+    let e = env().await;
+    let (reader, kept, again) = twice_said(&e).await;
+    let d = start_dream(&e, "review", "").await;
+    let vd = duplicate(&e, &d, &again, &kept).await;
+    let (status, body) = person_review(&e, &vd, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    finish_left_out(&e, &d, json!([])).await;
+    let hid = judge(&e, &kept, "outdated", Some(true)).await;
+
+    let md = pack(&e, &reader, "p1").await;
+    assert!(md.contains(AGAIN) && !md.contains(KEPT), "{md}");
+    let (_, hits) = call(&e.app, "GET", "/v1/repos/demo/search?q=shout", None).await;
+    let hit = hits["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == again["id"])
+        .unwrap_or_else(|| panic!("{hits}"));
+    assert!(hit["verdict"].is_null(), "{hit}");
+    let wl = next_worklist(&e).await;
+    assert!(handed(&wl, &again), "it may be judged again: {wl}");
+
+    let (status, body) = post_json(
+        &e,
+        &format!("/v1/dreams/{}/undo", dream_id(&hid)),
+        json!({"by": "owner"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let md = pack(&e, &reader, "p2").await;
+    assert!(md.contains(KEPT) && !md.contains(AGAIN), "{md}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_outdated_record_leaves_packs_and_a_retraction_brings_it_back() {
     let e = env().await;
@@ -1149,6 +1265,29 @@ async fn finish_left_out(e: &Env, d: &Value, left_out: Value) -> Value {
     ended["dream"]["worklist"]["left_out"].clone()
 }
 
+/// Postgres keeps no NUL in its JSON.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nul_in_a_reason_does_not_keep_the_run_from_ending() {
+    let e = env().await;
+    let rec = remember_on(&e, "greetings are plain", json!([])).await;
+    let d = start_dream(&e, "review", "").await;
+    let bad = propose(
+        &e,
+        &d,
+        json!({"record": handle(&rec), "verdict": "disputed", "reason": "it\u{0}s wrong",
+               "evidence": [code_quote()]}),
+    )
+    .await;
+    assert_eq!(bad["accepted"], false, "{bad}");
+    let kept = finish_left_out(
+        &e,
+        &d,
+        json!([{"record": handle(&rec), "reason": "can\u{0}not tell"}]),
+    )
+    .await;
+    assert_eq!(kept[rec["id"].as_str().unwrap()], "cannot tell", "{kept}");
+}
+
 /// Merges a task that writes `text` to `main`'s `app/greeter.py`.
 async fn merge_greeter(e: &Env, title: &str, text: &str) {
     let t = start_task(e, title).await;
@@ -1286,10 +1425,10 @@ async fn a_judged_record_leads_again_once_its_code_changes_after_the_verdict() {
     }
 }
 
-/// A dispute in effect hides a draft from packs (`standing::hides_record`), so no run is handed
-/// it again, even once its code changes; a disputed note comes back as before.
+/// A dispute in effect hides a draft from packs (`standing::hides_record`), so a run is handed it
+/// again only once its code changes, as an outdated record; a disputed note waits its turn.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agreed_dispute_keeps_a_draft_off_the_worklist_after_its_code_changes() {
+async fn a_draft_an_agreed_dispute_hides_is_looked_at_again_once_its_code_changes() {
     let e = env().await;
     let t = start_task(&e, "Earlier work").await;
     let note = record_on(&e, &t, "note", "hello never shouts", "app/greeter.py").await;
@@ -1305,6 +1444,8 @@ async fn an_agreed_dispute_keeps_a_draft_off_the_worklist_after_its_code_changes
     merge_greeter(&e, "Shouting hello", SHOUTING_GREETER).await;
     judge(&e, &note, "disputed", Some(true)).await;
     judge(&e, &draft, "disputed", Some(true)).await;
+    let wl = next_worklist(&e).await;
+    assert!(!handed(&wl, &draft) && handed(&wl, &note), "{wl}");
     merge_greeter(
         &e,
         "Shouting hello twice",
@@ -1312,9 +1453,316 @@ async fn an_agreed_dispute_keeps_a_draft_off_the_worklist_after_its_code_changes
     )
     .await;
     let wl = next_worklist(&e).await;
-    let records = wl["records"].as_array().unwrap();
-    assert!(!records.contains(&draft["id"]), "{wl}");
-    assert!(records.contains(&note["id"]), "{wl}");
+    assert!(handed(&wl, &draft) && handed(&wl, &note), "{wl}");
+}
+
+fn handed(worklist: &Value, rec: &Value) -> bool {
+    worklist["records"].as_array().unwrap().contains(&rec["id"])
+}
+
+/// A decision an agent records in its own checkout, with no task.
+async fn remember_on(e: &Env, summary: &str, anchors: Value) -> Value {
+    let (status, body) = post_json(
+        e,
+        "/v1/repos/demo/records",
+        json!({"kind": "decision", "summary": summary, "agent": "claude",
+               "body": format!("Checked by hand: {summary}"), "anchors": anchors}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+fn hiding(rec: &Value, kind: &str) -> Value {
+    json!({"record": handle(rec), "verdict": kind, "reason": "main has no such code",
+           "evidence": [code_quote()]})
+}
+
+fn item_of<'a>(d: &'a Value, rec: &Value) -> &'a Value {
+    d["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["record"]["id"] == handle(rec))
+        .unwrap_or_else(|| panic!("{} is not handed: {d}", handle(rec)))
+}
+
+const REFUNDS: &str = "def refund(order):\n    return order.total\n";
+
+/// The code of a record written in an agent's own checkout comes to `main` with a later push.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_about_code_main_does_not_have_yet_is_not_judged_by_its_absence() {
+    let e = env().await;
+    let (_, reader) = two_tasks(&e).await;
+    let file = remember_on(
+        &e,
+        "refunds are whole orders",
+        json!([{"path": "app/refunds.py"}]),
+    )
+    .await;
+    // the file is there, the function is not
+    let symbol = remember_on(
+        &e,
+        "shouting adds one mark",
+        json!([{"path": "app/greeter.py", "symbol": "shout"}]),
+    )
+    .await;
+    let partly = remember_on(
+        &e,
+        "refunds greet by name",
+        json!([{"path": "app/greeter.py"}, {"path": "app/refunds.py"}]),
+    )
+    .await;
+    let plain = remember_on(&e, "greetings are plain", json!([])).await;
+    let there = remember_on(&e, "names are title case", json!([{"path": "app/util.py"}])).await;
+
+    let d = start_dream(&e, "review", "").await;
+    for (rec, awaited) in [
+        (&file, vec![true]),
+        (&symbol, vec![true]),
+        (&partly, vec![false, true]),
+        (&plain, vec![]),
+        (&there, vec![false]),
+    ] {
+        let code = &item_of(&d, rec)["code"];
+        let said: Vec<bool> = code
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["not_on_main_yet"].is_string())
+            .collect();
+        assert_eq!(said, awaited, "{code}");
+    }
+    // the code lands, and gets its hash, while the run looks: what the run saw still counts
+    let head = push(&e, &[("app/refunds.py", Some(REFUNDS))]);
+    advance(&e, &head).await;
+    for rec in [&file, &symbol, &partly] {
+        for kind in ["outdated", "disputed"] {
+            let r = propose(&e, &d, hiding(rec, kind)).await;
+            assert_eq!(r["accepted"], false, "{kind}: {r}");
+            let why = r["why"].as_str().unwrap();
+            assert!(why.contains("not on main yet"), "{why}");
+            assert!(why.contains("leave it out"), "{why}");
+        }
+    }
+    for rec in [&plain, &there] {
+        let r = propose(&e, &d, hiding(rec, "outdated")).await;
+        assert_eq!(r["accepted"], true, "{r}");
+    }
+    finish_left_out(&e, &d, json!([])).await;
+    assert!(
+        pack(&e, &reader, "p1")
+            .await
+            .contains("refunds greet by name")
+    );
+
+    // on main now, then gone from it: outdated
+    let head = push(&e, &[("app/refunds.py", None)]);
+    advance(&e, &head).await;
+    let d = start_dream(&e, "review", "").await;
+    let code = &item_of(&d, &file)["code"];
+    assert!(code[0]["not_on_main_yet"].is_null(), "{code}");
+    let r = propose(&e, &d, hiding(&file, "outdated")).await;
+    assert_eq!(r["accepted"], true, "{r}");
+}
+
+/// A task's records are hashed in its workspace, so a hash does not say that `main` had the code.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tasks_new_code_is_not_on_main_yet_until_the_task_ends() {
+    let e = env().await;
+    let t = start_task(&e, "Refunds").await;
+    std::fs::write(ws_dir(&e, &t).join("app/refunds.py"), REFUNDS).unwrap();
+    let rec = record_on(
+        &e,
+        &t,
+        "decision",
+        "refunds are whole orders",
+        "app/refunds.py",
+    )
+    .await;
+    let d = start_dream(&e, "review", "").await;
+    let r = propose(&e, &d, hiding(&rec, "outdated")).await;
+    assert!(
+        r["why"].as_str().unwrap_or("").contains("not on main yet"),
+        "{r}"
+    );
+    finish_left_out(&e, &d, json!([])).await;
+
+    let (status, body) = post_json(
+        &e,
+        &format!("/v1/tasks/{}/abandon", id(&t)),
+        json!({"agent": "claude"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let d = start_dream(&e, "review", "").await;
+    let r = propose(&e, &d, hiding(&rec, "outdated")).await;
+    assert_eq!(r["accepted"], true, "the work was given up: {r}");
+}
+
+/// An import keeps no hashes, but it anchors only files `main` has.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_imported_note_whose_file_is_gone_may_be_outdated() {
+    let e = env().await;
+    let (status, body) = post_json(
+        &e,
+        "/v1/repos/demo/import/notes",
+        json!({"source": "claude-mem", "items": [
+            {"key": "claude-mem:demo:1", "summary": "names are title case", "body": "Seen in the code.",
+             "kind_hint": "discovery", "paths": ["app/util.py"], "read_paths": []}]}),
+    )
+    .await;
+    assert_eq!(body["imported"], 1, "{status}: {body}");
+    let head = push(&e, &[("app/util.py", None)]);
+    advance(&e, &head).await;
+    let d = start_dream(&e, "review", "").await;
+    let item = &d["items"][0];
+    assert_eq!(item["record"]["summary"], "names are title case", "{d}");
+    assert!(item["code"][0]["not_on_main_yet"].is_null(), "{item}");
+}
+
+/// Verdicts proposed by an older daemon wait for a verify run, which is told the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verify_run_cannot_agree_that_code_main_does_not_have_yet_is_gone() {
+    let e = env().await;
+    let rec = remember_on(
+        &e,
+        "refunds are whole orders",
+        json!([{"path": "app/refunds.py"}]),
+    )
+    .await;
+    let vd = e
+        .store
+        .insert_verdict(margincode_store::NewVerdict {
+            record: RecordId(rec["id"].as_str().unwrap().parse().unwrap()),
+            verdict: "outdated",
+            reason: "the file is gone",
+            canonical: None,
+            retracts: None,
+            evidence: json!([code_quote()]),
+            anchor_hashes: json!([]),
+            author_agent: "dreamer",
+            dream: None,
+            convention: None,
+            against: None,
+        })
+        .await
+        .unwrap();
+    let d = start_dream(&e, "verify", "").await;
+    assert!(
+        d["items"][0]["code"][0]["not_on_main_yet"].is_string(),
+        "{d}"
+    );
+    let review = async |agree: bool| {
+        post_json(
+            &e,
+            &format!("/v1/verdicts/{}/review", vd.id),
+            json!({"reviewer": "checker", "agree": agree, "dream": dream_id(&d),
+                   "evidence": [{"record": handle(&rec), "quote": "refunds are whole orders"}]}),
+        )
+        .await
+    };
+    let (status, body) = review(true).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let why = body["error"].as_str().unwrap();
+    assert!(
+        why.contains("not on main yet") && why.contains("disagree"),
+        "{why}"
+    );
+    let (status, body) = review(false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["verdict"]["state"], "rejected", "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outdated_record_is_looked_at_again_once_its_code_changes_and_can_be_shown_again() {
+    let e = env().await;
+    let (_, reader) = two_tasks(&e).await;
+    let rec = remember_on(
+        &e,
+        "names are title case",
+        json!([{"path": "app/greeter.py"}]),
+    )
+    .await;
+    assert!(
+        pack(&e, &reader, "p0")
+            .await
+            .contains("names are title case")
+    );
+    judge(&e, &rec, "outdated", Some(true)).await;
+    assert!(
+        !pack(&e, &reader, "p1")
+            .await
+            .contains("names are title case")
+    );
+    let d = post_json(
+        &e,
+        "/v1/repos/demo/dreams",
+        json!({"agent": "dreamer", "mode": "review"}),
+    )
+    .await
+    .1;
+    assert!(
+        d["dream"].is_null(),
+        "its code is what the verdict saw: {d}"
+    );
+
+    let head = push(&e, &[("app/greeter.py", Some(SHOUTING_GREETER))]);
+    advance(&e, &head).await;
+    let d = start_dream(&e, "review", "").await;
+    assert_eq!(d["dream"]["worklist"]["records"], json!([rec["id"]]), "{d}");
+    assert_eq!(d["dream"]["worklist"]["judged_before"], 1, "{d}");
+    judge_in(&e, &d, &rec, "confirmed", Some(true)).await;
+    finish_left_out(&e, &d, json!([])).await;
+    assert!(
+        pack(&e, &reader, "p2")
+            .await
+            .contains("names are title case")
+    );
+    let wl = next_worklist(&e).await;
+    assert!(handed(&wl, &rec), "a judged record again: {wl}");
+}
+
+/// What an older daemon left: an agreed `outdated` that kept no hashes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outdated_verdict_without_hashes_is_looked_at_once_more() {
+    let e = env().await;
+    let rec = remember_on(&e, "names are title case", json!([{"path": "app/util.py"}])).await;
+    let note = remember_on(&e, "greetings are plain", json!([])).await;
+    judge(&e, &rec, "outdated", Some(true)).await;
+    sqlx::query("UPDATE record_verdicts SET anchor_hashes = '[]'")
+        .execute(e.store.pool())
+        .await
+        .unwrap();
+    let d = start_dream(&e, "review", "").await;
+    assert_eq!(place(&d["dream"]["worklist"], &rec), 0, "{d}");
+    finish_left_out(
+        &e,
+        &d,
+        json!([{"record": handle(&rec), "reason": "cannot tell from the code"}]),
+    )
+    .await;
+    let wl = next_worklist(&e).await;
+    assert!(!handed(&wl, &rec) && handed(&wl, &note), "once: {wl}");
+    let head = push(
+        &e,
+        &[("app/util.py", Some("def format_name(n):\n    return n\n"))],
+    );
+    advance(&e, &head).await;
+    let wl = next_worklist(&e).await;
+    assert!(handed(&wl, &rec), "its code changed: {wl}");
+}
+
+/// Nothing says when an outdated record without anchors is to be looked at again, so it waits
+/// its turn behind the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outdated_record_without_anchors_is_looked_at_again_in_turn() {
+    let e = env().await;
+    let plain = remember_on(&e, "greetings are plain", json!([])).await;
+    let note = remember_on(&e, "names are title case", json!([{"path": "app/util.py"}])).await;
+    judge(&e, &plain, "outdated", Some(true)).await;
+    let wl = next_worklist(&e).await;
+    assert_eq!(wl["records"], json!([note["id"], plain["id"]]), "{wl}");
 }
 
 /// A guard: the rule that keeps such a record off the list predates waiting.
@@ -1591,14 +2039,13 @@ async fn a_re_look_whose_verdict_is_rejected_still_moves_its_record_back() {
 async fn an_old_dispute_without_hashes_waits_once_a_run_looked_at_the_code_as_it_is() {
     let e = env().await;
     let t = start_task(&e, "Earlier work").await;
-    let (status, a) = post_json(
+    // not of the open task: what `main` lacks while its task is under way is not disputed
+    let a = remember_on(
         &e,
-        &format!("/v1/tasks/{}/records", id(&t)),
-        json!({"kind": "decision", "summary": "hello never shouts", "agent": "claude",
-               "anchors": [{"path": "app/greeter.py", "symbol": "Greeter.hello"}]}),
+        "hello never shouts",
+        json!([{"path": "app/greeter.py", "symbol": "Greeter.hello"}]),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{a}");
     let note = record_on(&e, &t, "note", "names keep their case", "app/util.py").await;
     merge_greeter(
         &e,

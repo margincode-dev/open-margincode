@@ -3,21 +3,15 @@
 use std::collections::HashSet;
 
 use margincode_core::{AvError, ChangeId, Result, Task};
-use margincode_index::{IndexStats, MAX_FILE_BYTES};
+use margincode_index::{IndexStats, MAX_FILE_BYTES, is_indexable};
 
 use crate::AppState;
 
-const INDEXABLE_EXTS: [&str; 4] = ["py", "ts", "tsx", "rs"];
 /// Files read (in one VCS call) and indexed (in one index transaction) at a time.
-const BATCH_FILES: usize = 200;
+pub(crate) const BATCH_FILES: usize = 200;
 
-pub(crate) fn is_indexable(path: &str) -> bool {
-    path.rsplit_once('.')
-        .is_some_and(|(_, ext)| INDEXABLE_EXTS.contains(&ext))
-}
-
-/// Indexes every indexable file of `change` into `(repo, scope)`, then records the scope as
-/// reflecting `change`. Used for `main` (and tests); task scopes use overlays instead.
+/// Indexes every indexable file of `change` into `(repo, scope)`, drops the paths `change` no
+/// longer has, then records the scope as reflecting `change`. Used for `main` (and tests); task scopes use overlays instead.
 pub(crate) async fn index_change(
     state: &AppState,
     repo: &str,
@@ -50,13 +44,35 @@ pub(crate) async fn index_change(
         total.skipped += stats.skipped;
         total.failed += stats.failed;
     }
+    let files: HashSet<String> = files.into_iter().collect();
+    let mut gone = state.index.overlay_paths(repo, scope).await?;
+    gone.retain(|p| !files.contains(p));
+    if !gone.is_empty() {
+        state.index.remove_paths(repo, scope, &gone).await?;
+    }
     state.index.set_scope_change(repo, scope, change).await?;
     Ok(total)
 }
 
-/// Re-indexes `changed` paths at `head` into `main` (or a full scope). Returns warnings for files
-/// that could not be indexed; those never fail the call.
+/// Re-indexes `changed` paths at `head` into `main` (or a full scope), which then reflects `head`.
+/// Returns warnings for files that could not be indexed; those never fail the call.
 pub(crate) async fn reindex_changed(
+    state: &AppState,
+    repo: &str,
+    scope: &str,
+    head: &ChangeId,
+    changed: &[String],
+) -> Result<Vec<String>> {
+    let warnings = index_changed(state, repo, scope, head, changed).await?;
+    // `index_paths_at` clears the recorded change; after an incremental update at `head` the
+    // scope (main after merge/revert/undo) again fully reflects that change.
+    state.index.set_scope_change(repo, scope, head).await?;
+    Ok(warnings)
+}
+
+/// `reindex_changed` without recording that the scope reflects `head`: for a caller with more to
+/// do before that.
+pub(crate) async fn index_changed(
     state: &AppState,
     repo: &str,
     scope: &str,
@@ -96,9 +112,6 @@ pub(crate) async fn reindex_changed(
             .index_paths_at(repo, scope, Some(head), true, to_index)
             .await?;
     }
-    // `index_paths_at` clears the recorded change; after an incremental update at `head` the
-    // scope (main after merge/revert/undo) again fully reflects that change.
-    state.index.set_scope_change(repo, scope, head).await?;
     Ok(warnings)
 }
 

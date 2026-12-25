@@ -19,13 +19,17 @@ mod ext;
 mod flow;
 mod held;
 mod history;
+mod import_bundle;
 mod import_notes;
+mod import_records;
 mod indexing;
+mod live;
 mod mcp;
 mod memory;
 mod memory_graph;
 mod office;
 mod outcomes;
+mod overlap;
 mod provenance;
 mod questions;
 mod reindex;
@@ -61,7 +65,7 @@ pub use ext::{
     MemoryAction, MergeGuard, NoCaller, NoCheckpointHook, NoUsage, ProfileAction, RuleChange,
     RuleKind, ToolAnnotations, ToolHandler, UsageReport, UsageSink, current_caller,
 };
-pub use reindex::{SEMANTIC_LOCK_KEY, worker_tick};
+pub use reindex::{SEMANTIC_LOCK_KEY, refill_if_lost, worker_tick};
 pub use remote::MAX_PATCH_BYTES;
 pub use serve::{BoxError, run_with, serve_with, shutdown_signal};
 pub use wiring::{Config, build_state, embed_authorization};
@@ -121,19 +125,26 @@ pub struct AppState {
     /// What sessions reported adding outside any task workspace (`POST /v1/footprint`), newest
     /// first, one per session, in memory only.
     pub(crate) footprints: disk::Footprints,
+    /// Edits of sessions without a task, and what was said about live work (`live.rs`).
+    pub(crate) live: Arc<Mutex<live::Live>>,
     /// Open MCP sessions (`/mcp`), by `Mcp-Session-Id`.
     pub(crate) mcp: mcp::Sessions,
     task_locks: Arc<Mutex<HashMap<TaskId, Arc<tokio::sync::Mutex<()>>>>>,
     guard: Arc<dyn MergeGuard>,
     pub(crate) callers: Arc<dyn ext::CallerResolver>,
+    /// Agent names callers were given in place of the ones they asked for (`own_name`), in memory:
+    /// `av` reads them (`GET /v1/agents`) right after the request that was given one.
+    given_names: Arc<Mutex<Vec<GivenName>>>,
     pub(crate) checkpoint_hook: Arc<dyn ext::CheckpointHook>,
     /// Limits concurrent task-start index copies: each holds a pooled connection, so a burst
     /// would take every connection and other requests would fail with `pool timed out`.
     pub(crate) starts: Arc<tokio::sync::Semaphore>,
     pub(crate) imports: api::Imports,
+    pub(crate) reindexes: reindex::Reindexes,
     pub(crate) exports: export::Running,
     /// Reviews offered by `next`, by task: who was offered it and until when.
     pub(crate) reviews: routing_api::Reviews,
+    pub(crate) overlaps: overlap::Waiting,
     pub(crate) max_wait: std::time::Duration,
     pub(crate) wait_tick: std::time::Duration,
     /// How often a memory pack may start bringing its repo's trunk up to the checkout it was
@@ -149,6 +160,13 @@ pub struct AppState {
     events: ext::EventFeed,
     shutdown: Arc<tokio::sync::watch::Sender<bool>>,
     reclaim_passes: Arc<tokio::sync::watch::Sender<u64>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct GivenName {
+    caller: Caller,
+    given: String,
+    asked: String,
 }
 
 /// `AV_DREAM_SUSPECT_MAX` when unset.
@@ -197,15 +215,19 @@ impl AppState {
             dream_suspect_max: DREAM_SUSPECT_MAX,
             ask_level: margincode_core::question::AskLevel::Balanced,
             footprints: Arc::default(),
+            live: Arc::default(),
             mcp: Arc::default(),
             task_locks: Arc::default(),
             guard: Arc::new(AllowAll),
             callers: Arc::new(ext::NoCaller),
+            given_names: Arc::default(),
             checkpoint_hook: Arc::new(ext::NoCheckpointHook),
             starts: Arc::new(tokio::sync::Semaphore::new(starts)),
             imports: Arc::default(),
+            reindexes: Arc::default(),
             exports: Arc::default(),
             reviews: Arc::default(),
+            overlaps: Arc::default(),
             max_wait: std::time::Duration::from_secs(routing_api::MAX_WAIT_SECS),
             wait_tick: routing_api::WAIT_TICK,
             follow_interval: memory::FOLLOW_INTERVAL,
@@ -316,6 +338,16 @@ impl AppState {
         Ok(())
     }
 
+    /// The queued backlog items that would change what an unmerged task changes, by id, with that
+    /// task's slug, as `next` last saw them.
+    pub fn overlapping_backlog(&self) -> HashMap<uuid::Uuid, String> {
+        let overlaps = self.overlaps.lock().unwrap_or_else(|e| e.into_inner());
+        overlaps
+            .iter()
+            .map(|(id, (_, task))| (*id, task.clone()))
+            .collect()
+    }
+
     /// Amends `repo`'s own constitution, as `POST`, `PUT` and `DELETE
     /// /v1/repos/{name}/constitution/articles…` do, without asking the guard and without the
     /// routes' rule on agent names: an extension that knows who `by` is writes through here while
@@ -396,6 +428,18 @@ impl AppState {
         self.store.remove_convention(repo, id).await
     }
 
+    /// Takes task `id` from its agent and puts it up for the next one, with its code and records,
+    /// as `by`, a person: neither the agent's lease nor its records are asked for, and what it
+    /// writes afterwards is refused ("claim lost"). Any agent may claim it, the last one too.
+    /// `IllegalState` unless it is open or conflicted. Without asking the guard.
+    pub async fn put_back(
+        &self,
+        id: TaskId,
+        by: &str,
+    ) -> margincode_core::Result<margincode_core::Task> {
+        flow::put_back(self, id, by).await
+    }
+
     pub(crate) fn work_changed(&self) {
         self.work.send_modify(|n| *n = n.wrapping_add(1));
     }
@@ -417,6 +461,45 @@ impl AppState {
         self.guard
             .check_as(action, ext::current_caller().as_ref())
             .await
+    }
+
+    /// Makes `name`, what this request calls its own agent, the name that agent goes by
+    /// (`CallerResolver::agent_name`). Every route whose body names its own agent calls this
+    /// before it uses the name.
+    pub(crate) async fn own_name(&self, name: &mut String) -> margincode_core::Result<()> {
+        let Some(caller) = ext::current_caller() else {
+            return Ok(());
+        };
+        let given = self
+            .callers
+            .agent_name(&caller, name)
+            .await
+            .map_err(margincode_core::AvError::IllegalState)?;
+        if given != *name {
+            let asked = std::mem::replace(name, given.clone());
+            let entry = GivenName {
+                caller,
+                given,
+                asked: asked.trim().to_owned(),
+            };
+            let mut all = self.given_names.lock().unwrap_or_else(|e| e.into_inner());
+            if !all.contains(&entry) {
+                all.push(entry);
+            }
+        }
+        Ok(())
+    }
+
+    /// The names the caller of this request was given, each with the one it asked for.
+    pub(crate) fn given_names(&self) -> Vec<(String, String)> {
+        let Some(caller) = ext::current_caller() else {
+            return vec![];
+        };
+        let all = self.given_names.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter()
+            .filter(|g| g.caller == caller)
+            .map(|g| (g.given.clone(), g.asked.clone()))
+            .collect()
     }
 
     /// Asks the guard whether the caller may act as `agent` (`Guarded::ActAs`); a refusal is

@@ -7,16 +7,24 @@ mod crates_scope;
 mod diff_check;
 mod disk;
 mod dream;
+mod edited;
 mod footprint;
 mod hook;
+mod import_file;
 mod local;
 mod login;
+mod net;
 mod notes;
 mod outcomes;
 mod pr_check;
+mod pull;
 mod remote;
+mod remove;
 mod rule_check;
 mod runner;
+mod send;
+mod show;
+mod start;
 mod target_dir;
 mod taskfile;
 mod trust;
@@ -25,7 +33,7 @@ mod watch;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use client::{CliError, Client, Result};
 use margincode_agentrun::slots::{self, Kind};
 use margincode_core::{MAX_SUMMARY_CHARS, RecordKind, fit_summary};
@@ -104,8 +112,8 @@ enum Cmd {
         #[arg(long, value_name = "FILE", value_parser = parse_local_path)]
         path: Option<PathBuf>,
         /// Cold start: mine at most N records from the repo's git history (newest commits
-        /// first; commits mined before are skipped, so running it again only adds new ones);
-        /// 0 mines nothing.
+        /// first; those mined before count, so running it again only adds newer ones); 0 mines
+        /// nothing.
         #[arg(long, value_name = "N", default_value_t = DEFAULT_MINE_AT_INIT)]
         mine_history: usize,
         /// Do not load the rule files' sections (CLAUDE.md, AGENTS.md, ...) into the memory.
@@ -144,6 +152,9 @@ enum Cmd {
         /// Repo name, as for `av init`.
         #[arg(long)]
         name: Option<String>,
+        /// The workspace to use, when you are in more than one.
+        #[arg(long, value_name = "NAME")]
+        workspace: Option<String>,
         /// Agent CLI to wire, as for `av init --for` (repeatable). Default: claude.
         #[arg(long = "for", value_enum)]
         agents: Vec<agents::Agent>,
@@ -160,6 +171,16 @@ enum Cmd {
         #[arg(long)]
         no_seed: bool,
     },
+    /// One line from the board: signs in with the one-time CODE in it, sends this project,
+    /// connects the agent and starts it with its first job. Shows all of that first and asks once.
+    Start(StartCmd),
+    /// Send this project to a server on another machine: the commits of its default branch, never
+    /// a file git ignores or that is not committed. When the server has it, only what that branch
+    /// gained since. From then on a session that starts here sends new commits by itself.
+    Send(SendCmd),
+    /// Bring what this project's main gained on its server (tasks merged there) into this
+    /// checkout. main moves only when it has no commits of its own; else says what to merge.
+    Pull,
     /// Revoke the stored token, then forget the login and the repositories bound to it. Does not
     /// undo `av init` (`av uninstall` does).
     Logout {
@@ -173,10 +194,25 @@ enum Cmd {
         #[command(subcommand)]
         cmd: RepoCmd,
     },
-    /// Bring notes another memory tool kept into av, as unchecked drafts.
+    /// Read a file `av export` wrote back in, notes with their state, so a project's memory moves
+    /// to another computer and back. Notes that are there already are left alone, so the same
+    /// file twice adds nothing. `av import claude-mem` reads another memory tool's notes.
+    #[command(args_conflicts_with_subcommands = true)]
     Import {
         #[command(subcommand)]
-        cmd: ImportCmd,
+        sub: Option<ImportCmd>,
+        /// The file (up to 64 MB).
+        file: Option<PathBuf>,
+        /// The repo to import into (default: this task's, else this checkout's).
+        #[arg(long)]
+        repo: Option<String>,
+        /// Say what would come in; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Import although the notes look like another project's: main has almost none of the
+        /// files they are about.
+        #[arg(long)]
+        anyway: bool,
     },
     /// Task lifecycle.
     Task {
@@ -288,6 +324,15 @@ enum Cmd {
         /// The record's `rec:…` id.
         id: String,
         /// Who releases it (default: --agent when named, else `user`).
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Remove a record for good, a password in it for one: its words go from every search, pack and
+    /// table, and nothing brings them back. A person's command: it asks at a terminal.
+    Remove {
+        /// The record's `rec:…` id.
+        id: String,
+        /// Who removes it (default: --agent when named, else `user`).
         #[arg(long)]
         by: Option<String>,
     },
@@ -769,84 +814,129 @@ enum Cmd {
     /// look agrees: `av dream --verify -- <agent command>`, or `av verdict accept`. E.g.
     /// `av dream --repo demo --model opus -- claude -p "Read DREAM.md and do what it says"`.
     #[command(args_conflicts_with_subcommands = true)]
-    Dream {
-        #[command(subcommand)]
-        sub: Option<DreamCmd>,
-        /// Review the verdicts another run proposed, instead of proposing.
-        #[arg(long)]
-        verify: bool,
-        /// Default: the repo of the task of this directory.
-        #[arg(long)]
-        repo: Option<String>,
-        /// Only records anchored under this path.
-        #[arg(long)]
-        area: Option<String>,
-        /// Records (or verdicts) to look at; the daemon's default is 20, its most 50.
-        #[arg(long)]
-        limit: Option<u32>,
-        /// Times the agent is run again to correct what the daemon refused.
-        #[arg(long, default_value_t = 1)]
-        fix_rounds: u32,
-        /// Seconds after which the agent command is killed (keep it under the daemon's
-        /// AV_DREAM_LEASE_SECS, 3600 by default).
-        #[arg(long, default_value_t = 1800)]
-        timeout: u64,
-        /// Wait for one of this many agent slots on this host (shared with `av watch`).
-        #[arg(long, env = "AV_MAX_AGENTS", value_parser = clap::value_parser!(u32).range(1..))]
-        max_agents: Option<u32>,
-        /// Tell the agent it may also propose `promote` verdicts: a decision as a repository
-        /// convention, which another agent or a person accepts (`av verdict accept`), never the
-        /// run that proposed it. Review runs only.
-        #[arg(long, conflicts_with = "verify")]
-        promote: bool,
-        /// Hand the agent the rules that cover each record (the constitution's articles and the
-        /// conventions on its paths) and tell it it may propose `conflict` verdicts: a record
-        /// that tells agents the opposite of a rule. Only a person accepts one (`av verdict
-        /// accept`); once accepted, the record ranks low and its line names the rule. Review
-        /// runs only.
-        #[arg(long, conflicts_with = "verify")]
-        conflicts: bool,
-        /// Appends `--max-budget-usd X` to the agent command, for a CLI that takes that flag
-        /// (Claude Code does); the cap is the CLI's, and the daemon stores no dollars.
-        #[arg(long, value_name = "USD", value_parser = dream::parse_budget)]
-        budget_usd: Option<f64>,
-        /// Appends `--model M` to the agent command, as given (Claude Code's flag; another CLI
-        /// takes its own after `--`). Kept on the run.
-        #[arg(long, value_name = "M")]
-        model: Option<String>,
-        /// Appends `--effort E` to the agent command, as given (Claude Code's flag: low,
-        /// medium, high, xhigh or max; another CLI takes its own after `--`). Kept on the run.
-        #[arg(long, value_name = "E")]
-        effort: Option<String>,
-        /// A directory on this machine the agent may read for context, e.g. an agent CLI's own
-        /// transcripts (repeatable). Named to the agent in also-read.txt; never evidence, and
-        /// av reads and sends nothing of it.
-        #[arg(long, value_name = "DIR", value_parser = parse_local_path)]
-        also_read: Vec<PathBuf>,
-        /// Add no tool limits to a Claude Code command (`claude ...`): by default av dream
-        /// appends read tools, the run's output file and `av show|log|why|search` only, no web
-        /// tools and no MCP servers. Also AV_DREAM_TOOL_LIMITS=off.
-        #[arg(long)]
-        no_tool_limits: bool,
-        /// Run again every D (30s, 90m, 24h, 1d) from each run's start, until Ctrl-C; a failed
-        /// run is printed and the next one comes all the same.
-        #[arg(long, value_name = "D", value_parser = dream::parse_every)]
-        every: Option<std::time::Duration>,
-        /// Run only when due: no run of this mode is running in the repository and the last one
-        /// that ran to its end started D or longer ago (30s, 90m, 24h, 1d), by the daemon's
-        /// list of runs and its clock. Not due: one line, exit 0, no agent. For a scheduler on
-        /// a machine that is not always on; whole-repository runs only.
-        #[arg(long, value_name = "D", value_parser = dream::parse_every, conflicts_with = "area")]
-        if_due: Option<std::time::Duration>,
-        /// The agent command, after `--`. It runs in the run's directory, beside DREAM.md.
-        #[arg(last = true)]
-        cmd: Vec<String>,
-    },
+    Dream(DreamArgs),
     /// Verdicts on records: what dreams proposed, and the second look by name.
     Verdict {
         #[command(subcommand)]
         cmd: VerdictCmd,
     },
+}
+
+// structs of their own: with every command's options in one enum, clap's debug build needs more
+// stack than a test thread has
+#[derive(Args)]
+struct StartCmd {
+    /// The board's address.
+    #[arg(value_name = "URL")]
+    address: String,
+    /// The one-time code the board made.
+    code: String,
+    /// The agent CLI to connect and start.
+    #[arg(long = "for", value_enum, default_value = "claude")]
+    tool: agents::Agent,
+    /// The project's name there (default: this directory's).
+    #[arg(long)]
+    name: Option<String>,
+    /// Keep the code on this machine: only the notes agents write are kept there.
+    #[arg(long)]
+    notes_only: bool,
+    /// Do not ask.
+    #[arg(long, short)]
+    yes: bool,
+    /// Set everything up, but do not start the agent.
+    #[arg(long)]
+    no_launch: bool,
+}
+
+#[derive(Args)]
+struct SendCmd {
+    /// The project's name there (default: this directory's).
+    #[arg(long)]
+    name: Option<String>,
+    /// Send none of the code: only the notes agents write are kept there.
+    #[arg(long)]
+    notes_only: bool,
+    /// Send no new commits from here any more. What was sent stays there.
+    #[arg(long, conflicts_with_all = ["name", "notes_only"])]
+    stop: bool,
+    /// Only new commits: never the whole project (what the session-start hook runs).
+    #[arg(long, hide = true, conflicts_with_all = ["notes_only", "stop"])]
+    newer: bool,
+}
+
+#[derive(Args)]
+struct DreamArgs {
+    #[command(subcommand)]
+    sub: Option<DreamCmd>,
+    /// Review the verdicts another run proposed, instead of proposing.
+    #[arg(long)]
+    verify: bool,
+    /// Default: the repo of the task of this directory.
+    #[arg(long)]
+    repo: Option<String>,
+    /// Only records anchored under this path.
+    #[arg(long)]
+    area: Option<String>,
+    /// Records (or verdicts) to look at; the daemon's default is 20, its most 50.
+    #[arg(long)]
+    limit: Option<u32>,
+    /// Times the agent is run again to correct what the daemon refused.
+    #[arg(long, default_value_t = 1)]
+    fix_rounds: u32,
+    /// Seconds after which the agent command is killed (keep it under the daemon's
+    /// AV_DREAM_LEASE_SECS, 3600 by default).
+    #[arg(long, default_value_t = 1800)]
+    timeout: u64,
+    /// Wait for one of this many agent slots on this host (shared with `av watch`).
+    #[arg(long, env = "AV_MAX_AGENTS", value_parser = clap::value_parser!(u32).range(1..))]
+    max_agents: Option<u32>,
+    /// Tell the agent it may also propose `promote` verdicts: a decision as a repository
+    /// convention, which another agent or a person accepts (`av verdict accept`), never the
+    /// run that proposed it. Review runs only.
+    #[arg(long, conflicts_with = "verify")]
+    promote: bool,
+    /// Hand the agent the rules that cover each record (the constitution's articles and the
+    /// conventions on its paths) and tell it it may propose `conflict` verdicts: a record
+    /// that tells agents the opposite of a rule. Only a person accepts one (`av verdict
+    /// accept`); once accepted, the record ranks low and its line names the rule. Review
+    /// runs only.
+    #[arg(long, conflicts_with = "verify")]
+    conflicts: bool,
+    /// Appends `--max-budget-usd X` to the agent command, for a CLI that takes that flag
+    /// (Claude Code does); the cap is the CLI's, and the daemon stores no dollars.
+    #[arg(long, value_name = "USD", value_parser = dream::parse_budget)]
+    budget_usd: Option<f64>,
+    /// Appends `--model M` to the agent command, as given (Claude Code's flag; another CLI
+    /// takes its own after `--`). Kept on the run.
+    #[arg(long, value_name = "M")]
+    model: Option<String>,
+    /// Appends `--effort E` to the agent command, as given (Claude Code's flag: low,
+    /// medium, high, xhigh or max; another CLI takes its own after `--`). Kept on the run.
+    #[arg(long, value_name = "E")]
+    effort: Option<String>,
+    /// A directory on this machine the agent may read for context, e.g. an agent CLI's own
+    /// transcripts (repeatable). Named to the agent in also-read.txt; never evidence, and
+    /// av reads and sends nothing of it.
+    #[arg(long, value_name = "DIR", value_parser = parse_local_path)]
+    also_read: Vec<PathBuf>,
+    /// Add no tool limits to a Claude Code command (`claude ...`): by default av dream
+    /// appends read tools, the run's output file and `av show|log|why|search` only, no web
+    /// tools and no MCP servers. Also AV_DREAM_TOOL_LIMITS=off.
+    #[arg(long)]
+    no_tool_limits: bool,
+    /// Run again every D (30s, 90m, 24h, 1d) from each run's start, until Ctrl-C; a failed
+    /// run is printed and the next one comes all the same.
+    #[arg(long, value_name = "D", value_parser = dream::parse_every)]
+    every: Option<std::time::Duration>,
+    /// Run only when due: no run of this mode is running in the repository and the last one
+    /// that ran to its end started D or longer ago (30s, 90m, 24h, 1d), by the daemon's
+    /// list of runs and its clock. Not due: one line, exit 0, no agent. For a scheduler on
+    /// a machine that is not always on; whole-repository runs only.
+    #[arg(long, value_name = "D", value_parser = dream::parse_every, conflicts_with = "area")]
+    if_due: Option<std::time::Duration>,
+    /// The agent command, after `--`. It runs in the run's directory, beside DREAM.md.
+    #[arg(last = true)]
+    cmd: Vec<String>,
 }
 
 #[derive(Subcommand)]
@@ -1136,7 +1226,7 @@ enum ConstitutionCmd {
 
 #[derive(Subcommand)]
 enum ImportCmd {
-    /// Read claude-mem's SQLite database (never written) and import its observations of one
+    /// Bring notes another memory tool kept into av, as unchecked drafts: read claude-mem's SQLite database (never written) and import its observations of one
     /// project as draft notes by `claude-mem`, newest first, anchored to the files they name
     /// that main has. Notes imported before are skipped.
     ClaudeMem {
@@ -1207,7 +1297,9 @@ enum RepoCmd {
         push: bool,
     },
     /// Advance main from a remote branch: fetch it and fast-forward main to it when it descends
-    /// from main. Default: the backup remote's `main`. Diverged histories change nothing.
+    /// from main. Default: the backup remote's `main`. After a forced push there, main goes with
+    /// the rewritten history while it holds no work the remote never had; else diverged
+    /// histories change nothing.
     Advance {
         name: String,
         /// Remote URL or path (default: the backup remote).
@@ -1351,6 +1443,11 @@ fn advance_line(r: &Value) -> String {
     let c = |v: &Value| s(v).chars().take(12).collect::<String>();
     match s(&r["outcome"]) {
         "fast_forwarded" => format!("main fast-forwarded {} -> {}", c(&r["from"]), c(&r["to"])),
+        "rewritten" => format!(
+            "main moved with the remote's rewritten history {} -> {}",
+            c(&r["from"]),
+            c(&r["to"])
+        ),
         "up_to_date" => format!("main up to date at {}", c(&r["head"])),
         "ahead" => format!(
             "main ({}) is ahead of the remote ({}): nothing to take",
@@ -1429,13 +1526,49 @@ enum RemoteCmd {
     Pull,
 }
 
-/// `path` or `path:symbol` -> anchor JSON.
+/// `path` or `path:symbol` -> anchor JSON, the path as the repository names it (`in_checkout`).
 fn parse_anchor(s: &str) -> Value {
-    match s.split_once(':') {
-        Some((path, symbol)) if !symbol.is_empty() => json!({"path": path, "symbol": symbol}),
-        Some((path, _)) => json!({"path": path, "symbol": null}),
-        None => json!({"path": s, "symbol": null}),
+    // the first colon that is not a Windows drive's
+    let drive = matches!(s.as_bytes(), [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic());
+    let from = if drive { 2 } else { 0 };
+    let (path, symbol) = match s[from..].find(':') {
+        Some(at) => (&s[..from + at], Some(&s[from + at + 1..])),
+        None => (s, None),
+    };
+    json!({"path": in_checkout(path), "symbol": symbol.filter(|s| !s.is_empty())})
+}
+
+/// `path` from the root of the task's workspace or the git checkout `av` runs in (`repo_path`).
+fn in_checkout(path: &str) -> String {
+    let own = || {
+        let here = cwd().ok()?;
+        let root = match taskfile::find(&here) {
+            Some((dir, _)) => dir,
+            None => local::checkout_root(&here)?.to_owned(),
+        };
+        repo_path(path, &root, &here)
+    };
+    own().unwrap_or_else(|| path.to_owned())
+}
+
+/// `path` from `root`, for a full path below it, `./x` and `../x` from `here`, and a path that is
+/// a file from `here` and not from `root` (`app.py` in `web/`); `None` for any other, which is
+/// taken as it is.
+fn repo_path(path: &str, root: &Path, here: &Path) -> Option<String> {
+    let given = local_path(path);
+    let from_here = given.is_absolute() || given.starts_with(".") || given.starts_with("..");
+    let full = here.join(&given);
+    if !from_here && (root.join(&given).exists() || !full.exists()) {
+        return None;
     }
+    // the folder resolved, as `root` is, but not the file: a link has records of its own
+    let full = match (full.parent().map(Path::canonicalize), full.file_name()) {
+        (Some(Ok(dir)), Some(name)) => dir.join(name),
+        _ => full,
+    };
+    let own = full.strip_prefix(root.canonicalize().ok()?).ok()?;
+    let own = own.to_str()?.replace('\\', "/");
+    (!own.is_empty()).then_some(own)
 }
 
 /// `KIND: SUMMARY @ path[:Symbol]` -> record JSON (the anchor is optional).
@@ -1487,6 +1620,13 @@ fn print_held(r: &Value) {
     }
 }
 
+/// What an answer says about others on the same code, on stdout: agents read stderr as a failure.
+pub(crate) fn print_notices(answer: &Value) {
+    if let Some(notices) = hook::notices_text(answer) {
+        println!("{notices}");
+    }
+}
+
 /// A task's goal from `GET /v1/tasks/{id}`, or the daemon's stand-in while a person holds it
 /// (`av held` lists it).
 fn shown_goal(t: &Value) -> &str {
@@ -1498,11 +1638,15 @@ fn shown_goal(t: &Value) -> &str {
 }
 
 /// What `av record` prints for one stored record: its handle and kind, and the record it
-/// superseded when it corrected one.
+/// superseded when it corrected one. A held correction leaves the old one shown until its release.
 fn recorded_line(r: &Value) -> String {
     let mut line = format!("recorded rec:{} ({})", short(s(&r["id"])), s(&r["kind"]));
     if let Some(old) = r["supersedes"].as_str() {
-        line.push_str(&format!(", supersedes rec:{}", short(old)));
+        line.push_str(&if r["held"].is_string() {
+            format!(", to supersede rec:{} once released", short(old))
+        } else {
+            format!(", supersedes rec:{}", short(old))
+        });
     }
     line.push_str(&warning_lines(r));
     if let Some(held) = r["held"].as_str() {
@@ -1575,9 +1719,14 @@ fn read_record_items(src: &str) -> Result<Vec<Value>> {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|a| match a.as_str() {
-                    Some(text) => parse_anchor(text),
-                    None => a.clone(),
+                .map(|a| match (a.as_str(), a["path"].as_str()) {
+                    (Some(text), _) => parse_anchor(text),
+                    (None, Some(path)) => {
+                        let mut a = a.clone();
+                        a["path"] = json!(in_checkout(path));
+                        a
+                    }
+                    (None, None) => a.clone(),
                 })
                 .collect();
             item["anchors"] = Value::Array(anchors);
@@ -1627,6 +1776,32 @@ fn short(id: &str) -> String {
     id.replace('-', "").chars().take(8).collect()
 }
 
+/// For a list of `sent` records that stopped at the one with the index `at`: which are stored and
+/// which are not, since the same list sent again would store the first ones twice.
+fn say_what_is_not_stored(at: usize, sent: usize, e: &CliError) {
+    if sent < 2 {
+        return;
+    }
+    let span = |from: usize, to: usize| match to - from {
+        0 => format!("records[{from}]"),
+        _ => format!("records[{from}] to records[{to}]"),
+    };
+    let mut said = match e {
+        CliError::Api { .. } => format!("records[{at}] was not stored"),
+        _ => format!("records[{at}] may not be stored"),
+    };
+    if at + 1 < sent {
+        said += &format!(", nor sent: {}", span(at + 1, sent - 1));
+    }
+    if at > 0 {
+        said += &format!(
+            "; stored: {}, to leave out when you send the list again",
+            span(0, at - 1)
+        );
+    }
+    eprintln!("av: {said}");
+}
+
 /// `av record` with no task, in a repository the daemon has: to the repo's memory.
 fn record_to_memory(
     cli: &Cli,
@@ -1636,12 +1811,15 @@ fn record_to_memory(
     receipt: &Option<String>,
 ) -> Result<()> {
     let mut memory = String::new();
-    for mut item in items {
-        item["agent"] = json!(cli.agent);
+    let sent = items.len();
+    for (i, mut item) in items.into_iter().enumerate() {
+        item["agent"] = json!(hook::author(&cli.agent));
         if item["receipt"].is_null() {
             item["receipt"] = json!(receipt);
         }
-        let r = client.post(&format!("/v1/repos/{}/records", urlencode(repo)), &item)?;
+        let r = client
+            .post(&format!("/v1/repos/{}/records", urlencode(repo)), &item)
+            .inspect_err(|e| say_what_is_not_stored(i, sent, e))?;
         println!("{}", recorded_line(&r));
         memory = s(&r["task"]).to_owned();
     }
@@ -2152,7 +2330,7 @@ fn write_taskfile(workspace: &std::path::Path, tf: &TaskFile) {
 }
 
 /// What `av init` and `av login` mine from git history by default.
-const DEFAULT_MINE_AT_INIT: usize = 200;
+pub(crate) const DEFAULT_MINE_AT_INIT: usize = 200;
 
 /// `POST /v1/repos/{repo}/history`, printed.
 fn mine_history_of(client: &Client, repo: &str, limit: usize) -> Result<()> {
@@ -2568,6 +2746,7 @@ fn run(cli: Cli, url_given: bool) -> Result<()> {
         Cmd::Login {
             address,
             name,
+            workspace,
             agents,
             no_claude,
             no_browser,
@@ -2577,11 +2756,32 @@ fn run(cli: Cli, url_given: bool) -> Result<()> {
             return login::login(login::LoginArgs {
                 address,
                 repo_name: name.as_deref(),
+                workspace: workspace.as_deref(),
                 agents: &agents_to_wire(agents, *no_claude, None)?,
                 no_browser: *no_browser,
                 agent_name: &cli.agent,
                 seed: !*no_seed,
                 mine_history: *mine_history,
+            });
+        }
+        Cmd::Start(StartCmd {
+            address,
+            code,
+            tool,
+            name,
+            notes_only,
+            yes,
+            no_launch,
+        }) => {
+            return start::start(start::StartArgs {
+                address,
+                code,
+                agent: *tool,
+                name: name.as_deref(),
+                notes_only: *notes_only,
+                yes: *yes,
+                launch: !*no_launch,
+                agent_name: &cli.agent,
             });
         }
         Cmd::Logout { address } => {
@@ -2601,16 +2801,43 @@ fn run(cli: Cli, url_given: bool) -> Result<()> {
         workspace.or(here).as_deref(),
     )?;
     let (url, token) = (target.url.clone(), target.token.clone());
-    run_cmd(cli, url, token).map_err(|e| target.explain(e))
+    run_cmd(cli, url, url_given, token).map_err(|e| target.explain(e))
 }
 
-fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
+/// The name at `url` of the project of this directory, when it was sent there or a login named it.
+fn known_name(url: &str) -> Result<Option<String>> {
+    let dir = cwd()?;
+    let sent = login::sent_from(url, &dir).map(|(_, sent)| sent.name);
+    Ok(sent.or_else(|| login::chosen_name(local::checkout_root(&dir)?, url)))
+}
+
+fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Result<()> {
     let client = Client::new(&url, token.clone(), client::caller_from_env()?);
     match &cli.cmd {
         Cmd::Up => local::up(&client, &url)?,
         Cmd::Down => local::down(&client, &url)?,
-        Cmd::Login { .. } | Cmd::Logout { .. } | Cmd::CheckRules { .. } => {
+        Cmd::Login { .. } | Cmd::Start(_) | Cmd::Logout { .. } | Cmd::CheckRules { .. } => {
             unreachable!("handled in run")
+        }
+        Cmd::Send(SendCmd { stop: true, .. }) => println!("{}", send::stop(&client)?),
+        Cmd::Send(SendCmd {
+            name,
+            notes_only,
+            newer,
+            ..
+        }) => {
+            let known = known_name(&url)?;
+            let name = name.as_deref().or(known.as_deref());
+            let project = send::Project::here(name, *notes_only)?;
+            let said = match newer {
+                true => send::send_newer(&client, &project)?,
+                false => send::send(&client, &project, *notes_only)?,
+            };
+            println!("{said}");
+        }
+        Cmd::Pull => {
+            let project = send::Project::here(known_name(&url)?.as_deref(), true)?;
+            println!("{}", pull::pull(&client, &project)?);
         }
         Cmd::Init {
             name,
@@ -2873,6 +3100,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 println!("session: {session}\n");
                 println!("{}", s(&r["pack"]["markdown"]));
                 print_receipt(&r["pack"]);
+                show::invite(&client, s(&task["id"]));
                 return Ok(());
             }
             let workspace = PathBuf::from(s(&task["workspace_path"]));
@@ -2911,6 +3139,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 s(&r["head_change"]).chars().take(12).collect::<String>()
             );
             println!("changed ({}): {}", changed.len(), changed.join(", "));
+            print_notices(&r);
             for w in r["warnings"]
                 .as_array()
                 .into_iter()
@@ -2935,6 +3164,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             println!("task: {} ({slug})", s(&r["task"]["id"]));
             println!("head: {}", short(s(&c["head_change"])));
             println!("session: {session}");
+            show::invite(&client, s(&r["task"]["id"]));
         }
         Cmd::Remote {
             cmd: RemoteCmd::Pull,
@@ -2987,18 +3217,21 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             // anchors are hashed against the daemon's workspace: send a remote checkout's edits
             remote::push_if_remote(&client, &task, generation_for(&cli, &task)?, &cwd()?)?;
             fit_summaries("records", &mut items);
-            for mut item in items {
-                item["agent"] = json!(cli.agent);
+            let sent = items.len();
+            for (i, mut item) in items.into_iter().enumerate() {
+                item["agent"] = json!(hook::author(&cli.agent));
                 item["session"] = json!(session);
                 item["outside_lost"] = json!(hook::outside_unknown(&client, &task, &session));
                 if item["receipt"].is_null() {
                     item["receipt"] = json!(receipt);
                 }
-                let r = client.post_as(
-                    &format!("/v1/tasks/{task}/records"),
-                    &item,
-                    generation_for(&cli, &task)?,
-                )?;
+                let r = client
+                    .post_as(
+                        &format!("/v1/tasks/{task}/records"),
+                        &item,
+                        generation_for(&cli, &task)?,
+                    )
+                    .inspect_err(|e| say_what_is_not_stored(i, sent, e))?;
                 println!("{}", recorded_line(&r));
             }
         }
@@ -3023,7 +3256,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                         "why": why, "depends": depends, "undo": undo, "anchors": anchors,
                         "state": {"done": done.clone().unwrap_or_default(),
                                   "remaining": remaining.clone().unwrap_or_default()},
-                        "agent": cli.agent, "session": session,
+                        "agent": hook::author(&cli.agent), "session": session,
                         "outside_lost": hook::outside_unknown(&client, &task, &session)}),
                 generation_for(&cli, &task)?,
             )?;
@@ -3147,6 +3380,10 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 s(&r["handle"]),
                 s(&r["released_by"])
             );
+        }
+        Cmd::Remove { id, by } => {
+            let by = by.as_deref().unwrap_or(person(&cli));
+            remove::run(&client, id, by)?;
         }
         Cmd::Context {
             sub: Some(ContextCmd::Stats { repo, tasks, json }),
@@ -3420,19 +3657,64 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             }
         }
         Cmd::Import {
-            cmd:
-                ImportCmd::ClaudeMem {
+            sub: None,
+            file,
+            repo,
+            dry_run,
+            anyway,
+        } => {
+            let file = file.as_deref().ok_or_else(|| {
+                CliError::Local(
+                    "name the file to read: av import FILE (`av export` wrote it)".into(),
+                )
+            })?;
+            let repo = match repo_for(&cli, &client, repo) {
+                Err(CliError::NoTask) => memory_repo(&client).map_err(|e| match e {
+                    CliError::NoTask => CliError::Local(
+                        "the daemon does not have this folder's project: run `av init` here \
+                         first, or name one with --repo"
+                            .into(),
+                    ),
+                    e => e,
+                })?,
+                r => r?,
+            };
+            import_file::run(
+                &client,
+                import_file::Run {
+                    file,
+                    repo: &repo,
+                    by: person(&cli),
+                    dry_run: *dry_run,
+                    anyway: *anyway,
+                },
+            )?;
+        }
+        Cmd::Import {
+            sub:
+                Some(ImportCmd::ClaudeMem {
                     db,
                     project,
                     repo,
                     limit,
                     dry_run,
-                },
+                }),
+            ..
         } => {
             let cwd = std::env::current_dir().map_err(|e| CliError::Local(e.to_string()))?;
             let roots = claude_mem::roots(&cwd);
             let repo = match repo_for(&cli, &client, repo) {
-                Err(CliError::NoTask) => local::repo_name(&roots[0]),
+                Err(CliError::NoTask) => match local::known_repo(&client, &roots[0]) {
+                    Ok(Some((_, repo))) => repo,
+                    Ok(None) if !dry_run => {
+                        return Err(CliError::Local(
+                            "the daemon does not have this folder's project: run `av init` here \
+                             first, or name one with --repo"
+                                .into(),
+                        ));
+                    }
+                    _ => local::repo_name(&roots[0]),
+                },
                 r => r?,
             };
             let db = match db {
@@ -3453,11 +3735,22 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             )?;
         }
         Cmd::Reindex { repo } => {
-            let r = client.post("/v1/reindex", &json!({ "repo": repo }))?;
+            let mut r = client.post("/v1/reindex", &json!({ "repo": repo, "wait": false }))?;
+            while r["state"] == "running" {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let of = [("repo", repo.as_deref().unwrap_or_default())];
+                r = client.get("/v1/reindex", &of)?;
+            }
+            if let Some(e) = r["error"].as_str() {
+                return Err(CliError::Local(format!("the reindex failed: {e}")));
+            }
             println!(
                 "reindex: {} code files re-extracted, enqueued {}, upserted {}",
                 r["code_files_reindexed"], r["enqueued"], r["upserted"]
             );
+            if let Some(left) = r["left"].as_i64().filter(|n| *n > 0) {
+                println!("{left} still wait: the daemon goes on with them on its own");
+            }
             print_notes(&r);
         }
         Cmd::Status => {
@@ -3526,26 +3819,26 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 r["session"] = json!(session);
                 r["outside_lost"] = json!(hook::outside_unknown(&client, &task, &session));
             }
-            let mut body = json!({"agent": cli.agent});
+            let mut body = json!({"agent": hook::author(&cli.agent)});
             if !records.is_empty() {
                 body["records"] = Value::Array(records);
             }
-            let r = client.post_as(
-                &format!("/v1/tasks/{task}/submit"),
-                &body,
-                generation_for(&cli, &task)?,
-            )?;
+            let generation = generation_for(&cli, &task)?;
+            let shown = show::send(&client, &task, generation, &cwd()?);
+            let r = client.post_as(&format!("/v1/tasks/{task}/submit"), &body, generation)?;
             println!(
                 "submitted ({}) · head {} · {} changed",
                 s(&r["status"]),
                 s(&r["head"]).chars().take(12).collect::<String>(),
                 r["changed"].as_array().map_or(0, Vec::len)
             );
+            show::done(&shown);
             let recorded = r["recorded"].as_array().map_or(0, Vec::len);
             if recorded > 0 {
                 println!("recorded {recorded}{}", warning_lines(&r));
             }
             print_held(&r);
+            print_notices(&r);
             if let Some(next) = r["next"].as_str().filter(|n| !n.is_empty()) {
                 println!("{next}");
             }
@@ -3576,9 +3869,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             // Checkpoint first, so the checks that apply follow the files as they are now. A named
             // agent that does not own the task (a reviewer) attests the head as it is instead.
             match not_owner {
-                None => {
-                    remote::checkpoint_task(&client, &task, generation, &root)?;
-                }
+                None => print_notices(&remote::checkpoint_task(&client, &task, generation, &root)?),
                 // a remote checkout's files reach the daemon only by a checkpoint: without one the
                 // command would run on a tree the head it is recorded at may not hold
                 Some(owner) if found.as_ref().is_some_and(|(_, tf)| tf.remote.is_some()) => {
@@ -3851,6 +4142,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 outside_hook,
             } => hook::session_start(
                 &client,
+                url_given,
                 &hook::hook_agent(&cli.agent),
                 *budget,
                 code,
@@ -3876,6 +4168,9 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             let hits = r["records"].as_array().cloned().unwrap_or_default();
             if hits.is_empty() {
                 println!("no records match {query:?} in {repo}");
+            }
+            if r["some_words"] == true {
+                println!("no record in {repo} has all of these words; these have some:");
             }
             for h in hits {
                 let home = match h["home"].as_str() {
@@ -4618,20 +4913,20 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             dream::die_of_caught_signal(&outcome);
             outcome?;
         }
-        Cmd::Dream {
+        Cmd::Dream(DreamArgs {
             sub: Some(DreamCmd::Undo { id }),
             ..
-        } => {
+        }) => {
             let r = client.post(
                 &format!("/v1/dreams/{}/undo", urlencode(id)),
                 &json!({ "by": person(&cli) }),
             )?;
             println!("dream {id} undone: {} verdicts retracted", r["retracted"]);
         }
-        Cmd::Dream {
+        Cmd::Dream(DreamArgs {
             sub: Some(DreamCmd::Show { id }),
             ..
-        } => {
+        }) => {
             let r = client.get(&format!("/v1/dreams/{}", urlencode(id)), &[])?;
             let d = &r["dream"];
             println!(
@@ -4668,7 +4963,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 println!("{}", dream::verdict_line(v));
             }
         }
-        Cmd::Dream {
+        Cmd::Dream(DreamArgs {
             sub: None,
             verify,
             repo,
@@ -4687,7 +4982,7 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
             promote,
             conflicts,
             cmd,
-        } => {
+        }) => {
             let repo = repo_for(&cli, &client, repo).map_err(|e| match e {
                 CliError::NoTask => CliError::Local("dream needs --repo <name>".into()),
                 e => e,
@@ -4911,6 +5206,9 @@ fn run_cmd(cli: Cli, url: String, token: Option<String>) -> Result<()> {
                 println!("{}", s(&r["pack"]["markdown"]));
                 print_receipt(&r["pack"]);
             }
+            if checkout.is_some() {
+                show::invite(&client, s(&task["id"]));
+            }
         }
         Cmd::Expand { id } => {
             let (base, session) = match resolve_task(&cli) {
@@ -5130,6 +5428,39 @@ mod tests {
         assert_eq!(
             parse_anchor("a.py:"),
             json!({"path": "a.py", "symbol": null})
+        );
+    }
+
+    #[test]
+    fn an_anchor_is_named_from_the_root_of_the_checkout() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        let web = root.join("web");
+        std::fs::create_dir(&web).unwrap();
+        for f in ["README.md", "web/README.md", "web/app.py"] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        let named = |path: &str, here: &Path| repo_path(path, root, here);
+        let full = |path: &str| root.join(path).to_str().unwrap().to_owned();
+        for (path, here, own) in [
+            (full("web/app.py").as_str(), root, Some("web/app.py")),
+            (&full("web/new.py"), &web, Some("web/new.py")),
+            ("./README.md", root, Some("README.md")),
+            ("./README.md", &web, Some("web/README.md")),
+            ("../README.md", &web, Some("README.md")),
+            ("app.py", &web, Some("web/app.py")),
+            // as given: from the root already, both there, nowhere, outside
+            ("web/app.py", &web, None),
+            ("README.md", &web, None),
+            ("gone.py", &web, None),
+            ("/elsewhere/app.py", root, None),
+            ("../../app.py", &web, None),
+        ] {
+            assert_eq!(named(path, here).as_deref(), own, "{path} in {here:?}");
+        }
+        assert_eq!(
+            parse_anchor(r"C:\work\app.py:total"),
+            json!({"path": r"C:\work\app.py", "symbol": "total"})
         );
     }
 

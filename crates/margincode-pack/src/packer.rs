@@ -138,7 +138,7 @@ const RECORDS_AT_HINT: &str =
 const RECORDS_AT_HINT_ID: &str = "hint:supersedes";
 
 /// Bumped by any change to ranking or rendering; recorded in every receipt.
-pub const PACKER_VERSION: u32 = 24;
+pub const PACKER_VERSION: u32 = 25;
 
 pub struct Packer {
     vcs: Arc<dyn Vcs>,
@@ -221,6 +221,7 @@ impl Packer {
             });
         }
         let task = self.store.get_task(req.task_id).await?;
+        let session_start = req.own_checkout && req.focus.is_none();
         let mut gathered = gather(
             &self.deps(),
             &task,
@@ -276,7 +277,11 @@ impl Packer {
                 && claim_shown(i, &foreign, None)
         });
         let skeleton = estimate_tokens(
-            &skeleton_text(claims, constitution.as_ref().map(|(id, _)| id.as_str())),
+            &skeleton_text(
+                claims,
+                constitution.as_ref().map(|(id, _)| id.as_str()),
+                session_start,
+            ),
             req.family,
         );
         let mut alloc = allocate(
@@ -313,6 +318,7 @@ impl Packer {
                     req.budget_tokens,
                     req.map && task.pack_mode == PackMode::Full,
                     not_shown.as_deref().filter(|_| left_out),
+                    session_start,
                 )
             },
         );
@@ -609,12 +615,27 @@ impl Packer {
         } else {
             task.id
         };
+        let former = self.store.former_paths(&task.repo, path).await?;
+        let mut paths = vec![path.to_owned()];
+        paths.extend(former.iter().map(|(p, _)| p.clone()));
         let mut recs = self
             .store
-            .records_anchored_to(&task.repo, &[path.to_owned()], &[])
+            .records_anchored_to(&task.repo, &paths, &[])
             .await?;
+        // a record of a former path is judged and shown at this one
+        for r in &mut recs {
+            let moved = |p: &str| {
+                former
+                    .iter()
+                    .any(|(f, until)| f == p && r.created_at < *until)
+            };
+            for a in r.anchors.iter_mut().filter(|a| moved(&a.path)) {
+                a.path = path.to_owned();
+            }
+        }
         recs.retain(|r| {
-            r.task_id != reader
+            r.anchors.iter().any(|a| a.path == path)
+                && r.task_id != reader
                 && !matches!(
                     r.kind,
                     margincode_core::RecordKind::Intent

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::agents::{self, Agent};
-use crate::client::{CliError, Client, Result};
+use crate::client::{CliError, Client, Result, VERSION, older};
 
 /// First start may unpack Postgres and run initdb.
 const UP_TIMEOUT: Duration = Duration::from_secs(180);
@@ -39,7 +39,7 @@ fn local(m: impl Into<String>) -> CliError {
     CliError::Local(m.into())
 }
 
-fn healthy(client: &Client) -> bool {
+pub(crate) fn healthy(client: &Client) -> bool {
     client.get_text("/healthz").is_ok()
 }
 
@@ -83,13 +83,52 @@ fn daemon_bin() -> Result<PathBuf> {
         })
 }
 
+/// Whether the process in `daemon.pid` is the daemon `av up` started: the file stays when the
+/// machine stops, and another program may have the number by then.
+#[cfg(unix)]
+fn started_here() -> bool {
+    let Ok(pid) = std::fs::read_to_string(av_home().join("daemon.pid")) else {
+        return false;
+    };
+    Command::new("ps")
+        .args(["-o", "args=", "-p", pid.trim()])
+        .output()
+        .is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split_whitespace()
+                .any(|arg| arg.ends_with("margincode-daemon"))
+        })
+}
+
+#[cfg(not(unix))]
+fn started_here() -> bool {
+    false
+}
+
+/// Starts the daemon unless one answers. One of an older version that `av up` started is
+/// replaced: after an update of `av` it would otherwise run on until someone stops it.
 pub fn up(client: &Client, url: &str) -> Result<()> {
-    if healthy(client) {
-        println!(
-            "daemon already running at {url} (dashboard: {})",
-            dashboard(url)
-        );
-        return Ok(());
+    if let Some(running) = client.running_version() {
+        let old = older(&running, VERSION);
+        if old && local_port(url).is_some() && started_here() {
+            println!("the daemon at {url} is version {running}, this av {VERSION}: restarting it");
+            down(client, url)?;
+        } else {
+            println!(
+                "daemon already running at {url} (dashboard: {})",
+                dashboard(url)
+            );
+            if old {
+                eprintln!(
+                    "av: warning: it is version {running} and this av is {VERSION}, and `av up` did not start it: stop it where it was started, then run `av up`"
+                );
+            } else if older(VERSION, &running) {
+                eprintln!(
+                    "av: warning: it is version {running} and this av is {VERSION}: update av"
+                );
+            }
+            return Ok(());
+        }
     }
     let port = local_port(url).ok_or_else(|| {
         local(format!(
@@ -284,14 +323,41 @@ pub fn repo_name(dir: &Path) -> String {
     }
 }
 
-/// The git root holding `dir` and the daemon's name for that repository (`repo_in`). `None`
+/// The root of the git checkout `dir` is in.
+pub(crate) fn checkout_root(dir: &Path) -> Option<&Path> {
+    dir.ancestors().find(|d| d.join(".git").exists())
+}
+
+/// The name the project of the git root `root` should have at the address `url`: the one given to
+/// `av login --name`, else its folder's, or for a linked worktree that of the main checkout.
+pub(crate) fn project_name(url: &str, root: &Path) -> String {
+    crate::login::chosen_name(root, url)
+        .unwrap_or_else(|| repo_name(main_checkout(root).as_deref().unwrap_or(root)))
+}
+
+/// Whether the daemon `av up` runs on this machine holds the project of the git root `root`, read
+/// from its store on disk (`$AV_HOME/store/<name>`), so also while it is down.
+pub(crate) fn in_lite_store(url: &str, root: &Path) -> bool {
+    let store = env_path("AV_STORE_ROOT").unwrap_or_else(|| av_home().join("store"));
+    local_port(url).is_some() && store.join(project_name(url, root)).is_dir()
+}
+
+/// The git root holding `dir` and the daemon's name for that repository: the one given to
+/// `av login --name` and no other, else `repo_in`. `None`
 /// outside a git repository or when the daemon lacks it; an error when the daemon does not answer.
 pub(crate) fn known_repo(client: &Client, dir: &Path) -> Result<Option<(PathBuf, String)>> {
-    let Some(root) = dir.ancestors().find(|d| d.join(".git").exists()) else {
+    let Some(root) = checkout_root(dir) else {
         return Ok(None);
     };
     let repos = client.get("/v1/repos", &[])?;
-    Ok(repo_in(&repos, root).map(|name| (root.to_path_buf(), name)))
+    let name = match crate::login::chosen_name(root, client.base()) {
+        Some(name) => repos
+            .as_array()
+            .is_some_and(|all| all.iter().any(|r| r["name"] == name.as_str()))
+            .then_some(name),
+        None => repo_in(&repos, root),
+    };
+    Ok(name.map(|name| (root.to_path_buf(), name)))
 }
 
 /// `p` canonical, without the `\\?\` Windows puts before a drive letter there.
@@ -322,26 +388,73 @@ pub(crate) fn main_checkout(root: &Path) -> Option<PathBuf> {
     (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf))?
 }
 
+/// The lines `git ARGS` prints in `dir`; `None` when it fails.
+fn git_lines(dir: &Path, args: &[&str]) -> Option<Vec<String>> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        // a partial clone would ask its remote for each commit it lacks
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    Some(text.lines().map(str::to_owned).collect())
+}
+
+/// Whether none of `commits` is in the git repository at `root`. False when git cannot say.
+fn has_none_of(root: &Path, commits: &[&str]) -> bool {
+    let args = [&["rev-list", "--no-walk", "--ignore-missing"], commits].concat();
+    !commits.is_empty() && git_lines(root, &args).is_some_and(|found| found.is_empty())
+}
+
+/// Whether the repo `repo` of the daemon, named like the git root `root`, was imported from a
+/// checkout on this machine that shares no history with it: not its newest commit, nor its first
+/// one. A checkout that is gone may be this one before it moved.
+fn is_another_project(repo: &Value, root: &Path) -> bool {
+    let Some(source) = repo["git_source"].as_str().map(Path::new) else {
+        return false;
+    };
+    if !source.join(".git").exists() {
+        return false;
+    }
+    let commits: Vec<String> = [
+        &["rev-parse", "HEAD"][..],
+        &["rev-list", "--max-parents=0", "HEAD"],
+    ]
+    .iter()
+    .filter_map(|args| git_lines(source, args))
+    .flatten()
+    .collect();
+    let commits: Vec<&str> = commits.iter().map(String::as_str).collect();
+    has_none_of(root, &commits)
+}
+
+/// The repo of `repos` (`GET /v1/repos`) called `name`.
+fn repo_called<'a>(repos: &'a Value, name: &str) -> Option<&'a Value> {
+    repos.as_array()?.iter().find(|r| r["name"] == name)
+}
+
+/// The repo of `repos` imported from the git root `root`.
+fn imported_from<'a>(repos: &'a Value, root: &Path) -> Option<&'a Value> {
+    let source = root.to_string_lossy();
+    repos
+        .as_array()?
+        .iter()
+        .find(|r| r["git_source"] == source.as_ref())
+}
+
 /// The name of the repository of `repos` (`GET /v1/repos`) that is the git root `root` or, for a
 /// linked worktree, its main checkout: the one imported from it (`git_source`), else the one
-/// named as `repo_name` names it.
+/// named as `repo_name` names it, unless that is another project ([`is_another_project`]).
 pub(crate) fn repo_in(repos: &Value, root: &Path) -> Option<String> {
-    let repos = repos.as_array()?;
     let main = main_checkout(root);
-    let imported = |root: &Path| {
-        let source = root.to_string_lossy();
-        repos
-            .iter()
-            .find(|r| r["git_source"].as_str() == Some(source.as_ref()))
-    };
-    let named = |root: &Path| {
-        let name = repo_name(root);
-        repos
-            .iter()
-            .find(|r| r["name"].as_str() == Some(name.as_str()))
-    };
-    let found = imported(root)
-        .or_else(|| main.as_deref().and_then(imported))
+    let named =
+        |root: &Path| repo_called(repos, &repo_name(root)).filter(|r| !is_another_project(r, root));
+    let found = imported_from(repos, root)
+        .or_else(|| imported_from(repos, &real(root)?))
+        .or_else(|| imported_from(repos, main.as_deref()?))
         .or_else(|| main.as_deref().and_then(named))
         .or_else(|| named(root))?;
     found["name"].as_str().map(str::to_owned)
@@ -353,13 +466,64 @@ pub struct Repo<'a> {
     pub source: Option<&'a str>,
 }
 
+/// The name to add the git root `root` under: that of the repo imported from it, else its
+/// folder's; when another project has that one, with the parent folder's in front, then a number.
+fn name_for(repos: &Value, root: &Path) -> String {
+    if let Some(name) = imported_from(repos, root).and_then(|r| r["name"].as_str()) {
+        return name.to_owned();
+    }
+    let name = repo_name(root);
+    let free = |name: &String| {
+        repo_called(repos, name).is_none_or(|taken| !is_another_project(taken, root))
+    };
+    if free(&name) {
+        return name;
+    }
+    let with_parent = format!("{}-{name}", repo_name(root.parent().unwrap_or(root)));
+    std::iter::once(with_parent)
+        .chain((2..).map(|n| format!("{name}-{n}")))
+        .find(free)
+        .expect("one of the numbers is free")
+}
+
+/// Refuses the project at `url` that has the name of the git root `root` when none of its last
+/// commits is in `root`: two projects whose folders share a name would share one memory. (A
+/// daemon on this machine is asked which checkout it imported instead: [`repo_in`].)
+pub(crate) fn refuse_another_project(client: &Client, url: &str, root: &Path) -> Result<()> {
+    let repo = repo_name(root);
+    let log = match local_port(url) {
+        None => client.get(&format!("/v1/repos/{repo}/log"), &[("limit", "200")]),
+        Some(_) => return Ok(()),
+    };
+    let log = log.unwrap_or_default();
+    let commits: Vec<&str> = log["commits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["change"].as_str())
+        .collect();
+    if has_none_of(root, &commits) {
+        return Err(local(format!(
+            "this folder is not connected: the project `{repo}` at {url} shares no commit with \
+             it, so it looks like another project of the same name. If it is this one, run this \
+             again with --name {repo}. If not, add this one there under another name, then run \
+             this again with --name and that name"
+        )));
+    }
+    Ok(())
+}
+
 /// The repo of `av init` against a daemon on another machine. That daemon reads `git_source` on
 /// its own side, so this directory is never sent as one: the repo is `name`, else the one named
 /// after this git root, when the daemon has it, and none otherwise.
 fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<String>> {
+    let root = git_root().ok();
+    if let (None, Some(root)) = (name, &root) {
+        refuse_another_project(client, url, root)?;
+    }
     let wanted = name
         .map(str::to_owned)
-        .or_else(|| git_root().ok().map(|root| repo_name(&root)));
+        .or_else(|| root.map(|root| repo_name(&root)));
     if let Some(repo) = &wanted
         && client
             .get(&format!("/v1/repos/{repo}/log"), &[("limit", "1")])
@@ -385,24 +549,24 @@ fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<
     if let Some(repo) = name {
         return Err(local(format!(
             "the daemon at {url} has no repo `{repo}` (it has: {has}). It reads paths on its own \
-             machine, so `av init` adds no repo from this one: pass --name with a repo it has, or \
-             --source PATH with the path as the daemon sees it"
+             machine, so `av init` adds no repo from this one: pass --name with a repo it has, \
+             send this one with `av send`, or pass --source PATH with the path as the daemon sees \
+             it"
         )));
     }
     if let Some(repo) = &wanted
         && some
     {
         println!(
-            "no repo added: {url} has no repo named `{repo}` (it has: {has}). Add this project \
-             there under that name, or run this again with --name and the one this folder holds"
+            "no repo added: {url} has no repo named `{repo}` (it has: {has}). Send this project \
+             there with `av send`, or run this again with --name and the one this folder holds"
         );
         return Ok(None);
     }
-    let named = wanted.map_or_else(String::new, |repo| format!(" under the name `{repo}`"));
     println!(
         "no repo added: {url} does not have this project yet (it has: {has}), so nothing is \
-         remembered for it. Add it there{named}, then start your agent again. (If that machine \
-         can read the project at a path of its own: --source PATH)"
+         remembered for it. Send it there with `av send`, then start your agent again. (If that \
+         machine can read the project at a path of its own: --source PATH)"
     );
     Ok(None)
 }
@@ -435,8 +599,46 @@ pub fn init(
     } else {
         Some(add_repo(client, url, name, source)?)
     };
+    wire(
+        url,
+        token,
+        agents,
+        mcp_json,
+        agent_name,
+        claude_plugin,
+        cursor_project,
+    )?;
+    if agents.contains(&Agent::Claude) {
+        println!(
+            "A one-shot run (claude -p) waits at its end for more work: run it with AV_HOOK_WAIT_SECS=0"
+        );
+    }
+    println!(
+        "Other MCP clients: streamable HTTP at {}, or\n  \
+         av --agent NAME init --for mcp-json --path FILE",
+        mcp_url(url)
+    );
+    Ok(repo)
+}
+
+fn mcp_url(url: &str) -> String {
+    format!("{}/mcp", url.trim_end_matches('/'))
+}
+
+/// Writes av's hooks and MCP server into the config of each of `agents`; the arguments are
+/// `init`'s.
+pub(crate) fn wire(
+    url: &str,
+    token: Option<&str>,
+    agents: &[Agent],
+    mcp_json: Option<&Path>,
+    agent_name: &str,
+    claude_plugin: bool,
+    cursor_project: bool,
+) -> Result<()> {
+    const READS_ENV: &str = " (reads the token from AV_TOKEN when it starts)";
     let named = (agent_name != DEFAULT_AGENT).then_some(agent_name);
-    let mcp_url = format!("{}/mcp", url.trim_end_matches('/'));
+    let mcp_url = mcp_url(url);
     let codex_home = env_path("CODEX_HOME");
     let xdg_config_home = env_path("XDG_CONFIG_HOME");
     let claude_plugin =
@@ -451,6 +653,12 @@ pub fn init(
                 .expect("every agent but mcp-json has a home config"),
         };
         let token_set = token.is_some();
+        // a login's token is in no agent's environment, so the entry holds it; one given with
+        // --token or AV_TOKEN is only named
+        let entry_token = token.map(|t| match crate::login::stored(url) {
+            Some(login) if login.token == t => t,
+            _ => agents::ENV_TOKEN,
+        });
         match agent {
             Agent::Claude => {
                 if !claude_plugin {
@@ -465,9 +673,6 @@ pub fn init(
                 } else {
                     println!("Claude Code hooks: the margincode plugin runs them");
                 }
-                println!(
-                    "  a one-shot run (claude -p) waits at its end for more work: run it with AV_HOOK_WAIT_SECS=0"
-                );
                 // the default name is no one's: MCP then names the session after the client
                 claude_mcp(&mcp_url, token, named);
             }
@@ -478,10 +683,10 @@ pub fn init(
                     "Codex hooks: {} (Codex runs them once you trust them: type /hooks in codex)",
                     hooks_path.display()
                 );
-                agents::install_codex(&path, &mcp_url, named.unwrap_or("codex"), token_set)?
+                agents::install_codex(&path, &mcp_url, named.unwrap_or("codex"), entry_token)?
             }
             Agent::Grok => {
-                agents::install_grok(&path, &mcp_url, named.unwrap_or("grok"), token_set)?;
+                agents::install_grok(&path, &mcp_url, named.unwrap_or("grok"), entry_token)?;
                 let home_dir = home();
                 let hooks_path = home_dir.join(".grok/hooks/av.json");
                 let claude_hooks = agents.contains(&Agent::Claude).then_some(!claude_plugin);
@@ -495,15 +700,15 @@ pub fn init(
                 }
             }
             Agent::Gemini => {
-                agents::install_gemini(&path, &mcp_url, named.unwrap_or("gemini"), token_set)?
+                agents::install_gemini(&path, &mcp_url, named.unwrap_or("gemini"), entry_token)?
             }
             Agent::Cursor => {
                 let name = named.unwrap_or("cursor");
                 let dir = path.parent().expect("the config file is in a directory");
-                let hooks_path = install_cursor_hooks(dir, name)?;
+                let hooks_path = install_cursor_hooks(dir, name, false)?;
                 println!("Cursor hooks: {}", hooks_path.display());
                 if cursor_project {
-                    let project = install_cursor_hooks(&git_root()?.join(".cursor"), name)?;
+                    let project = install_cursor_hooks(&git_root()?.join(".cursor"), name, true)?;
                     println!(
                         "Cursor project hooks: {} (once committed, they reach everyone who \
                          clones the repository)",
@@ -537,10 +742,15 @@ pub fn init(
         if agent != Agent::Claude {
             let note = match (agent, token_set) {
                 (_, false) => "",
-                (Agent::Cursor | Agent::Antigravity | Agent::Opencode, true) => {
+                (Agent::Codex | Agent::Grok | Agent::Gemini, true)
+                    if entry_token == Some(agents::ENV_TOKEN) =>
+                {
+                    READS_ENV
+                }
+                (Agent::McpJson, true) => READS_ENV,
+                (_, true) => {
                     " (the token is written into the file: run `av init` again when it changes)"
                 }
-                (_, true) => " (reads the token from AV_TOKEN when it starts)",
             };
             println!(
                 "{} MCP server `{}`: {}{note}",
@@ -558,11 +768,7 @@ pub fn init(
             );
         }
     }
-    println!(
-        "Other MCP clients: streamable HTTP at {mcp_url}, or\n  \
-         av --agent NAME init --for mcp-json --path FILE"
-    );
-    Ok(repo)
+    Ok(())
 }
 
 /// The end of `av init` and `av login`: what to do next, after everything they set up. `repo` is
@@ -598,7 +804,7 @@ pub fn print_next(client: &Client, url: &str, repo: Option<&str>) {
 }
 
 /// Starts the daemon if this machine's is down, then adds the git repository of this directory
-/// (or `source`) unless the daemon has one of that name.
+/// (or `source`) unless the daemon has it, or one of the name given.
 fn add_repo(
     client: &Client,
     url: &str,
@@ -617,7 +823,18 @@ fn add_repo(
         }
         up(client, url)?;
     }
-    let name = name.map(str::to_owned).unwrap_or_else(|| repo_name(&root));
+    let name = match name {
+        Some(name) => name.to_owned(),
+        None if from_here => {
+            let name = name_for(&client.get("/v1/repos", &[])?, &root);
+            let folder = repo_name(&root);
+            if name != folder {
+                println!("`{folder}` is another project here: this one is `{name}`");
+            }
+            name
+        }
+        None => repo_name(&root),
+    };
     let exists = client
         .get(&format!("/v1/repos/{name}/log"), &[("limit", "1")])
         .is_ok();
@@ -691,6 +908,35 @@ fn ours(entry: &Value) -> bool {
         .is_some_and(|hooks| hooks.iter().any(our_command))
 }
 
+/// The directory to find this `av` in later: the one on `PATH` that leads to it (a package
+/// manager's link outlives the versioned directory it points to), else the program's own.
+fn av_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let this = real(&exe)?;
+    let on_path = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path).find(|dir| {
+            dir.is_absolute()
+                && real(&dir.join(exe.file_name().unwrap_or_default())) == Some(this.clone())
+        })
+    });
+    on_path.or_else(|| exe.parent().map(Path::to_path_buf))
+}
+
+/// The hook command `command`, run with the directory of this `av` at the end of `PATH`: an agent
+/// opened from the desktop, or a shell without the installer's line, does not have it there.
+/// `export`, since Codex runs it in the user's shell and fish refuses a bare `PATH=…`. As it is on
+/// Windows, whose installer sets the user's `PATH`, and for a directory `PATH` cannot hold.
+fn finding_av(command: String) -> String {
+    let dir = av_dir().map(|d| d.to_string_lossy().into_owned());
+    match dir {
+        Some(dir) if !cfg!(windows) && !dir.contains(':') => format!(
+            "export PATH=\"$PATH\":{}; {command}",
+            crate::hook::sh_quote(&dir)
+        ),
+        _ => command,
+    }
+}
+
 /// Hook commands never fail the agent and do nothing where `av` is not installed. Each has a
 /// timeout (`hook::timeout_secs`): the Stop hook's exceeds its wait for work, since Claude Code
 /// discards the output of a hook it cancels.
@@ -699,7 +945,7 @@ fn hook(sub: &str) -> Value {
     let name = sub.split(' ').next().unwrap_or(sub);
     json!({
         "type": "command",
-        "command": format!("command -v av >/dev/null 2>&1 && av hook {sub}; exit 0"),
+        "command": finding_av(format!("command -v av >/dev/null 2>&1 && av hook {sub}; exit 0")),
         "timeout": crate::hook::timeout_secs(name),
     })
 }
@@ -837,7 +1083,9 @@ fn antigravity_hook_cmd(sub: &str, windows: bool) -> String {
     if windows {
         format!("where av >nul 2>&1 && av hook {sub} || echo {{}}")
     } else {
-        format!("command -v av >/dev/null 2>&1 && av hook {sub} || echo '{{}}'")
+        finding_av(format!(
+            "command -v av >/dev/null 2>&1 && av hook {sub} || echo '{{}}'"
+        ))
     }
 }
 
@@ -851,6 +1099,7 @@ pub fn install_antigravity_hooks(home_dir: &Path) -> Result<PathBuf> {
         "SessionStart": [{
             "type": "command",
             "command": antigravity_hook_cmd("session-start", win),
+            "timeout": crate::hook::timeout_secs("session-start"),
         }],
         "PostToolUse": [{
             "matcher": "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file",
@@ -865,7 +1114,7 @@ pub fn install_antigravity_hooks(home_dir: &Path) -> Result<PathBuf> {
             "timeout": crate::hook::stop_timeout_secs(),
         }],
     });
-    agents::edit_json(&path, |hooks| {
+    agents::edit_json(&path, false, |hooks| {
         hooks[agents::SERVER] = entry;
         Ok(())
     })?;
@@ -924,15 +1173,16 @@ pub fn install_codex_hooks(codex_dir: &Path) -> Result<PathBuf> {
 /// has `version: 1`, and it runs a user hook in `~/.cursor`, so the hook finds its task from the
 /// payload's `cwd` or `workspace_roots`. `AV_AGENT` gives the hook the name the MCP entry gives
 /// the session. There is no pre-read: no Cursor event both names the file read and passes text
-/// to the agent.
-pub fn install_cursor_hooks(cursor_dir: &Path, agent: &str) -> Result<PathBuf> {
+/// to the agent. `shared`: the repository's file, which gets no path of this machine.
+pub fn install_cursor_hooks(cursor_dir: &Path, agent: &str, shared: bool) -> Result<PathBuf> {
     let path = cursor_dir.join("hooks.json");
     let entry = |sub: &str| {
+        let command = format!(
+            "command -v av >/dev/null 2>&1 && AV_AGENT={} av hook {sub}; exit 0",
+            crate::hook::sh_quote(agent)
+        );
         json!({
-            "command": format!(
-                "command -v av >/dev/null 2>&1 && AV_AGENT={} av hook {sub}; exit 0",
-                crate::hook::sh_quote(agent)
-            ),
+            "command": if shared { command } else { finding_av(command) },
             "timeout": crate::hook::timeout_secs(sub),
         })
     };
@@ -1946,7 +2196,7 @@ mod tests {
         let default_wait = crate::hook::stop_timeout_for(crate::hook::DEFAULT_WAIT_SECS);
         for hook in &mut expected {
             hook.3 = match hook.2.as_str() {
-                "session-start" => json!(45),
+                "session-start" => json!(65),
                 "pre-read" => json!(10),
                 "post-edit" => json!(30),
                 "outside" => json!(10),
@@ -2158,18 +2408,18 @@ mod tests {
         match agent {
             Agent::Claude => install_claude_hooks(&path).unwrap(),
             Agent::Codex => {
-                agents::install_codex(&path, URL, "codex", true).unwrap();
+                agents::install_codex(&path, URL, "codex", Some("t0k3n")).unwrap();
                 install_codex_hooks(path.parent().unwrap()).unwrap();
             }
             Agent::Grok => {
-                agents::install_grok(&path, URL, "grok", true).unwrap();
+                agents::install_grok(&path, URL, "grok", Some("t0k3n")).unwrap();
                 // false, and no hooks file, when Claude's settings already load av's hooks
                 install_grok_hooks(home, None).unwrap();
             }
-            Agent::Gemini => agents::install_gemini(&path, URL, "gemini", true).unwrap(),
+            Agent::Gemini => agents::install_gemini(&path, URL, "gemini", Some("t0k3n")).unwrap(),
             Agent::Cursor => {
                 agents::install_url_server(&path, URL, "cursor", Some("t0k3n")).unwrap();
-                install_cursor_hooks(path.parent().unwrap(), "cursor").unwrap();
+                install_cursor_hooks(path.parent().unwrap(), "cursor", false).unwrap();
             }
             Agent::Antigravity => {
                 install_antigravity_hooks(home).unwrap();
@@ -2714,11 +2964,15 @@ mod tests {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert!(v["other"]["Stop"].is_array(), "{v}");
         assert!(v["av"]["SessionStart"][0]["command"].is_string(), "{v}");
+        assert_eq!(v["av"]["SessionStart"][0]["timeout"], 65, "{v}");
         assert!(v["av"]["PostToolUse"][0]["matcher"].is_string(), "{v}");
         assert!(v["av"]["Stop"][0]["timeout"].is_u64(), "{v}");
         assert!(v["av"].get("PreToolUse").is_none(), "{v}");
 
-        assert!(antigravity_hook_cmd("stop", false).starts_with("command -v av"));
+        assert!(
+            antigravity_hook_cmd("stop", false)
+                .contains("command -v av >/dev/null 2>&1 && av hook stop")
+        );
         assert!(antigravity_hook_cmd("stop", true).starts_with("where av >nul"));
 
         assert_eq!(uninstall_in(home.path(), &[Agent::Antigravity], false), 1);
@@ -2773,7 +3027,7 @@ mod tests {
             assert_eq!(h["type"], "command");
             let unix = h["command"].as_str().unwrap();
             assert!(
-                unix.starts_with("command -v av >/dev/null 2>&1 && av hook "),
+                unix.contains("command -v av >/dev/null 2>&1 && av hook "),
                 "{unix}"
             );
             assert!(unix.contains(&format!("av hook {sub};")), "{unix}");
@@ -2837,9 +3091,9 @@ mod tests {
         );
         // no file before av: there is nothing to keep, then or on any later write
         let cursor = dir.path().join(".cursor");
-        install_cursor_hooks(&cursor, "cursor").unwrap();
-        install_cursor_hooks(&cursor, "cursor").unwrap();
-        install_cursor_hooks(&cursor, "cur sor").unwrap();
+        install_cursor_hooks(&cursor, "cursor", false).unwrap();
+        install_cursor_hooks(&cursor, "cursor", false).unwrap();
+        install_cursor_hooks(&cursor, "cur sor", false).unwrap();
         assert!(!cursor.join("hooks.json.bak").exists());
         let settings = dir.path().join("fresh/.claude/settings.json");
         install_claude_hooks(&settings).unwrap();
@@ -2860,13 +3114,13 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let project = repo.path().join(".cursor/hooks.json");
         write(&project, OTHER_CURSOR_HOOKS);
-        let user = install_cursor_hooks(&home.path().join(".cursor"), "cursor").unwrap();
+        let user = install_cursor_hooks(&home.path().join(".cursor"), "cursor", false).unwrap();
         assert_eq!(
-            install_cursor_hooks(&repo.path().join(".cursor"), "cursor").unwrap(),
+            install_cursor_hooks(&repo.path().join(".cursor"), "cursor", true).unwrap(),
             project
         );
         let first = std::fs::read_to_string(&project).unwrap();
-        install_cursor_hooks(&repo.path().join(".cursor"), "cursor").unwrap();
+        install_cursor_hooks(&repo.path().join(".cursor"), "cursor", true).unwrap();
         assert_eq!(std::fs::read_to_string(&project).unwrap(), first);
         assert_eq!(
             std::fs::read_to_string(repo.path().join(".cursor/hooks.json.bak")).unwrap(),
@@ -2883,8 +3137,12 @@ mod tests {
                     .cloned()
                     .collect::<Vec<_>>()
             };
-            assert_eq!(ours(&u), ours(&p), "{event}");
-            assert_eq!(ours(&p).len(), 1, "{event}");
+            let mut shared = ours(&p);
+            assert_eq!(shared.len(), 1, "{event}");
+            let command = shared[0]["command"].as_str().unwrap().to_owned();
+            assert!(command.starts_with("command -v av "), "{command}");
+            shared[0]["command"] = json!(finding_av(command));
+            assert_eq!(ours(&u), shared, "{event}");
         }
         let mut steps = plan_uninstall(home.path(), None, None, &[Agent::Cursor], None);
         steps.push(cursor_project_step(repo.path()));
@@ -2917,7 +3175,7 @@ mod tests {
         };
         git(&["init", "-q"]);
         git(&["add", ".cursor/hooks.json"]);
-        install_cursor_hooks(&repo.path().join(".cursor"), "cursor").unwrap();
+        install_cursor_hooks(&repo.path().join(".cursor"), "cursor", true).unwrap();
         assert!(read_json(&project)["hooks"]["stop"].is_array());
         assert!(!repo.path().join(".cursor/hooks.json.bak").exists());
     }
@@ -2930,9 +3188,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hooks.json");
         write(&path, OTHER_CURSOR_HOOKS);
-        assert_eq!(install_cursor_hooks(dir.path(), "cursor").unwrap(), path);
+        assert_eq!(
+            install_cursor_hooks(dir.path(), "cursor", false).unwrap(),
+            path
+        );
         let first = std::fs::read_to_string(&path).unwrap();
-        install_cursor_hooks(dir.path(), "cursor").unwrap();
+        install_cursor_hooks(dir.path(), "cursor", false).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("hooks.json.bak")).unwrap(),
@@ -2959,9 +3220,9 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     command,
-                    format!(
+                    finding_av(format!(
                         "command -v av >/dev/null 2>&1 && AV_AGENT='cursor' av hook {sub}; exit 0"
-                    )
+                    ))
                 );
                 assert_eq!(
                     h["timeout"],
@@ -2989,7 +3250,7 @@ mod tests {
         assert_eq!(v["hooks"]["stop"][0]["command"], "./audit.sh");
 
         // a name given at init names the hooks too; an old entry of av's is replaced
-        install_cursor_hooks(dir.path(), "cur sor").unwrap();
+        install_cursor_hooks(dir.path(), "cur sor", false).unwrap();
         let v = read_json(&path);
         let stops = v["hooks"]["stop"].as_array().unwrap();
         assert_eq!(stops.len(), 2, "{v}");
@@ -3015,7 +3276,7 @@ mod tests {
 
         // a file av made from nothing is removed whole
         let alone = tempfile::tempdir().unwrap();
-        let made = install_cursor_hooks(alone.path(), "cursor").unwrap();
+        let made = install_cursor_hooks(alone.path(), "cursor", false).unwrap();
         assert_eq!(
             cursor_hooks_without_ours(&made).unwrap(),
             agents::Undo::Delete

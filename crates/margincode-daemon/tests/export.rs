@@ -4,18 +4,18 @@ use crate::common::*;
 use margincode_core::RecordId;
 use margincode_store::NewVerdict;
 
-async fn post(e: &Env, path: &str, body: Value) -> Value {
+pub async fn post(e: &Env, path: &str, body: Value) -> Value {
     let (status, body) = call(&e.app, "POST", path, Some(body)).await;
     assert_eq!(status, StatusCode::OK, "{path}: {body}");
     body
 }
 
-fn note(summary: &str) -> Value {
+pub fn note(summary: &str) -> Value {
     json!({"kind": "note", "summary": summary, "agent": "claude",
            "anchors": [{"path": "app/greeter.py", "symbol": "Greeter.hello"}]})
 }
 
-fn verdict<'a>(record: &Value, kind: &'a str, reason: &'a str) -> NewVerdict<'a> {
+pub fn verdict<'a>(record: &Value, kind: &'a str, reason: &'a str) -> NewVerdict<'a> {
     NewVerdict {
         record: RecordId(record["id"].as_str().unwrap().parse().unwrap()),
         verdict: kind,
@@ -36,7 +36,7 @@ async fn export(e: &Env, query: &str) -> (StatusCode, String, String) {
     export_of(e, "demo", query).await
 }
 
-async fn export_of(e: &Env, repo: &str, query: &str) -> (StatusCode, String, String) {
+pub async fn export_of(e: &Env, repo: &str, query: &str) -> (StatusCode, String, String) {
     let req = Request::builder()
         .uri(format!("/v1/repos/{repo}/export{query}"))
         .body(axum::body::Body::empty())
@@ -58,7 +58,7 @@ async fn export_of(e: &Env, repo: &str, query: &str) -> (StatusCode, String, Str
 
 /// The header and the record lines, once the last line is checked to be the end line counting
 /// the record lines.
-fn lines(body: &str) -> Vec<Value> {
+pub fn lines(body: &str) -> Vec<Value> {
     assert!(
         body.ends_with('\n'),
         "every line ends with a newline: {body:?}"
@@ -77,14 +77,14 @@ fn lines(body: &str) -> Vec<Value> {
     all
 }
 
-fn by_summary<'a>(recs: &'a [Value], summary: &str) -> &'a Value {
+pub fn by_summary<'a>(recs: &'a [Value], summary: &str) -> &'a Value {
     recs.iter()
         .find(|r| r["summary"] == summary)
         .unwrap_or_else(|| panic!("no record {summary:?}"))
 }
 
 /// Two tasks, the memory task with a corrected note, a draft and judged records.
-async fn filled(e: &Env) -> Vec<String> {
+pub async fn filled(e: &Env) -> Vec<String> {
     let first = start_task(e, "First work").await;
     let second = start_task(e, "Second work").await;
     record_decision(e, &first).await;

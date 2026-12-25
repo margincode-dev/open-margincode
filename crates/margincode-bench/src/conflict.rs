@@ -28,9 +28,9 @@ pub const MODEL: &str = "claude-sonnet-5-5";
 pub const FIX_ROUNDS: u32 = 1;
 const LIMIT: u32 = 50;
 const TIMEOUT_SECS: u64 = 1800;
-/// sha256 of `DREAM.md` as a run without `--conflicts` is handed it: the file (`a734be82…`)
+/// sha256 of `DREAM.md` as a run without `--conflicts` is handed it: the file (`1293656a…`)
 /// and the section every run gets (pinned in `margincode-cli`).
-pub const PLAIN_SHA: &str = "277b8262ced835748ec0ee9a3eb12853c74e73c8d73c3a1592031f4ba3860660";
+pub const PLAIN_SHA: &str = "78e3bd9900e23bf8d664eaa7250399d3319894ac7bea0de4cd2c6642c09671b7";
 const MAX_SUMMARY: usize = 200;
 const MAX_ARTICLE_TITLE: usize = 60;
 const MAX_ARTICLE_TEXT: usize = 400;

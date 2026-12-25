@@ -64,8 +64,13 @@ pub(crate) fn claim_shown(item: &Item, foreign: &HashSet<String>, tier: Option<T
     }
 }
 
+/// Ends the footer's `… and N more` line in the pack of a session with no task: nothing else there
+/// says that the records left out can be found.
+const SEARCH_HINT: &str = ": `av search WORDS` looks through all of them";
+
 /// `foreign`: ids of History items that are another task's supersedable records (`Gathered::foreign`).
 /// `not_shown`: the footer line for a constitution the budget did not hold (`constitution::not_shown`).
+/// `search_hint`: whether the footer ends with `SEARCH_HINT` when it does not list all it left out.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render(
     chosen: &[(Item, Tier)],
@@ -76,6 +81,7 @@ pub(crate) fn render(
     budget: u32,
     show_empty_map: bool,
     not_shown: Option<&str>,
+    search_hint: bool,
 ) -> String {
     let pick = |pred: &dyn Fn(&Item) -> bool| -> Vec<&(Item, Tier)> {
         chosen.iter().filter(|(i, _)| pred(i)).collect()
@@ -151,7 +157,8 @@ pub(crate) fn render(
         &pick(&|i| i.section == Section::ConventionsLive && i.id.starts_with("live:")),
         false,
     );
-    push_footer(&mut out, omitted, omitted_total, tokens, budget);
+    let hint = if search_hint { SEARCH_HINT } else { "" };
+    push_footer(&mut out, omitted, omitted_total, tokens, budget, hint);
     if let Some(line) = not_shown {
         out.push_str(line);
         out.push('\n');
@@ -165,6 +172,7 @@ pub(crate) fn push_footer(
     omitted_total: usize,
     tokens: u32,
     budget: u32,
+    hint: &str,
 ) {
     out.push_str(&format!("{FOOTER_RULE}\ntokens: {tokens}/{budget}\n"));
     if omitted_total > 0 {
@@ -176,7 +184,8 @@ pub(crate) fn push_footer(
             out.push('\n');
         }
         if omitted_total > omitted.len() {
-            out.push_str(&format!("- … and {} more\n", omitted_total - omitted.len()));
+            let more = omitted_total - omitted.len();
+            out.push_str(&format!("- … and {more} more{hint}\n"));
         }
     }
 }
@@ -227,9 +236,9 @@ fn stable(render: impl Fn(u32) -> String, family: AgentFamily) -> (String, u32) 
 
 /// Worst-case fixed text of a pack (every heading, footer with large numbers, and with `claims`
 /// the line under the records heading: `CORRECT_HINT`, for a pack that may show another task's
-/// record; the constitution's heading only with its item id, `constitution`); its token cost is
-/// subtracted from the budget before items are allocated.
-pub(crate) fn skeleton_text(claims: bool, constitution: Option<&str>) -> String {
+/// record; the constitution's heading only with its item id, `constitution`; `search_hint` as in
+/// `render`); its token cost is subtracted from the budget before items are allocated.
+pub(crate) fn skeleton_text(claims: bool, constitution: Option<&str>, search_hint: bool) -> String {
     let chosen: Vec<(Item, Tier)> = Section::ALL
         .iter()
         .filter(|s| **s != Section::Constitution || constitution.is_some())
@@ -254,7 +263,17 @@ pub(crate) fn skeleton_text(claims: bool, constitution: Option<&str>) -> String 
         })
         .collect();
     let foreign: HashSet<String> = claims.then(|| "conv:0".to_owned()).into_iter().collect();
-    let mut text = render(&chosen, &foreign, &[], 99_999, 99_999, 99_999, true, None);
+    let mut text = render(
+        &chosen,
+        &foreign,
+        &[],
+        99_999,
+        99_999,
+        99_999,
+        true,
+        None,
+        search_hint,
+    );
     text.push_str("## Live work\n");
     text
 }

@@ -117,7 +117,7 @@ and git history.
 | 📋 **One backlog for all agents** | Optional tasks, each in its own [jj](https://github.com/jj-vcs/jj) workspace; another agent reviews and merges. |
 | 🔍 **Memory on pull requests** | `av pr-check` comments what memory says about the files a PR touches, dead ends first ([workflow](integrations/github/README.md#memory-on-any-pull-request-av-pr-check)). |
 | 🛡️ **Guarded against bad notes** | A record that tries to steer other agents is held for a person ([what to do](docs/poisoned-note.md)). |
-| 📦 **Your data, open format** | `av export` writes every record as [documented NDJSON](docs/record-format.md). `av import claude-mem` brings claude-mem notes in. |
+| 📦 **Your data, open format** | `av export` writes every record as [documented NDJSON](docs/record-format.md). `av import FILE` reads them back in on another computer, and `av import claude-mem` brings claude-mem notes in. |
 | 📊 **A dashboard** | Watch your agents at `http://localhost:7420/ui`. |
 
 ## Does it help?
@@ -175,8 +175,9 @@ The CLI is `margincode`, with the short alias `av`.
 ## Privacy
 
 Everything (repositories, tasks, records, briefs) stays in the local daemon on `127.0.0.1:7420`
-and its Postgres. **No telemetry.** The installers talk only to GitHub Releases, to download the
-archive and its checksum. Margincode never sees your model keys.
+and its Postgres. **No telemetry.** The installers contact GitHub, for the
+archive and its checksum. Before that, npx gets the installer from npm's registry, and
+`open.margincode.dev/install.sh` sends you to the script on GitHub. Margincode never sees your model keys.
 
 ## About
 

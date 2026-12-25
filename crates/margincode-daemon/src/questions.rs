@@ -71,11 +71,12 @@ async fn ask(
         },
     }
     .checked()?;
-    let anchors = b.anchors.unwrap_or_default();
-    let agent = b.agent.unwrap_or_default().trim().to_owned();
+    let mut anchors = b.anchors.unwrap_or_default();
+    let mut agent = b.agent.unwrap_or_default().trim().to_owned();
     if agent.is_empty() {
         return Err(AvError::Invalid("agent must name who asks".into()).into());
     }
+    st.own_name(&mut agent).await?;
     let _guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     fence(&st, &task, &headers).await?;
@@ -107,6 +108,7 @@ async fn ask(
     }
     // the anchored code is hashed as it is now, as `record` does
     snapshot_and_index(&st, &task).await?;
+    crate::api::own_paths(&st, &task, &mut anchors).await?;
     let level = match profile_of(&st.store.list_profiles().await?, &task.owner_agent) {
         Some(owner) => st.store.ask_level(&owner.name).await?,
         None => None,
@@ -256,6 +258,7 @@ async fn answer(
     }
     let _guard = st.lock_task(found.task_id).await;
     let q = st.store.get_record(found.id).await?;
+    crate::held::not_removed(&q)?;
     if q.held() {
         return Err(AvError::IllegalState(format!(
             "{shown} is held for a person: release it first (`av release {shown}`)"

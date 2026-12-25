@@ -5,6 +5,10 @@ It is loaded into every session, so it stays short: each module's detail is in
 `docs/architecture.md` (read the section for the module you touch), the user-facing reference in
 `docs/reference.md`. When a doc and the code disagree, the code wins.
 
+**Before the first commit in a clone, run `git config core.hooksPath .githooks`.** The hook refuses a
+change to a merged migration, and any word the clone is told to keep out (`.githooks/pre-commit`).
+Never go around it with `--no-verify`.
+
 ## What this is
 
 Margincode: context-first version control for coding agents. Each task is an isolated jj workspace;
@@ -12,7 +16,7 @@ decisions, attempts (dead ends) and notes are records anchored to code; a determ
 token-budgeted context pack hands any agent what it needs. CLI `margincode`, alias `av` (same
 program); env vars keep the `AV_` prefix. Design: `docs/superpowers/specs/2026-10-18-agentvcs-design.md`;
 plans in `docs/superpowers/plans/` (their checkboxes and signatures lag the code; where each plan
-stands is in `docs/architecture.md`). Current release: `release/0.0.13` (`CHANGELOG.md`; add an
+stands is in `docs/architecture.md`). Current release: `release/0.0.14` (`CHANGELOG.md`; add an
 `## Unreleased` entry for user-visible changes). The repository is `margincode-dev/open-margincode`,
 whose first release was 0.0.4; `vinhqbui/scholion` holds releases 0.0.1 to 0.0.3.
 
@@ -83,12 +87,15 @@ Daemon rules:
 The full rules, with the functions that enforce them, are in `docs/architecture.md`, "Invariants in detail".
 
 - Record summaries ≤ 200 chars; records are append-only (newer ones *supersede*;
-  `margincode_core::supersede_refusal` is the one rule for what may supersede what).
+  `margincode_core::supersede_refusal` is the one rule for what may supersede what). Only a person
+  takes one's words out (`PgStore::remove_record`): a new copy of a record's words needs a line there.
 - `submit`/`handoff` need an intent plus at least one decision/attempt/note/handoff record.
 - A record the write screen holds (`margincode_core::screen`) reaches no other agent until a
   person releases it (`pg::NOT_HELD`, `Record::held`); nothing is refused.
-- `main` advances only via `merge`, `revert` (adds a commit), or fast-forward from the backup
-  remote.
+- `main` moves only via `merge`, `revert` (adds a commit), `undo` (back over the newest merge), or
+  an advance from a remote it follows, or from the checkout it was sent from: a fast-forward, or to that branch's rewritten history when
+  every commit of main was on the branch when the daemon last saw it (`JjVcs::advance_to`). A
+  commit made here that the remote never had is never dropped (409).
 - The daemon never runs repository commands: validations are attestations reported by clients;
   a remote checkpoint's patch is applied in process (`margincode-vcs::patch`), never `git apply`.
 - Workspace paths returned to clients are host paths (`ws_host_root`), not container paths.

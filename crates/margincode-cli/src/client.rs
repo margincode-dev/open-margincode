@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::net;
+
 #[derive(Debug)]
 pub enum CliError {
     Unreachable {
@@ -51,7 +53,8 @@ const OVERALL: Duration = Duration::from_secs(300);
 
 pub struct Client {
     base: String,
-    agent: ureq::Agent,
+    /// The error is a proxy setting `av` cannot use.
+    agent: std::result::Result<ureq::Agent, String>,
     overall: Duration,
     token: Option<String>,
     caller: Option<String>,
@@ -79,11 +82,13 @@ fn overall_timeout() -> Duration {
         .unwrap_or(OVERALL)
 }
 
-fn agent(connect: Duration, overall: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(connect)
-        .timeout(overall)
-        .build()
+fn agent(
+    base: &str,
+    connect: Duration,
+    overall: Duration,
+) -> std::result::Result<ureq::Agent, String> {
+    let builder = net::builder(base)?;
+    Ok(builder.timeout_connect(connect).timeout(overall).build())
 }
 
 /// Whether an I/O failure is a timeout. ureq 2.12 puts the `io::Error` in the source chain of a
@@ -150,12 +155,22 @@ fn header_value(name: &str, raw: Option<&std::ffi::OsStr>) -> Result<Option<Stri
     }
 }
 
+/// Whether version `a` comes before `b`, by their numbers (`0.0.13` before `0.1`); false when
+/// either has none.
+pub(crate) fn older(a: &str, b: &str) -> bool {
+    let numbers = |v: &str| -> Option<Vec<u64>> {
+        let release = v.split(['-', '+']).next()?;
+        release.split('.').map(|n| n.parse().ok()).collect()
+    };
+    matches!((numbers(a), numbers(b)), (Some(a), Some(b)) if a < b)
+}
+
 impl Client {
     pub fn new(base: &str, token: Option<String>, caller: Option<String>) -> Self {
         let overall = overall_timeout();
         Client {
             base: base.trim_end_matches('/').to_owned(),
-            agent: agent(CONNECT.min(overall), overall),
+            agent: agent(base, CONNECT.min(overall), overall),
             overall,
             token,
             caller,
@@ -168,7 +183,7 @@ impl Client {
     pub fn with_budget(&self, total: Duration) -> Client {
         Client {
             base: self.base.clone(),
-            agent: agent(CONNECT, OVERALL),
+            agent: agent(&self.base, CONNECT, OVERALL),
             overall: self.overall,
             token: self.token.clone(),
             caller: self.caller.clone(),
@@ -197,6 +212,10 @@ impl Client {
 
     pub fn base(&self) -> &str {
         &self.base
+    }
+
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
     }
 
     /// Gives the next requests the whole budget again (a poll after a deliberate wait), unless a
@@ -236,6 +255,13 @@ impl Client {
         self.budget.as_ref().is_some_and(|b| b.timed_out.get())
     }
 
+    fn unreachable(&self, detail: String) -> CliError {
+        CliError::Unreachable {
+            url: self.base.clone(),
+            detail,
+        }
+    }
+
     fn transport_failed(&self, timed_out: bool) {
         if let Some(b) = &self.budget {
             b.failed.set(true);
@@ -262,6 +288,8 @@ impl Client {
         let req = match &self.budget {
             None => self
                 .agent
+                .as_ref()
+                .map_err(|e| self.unreachable(e.clone()))?
                 .request(method, &url)
                 .timeout(cap.unwrap_or(self.overall)),
             Some(b) => {
@@ -278,7 +306,8 @@ impl Client {
                 }
                 // in ureq 2.12 the agent's connect timeout replaces the request's deadline while
                 // connecting (`stream.rs`, `connect_deadline`)
-                agent(CONNECT.min(left), OVERALL)
+                agent(&self.base, CONNECT.min(left), OVERALL)
+                    .map_err(|e| self.unreachable(e))?
                     .request(method, &url)
                     .timeout(left)
             }
@@ -286,19 +315,20 @@ impl Client {
         self.authed(req)
     }
 
-    /// A `GET` with no overall limit: each read waits at most `AV_TIMEOUT_SECS` (default
-    /// `OVERALL`), so a long answer that keeps arriving is never cut off. A hook's budget still
-    /// bounds the whole request.
-    fn idle_request(&self, path: &str) -> Result<ureq::Request> {
+    /// A request with no overall limit: each read or write waits at most `AV_TIMEOUT_SECS`
+    /// (default `OVERALL`), so a long body that keeps moving is never cut off. A hook's budget
+    /// still bounds the whole request.
+    fn idle_request(&self, method: &str, path: &str) -> Result<ureq::Request> {
         if self.budget.is_some() {
-            return self.request("GET", path, None);
+            return self.request(method, path, None);
         }
-        let idle = ureq::AgentBuilder::new()
+        let idle = net::builder(&self.base)
+            .map_err(|e| self.unreachable(e))?
             .timeout_connect(CONNECT.min(self.overall))
             .timeout_read(self.overall)
             .timeout_write(self.overall)
             .build();
-        self.authed(idle.get(&format!("{}{path}", self.base)))
+        self.authed(idle.request(method, &format!("{}{path}", self.base)))
     }
 
     /// `req` with the token and the caller credential.
@@ -394,6 +424,17 @@ impl Client {
         })
     }
 
+    /// The version the daemon states on `/healthz`, empty when it states none; `None` when it does
+    /// not answer.
+    pub fn running_version(&self) -> Option<String> {
+        let ask = || {
+            let req = self.request("GET", "/healthz", Some(Duration::from_secs(2)))?;
+            let resp = req.call().map_err(|e| CliError::Local(e.to_string()))?;
+            Ok(resp.header("x-av-version").unwrap_or_default().to_owned())
+        };
+        self.timed(ask).ok()
+    }
+
     /// `get` of a plain-text body (e.g. `/healthz`), with a short timeout.
     pub fn get_text(&self, path: &str) -> Result<String> {
         self.timed(|| {
@@ -426,6 +467,28 @@ impl Client {
             }
             let req = req.set("content-type", "text/x-diff");
             self.finish(path, req.send_bytes(body))
+        })
+    }
+
+    /// Posts the file at `from` (`size` bytes) without reading it into memory.
+    pub fn post_file(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        from: &std::path::Path,
+        size: u64,
+    ) -> Result<Value> {
+        let file = std::fs::File::open(from)
+            .map_err(|e| CliError::Local(format!("cannot read what to send: {e}")))?;
+        self.timed(|| {
+            let mut req = self.idle_request("POST", path)?;
+            for (k, v) in query {
+                req = req.query(k, v);
+            }
+            let req = req
+                .set("content-type", "application/octet-stream")
+                .set("content-length", &size.to_string());
+            self.finish(path, req.send(file))
         })
     }
 
@@ -476,7 +539,7 @@ impl Client {
     /// silent for `AV_TIMEOUT_SECS`, however long the whole answer takes.
     pub fn get_to(&self, path: &str, out: &mut dyn std::io::Write) -> Result<()> {
         self.timed(|| {
-            let req = self.idle_request(path)?;
+            let req = self.idle_request("GET", path)?;
             match req.call() {
                 Ok(resp) => {
                     self.check_version(&resp);
@@ -498,14 +561,21 @@ impl Client {
         })
     }
 
+    /// Only for a daemon on this machine: a server elsewhere is not the user's to update.
     fn check_version(&self, resp: &ureq::Response) {
         if let Some(v) = resp.header("x-av-version")
             && v != VERSION
+            && crate::local::local_port(&self.base).is_some()
             && !self.warned.replace(true)
         {
             eprintln!(
-                "av: warning: the daemon at {} is version {v} but this av is {VERSION}; some commands may not work until they match",
-                self.base
+                "av: warning: the daemon at {} is version {v} but this av is {VERSION}; some commands may not work until they match: {}",
+                self.base,
+                if older(v, VERSION) {
+                    "run `av up` to restart it as this version"
+                } else {
+                    "update av"
+                }
             );
         }
     }
@@ -572,6 +642,7 @@ impl Client {
                 } else {
                     t.to_string()
                 };
+                detail += &net::explain(&self.base, &detail);
                 for secret in [self.token.as_deref(), self.caller.as_deref()]
                     .into_iter()
                     .flatten()

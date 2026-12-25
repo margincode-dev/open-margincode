@@ -9,21 +9,37 @@ use serde_json::json;
 use crate::agents::Agent;
 use crate::client::{CliError, Client, Result};
 use crate::local::{self, real};
+use crate::taskfile;
 
 pub const DEFAULT_URL: &str = "http://127.0.0.1:7420";
 
-/// `$AV_HOME/credentials.json`: the logins by the address `av` uses for each, and the git roots
-/// bound to one of them.
+/// `$AV_HOME/credentials.json`: the logins by the address `av` uses for each, the git roots
+/// bound to one of them, and the project `av login --name` named for a root.
 #[derive(Default, Serialize, Deserialize)]
 pub struct Credentials {
     #[serde(default)]
     pub logins: BTreeMap<String, Login>,
     #[serde(default)]
     pub repos: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: BTreeMap<String, String>,
     /// Git roots unbound by `av logout`, with the address given to `av login`, until the next
     /// command there says it goes to the default address instead.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub signed_out: BTreeMap<String, String>,
+    /// Main checkouts whose project `av send` sent: a session there sends its new commits.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sent: BTreeMap<String, Sent>,
+}
+
+/// Where a project was sent, and its name there.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sent {
+    pub url: String,
+    pub name: String,
+    /// Why its new commits do not go there any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -39,15 +55,25 @@ pub struct Login {
     pub org: String,
 }
 
+impl Login {
+    fn is_for(&self, workspace: &str) -> bool {
+        self.org.eq_ignore_ascii_case(workspace.trim())
+    }
+}
+
 /// The address and token one `av` run uses, and the stored login the token came from.
 pub struct Target {
     pub url: String,
     pub token: Option<String>,
     pub stored: Option<Login>,
+    /// In a git repository no login is bound to and with no address given: the addresses to give
+    /// `av login` for the logins there are.
+    pub not_connected: Vec<String>,
 }
 
 impl Target {
-    /// A 401 to a stored token says how to get a new one.
+    /// A 401 to a stored token says how to get a new one; no answer in a folder that is not
+    /// connected says how to connect it.
     pub fn explain(&self, e: CliError) -> CliError {
         match (&e, &self.stored) {
             (CliError::Api { status: 401, .. }, Some(login)) => CliError::Local(format!(
@@ -55,6 +81,18 @@ impl Target {
                  `av login {}`",
                 self.url, login.issuer
             )),
+            (CliError::Unreachable { .. }, _) if !self.not_connected.is_empty() => {
+                let logins: Vec<String> = self
+                    .not_connected
+                    .iter()
+                    .map(|issuer| format!("`av login {issuer}`"))
+                    .collect();
+                CliError::Local(format!(
+                    "{e}\nThis folder is not connected to the workspace you are signed in to. If \
+                     its project is there, run {} here.",
+                    logins.join(" or ")
+                ))
+            }
             _ => e,
         }
     }
@@ -105,15 +143,6 @@ fn web_page(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
 
-/// Agents whose MCP entry, as `av init` writes it, takes the token from `AV_TOKEN` instead of
-/// holding it.
-fn reads_av_token(agent: Agent) -> bool {
-    matches!(
-        agent,
-        Agent::Codex | Agent::Grok | Agent::Gemini | Agent::McpJson
-    )
-}
-
 fn load(path: &Path) -> Result<Option<Credentials>> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
@@ -132,7 +161,11 @@ fn load(path: &Path) -> Result<Option<Credentials>> {
 /// With nothing left in it the file is removed.
 fn save(path: &Path, creds: &Credentials) -> Result<()> {
     let failed = |e: std::io::Error| local(format!("cannot write {}: {e}", path.display()));
-    if creds.logins.is_empty() && creds.repos.is_empty() && creds.signed_out.is_empty() {
+    if creds.logins.is_empty()
+        && creds.repos.is_empty()
+        && creds.signed_out.is_empty()
+        && creds.sent.is_empty()
+    {
         return match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(e)),
             _ => Ok(()),
@@ -160,10 +193,7 @@ fn save(path: &Path, creds: &Credentials) -> Result<()> {
 
 /// The entry of `roots` for `dir` or its nearest ancestor that has one, else the one for the main
 /// checkout of the linked worktree `dir` is in.
-fn nearest<'a>(
-    roots: &'a BTreeMap<String, String>,
-    dir: &Path,
-) -> Option<(&'a String, &'a String)> {
+fn nearest<'a, V>(roots: &'a BTreeMap<String, V>, dir: &Path) -> Option<(&'a String, &'a V)> {
     if roots.is_empty() {
         return None;
     }
@@ -175,14 +205,128 @@ fn nearest<'a>(
     })
 }
 
-/// The address bound to `dir` or its nearest ancestor that has one.
+/// The signed-in address the task checkout `dir` is in was made from (`av task start --checkout`).
+fn checkout_login<'a>(creds: &'a Credentials, dir: &Path) -> Option<&'a String> {
+    let url = taskfile::find(dir)?.1.remote?.url?;
+    creds
+        .logins
+        .get_key_value(same_address(&url))
+        .map(|(url, _)| url)
+}
+
+/// The address the task checkout `dir` is in came from, else the one bound to `dir` or its nearest
+/// ancestor that has one.
 fn bound<'a>(creds: &'a Credentials, dir: &Path) -> Option<&'a String> {
-    nearest(&creds.repos, dir).map(|(_, url)| url)
+    checkout_login(creds, dir).or_else(|| nearest(&creds.repos, dir).map(|(_, url)| url))
+}
+
+/// The project named for the git root `root` at the address `url`: by the root's own login, else by
+/// that of the main checkout it is a linked worktree of.
+fn chosen<'a>(creds: &'a Credentials, root: &Path, url: &str) -> Option<&'a String> {
+    creds.names.get(&bound_root(creds, root, url)?)
+}
+
+/// The key in `repos` of the git root `root`, or of the main checkout it is a linked worktree of,
+/// when it is bound to the address `url`.
+fn bound_root(creds: &Credentials, root: &Path, url: &str) -> Option<String> {
+    let key = [real(root), local::main_checkout(root)]
+        .into_iter()
+        .flatten()
+        .map(|p| p.to_string_lossy().into_owned())
+        .find(|key| creds.repos.contains_key(key))?;
+    (same_address(&creds.repos[&key]) == same_address(url)).then_some(key)
+}
+
+/// The project `av login --name` or `av send --name` named for the git root `root` at the address
+/// `url`.
+pub fn chosen_name(root: &Path, url: &str) -> Option<String> {
+    chosen(&load(&path()).ok()??, root, url).cloned()
+}
+
+/// Keeps `name` as that project's, where a login is bound to `root`.
+pub fn choose_name(root: &Path, url: &str, name: &str) -> Result<()> {
+    let file = path();
+    let mut creds = load(&file)?.unwrap_or_default();
+    let Some(key) = bound_root(&creds, root, url) else {
+        return Ok(());
+    };
+    creds.names.insert(key, name.to_owned());
+    save(&file, &creds)
 }
 
 /// Whether a login is bound to `dir`. `false` for a file that cannot be read: `resolve` says so.
 pub fn is_bound(dir: &Path) -> bool {
     matches!(load(&path()), Ok(Some(creds)) if bound(&creds, dir).is_some())
+}
+
+/// The project `dir` is in, when it was sent to `url`, and its main checkout.
+pub fn sent_from(url: &str, dir: &Path) -> Option<(PathBuf, Sent)> {
+    let creds = load(&path()).ok().flatten()?;
+    let (root, sent) = nearest(&creds.sent, dir)?;
+    (sent.url == same_address(url)).then(|| (root.into(), sent.clone()))
+}
+
+/// Remembers where the project at `root` was sent; with `None`, forgets it.
+pub fn set_sent(root: &Path, sent: Option<Sent>) -> Result<()> {
+    let file = path();
+    let mut creds = load(&file)?.unwrap_or_default();
+    let root = local::main_checkout(root).unwrap_or_else(|| root.into());
+    let root = real(&root).unwrap_or(root).to_string_lossy().into_owned();
+    let sent = sent.map(|sent| Sent {
+        url: same_address(&sent.url).to_owned(),
+        ..sent
+    });
+    if creds.sent.get(&root) == sent.as_ref() {
+        return Ok(());
+    }
+    match sent {
+        Some(sent) => creds.sent.insert(root, sent),
+        None => creds.sent.remove(&root),
+    };
+    save(&file, &creds)
+}
+
+/// Whether the login bound to `dir` is the one for the address `url`.
+pub fn is_bound_to(dir: &Path, url: &str) -> bool {
+    matches!(load(&path()), Ok(Some(creds))
+        if bound(&creds, dir).is_some_and(|b| same_address(b) == same_address(url)))
+}
+
+/// The login stored for `url`.
+pub fn stored(url: &str) -> Option<Login> {
+    load(&path()).ok()??.logins.remove(same_address(url))
+}
+
+/// The address to give `av login` for the stored login whose workspace has a project of the name
+/// of the git root `root`. Every login is asked at once, for its list of projects only, and one
+/// that does not answer within `limit` is left out.
+pub fn workspace_with(root: &Path, limit: Duration) -> Option<String> {
+    let creds = load(&path()).ok()??;
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (url, login) in creds.logins {
+        let tx = tx.clone();
+        // a thread, not only a request timeout: looking up a host name has none
+        std::thread::spawn(move || {
+            let repos = crate::client::stored_token(&login.token, "the stored token")
+                .and_then(|token| {
+                    Client::new(&url, Some(token), None)
+                        .with_budget(limit)
+                        .get("/v1/repos", &[])
+                })
+                .ok();
+            let _ = tx.send((login.issuer, repos));
+        });
+    }
+    drop(tx);
+    let deadline = Instant::now() + limit;
+    while let Ok((issuer, repos)) =
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        if repos.is_some_and(|r| local::repo_in(&r, root).is_some()) {
+            return Some(issuer);
+        }
+    }
+    None
 }
 
 /// Where this run goes: `url` (flag or `AV_URL`) or the address bound to `cwd`, else
@@ -196,6 +340,7 @@ pub fn resolve(url: Option<&str>, token: Option<String>, cwd: Option<&Path>) -> 
             url: url.to_owned(),
             token,
             stored: None,
+            not_connected: Vec::new(),
         });
     }
     let file = path();
@@ -230,22 +375,25 @@ fn pick(
     token: Option<String>,
     cwd: Option<&Path>,
 ) -> Target {
-    let url = url
+    let named = url
         .map(str::to_owned)
-        .or_else(|| cwd.and_then(|d| bound(creds, d)).cloned())
-        .unwrap_or_else(|| DEFAULT_URL.to_owned());
-    if token.is_some() {
-        return Target {
-            url,
-            token,
-            stored: None,
-        };
+        .or_else(|| cwd.and_then(|d| bound(creds, d)).cloned());
+    let mut not_connected = Vec::new();
+    if named.is_none() && cwd.is_some_and(|d| local::checkout_root(d).is_some()) {
+        not_connected.extend(creds.logins.values().map(|l| l.issuer.clone()));
+        not_connected.sort();
+        not_connected.dedup();
     }
-    let stored = creds.logins.get(same_address(&url)).cloned();
+    let url = named.unwrap_or_else(|| DEFAULT_URL.to_owned());
+    let stored = match token {
+        Some(_) => None,
+        None => creds.logins.get(same_address(&url)).cloned(),
+    };
     Target {
         url,
-        token: stored.as_ref().map(|l| l.token.clone()),
+        token: token.or_else(|| stored.as_ref().map(|l| l.token.clone())),
         stored,
+        not_connected,
     }
 }
 
@@ -389,24 +537,144 @@ fn wait_for_token(issuer: &Client, start: &Start) -> Result<Granted> {
     }
 }
 
-/// The one stored login of `issuer` whose token still works (an authorised read on its address).
-fn working_login(creds: &Credentials, issuer: &str) -> Option<(String, Login)> {
-    let mut of_issuer = creds.logins.iter().filter(|(_, l)| l.issuer == issuer);
-    let (url, login) = of_issuer.next()?;
-    if of_issuer.next().is_some() {
-        return None;
+/// The stored login of `issuer` to use for the git root `root`, if its token still works (an
+/// authorised read on its address): the one for `workspace` when that is given, else the one
+/// `root` is bound to, else the only one, or of several the one whose workspace has the project.
+fn working_login(
+    creds: &Credentials,
+    issuer: &str,
+    workspace: Option<&str>,
+    root: Option<&Path>,
+) -> Option<(String, Login)> {
+    let mut logins: Vec<(&String, &Login)> = creds
+        .logins
+        .iter()
+        .filter(|(_, l)| l.issuer == issuer && workspace.is_none_or(|w| l.is_for(w)))
+        .collect();
+    let bound = root.and_then(|root| bound(creds, root));
+    if let Some(one) = logins.iter().find(|(url, _)| Some(*url) == bound) {
+        logins = vec![*one];
     }
-    let token = crate::client::stored_token(&login.token, "the stored token").ok()?;
-    let client = Client::new(url, Some(token), None);
-    client
-        .get("/v1/repos", &[])
-        .ok()
-        .map(|_| (url.clone(), login.clone()))
+    let only = logins.len() == 1;
+    let (url, login) = logins.into_iter().find(|(url, login)| {
+        let repos = crate::client::stored_token(&login.token, "the stored token")
+            .and_then(|token| Client::new(url, Some(token), None).get("/v1/repos", &[]));
+        repos.is_ok_and(|r| only || root.is_some_and(|root| local::repo_in(&r, root).is_some()))
+    })?;
+    Some((url.clone(), login.clone()))
+}
+
+/// Checks what a sign-in at `base` answered and adds it to `creds`: the address `av` uses and
+/// its login.
+fn keep(creds: &mut Credentials, base: &str, granted: Granted) -> Result<(String, Login)> {
+    let url = same_address(&granted.url).to_owned();
+    if !token_may_go_to(&url) {
+        return Err(local(format!(
+            "refused: the server answered with an address that is not https ({url}); nothing was \
+             stored"
+        )));
+    }
+    let login = Login {
+        issuer: base.to_owned(),
+        token: crate::client::stored_token(&granted.token, "the token returned by the sign-in")?,
+        expires_at: granted.expires_at,
+        account: granted.account,
+        org: granted.org,
+    };
+    creds.logins.insert(url.clone(), login.clone());
+    Ok((url, login))
+}
+
+fn bind(creds: &mut Credentials, root: &Path, url: &str) {
+    let named_here = chosen(creds, root, url).is_some();
+    let root = root.to_string_lossy().into_owned();
+    if !named_here {
+        creds.names.remove(&root); // it named a project at another address
+    }
+    creds.signed_out.remove(&root);
+    creds.repos.insert(root, url.to_owned());
+}
+
+/// What a setup code, made on the signed-in board, is good for.
+#[derive(Deserialize)]
+pub struct Setup {
+    #[serde(default)]
+    pub account: String,
+    #[serde(default)]
+    pub org: String,
+    /// The first job for the agent.
+    #[serde(default)]
+    pub job: String,
+}
+
+/// The address of `av start`, checked before anything is sent to it.
+pub fn start_address(address: &str) -> Result<String> {
+    let base = same_address(address).to_owned();
+    if token_may_go_to(&base) {
+        Ok(base)
+    } else {
+        Err(local(format!(
+            "refused: {base} is not an https address: copy the whole line from the board again"
+        )))
+    }
+}
+
+/// Asks `base` what `code` is for. The code stays good.
+pub fn setup(base: &str, code: &str) -> Result<Setup> {
+    let answer = Client::new(base, None, None).post("/auth/cli/setup", &json!({ "code": code }));
+    match answer {
+        Ok(v) => serde_json::from_value(v)
+            .map_err(|e| local(format!("{base} answered the code badly: {e}"))),
+        Err(CliError::Api { status: 400, .. }) => Err(used_up()),
+        Err(CliError::Api {
+            status: 401 | 404 | 405,
+            ..
+        }) => Err(local(format!(
+            "{base} has no one-line start: sign in with `av login {base}` instead"
+        ))),
+        Err(e) => Err(e),
+    }
+}
+
+fn used_up() -> CliError {
+    local(
+        "this line was used or has expired (it works once, for 30 minutes): copy a new one from \
+         the board",
+    )
+}
+
+/// Signs in with `code`, which ends it, and binds the git root `root` to the login: the address
+/// `av` uses and the login.
+pub fn redeem(base: &str, code: &str, root: &Path) -> Result<(String, Login)> {
+    let file = path();
+    let mut creds = load(&file)?.unwrap_or_default();
+    let body = json!({ "device_code": code, "name": machine_name() });
+    let granted = match Client::new(base, None, None).post("/auth/cli/token", &body) {
+        Ok(v) => serde_json::from_value(v)
+            .map_err(|e| local(format!("the sign-in answered badly: {e}")))?,
+        Err(CliError::Api {
+            status: 400, body, ..
+        }) => {
+            return Err(match body["error_description"].as_str() {
+                Some(why) if body["error"] == "access_denied" => {
+                    local(format!("the sign-in was refused: {why}"))
+                }
+                _ => used_up(),
+            });
+        }
+        Err(e) => return Err(e),
+    };
+    let (url, login) = keep(&mut creds, base, granted)?;
+    bind(&mut creds, &real(root).unwrap_or_else(|| root.into()), &url);
+    save(&file, &creds)?;
+    Ok((url, login))
 }
 
 pub struct LoginArgs<'a> {
     pub address: &'a str,
     pub repo_name: Option<&'a str>,
+    /// The workspace to sign in to; none for the one the folder uses or the one approved.
+    pub workspace: Option<&'a str>,
     pub agents: &'a [Agent],
     pub no_browser: bool,
     pub agent_name: &'a str,
@@ -425,9 +693,13 @@ pub fn login(args: LoginArgs) -> Result<()> {
     }
     let file = path();
     let mut creds = load(&file)?.unwrap_or_default();
-    let (url, login) = match working_login(&creds, &base) {
+    let root = local::git_root().ok().and_then(|r| real(&r));
+    let (url, login) = match working_login(&creds, &base, args.workspace, root.as_deref()) {
         Some(found) => {
             println!("already signed in at {base}");
+            if args.workspace.is_none() {
+                println!("  (for another workspace there: av login {base} --workspace NAME)");
+            }
             found
         }
         None => {
@@ -449,48 +721,51 @@ pub fn login(args: LoginArgs) -> Result<()> {
             if !no_browser {
                 open_browser(open);
             }
-            println!("Approve it only if you started this login. Waiting...");
-            let granted = wait_for_token(&issuer, &start)?;
-            let url = same_address(&granted.url).to_owned();
-            if !token_may_go_to(&url) {
-                return Err(local(format!(
-                    "refused: the server answered with an address that is not https ({url}); \
-                     nothing was stored"
-                )));
+            if let Some(workspace) = args.workspace {
+                println!("Pick the workspace {workspace} there.");
             }
-            let token =
-                crate::client::stored_token(&granted.token, "the token returned by av login")?;
-            let login = Login {
-                issuer: base.clone(),
-                token,
-                expires_at: granted.expires_at,
-                account: granted.account,
-                org: granted.org,
-            };
-            creds.logins.insert(url.clone(), login.clone());
-            (url, login)
+            println!("Approve it only if you started this login. Waiting...");
+            keep(&mut creds, &base, wait_for_token(&issuer, &start)?)?
         }
     };
     println!(
         "signed in as {} in {}; av uses {url}",
         login.account, login.org
     );
-    let root = local::git_root().ok().and_then(|r| real(&r));
+    if let Some(wanted) = args.workspace
+        && !login.is_for(wanted)
+    {
+        save(&file, &creds)?;
+        return Err(local(format!(
+            "that is the workspace {}, not {wanted}, so this folder is connected to nothing new. \
+             Run this again and pick {wanted} on the page, or with --workspace {}",
+            login.org, login.org
+        )));
+    }
     let Some(root) = root else {
         save(&file, &creds)?;
         println!("Run `av login {base}` in a git repository to use this login there.");
         return Ok(());
     };
-    let root_key = root.to_string_lossy().into_owned();
-    creds.signed_out.remove(&root_key);
-    creds.repos.insert(root_key, url.clone());
-    save(&file, &creds)?;
-    println!("{} now uses {url}", root.display());
+    let kept = chosen(&creds, &root, &url).cloned();
+    let name = args.repo_name.or(kept.as_deref());
     let client = Client::new(
         &url,
         Some(login.token.clone()),
         crate::client::caller_from_env()?,
     );
+    if name.is_none()
+        && let Err(e) = local::refuse_another_project(&client, &url, &root)
+    {
+        let root_key = root.to_string_lossy();
+        creds.names.remove(root_key.as_ref()); // it named a project at another address
+        creds.repos.remove(root_key.as_ref());
+        save(&file, &creds)?;
+        return Err(e);
+    }
+    bind(&mut creds, &root, &url);
+    save(&file, &creds)?;
+    println!("{} now uses {url}", root.display());
     // `av init` leaves an existing Claude Code entry alone; it may hold another login's token
     if args.agents.contains(&Agent::Claude)
         && let Err(e) = local::claude_mcp_remove(false)
@@ -501,38 +776,27 @@ pub fn login(args: LoginArgs) -> Result<()> {
         &client,
         &url,
         Some(&login.token),
-        local::Repo {
-            name: args.repo_name,
-            source: None,
-        },
+        local::Repo { name, source: None },
         args.agents,
         None,
         args.agent_name,
         false,
         false,
     )?;
+    if let (Some(repo), Some(_)) = (&repo, name) {
+        choose_name(&root, &url, repo)?;
+    }
     if let Some(repo) = &repo {
         local::seed_memory_or_warn(&client, repo, args.seed, args.mine_history);
-    }
-    let from_env: Vec<&str> = args
-        .agents
-        .iter()
-        .filter(|a| reads_av_token(**a))
-        .map(|a| a.name())
-        .collect();
-    if !from_env.is_empty() {
-        println!(
-            "{}: av's MCP entry for these agents reads the token from AV_TOKEN in their own \
-             environment, which av login does not set, so they are refused until AV_TOKEN holds \
-             the token stored for {url} in {}.",
-            from_env.join(", "),
-            file.display()
-        );
     }
     if repo.is_some() {
         local::print_next(&client, &url, repo.as_deref());
     } else {
-        println!("\nNext: add this project at {url}, then start your agent again in this folder.");
+        let named = name.map(|n| format!(" --name {n}")).unwrap_or_default();
+        println!(
+            "\nNext: run `av send{named}` here to add this project, then start your agent in this \
+             folder."
+        );
     }
     Ok(())
 }
@@ -589,10 +853,14 @@ pub fn logout(address: Option<&str>, cwd: Option<&Path>) -> Result<()> {
              revoked token, until `av uninstall` or a new `av login`."
         );
     }
+    creds
+        .sent
+        .retain(|_, sent| !issuers.contains_key(&sent.url));
     let mut unbound = 0;
     for (root, url) in std::mem::take(&mut creds.repos) {
         match issuers.get(&url) {
             Some(issuer) => {
+                creds.names.remove(&root);
                 creds.signed_out.insert(root, issuer.clone());
                 unbound += 1;
             }
@@ -671,6 +939,35 @@ mod tests {
         assert_eq!(t.url, "http://cell.test/o/acme");
         assert_eq!(t.token.as_deref(), Some("fake-given"));
         assert!(t.stored.is_none());
+    }
+
+    #[test]
+    fn a_chosen_name_counts_for_its_own_root_and_address() {
+        let repo = tempfile::TempDir::new().unwrap();
+        let nested = repo.path().join("vendor/nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let mut c = creds(repo.path(), "http://cell.test/o/acme");
+        let key = c.repos.keys().next().unwrap().clone();
+        c.names.insert(key, "orders-app".into());
+        let at = |dir: &Path, url: &str| chosen(&c, dir, url).cloned();
+        assert_eq!(
+            at(repo.path(), "http://cell.test/o/acme/").as_deref(),
+            Some("orders-app")
+        );
+        assert_eq!(at(repo.path(), "http://other.test"), None);
+        assert_eq!(
+            at(&nested, "http://cell.test/o/acme"),
+            None,
+            "another repository inside the folder"
+        );
+    }
+
+    #[test]
+    fn a_file_of_an_older_av_loads() {
+        let c: Credentials =
+            serde_json::from_str(r#"{"logins": {}, "repos": {"/r": "u"}}"#).unwrap();
+        assert!(c.names.is_empty());
+        assert!(!serde_json::to_string(&c).unwrap().contains("names"));
     }
 
     #[test]

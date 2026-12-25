@@ -27,7 +27,8 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.15:** one line from a board to a working agent (`av start`), a project sent to a daemon
+**New in 0.0.15:** one line from a board to a working agent (`av start`), tasks from the board told to your
+agents (`av watch`, `av next --item`), `av doctor`, a rule said once (`av rule`), a project sent to a daemon
 elsewhere and kept up to date (`av send`, `av pull`), agents on the same code told of each other, a note
 taken out for good (`av remove`), an export read back in (`av import FILE`), proxies and the computer's own
 certificates. **In 0.0.14:** a task checkout outside the project uses the login it was made with; the list of large

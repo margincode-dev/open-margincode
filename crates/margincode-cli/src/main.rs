@@ -13,6 +13,7 @@ mod hook;
 mod import_file;
 mod local;
 mod login;
+mod net;
 mod notes;
 mod outcomes;
 mod pr_check;

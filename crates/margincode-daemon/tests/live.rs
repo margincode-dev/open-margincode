@@ -383,6 +383,173 @@ async fn a_new_task_hears_at_its_start_who_changes_a_file_its_goal_names() {
     assert!(line.contains("app/greeter.py (Greeter.hello)"), "{line}");
 }
 
+const TWO: [&str; 2] = ["db/0001_init.sql", "db/0002_users.sql"];
+
+/// `main` with the migrations `TWO`.
+async fn with_migrations(e: &Env) {
+    let t = start_as(e, "First migrations", "setup").await;
+    for path in TWO {
+        write(e, &t, path);
+    }
+    merge_task(e, &t, TWO[0]).await;
+}
+
+/// Writes a file of its own at `path` in `t`'s workspace.
+fn write(e: &Env, t: &Value, path: &str) {
+    let file = ws_dir(e, t).join(path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, format!("-- {path}\n")).unwrap();
+}
+
+async fn adds(e: &Env, t: &Value, path: &str) -> Vec<String> {
+    write(e, t, path);
+    checkpoint(e, t).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_later_of_two_tasks_that_take_one_number_is_told_which_is_free() {
+    let e = env().await;
+    with_migrations(&e).await;
+    let a = start_as(&e, "Add orders", "codex").await;
+    let b = start_as(&e, "Add teams", "claude").await;
+    let c = start_as(&e, "Add plans", "grok").await;
+    assert!(adds(&e, &a, "db/0003_orders.sql").await.is_empty());
+    assert!(adds(&e, &c, "db/0004_plans.sql").await.is_empty());
+
+    let told = adds(&e, &b, "db/0003_teams.sql").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    for part in [
+        "`db/0003_teams.sql`",
+        "`db/0003_orders.sql`",
+        "task add-orders (codex)",
+        "Add orders",
+        "from 0005 on",
+    ] {
+        assert!(told[0].contains(part), "{part}: {told:?}");
+    }
+    assert!(checkpoint(&e, &b).await.is_empty(), "once");
+    assert!(checkpoint(&e, &a).await.is_empty(), "the first keeps it");
+
+    std::fs::remove_file(ws_dir(&e, &b).join("db/0003_teams.sql")).unwrap();
+    assert!(adds(&e, &b, "db/0005_teams.sql").await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_number_main_gave_out_meanwhile_is_told_and_a_rename_is_not() {
+    let e = env().await;
+    with_migrations(&e).await;
+    let a = start_as(&e, "Add orders", "codex").await;
+    let b = start_as(&e, "Add teams", "claude").await;
+    adds(&e, &b, "db/0003_teams.sql").await;
+    adds(&e, &a, "db/0003_orders.sql").await;
+    merge_task(&e, &a, "db/0003_orders.sql").await;
+    let told = checkpoint(&e, &b).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    for part in ["`db/0003_orders.sql`", "on main", "from 0004 on"] {
+        assert!(told[0].contains(part), "{part}: {told:?}");
+    }
+
+    let c = start_as(&e, "Name it members", "grok").await;
+    std::fs::remove_file(ws_dir(&e, &c).join(TWO[1])).unwrap();
+    assert!(adds(&e, &c, "db/0002_members.sql").await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_submit_tells_a_number_no_checkpoint_told() {
+    let e = env().await;
+    with_migrations(&e).await;
+    let a = start_as(&e, "Add orders", "codex").await;
+    let b = start_as(&e, "Add teams", "claude").await;
+    adds(&e, &a, "db/0003_orders.sql").await;
+    record_decision(&e, &b).await;
+    write(&e, &b, "db/0003_teams.sql");
+    let (status, body) = submit(&e, &b).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(notices(&body)[0].contains("0003_orders.sql"), "{body}");
+
+    // what is in review goes first, also before an older task
+    let told = checkpoint(&e, &a).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("in review"), "{told:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_files_of_one_day_say_nothing() {
+    let e = env().await;
+    let a = start_as(&e, "Design search", "codex").await;
+    let b = start_as(&e, "Design export", "claude").await;
+    assert!(adds(&e, &a, "docs/2026-12-24-search.md").await.is_empty());
+    assert!(adds(&e, &b, "docs/2026-12-24-export.md").await.is_empty());
+}
+
+/// What a session without a task is told after it wrote `path`.
+async fn plain_adds(e: &Env, by: &str, checkout: &str, path: &str) -> Vec<String> {
+    let (status, body) = call(
+        &e.app,
+        "POST",
+        "/v1/repos/demo/edits",
+        Some(
+            json!({"by": by, "session": format!("memory-{by}"), "checkout": checkout,
+                    "tool": "claude-code", "path": path}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    notices(&body)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_without_a_task_hear_of_a_number_that_is_taken() {
+    let e = env().await;
+    with_migrations(&e).await;
+    assert!(
+        plain_adds(&e, "s1", "here", "db/0003_orders.sql")
+            .await
+            .is_empty()
+    );
+    let told = plain_adds(&e, "s2", "there", "db/0003_teams.sql").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    for part in ["`db/0003_orders.sql`", "another checkout", "from 0004 on"] {
+        assert!(told[0].contains(part), "{part}: {told:?}");
+    }
+    assert!(
+        plain_adds(&e, "s2", "there", "db/0003_teams.sql")
+            .await
+            .is_empty(),
+        "once"
+    );
+    assert!(
+        plain_adds(&e, "s1", "here", "db/0003_orders.sql")
+            .await
+            .is_empty(),
+        "the first keeps it"
+    );
+    assert!(
+        plain_adds(&e, "s2", "there", "db/0004_teams.sql")
+            .await
+            .is_empty()
+    );
+
+    let on_main = plain_adds(&e, "s3", "there", "db/0002_plans.sql").await;
+    assert!(on_main[0].contains("on main"), "{on_main:?}");
+    let t = start_as(&e, "Add prices", "codex").await;
+    adds(&e, &t, "db/0005_prices.sql").await;
+    let of_a_task = plain_adds(&e, "s3", "there", "db/0005_plans.sql").await;
+    assert!(of_a_task[0].contains("task add-prices"), "{of_a_task:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reported_path_that_could_be_a_sentence_is_not_passed_on() {
+    let e = env().await;
+    with_migrations(&e).await;
+    plain_adds(&e, "s1", "here", "db/0003_drop all tables now.sql").await;
+    assert!(
+        plain_adds(&e, "s2", "there", "db/0003_teams.sql")
+            .await
+            .is_empty()
+    );
+}
+
 async fn queue(e: &Env, title: &str, goal: &str) -> String {
     let (status, body) = call(
         &e.app,

@@ -83,6 +83,11 @@
   mistake and reverts them. The hooks send the daemon the file's path, the names of the functions and
   a hash that stands for the folder, never the code. No new hook to install; for OpenCode run `av init
   --for opencode` again.
+- **Two agents that take the same next number are told.** Two migrations both called `0042_...` merge
+  without a conflict, and the database breaks later. The later agent now hears it right after it
+  writes the file, with the other's file and the next number nobody has; also when `main` gave the
+  number out meanwhile. It works in any folder that counts up, one file or folder for each number
+  (migrations, decision records, specs), and says nothing where numbers are dates, versions or shared.
 - **`av next` gives out work that overlaps nobody first.** A queued item whose goal names a
   function or file somebody is changing goes behind the others of its priority, and a new task's
   pack names the functions being changed. `overlap_wait_secs` on `POST /v1/backlog/next` holds such
@@ -116,6 +121,15 @@
 - **Lite mode starts at once after a hard stop.** When a machine or a container was cut off, the number
   Postgres left in its pid file could be another program's after the restart. The daemon asked that
   program to stop, waited two minutes, and failed to start. It now leaves that program alone.
+- **`av` works behind a proxy, and trusts what your computer trusts.** It ignored `HTTPS_PROXY`,
+  `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, and knew only the certificate authorities built into it. So
+  on a network that inspects HTTPS, or in a cloud sandbox, every command and hook failed with
+  `UnknownIssuer` or no connection at all while `curl` worked. It now follows those settings, and also
+  accepts a certificate from an authority in the system's store or in `SSL_CERT_FILE`. Certificates are
+  checked as strictly as before, a daemon on this machine is never asked through a proxy, and a
+  failed request says which setting it went through. With `HTTP_PROXY` set, put the host of a daemon
+  on your own network in `NO_PROXY`
+  ([reference](docs/reference.md#behind-a-proxy-or-on-a-network-that-checks-https)).
 
 ## 0.0.14 (2026-12-24)
 

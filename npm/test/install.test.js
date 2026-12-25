@@ -246,13 +246,13 @@ test("binaries that do not run on this system replace nothing, and the error say
 });
 
 // scripts/install.sh with a `curl` that copies from the fake release.
-function installSh(s, args = []) {
+function installSh(s, args = [], more = {}) {
   const fake = path.join(s.root, "fake-bin");
-  fs.mkdirSync(fake);
+  fs.mkdirSync(fake, { recursive: true });
   const curl = `#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; url=$1; shift; done\ncp "${s.root}/served/\${url##*/}" "$out"\n`;
   fs.writeFileSync(path.join(fake, "curl"), curl, { mode: 0o755 });
   const input = fs.readFileSync(new URL("../../scripts/install.sh", import.meta.url));
-  const env = { PATH: `${fake}:${process.env.PATH}`, HOME: s.home, TMPDIR: s.tmp, MARGINCODE_VERSION: TAG, AV_LOG: s.log };
+  const env = { PATH: `${fake}:${process.env.PATH}`, HOME: s.home, TMPDIR: s.tmp, MARGINCODE_VERSION: TAG, AV_LOG: s.log, ...more };
   return spawnSync("sh", ["-s", "--", ...args], { input, cwd: s.repo, env, encoding: "utf8" });
 }
 
@@ -262,6 +262,33 @@ test("install.sh installs the three binaries", async (t) => {
   const { status, stderr } = installSh(s);
   assert.equal(status, 0, stderr);
   assert.deepEqual(fs.readdirSync(s.bin).sort(), ["av", "margincode", "margincode-daemon"]);
+});
+
+test("install.sh puts av on PATH in the shell's start-up file, once", async (t) => {
+  if (!ownTarget || ownTarget.windows) return t.skip("no fake release for this platform");
+  const s = await setup(t);
+  const rc = path.join(s.home, ".zshrc"), line = `export PATH="${s.bin}:$PATH"`;
+  fs.writeFileSync(rc, "alias ll='ls -l'");
+  const first = installSh(s, [], { SHELL: "/bin/zsh" });
+  assert.equal(first.status, 0, first.stderr);
+  assert.ok(first.stderr.includes(`added ${s.bin} to PATH in ${rc}`) && first.stderr.includes(line), first.stderr);
+  const after = fs.readFileSync(rc, "utf8");
+  assert.ok(after.startsWith("alias ll='ls -l'\n") && after.split("\n").includes(line), after);
+  assert.equal(installSh(s, [], { SHELL: "/bin/zsh" }).status, 0);
+  assert.equal(fs.readFileSync(rc, "utf8"), after);
+});
+
+test("install.sh leaves the start-up files alone when told to, for a shell it does not know, or when av is on PATH", async (t) => {
+  if (!ownTarget || ownTarget.windows) return t.skip("no fake release for this platform");
+  const s = await setup(t);
+  for (const more of [{ SHELL: "/bin/bash", MARGINCODE_NO_MODIFY_PATH: "1" }, { SHELL: "/usr/bin/fish" }, { SHELL: "" }]) {
+    const { status, stderr } = installSh(s, [], more);
+    assert.equal(status, 0, stderr);
+    assert.match(stderr, /is not on PATH; add it, e\.g\.: export PATH=/);
+  }
+  const on = installSh(s, [], { SHELL: "/bin/bash", PATH: `${path.join(s.root, "fake-bin")}:${s.bin}:${process.env.PATH}` });
+  assert.doesNotMatch(on.stderr, /PATH/);
+  assert.deepEqual(fs.readdirSync(s.home).filter((f) => /rc$|profile$/.test(f)), []);
 });
 
 test("install.sh start hands the board's line to av start, and says nothing of av init", async (t) => {

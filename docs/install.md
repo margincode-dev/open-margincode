@@ -12,6 +12,10 @@ they install and then stop with ``version `GLIBC_2.39' not found``. Where the bi
 all (Alpine, say), use Docker or build from source
 (`cargo build --release -p margincode-cli -p margincode-daemon`).
 
+It installs into `~/.local/bin`. When that is not on `PATH`, it adds a line to the start-up file of
+zsh or bash, so that a new terminal, and an agent started from it, finds `av`;
+`MARGINCODE_NO_MODIFY_PATH=1` leaves the file alone.
+
 macOS has builds for Apple silicon and, from 0.0.13, Intel
 (`x86_64-apple-darwin`); every route below picks the right one. The binaries are not signed or
 notarized: `curl`, npm, Homebrew and cargo-binstall do not mark a download as quarantined, so
@@ -164,7 +168,8 @@ Docker image, pull the new one and make the container again; the data is in the 
    `docker rm -f margincode`; for Compose: `docker compose -f deploy/docker-compose.yml down`.
 3. Remove the binaries the way they were installed:
    - the install script or `npx margincode@latest install`: delete `margincode`, `av` and
-     `margincode-daemon` from `~/.local/bin` (or `MARGINCODE_INSTALL_DIR`, or the `--dir` given);
+     `margincode-daemon` from `~/.local/bin` (or `MARGINCODE_INSTALL_DIR`, or the `--dir` given),
+     and the line under `# margincode` that the script put in your shell's start-up file;
    - Windows, `install.ps1` or npm: delete `%LOCALAPPDATA%\margincode\bin` (or
      `MARGINCODE_INSTALL_DIR`) and take it out of your user `PATH`;
    - Scoop: `scoop uninstall margincode`, then `scoop bucket rm margincode`;

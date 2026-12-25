@@ -7,6 +7,8 @@
 # MARGINCODE_VERSION   a release tag (`release/0.0.14`, `v0.1.0`); default: the newest release,
 #                    pre-releases included
 # MARGINCODE_INSTALL_DIR  where the binaries go; default: ~/.local/bin
+# MARGINCODE_NO_MODIFY_PATH=1  leaves the shell's start-up file alone; else a line there puts that
+#                    directory on PATH when it is not
 #
 # `av init` in a git repository then starts the daemon with its own Postgres (lite mode).
 set -eu
@@ -86,7 +88,29 @@ say "installed margincode, av and margincode-daemon into $dir"
 
 case ":$PATH:" in
     *":$dir:"*) ;;
-    *) say "$dir is not on PATH; add it, e.g.: export PATH=\"$dir:\$PATH\"" ;;
+    *)
+        line="export PATH=\"$dir:\$PATH\""
+        rc=
+        case "${SHELL:-}" in
+            */zsh) rc=${ZDOTDIR:-$HOME}/.zshrc ;;
+            */bash)
+                rc=$HOME/.bashrc
+                # a terminal on a Mac opens a login shell, which reads the first of these alone
+                if [ "$(uname -s)" = Darwin ]; then
+                    rc=$HOME/.bash_profile
+                    for f in "$HOME/.profile" "$HOME/.bash_login" "$HOME/.bash_profile"; do
+                        [ ! -f "$f" ] || rc=$f
+                    done
+                fi
+                ;;
+        esac
+        if [ -n "$rc" ] && [ "${MARGINCODE_NO_MODIFY_PATH:-}" != 1 ] &&
+            { grep -qsxF "$line" "$rc" || printf '\n# margincode\n%s\n' "$line" 2>/dev/null >>"$rc"; }; then
+            say "added $dir to PATH in $rc: a new terminal finds av. In this one, run: $line"
+        else
+            say "$dir is not on PATH; add it, e.g.: $line"
+        fi
+        ;;
 esac
 if [ "${1:-}" = start ]; then
     rm -rf "$tmp" # exec runs no trap

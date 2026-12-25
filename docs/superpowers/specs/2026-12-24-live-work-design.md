@@ -64,6 +64,38 @@ worth a line.
 quiet, or that time has passed. An item overlaps when its goal names a function that live work
 changes, or a file live work changes and no function. A goal that names neither never waits.
 
+## The same next number (added 2026-12-25)
+
+Two tasks that each add the next migration add two files, `0042_orders.sql` and `0042_teams.sql`. Git
+merges them, and the database refuses to start, or skips one, later. The same goes for decision
+records and numbered specs.
+
+**What is compared.** A name is what stands before the number, the number, `_` or `-`, and a name up to
+the first dot, for a file or any folder it is in. Two names with one number in one folder clash; one
+name with two endings (`.up.sql`, `.down.sql`) does not. Contents are not read, so it works for any
+tool and language.
+
+**When a folder counts.** From its files on `main`: each number has one name, at least three quarters
+of the numbers from the first to the last are there, at least half of the names differ, and there are
+three or more; fewer do when the new number is written `001`. A timestamp (12 digits or more) needs
+only the first and the third. A year or a date (four digits beginning with 19 or 20, eight to eleven
+digits) never counts. Otherwise nothing is said.
+
+**Who is told.** The one that does not go first, by the rule above, with the first number after
+everybody's, quiet tasks included. So one of the two moves, to a number no third one has.
+
+**Measured** on 2026-12-25 with the built rule: every pull request of this repository (255) and of the
+private one built on it (400) replayed as a live task, commit by commit, against the others open at
+that moment and `main` as it was then. 1,881 pairs were open together. It warned 22 times, each
+about two migrations that did take one number, all in the private repository; no warning was wrong.
+Without the test of the folder it would have been 124, 102 of them about dates in file names or
+names of benchmark runs. In the folders of installed packages
+(crates, Ruby, Node, `/usr`), 25 of 1,666 groups of numbered names pass that test: 23 folders of
+migrations, one of numbered chapters and one gallery of icons.
+
+**Not done.** Nothing is refused, so an agent can still ignore it and the merge goes through. A task is
+not told of a number only a session without a task has. Numbers inside one file are the merge's to find.
+
 ## Limits
 
 - Edits made by shell commands in a plain session are not seen. A task's are, at its checkpoint.

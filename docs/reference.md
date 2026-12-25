@@ -2528,6 +2528,15 @@ locked and nothing is refused; it is a line of text to the agent.
   commit them, and that the other's tests may fail until it is done; one in another checkout hears
   only of the same function. These are kept in memory for 30 minutes.
 
+- **After writing a file with a number that is taken**, such as a second `0042_...` in a folder of
+  migrations: git merges the two without a conflict, and what goes by the numbers breaks later. The
+  agent is told whose file has the number and which is the first after everybody's. In a task it hears
+  of what is on `main` and of the tasks that go before it; without one, of `main`, every unmerged task
+  and the sessions that wrote theirs first. A folder counts when its files on `main` give each number
+  to one name (`0042_a.up.sql` and `0042_a.down.sql` are one) with few gaps, and there are three of them
+  or the new number is written like `001`; also a timestamp of 12 digits or more that two files share. Dates,
+  versions, `10-`, `20-`, `30-` and folders where files already share numbers say nothing.
+
 Each is said once per session, and again when it grows or comes back. An open task whose lease ran out
 counts as nobody's work. Not seen: files a plain session changes with shell commands, and two changes
 that merge and are wrong together, which is what tests are for. Cursor and Antigravity have no hook

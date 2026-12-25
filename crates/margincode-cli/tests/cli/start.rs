@@ -72,8 +72,9 @@ fn start_signs_in_sends_the_project_and_starts_the_tool_with_the_job() {
     let (stdout, stderr) = (out(&o), err(&o));
     assert!(o.status.success(), "{stdout}\n{stderr}");
     let sent = "a copy of 1 file and 1 commit of main to the workspace of acme there";
+    let shown = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
     for part in ["ana@example.com", &name_of(&repo), sent, JOB] {
-        assert!(stdout.contains(part), "{part} in {stdout}");
+        assert!(shown.contains(part), "{part} in {stdout}");
     }
     for secret in [FAKE_LOGIN_TOKEN, CODE] {
         assert!(!stdout.contains(secret) && !stderr.contains(secret));
@@ -107,7 +108,35 @@ fn start_signs_in_sends_the_project_and_starts_the_tool_with_the_job() {
     assert!(settings.contains("av hook session-start"), "{settings}");
 }
 
-/// Cursor and the others that `av` does not open itself are often an app with no command.
+#[cfg(unix)]
+#[test]
+fn start_opens_antigravity_and_cursor_with_the_job_when_their_command_is_here() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    for (tool, program, given) in [
+        ("antigravity", "agy", format!("[-i][{JOB}]")),
+        ("cursor", "cursor-agent", format!("[{JOB}]")),
+    ] {
+        let s = setup_server(&d);
+        let (home, bin, repo) = (TempDir::new().unwrap(), TempDir::new().unwrap(), git_repo());
+        let script = "#!/bin/sh\nfor a; do printf '[%s]' \"$a\"; done\n";
+        write_script(&bin.path().join(program), script);
+        let path = format!(
+            "{}:{}",
+            bin.path().display(),
+            std::env::var("PATH").unwrap()
+        );
+        let o = av_signed(
+            home.path(),
+            repo.path(),
+            &[("PATH", &path)],
+            &["start", &s.url, CODE, "--for", tool, "--yes"],
+        );
+        assert!(o.status.success(), "{}", err(&o));
+        assert!(out(&o).ends_with(&given), "{}", out(&o));
+    }
+}
+
+/// Cursor and Antigravity are often an app with no command.
 #[test]
 fn start_connects_a_tool_that_has_no_command_here_and_says_to_open_it() {
     let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
@@ -179,7 +208,12 @@ fn start_checks_this_machine_before_it_asks_the_server_anything() {
             &["start", &s.url, CODE, "--yes", "--for", "codex"],
         );
         assert!(!o.status.success());
-        assert!(err(&o).contains("Codex is not installed"), "{}", err(&o));
+        let said = err(&o);
+        assert!(said.contains("Codex is not installed"), "{said}");
+        assert!(
+            said.contains("\n    npm install -g @openai/codex\n"),
+            "{said}"
+        );
     }
     let _ = (&repo, &empty_path);
     assert!(s.seen.lock().unwrap().is_empty(), "nothing was sent");

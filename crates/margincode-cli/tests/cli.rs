@@ -237,17 +237,43 @@ fn av_command(url: &str, cwd: &Path) -> Command {
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDE_CODE_SESSION_ATTENDED")
         .env_remove("CLAUDE_PID")
-        // the suite may run in an agent's shell, which would sign for it
-        .env_remove("CLAUDE_CODE_CHILD_SESSION")
-        .env_remove("CODEX_THREAD_ID")
-        .env_remove("CURSOR_AGENT")
-        .env_remove("GEMINI_CLI")
-        // This process may be a Grok session. Those variables would make `av hook` act as grok.
-        .env_remove("GROK_HOOK_EVENT")
-        .env_remove("GROK_SESSION_ID")
         .env(TRUST_CHECKS.0, TRUST_CHECKS.1);
+    without_tool(&mut cmd);
     cmd
 }
+
+/// The suite may run in an agent's shell, which would sign for its commands.
+fn without_tool(cmd: &mut Command) {
+    for name in [
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CODEX_THREAD_ID",
+        "CURSOR_AGENT",
+        "CURSOR_CONVERSATION_ID",
+        "GEMINI_CLI",
+        "GROK_AGENT",
+        "GROK_HOOK_EVENT",
+        "GROK_SESSION_ID",
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "OPENCODE",
+    ] {
+        cmd.env_remove(name);
+    }
+}
+
+/// What each agent CLI sets in the shell of its commands, and the name its MCP session has.
+const TOOL_SHELLS: [(&str, &str); 10] = [
+    ("CLAUDE_CODE_CHILD_SESSION", "claude-code"),
+    ("CODEX_THREAD_ID", "codex"),
+    ("CURSOR_AGENT", "cursor"),
+    ("CURSOR_CONVERSATION_ID", "cursor"),
+    ("GEMINI_CLI", "gemini"),
+    ("GROK_AGENT", "grok"),
+    ("GROK_SESSION_ID", "grok"),
+    ("ANTIGRAVITY_AGENT", "antigravity"),
+    ("ANTIGRAVITY_CONVERSATION_ID", "antigravity"),
+    ("OPENCODE", "opencode"),
+];
 
 fn av(d: &Daemon, cwd: &Path, args: &[&str]) -> Output {
     av_with(&d.url, cwd, args)
@@ -3562,14 +3588,9 @@ fn a_record_is_signed_by_the_tool_whose_shell_writes_it() {
         let line = all.lines().find(|l| l.contains(&summary)).unwrap();
         serde_json::from_str::<serde_json::Value>(line).unwrap()["author_agent"].clone()
     };
-    assert_eq!(
-        author(&[("CLAUDE_CODE_CHILD_SESSION", "1")], &[]),
-        "claude-code"
-    );
-    assert_eq!(author(&[("CODEX_THREAD_ID", "t-1")], &[]), "codex");
-    assert_eq!(author(&[("GROK_SESSION_ID", "s-1")], &[]), "grok");
-    assert_eq!(author(&[("CURSOR_AGENT", "1")], &[]), "cursor");
-    assert_eq!(author(&[("GEMINI_CLI", "1")], &[]), "gemini");
+    for (set, name) in TOOL_SHELLS {
+        assert_eq!(author(&[(set, "1")], &[]), name, "{set}");
+    }
     assert_eq!(author(&[], &[]), "agent", "a person's own terminal");
     let both = [
         ("CLAUDE_CODE_CHILD_SESSION", "1"),
@@ -3582,6 +3603,99 @@ fn a_record_is_signed_by_the_tool_whose_shell_writes_it() {
     );
     assert_eq!(author(&[both[0], ("AV_AGENT", "ada")], &[]), "ada");
     assert_eq!(author(&both[..1], &["--agent", "ada"]), "ada");
+}
+
+#[test]
+fn a_task_is_taken_by_the_tool_whose_shell_asks_and_given_back_by_any_unnamed_command() {
+    let (d, _scratch) = memory_only();
+    let run = |cwd: &Path, tool: Option<&str>, args: &[&str]| {
+        let mut cmd = av_command(&d.url, cwd);
+        cmd.envs(tool.map(|t| (t, "1"))).args(args);
+        cmd.output().unwrap()
+    };
+    for (i, (set, name)) in TOOL_SHELLS.into_iter().enumerate() {
+        let title = format!("Task {i}");
+        let ws = if i % 2 == 0 {
+            post_item(&d, &d.src, &title);
+            ok(run(&d.src, Some(set), &["next"]))
+        } else {
+            let args = ["task", "start", "--repo", "demo", "--title", &title];
+            ok(run(
+                &d.src,
+                Some(set),
+                &[&args[..], &["--goal", "g"]].concat(),
+            ))
+        };
+        let ws = PathBuf::from(
+            ws.lines()
+                .find_map(|l| l.strip_prefix("workspace: "))
+                .unwrap(),
+        );
+        let task = task_id_of(&ws);
+        assert_eq!(task_now(&d, &task)["owner_agent"], name, "{set}");
+        let checked = run(&ws, Some(set), &["checkpoint"]);
+        assert!(checked.status.success(), "{}", err(&checked));
+        assert!(
+            !err(&checked).contains("no agent name"),
+            "{}",
+            err(&checked)
+        );
+        // the owner's own terminal says no tool; it could always hand off a task of `agent`
+        ok(run(&ws, None, &["abandon"]));
+    }
+    // a task taken before av knew the tool is still handed off from its workspace
+    post_item(&d, &d.src, "Older");
+    let old = ok(run(&d.src, None, &["next"]));
+    let ws = PathBuf::from(
+        old.lines()
+            .find_map(|l| l.strip_prefix("workspace: "))
+            .unwrap(),
+    );
+    assert_eq!(task_now(&d, &task_id_of(&ws))["owner_agent"], "agent");
+    ok(run(
+        &ws,
+        None,
+        &["record", "--kind", "decision", "--summary", "half"],
+    ));
+    ok(run(
+        &ws,
+        Some("ANTIGRAVITY_CONVERSATION_ID"),
+        &["handoff", "--done", "half", "--remaining", "rest"],
+    ));
+    // another shell takes it over under its own name
+    ok(run(
+        &d.src,
+        Some("CODEX_THREAD_ID"),
+        &["claim", &task_id_of(&ws)],
+    ));
+    assert_eq!(task_now(&d, &task_id_of(&ws))["owner_agent"], "codex");
+}
+
+#[test]
+fn a_shell_that_names_no_tool_takes_a_task_as_the_one_the_login_was_made_for() {
+    let (d, _scratch) = memory_only();
+    let s = login_server(vec![granted(&d.url)]);
+    let home = TempDir::new().unwrap();
+    let av = |args: &[&str]| av_signed(home.path(), &d.src, &[], args);
+    let owner = |title: &str| {
+        post_item(&d, &d.src, title);
+        let taken = ok(av(&["next"]));
+        let ws = PathBuf::from(
+            taken
+                .lines()
+                .find_map(|l| l.strip_prefix("workspace: "))
+                .unwrap(),
+        );
+        task_now(&d, &task_id_of(&ws))["owner_agent"].clone()
+    };
+    ok(av(&["login", &s.url, "--for", "antigravity"]));
+    assert_eq!(owner("One"), "antigravity");
+    ok(av(&["login", &s.url, "--for", "codex"]));
+    assert_eq!(
+        owner("Two"),
+        "agent",
+        "one of two tools: which is not known"
+    );
 }
 
 #[test]
@@ -14018,8 +14132,6 @@ fn av_signed_command(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str
         .env_remove("AV_AGENT")
         .env_remove("AV_CALLER")
         .env_remove("CLAUDE_ENV_FILE")
-        .env_remove("GROK_HOOK_EVENT")
-        .env_remove("GROK_SESSION_ID")
         .env("AV_HOME", at("av"))
         .env("HOME", home)
         .env("USERPROFILE", home)
@@ -14030,6 +14142,7 @@ fn av_signed_command(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str
         .env("AV_FOOTPRINT", "off")
         .env("COMPUTERNAME", "test-box")
         .env("HOSTNAME", "test-box");
+    without_tool(&mut cmd);
     for (k, v) in env {
         cmd.env(k, v);
     }

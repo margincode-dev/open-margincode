@@ -14,10 +14,11 @@ and addresses of the people who committed included, and the new commits when a l
 `av send --stop` ends that. Pictures and texts in a task's `target/av-show` go only to a server that shows
 them (`AV_SHOW=off` ends it).
 
-- **A new terminal finds `av` after the one-line install.** `install.sh` adds `~/.local/bin` to `PATH`
-  in the start-up file of zsh or bash when it is not there; until now it only said so, and `av` was
+- **A new terminal finds `av` after the one-line install.** `install.sh` and `npx margincode install` add `~/.local/bin` to `PATH`
+  in the start-up file of zsh or bash when it is not there; until now they only said so, and `av` was
   not found in the next terminal, nor by an agent started from it. `MARGINCODE_NO_MODIFY_PATH=1`
-  leaves the file alone. The line for the terminal that is open is the last thing on the screen.
+  leaves the file alone, and `av uninstall` takes the line out. The line for the terminal that is open
+  is the last thing on the screen.
 - **The installers say which copy of `av` they changed.** WSL and Windows each have one, and an update of
   one leaves the other as it was. `install.sh` in WSL and `install.ps1` on a computer with WSL say so.
 - **A task added on the board finds an agent on your computer, and never by surprise.** Before, it
@@ -64,7 +65,7 @@ them (`AV_SHOW=off` ends it).
   `npx --yes margincode@latest start URL CODE`) installs `av`, signs in with the one-time code, sends
   the project, connects the agent (`--for`, default Claude Code) and starts it with its first job. It
   shows all of that first and asks once. With `av` installed, `av start URL CODE` does the same.
-  A tool with no command to open it with (Cursor, say) is connected all the same, and `av` prints
+  A tool with no command to open it with (Cursor's app, say) is connected all the same, and `av` prints
   the first job to paste into it.
 - **Send a project to a daemon on another machine.** `av send` sends the default branch with its
   history, never a file git ignores or that is not committed; `--notes-only` keeps the code here
@@ -77,11 +78,18 @@ them (`AV_SHOW=off` ends it).
   the login's token into their configuration, once it is readable by its owner only. Before, the
   entry read `AV_TOKEN`, which a login does not set, so Margincode's tools were refused in every
   session started by hand. A token given in `AV_TOKEN` or `--token` is still only named there.
-- **A note is signed by the tool that wrote it.** Claude Code, Codex, Cursor, Gemini CLI and Grok
-  write their notes with `av record`, which signed them all as `agent`: one tool showed as two
-  agents, and its notes were not counted as its own. Without `--agent` or `AV_AGENT`, `av record`,
-  `av ask` and `av submit --record` now take the name of the tool whose shell runs them, such as
-  `claude-code`.
+- **Notes and tasks carry the name of the tool that made or took them.** A board showed "agent" where
+  Antigravity or Claude Code was at work, and one tool could show as two. Without `--agent` or
+  `AV_AGENT`, `av record`, `av ask`, `av submit --record`, `av next`, `av task start` and `av claim` now
+  take the name of the tool whose shell runs them, for all seven tools. Where the shell does not say,
+  a task is taken under the tool the login was made for (`--for`), when that is one tool. A task taken
+  as `agent` before the update can still be submitted, handed off and abandoned from its workspace.
+- **`av start` opens Antigravity and Cursor too**, with the first job, when their terminal command is
+  installed. When Claude Code, Codex, Gemini CLI or Grok is missing, it prints the maker's own line to
+  install it. What it shows before it asks stays in its column in a narrow terminal.
+- **Signing in from WSL.** `av login` says to open its link in the Windows browser, and tries to open it
+  there. Windows' own `npx`, which WSL finds when it has no Node, no longer installs the Windows copy
+  from a WSL folder: it stops and gives the line for WSL.
 - **A second sign-in brings no older notes.** Each `av init`, `av login` or `av start` read 200 more
   notes from the project's git history, further back every time. What was read before counts now.
   `av repo mine` still goes further back.

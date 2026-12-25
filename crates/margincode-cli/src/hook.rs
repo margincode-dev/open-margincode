@@ -2802,16 +2802,25 @@ fn grok_hook() -> bool {
 
 /// The agent CLI whose shell runs this command, by the name its MCP session has, from what each
 /// sets there and in no other terminal: Claude Code (code.claude.com/docs/en/env-vars; 2.1.172 on),
-/// Codex (`shell_environment.rs`), Cursor, Gemini CLI (docs/tools/shell.md) and Grok. `None`
-/// when two do: one started the other, and nothing says which.
+/// Codex (`shell_environment.rs`), Cursor (its CLI of 2026.12.23 names the conversation), Gemini CLI (docs/tools/shell.md), Grok (its shell has
+/// `GROK_AGENT`, its hooks the other two), Antigravity (1.6.4 names the conversation) and
+/// OpenCode. `None` when two do: one started the other, and nothing says which.
 fn shell_agent() -> Option<&'static str> {
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     let mut found = [
         (set("CLAUDE_CODE_CHILD_SESSION"), "claude-code"),
         (set("CODEX_THREAD_ID"), "codex"),
-        (set("CURSOR_AGENT"), "cursor"),
+        (
+            set("CURSOR_AGENT") || set("CURSOR_CONVERSATION_ID"),
+            "cursor",
+        ),
         (set("GEMINI_CLI"), "gemini"),
-        (grok_hook(), "grok"),
+        (grok_hook() || set("GROK_AGENT"), "grok"),
+        (
+            set("ANTIGRAVITY_AGENT") || set("ANTIGRAVITY_CONVERSATION_ID"),
+            "antigravity",
+        ),
+        (set("OPENCODE"), "opencode"),
     ]
     .into_iter()
     .filter_map(|(here, name)| here.then_some(name));
@@ -2825,6 +2834,16 @@ pub(crate) fn author(cli_agent: &str) -> &str {
         return cli_agent;
     }
     shell_agent().unwrap_or(cli_agent)
+}
+
+/// Who takes a task: as `author`, and from a shell that names no tool the one the login at `url`
+/// was made for, when that is one tool.
+pub(crate) fn taker(cli_agent: &str, url: &str) -> String {
+    let login = |a: &str| a == crate::local::DEFAULT_AGENT && !agent_named();
+    match author(cli_agent) {
+        a if login(a) => crate::login::only_tool(url).unwrap_or_else(|| a.to_owned()),
+        a => a.to_owned(),
+    }
 }
 
 fn agent_flag_present() -> bool {

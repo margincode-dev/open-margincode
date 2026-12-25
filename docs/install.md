@@ -12,7 +12,7 @@ they install and then stop with ``version `GLIBC_2.39' not found``. Where the bi
 all (Alpine, say), use Docker or build from source
 (`cargo build --release -p margincode-cli -p margincode-daemon`).
 
-It installs into `~/.local/bin`. When that is not on `PATH`, it adds a line to the start-up file of
+It installs into `~/.local/bin`, as `npx margincode@latest install` does. When that is not on `PATH`, it adds a line to the start-up file of
 zsh or bash, so that a new terminal, and an agent started from it, finds `av`;
 `MARGINCODE_NO_MODIFY_PATH=1` leaves the file alone.
 
@@ -54,7 +54,7 @@ Then point `av` at a daemon. One of:
 - **Docker Desktop:** the [Docker](#docker) command below, then `av init` in your repository; see
   "Native av.exe on Windows" in the [reference](reference.md) for the mounts a Windows checkout
   needs.
-- **WSL:** run everything in Linux instead: `curl -fsSL https://open.margincode.dev/install.sh | sh`
+- **WSL:** it has a copy of `av` of its own, which this does not touch. Run everything in Linux instead: `curl -fsSL https://open.margincode.dev/install.sh | sh`
   inside your WSL distribution (for 0.0.12 and older, Ubuntu 24.04 or newer), then `av init` there.
 
 ## npm (`npx margincode@latest install`)
@@ -169,7 +169,8 @@ Docker image, pull the new one and make the container again; the data is in the 
 3. Remove the binaries the way they were installed:
    - the install script or `npx margincode@latest install`: delete `margincode`, `av` and
      `margincode-daemon` from `~/.local/bin` (or `MARGINCODE_INSTALL_DIR`, or the `--dir` given),
-     and the line under `# margincode` that the script put in your shell's start-up file;
+     and, if you did not run `av uninstall`, the line under `# margincode` that the installer put
+     in your shell's start-up file;
    - Windows, `install.ps1` or npm: delete `%LOCALAPPDATA%\margincode\bin` (or
      `MARGINCODE_INSTALL_DIR`) and take it out of your user `PATH`;
    - Scoop: `scoop uninstall margincode`, then `scoop bucket rm margincode`;

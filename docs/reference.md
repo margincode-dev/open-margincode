@@ -334,7 +334,7 @@ once per agent session with the same sentence, also when that stop continues an 
 (the file keeps the session it told, `told_session`, apart from the record nudge's); after that
 it lets the agent stop, without waiting for new work or nudging. An unnamed
 command there is let through under the file's generation, with a warning that names the owner and
-asks for `AV_AGENT`: it cannot be told from the owner's own unnamed hooks. So after a claim, a
+asks for `AV_AGENT` (none when the owner is the tool that runs it): it cannot be told from the owner's own unnamed hooks. So after a claim, a
 previous owner with no name still writes under the new generation and is accepted (the MCP tools
 of its session are still fenced). `--generation` (`AV_GENERATION`) is sent as given, over the
 rule. A Grok whose MCP session is named by `X-Av-Agent` as something other than `grok` (a
@@ -841,17 +841,18 @@ Each installs the binaries, then runs `av start` with the same arguments (with `
 
 1. It checks this machine first and sends nothing until that passes: the address is `https://` (or
    this machine's own), the directory is in a git repository with a commit that is not a shallow
-   clone, and the agent CLI (`--for`, default Claude Code) is installed, when `av` opens it (step 4).
+   clone, and the agent CLI (`--for`, default Claude Code) is installed, when it is only a command
+   (Claude Code, Codex, Gemini CLI, Grok Build): if not, it prints the maker's line to install it.
 2. It asks the address what the code is for, prints the account, the project, what is sent, which
    agent is connected and its first job, and asks once. `--yes` does not ask; without a terminal
    it is needed. Until then the code is not used.
 3. It signs in with the code and stores the login as `av login` does, waits up to 2 minutes for a
    workspace that is still being made, sends the project (as `av send`, below), connects the
    agent as `av init` does, and loads the rule files and git history into the memory.
-4. It starts the agent in the project with the first job, for Claude Code, Codex, Gemini CLI and
-   Grok Build. `av` is on that agent's `PATH` and `AV_TOKEN` is set for it. The others, such as
-   Cursor's app, need no command on this machine: it says to open them there and prints the job to
-   paste. `--no-launch` does the same for every agent.
+4. It starts the agent in the project with the first job, for Claude Code, Codex, Gemini CLI, Grok
+   Build, Antigravity (`agy`) and Cursor (`cursor-agent`). `av` is on that agent's `PATH` and `AV_TOKEN`
+   is set for it. Antigravity and Cursor are often an app without that command: then, and for
+   OpenCode, it says to open them there and prints the job to paste. `--no-launch` does the same for every agent.
 
 A job that starts with anything but a letter or a digit is refused, so it cannot reach the agent
 CLI as an option or a command. A code works once; after a failure past the question, copy a new
@@ -2282,10 +2283,14 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
 - What `av record`, `av ask` and `av submit --record` write is signed with `--agent` or
   `AV_AGENT`. Without either, run in an agent CLI's own shell, in a task or not, it is signed as
   that tool, by the name its MCP session has: `claude-code` (`CLAUDE_CODE_CHILD_SESSION`, Claude
-  Code 2.1.172 on), `codex` (`CODEX_THREAD_ID`), `cursor` (`CURSOR_AGENT`), `gemini`
-  (`GEMINI_CLI`), `grok` (`GROK_SESSION_ID`). Elsewhere, and when two of these are set (one tool
-  started the other), it is `agent`. Only the signature changes: such a command is still unnamed
-  for a task's claim.
+  Code 2.1.172 on), `codex` (`CODEX_THREAD_ID`), `cursor` (`CURSOR_AGENT` or
+  `CURSOR_CONVERSATION_ID`), `gemini` (`GEMINI_CLI`), `grok` (`GROK_AGENT`; `GROK_SESSION_ID` in its
+  hooks), `antigravity` (`ANTIGRAVITY_AGENT` or `ANTIGRAVITY_CONVERSATION_ID`), `opencode`
+  (`OPENCODE`). Elsewhere, and when two of these are set (one tool started the other), it is
+  `agent`. `av next`, `av task start` and `av claim` take a task under the same name; where the shell
+  names no tool, under the one the login in use was made for (`av login --for`, `av start --for`), when
+  that is one tool. Such a command is still unnamed for a task's claim: in the task's workspace it
+  writes, hands off and abandons as the owner.
 - MCP: `record` and `get_context` take `repo` when no task of that repository is open (with no
   `task_id`): a task the agent has open in another repository is left alone, and `record` answers
   `… in the memory of demo`. `expand` of a `rec:` id needs no task.

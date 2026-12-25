@@ -18,6 +18,7 @@ mod login;
 mod net;
 mod notes;
 mod outcomes;
+mod path_line;
 mod pr_check;
 mod pull;
 mod ready;
@@ -134,7 +135,8 @@ enum Cmd {
     /// that repairs what is broken. Changes nothing; fails when something is.
     Doctor,
     /// Take out what `av init` added to agent configs, entry by entry: hooks, the `av` MCP
-    /// server, the OpenCode plugin. Works with no daemon. Keeps av's data and the binaries.
+    /// server, the OpenCode plugin. Without --for, also the line the installer added to your
+    /// shell's start-up file. Works with no daemon. Keeps av's data and the binaries.
     Uninstall {
         /// Agent CLI to unwire (repeatable), as for `init --for`. Default: every one, and
         /// mcp-json when --path is given.
@@ -2289,7 +2291,7 @@ fn generation_for(cli: &Cli, task: &str) -> Result<Option<i64>> {
             if named_agent(cli).is_none()
                 && let Some(owner) = tf.owner()
             {
-                warn_unnamed(owner);
+                warn_unnamed(cli, owner);
             }
             Ok(generation)
         }
@@ -2316,7 +2318,7 @@ fn validate_generation<'a>(
             if named_agent(cli).is_none()
                 && let Some(owner) = tf.owner()
             {
-                warn_unnamed(owner);
+                warn_unnamed(cli, owner);
             }
             (generation, None)
         }
@@ -2335,9 +2337,27 @@ fn named_agent(cli: &Cli) -> Option<&str> {
     hook::agent_named().then_some(cli.agent.as_str())
 }
 
+/// The name a command takes a task under: the one it was given, else the tool that runs it.
+fn taker(cli: &Cli) -> String {
+    hook::taker(&cli.agent, &cli.url)
+}
+
+/// The name a command gives `task` back under, which only its owner may: an unnamed command in the
+/// task's workspace is the owner's own, whatever the owner is called.
+fn giver(cli: &Cli, client: &Client, task: &str) -> Result<String> {
+    if named_agent(cli).is_some() || task_file_of(task).is_none() {
+        return Ok(taker(cli));
+    }
+    let now = client.get(&format!("/v1/tasks/{task}"), &[])?;
+    Ok(s(&now["task"]["owner_agent"]).to_owned())
+}
+
 /// Once per command: an unnamed command in a named owner's workspace is let through, as the
 /// owner's own (its hooks, a terminal without `AV_AGENT`), but cannot be told from another agent.
-fn warn_unnamed(owner: &str) {
+fn warn_unnamed(cli: &Cli, owner: &str) {
+    if taker(cli) == owner {
+        return;
+    }
     static WARNED: std::sync::Once = std::sync::Once::new();
     WARNED.call_once(|| {
         eprintln!("av: acting on `{owner}`'s task with no agent name; set `AV_AGENT`");
@@ -2858,7 +2878,8 @@ fn known_name(url: &str) -> Result<Option<String>> {
     Ok(sent.or_else(|| login::chosen_name(local::checkout_root(&dir)?, url)))
 }
 
-fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Result<()> {
+fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) -> Result<()> {
+    cli.url.clone_from(&url);
     let client = Client::new(&url, token.clone(), client::caller_from_env()?);
     match &cli.cmd {
         Cmd::Up => local::up(&client, &url)?,
@@ -2932,6 +2953,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             path,
             dry_run,
         } => {
+            let everything = agents.is_empty();
             if *cursor_project && !agents.contains(&agents::Agent::Cursor) {
                 return Err(CliError::Local(
                     "--cursor-project goes with --for cursor".into(),
@@ -2952,6 +2974,9 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             }
             if path.is_some() && !agents.contains(&agents::Agent::McpJson) {
                 return Err(CliError::Local("--path is only for --for mcp-json".into()));
+            }
+            if everything {
+                path_line::remove(*dry_run);
             }
             local::uninstall(&agents, path.as_deref(), *cursor_project, *dry_run)?;
         }
@@ -3139,7 +3164,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             let r = client.post(
                 "/v1/tasks",
-                &json!({"repo": repo, "title": title, "goal": goal, "agent": cli.agent, "session": session, "budget": budget,
+                &json!({"repo": repo, "title": title, "goal": goal, "agent": taker(&cli), "session": session, "budget": budget,
                         "remote_checkout": checkout.is_some()}),
             )?;
             let task = &r["task"];
@@ -4165,7 +4190,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 remote::push_if_remote(&client, &task, generation_for(&cli, &task)?, &cwd()?)?;
             let r = client.post_as(
                 &format!("/v1/tasks/{task}/handoff"),
-                &json!({"agent": cli.agent, "done": done, "remaining": remaining,
+                &json!({"agent": giver(&cli, &client, &task)?, "done": done, "remaining": remaining,
                         "broken": broken, "questions": questions, "budget": budget,
                         "needs": needs, "prefer": prefer, "remote_checkout": checkout,
                         "session": session, "outside_lost": hook::outside_unknown(&client, &task, &session)}),
@@ -4645,7 +4670,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             let (task, _) = resolve_task(&cli)?;
             let r = client.post_as(
                 &format!("/v1/tasks/{task}/abandon"),
-                &json!({"agent": cli.agent}),
+                &json!({"agent": giver(&cli, &client, &task)?}),
                 generation_for(&cli, &task)?,
             )?;
             println!("{}", s(&r["status"]));
@@ -4664,7 +4689,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
         Cmd::Claim { task_id, budget } => {
             let r = client.post_naming_owner(
                 &format!("/v1/tasks/{task_id}/claim"),
-                &json!({"agent": cli.agent, "budget": budget}),
+                &json!({"agent": taker(&cli), "budget": budget}),
             )?;
             let task = &r["task"];
             let session = s(&r["session"]).to_owned();
@@ -5183,7 +5208,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             let r = client.post_naming_owner(
                 "/v1/backlog/next",
-                &json!({"repo": repo, "agent": cli.agent, "session": session, "budget": budget,
+                &json!({"repo": repo, "agent": taker(&cli), "session": session, "budget": budget,
                         "wait_secs": wait, "take": take, "skip_tasks": skip, "item": item,
                         "remote_checkout": checkout.is_some()}),
             )?;

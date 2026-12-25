@@ -1,4 +1,4 @@
-use margincode_core::{Anchor, SymbolId};
+use margincode_core::{Anchor, ChangeId, SymbolId};
 use margincode_index::{AnchorResolution, CodeIndex, PgIndex, ScopeView};
 use margincode_store::PgStore;
 use margincode_testutil::TestDb;
@@ -641,4 +641,21 @@ async fn an_edit_while_a_scope_is_linked_leaves_the_right_links() {
         assert_eq!(links.len(), 300 * hubs, "round {round}");
         assert!(links.iter().all(|l| l.2 == weight), "round {round}");
     }
+}
+
+/// So a reindex that finds nothing to do links nothing, and a merge does not wait for it.
+#[tokio::test]
+async fn only_a_changed_file_makes_the_recorded_change_unknown() {
+    let (_db, idx, _) = setup().await;
+    let at = ChangeId("one".into());
+    let index = async |src: &str| {
+        idx.index_paths("demo", "main", vec![f("a.py", src)])
+            .await
+            .unwrap();
+        idx.scope_change("demo", "main").await.unwrap()
+    };
+    assert_eq!(index("def a():\n    pass\n").await, None);
+    idx.set_scope_change("demo", "main", &at).await.unwrap();
+    assert_eq!(index("def a():\n    pass\n").await, Some(at));
+    assert_eq!(index("def b():\n    pass\n").await, None);
 }

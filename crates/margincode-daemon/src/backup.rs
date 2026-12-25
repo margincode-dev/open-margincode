@@ -259,7 +259,7 @@ async fn catch_up(
         }
     }
     if link_all {
-        st.index.link_scope(repo, "main").await?;
+        crate::indexing::link_if_needed(st, repo, "main").await?;
     }
     crate::memory::settle(st, repo, from, main, &changed).await?;
     if let Some(from) = from {

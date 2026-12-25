@@ -50,9 +50,18 @@ pub(crate) async fn index_change(
     if !gone.is_empty() {
         state.index.remove_paths(repo, scope, &gone).await?;
     }
-    state.index.link_scope(repo, scope).await?;
+    link_if_needed(state, repo, scope).await?;
     state.index.set_scope_change(repo, scope, change).await?;
     Ok(total)
+}
+
+/// Links a scope whose files were indexed without links. A recorded change says that nothing was
+/// written since the scope was last linked whole, here or by a pass that ran at the same time.
+pub(crate) async fn link_if_needed(state: &AppState, repo: &str, scope: &str) -> Result<()> {
+    if state.index.scope_change(repo, scope).await?.is_none() {
+        state.index.link_scope(repo, scope).await?;
+    }
+    Ok(())
 }
 
 /// Re-indexes `changed` paths at `head` into `main` (or a full scope), which then reflects `head`.

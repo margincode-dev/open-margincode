@@ -1585,3 +1585,17 @@ deleted by any of them; most hide one, or stop something without saying so. In t
   npm packages counted a file has fewer than 7 symbols on average, where it does not matter.
 - **Status.** Fixed 2026-12-25: a symbol whose chunk text is the same keeps its row, and with it its
   vector. A line added on top of webpack's `JavascriptParser.js` was 343 texts and is none.
+
+## 2026-12-25: a merge waits for a big project's reindex, and other projects' merges with it
+
+- **Where.** `flow::MERGE_LOCK` is one lock for all projects. A merge holds it while `finish_index`
+  completes main's index, and that waits for a reindex of the same project that is linking
+  (`lock_scope`).
+- **Seen.** three and webpack as one project (2,303 `.js` files, 1,586,420 links), release build, 4
+  cores: records to merge of one small task took 0.3 s beside a reindex that finds nothing
+  changed, and up to 26 s beside one that reads every file again. The merge then succeeds: the daemon
+  has no limit on that wait, `av` gives up after 300 s (`AV_TIMEOUT_SECS`), and a merge that is cut
+  off there is finished by the next pass. Read in the code, not timed: another project's merge
+  waits as long.
+- **Idea.** One merge lock per project.
+- **Status.** Open.

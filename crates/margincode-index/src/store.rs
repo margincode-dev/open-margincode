@@ -129,8 +129,9 @@ pub trait CodeIndex: Send + Sync {
     async fn link_scope(&self, _repo: &str, _scope: &str) -> Result<()> {
         Ok(())
     }
-    /// The change `(repo, scope)` fully reflects, if recorded. Any `index_paths_at` or
-    /// `remove_paths` or `link_scope` on the scope clears it; whoever completes an index of one change records it.
+    /// The change `(repo, scope)` fully reflects, links included, if recorded. `remove_paths` and
+    /// any indexing that finds a changed file clear it;
+    /// whoever completes an index of one change records it.
     async fn scope_change(&self, repo: &str, scope: &str) -> Result<Option<ChangeId>>;
     async fn set_scope_change(&self, repo: &str, scope: &str, change: &ChangeId) -> Result<()>;
     /// Inserts `scope_overlays(repo, scope, main_at)` when missing. Does not touch overlay paths.
@@ -353,7 +354,7 @@ impl PgIndex {
         // trips dominated.
         let mut stats = IndexStats::default();
         let mut tx = self.pool.begin().await.map_err(ierr)?;
-        forget_scope_change(&mut tx, repo, scope).await?;
+        lock_scope(&mut tx, repo, scope).await?;
         let task_id = task_id_for_scope(&mut tx, repo, scope).await?;
 
         // input order is kept (it decides symbol ids); a repeated path keeps its last content
@@ -391,6 +392,11 @@ impl PgIndex {
                 changed.push((path, bytes, hash, key));
             }
         }
+        if changed.is_empty() {
+            tx.commit().await.map_err(ierr)?;
+            return Ok(stats);
+        }
+        forget_scope_change(&mut tx, repo, scope).await?;
         let keys: Vec<&str> = changed.iter().map(|(_, _, _, k)| k.as_str()).collect();
         let mut cache: HashMap<String, Vec<Symbol>> =
             sqlx::query_as::<_, (String, Json<Vec<Symbol>>)>(
@@ -927,15 +933,20 @@ async fn task_id_for_scope(
     Ok(id.map(TaskId))
 }
 
-/// Any write to a scope makes its recorded change unknown until a complete index records it again.
-/// Writers of one scope take turns: a merge while an import links would deadlock with it, or leave
-/// weights that count the wrong candidates.
-async fn forget_scope_change(conn: &mut PgConnection, repo: &str, scope: &str) -> Result<()> {
+/// Writers of one scope take turns, until the transaction ends: a merge while an import links
+/// would deadlock with it, or leave weights that count the wrong candidates.
+async fn lock_scope(conn: &mut PgConnection, repo: &str, scope: &str) -> Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("av.index:{repo}/{scope}"))
         .execute(&mut *conn)
         .await
         .map_err(ierr)?;
+    Ok(())
+}
+
+/// Any write to a scope makes its recorded change unknown until a complete index records it again.
+async fn forget_scope_change(conn: &mut PgConnection, repo: &str, scope: &str) -> Result<()> {
+    lock_scope(conn, repo, scope).await?;
     sqlx::query("DELETE FROM index_scopes WHERE repo = $1 AND scope = $2")
         .bind(repo)
         .bind(scope)
@@ -1014,7 +1025,7 @@ impl CodeIndex for PgIndex {
 
     async fn link_scope(&self, repo: &str, scope: &str) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(ierr)?;
-        forget_scope_change(&mut tx, repo, scope).await?;
+        lock_scope(&mut tx, repo, scope).await?;
         relink(&mut tx, repo, scope, None, self.max_fanout).await?;
         tx.commit().await.map_err(ierr)
     }

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Your notes move with you.** `av import memory.ndjson` reads what `av export` wrote back in, on
+  another computer or from your own to Margincode Cloud and back. Notes keep their ids, authors and
+  times, and a corrected, disputed or held note stays so. The same file twice adds nothing, and
+  neither do notes both computers read from the same git history. Every note passes the write screen
+  and the secret check again, whatever the file says; a rule agreed on elsewhere waits for a person
+  here; a file that looks like another project's is refused unless you add `--anyway`. `--dry-run`
+  says what would come in. The export now also carries when a task was reverted (`reverted_at`) and
+  the code a verdict was judged against (`anchor_hashes`). For code built on the daemon:
+  `Guarded::ImportRecords` is new.
 - **A project keeps following a branch whose history was rewritten.** `git commit --amend` or a
   rebase, then a forced push, stopped main for good: every advance answered `diverged`, and the
   records were judged against the old code. Main now goes with the rewritten branch, and with a

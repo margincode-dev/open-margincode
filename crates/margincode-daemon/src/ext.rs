@@ -138,6 +138,16 @@ pub enum Guarded<'a> {
     /// records the pre-read hook showed it. The route carries no actor. Asked once the
     /// repository is known to exist and before any row is read; a refusal reads nothing.
     ReadSessions { repo: &'a str },
+    /// `by` (as the request names them) would read an export's `records` records back into
+    /// `repo` (`POST /v1/repos/{name}/import/records`): their text, who wrote them, what
+    /// supersedes what and which verdicts are in effect are then the file's word, held records
+    /// among them. Asked once the file is known to be a whole export and the repository to exist,
+    /// for a dry run too, and before anything is written.
+    ImportRecords {
+        repo: &'a str,
+        by: &'a str,
+        records: usize,
+    },
 }
 
 /// What `Guarded::ReadHeld` would read.

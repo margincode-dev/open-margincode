@@ -20,6 +20,7 @@ mod flow;
 mod held;
 mod history;
 mod import_notes;
+mod import_records;
 mod indexing;
 mod live;
 mod mcp;

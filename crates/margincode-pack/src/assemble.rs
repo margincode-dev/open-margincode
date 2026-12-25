@@ -2148,20 +2148,17 @@ async fn resolve_anchor(
         _ => false,
     };
     let res = index.resolve(&ScopeView::new(repo, scope), a).await?;
-    let (exists, stale) = match &res {
-        AnchorResolution::Symbol(_) => (true, false),
-        AnchorResolution::PathOnly(_) | AnchorResolution::Stale => {
+    let (exists, stale) = match (&res, &a.symbol) {
+        (AnchorResolution::Symbol(_), _) | (AnchorResolution::PathOnly(_), None) => (true, false),
+        (AnchorResolution::PathOnly(_) | AnchorResolution::Stale, symbol) => {
             let bytes = match head {
                 Some(head) => vcs.read_file(repo, head, &a.path).await.ok(),
                 None => None,
             };
-            match (bytes, &a.symbol) {
+            match (bytes, symbol) {
                 (Some(bytes), Some(symbol)) => (true, !stands_for_file(&a.path, symbol, &bytes)),
                 (Some(_), None) => (true, false),
-                (None, _) => {
-                    let indexed = matches!(res, AnchorResolution::PathOnly(_));
-                    (indexed, !indexed)
-                }
+                (None, _) => (matches!(res, AnchorResolution::PathOnly(_)), true),
             }
         }
     };

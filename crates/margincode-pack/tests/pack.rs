@@ -543,9 +543,16 @@ async fn a_name_the_index_takes_no_symbol_for_is_stale_only_when_the_file_does_n
         .iter()
         .map(|(p, c)| (p.to_string(), c.as_bytes().to_vec()));
     fx.index
-        .index_paths("demo", "main", head.collect())
+        .index_paths("demo", &fx.task.slug, head.collect())
         .await
         .unwrap();
+    // the index still lists a file that the head no longer has
+    let gone = vec![("web/gone.tsx".to_string(), b"export {};\n".to_vec())];
+    let slug = &fx.task.slug;
+    fx.index.index_paths("demo", slug, gone).await.unwrap();
+    let at = vec![anchor("web/gone.tsx", Some("Gone"))];
+    let rec = record(fx.task.id, RecordKind::Note, "gone is lazy", "", at);
+    fx.store.add_record(rec).await.unwrap();
     for (summary, symbol) in [
         ("the cart is memoized", "Cart"),
         ("rates are per country", "taxRates"),
@@ -566,6 +573,7 @@ async fn a_name_the_index_takes_no_symbol_for_is_stale_only_when_the_file_does_n
     assert!(!stale("rates are per country"));
     assert!(stale("the basket was a class"));
     assert!(stale("part of a longer word"));
+    assert!(stale("gone is lazy"));
 }
 
 #[tokio::test]

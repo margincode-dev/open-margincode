@@ -16,6 +16,7 @@ mod history;
 mod hosts;
 mod import_notes;
 mod import_records;
+mod import_removed;
 mod live;
 mod mcp;
 mod memory;

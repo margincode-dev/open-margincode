@@ -2476,6 +2476,9 @@ av import memory.ndjson                # again: "nothing new: myrepo has the 171
 - **Nothing is doubled.** What is there already is left alone, notes that both computers read from the
   same git history, rule files or claude-mem database included. So you can go back and forth, and
   each file adds only what is new.
+- **A removed note stays out.** What a person took out with `av remove` does not come back with an older
+  file, nor does what the file quotes of it. Remove it on the other computer too: a removal is not
+  in the file.
 - **The text is checked like any new note's.** A note the write screen stops waits for a person
   (`av held`) whatever the file says, a held one stays held, and nothing is released. A note with a
   key in it, or one this version cannot store, is left out and named; the rest come in.
@@ -3533,7 +3536,9 @@ and, until PostgreSQL writes over them, the freed pages of its files and its wri
 
 A removed record is left out of every read an agent has and of every export. Reading its source
 again (`av init`'s rule files and git history, `av import claude-mem`) does not bring it back: a
-line that names the source, without the words, stays in its body for that. An agent that read it can
+line that names the source, without the words, stays in its body for that. Nor does reading an
+older export back into the project (`av import FILE`); another project, or another computer, takes
+the note from the file. An agent that read it can
 write it anew. A task's intent (its title and commits carry it too), a validation (a merge may
 rest on it) and a question that waits for an answer are refused with `422`.
 

@@ -326,7 +326,7 @@ async fn blank_quotes_of(tx: &mut Tx<'_>, repo: &str, id: RecordId) -> Result<()
 }
 
 /// The quotes `evidence` takes from the record of `hex` as `REMOVED_TEXT`; whether there was one.
-fn blank(evidence: &mut Value, hex: &str) -> bool {
+pub(crate) fn blank(evidence: &mut Value, hex: &str) -> bool {
     let mut any = false;
     for entry in evidence.as_array_mut().into_iter().flatten() {
         let named = entry["record"].as_str().unwrap_or_default().trim();

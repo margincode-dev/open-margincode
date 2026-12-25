@@ -102,6 +102,15 @@
 - **Lite mode starts at once after a hard stop.** When a machine or a container was cut off, the number
   Postgres left in its pid file could be another program's after the restart. The daemon asked that
   program to stop, waited two minutes, and failed to start. It now leaves that program alone.
+- **`av` works behind a proxy, and trusts what your computer trusts.** It ignored `HTTPS_PROXY`,
+  `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, and knew only the certificate authorities built into it. So
+  on a network that inspects HTTPS, or in a cloud sandbox, every command and hook failed with
+  `UnknownIssuer` or no connection at all while `curl` worked. It now follows those settings, and also
+  accepts a certificate from an authority in the system's store or in `SSL_CERT_FILE`. Certificates are
+  checked as strictly as before, a daemon on this machine is never asked through a proxy, and a
+  failed request says which setting it went through. With `HTTP_PROXY` set, put the host of a daemon
+  on your own network in `NO_PROXY`
+  ([reference](docs/reference.md#behind-a-proxy-or-on-a-network-that-checks-https)).
 
 ## 0.0.14 (2026-12-24)
 

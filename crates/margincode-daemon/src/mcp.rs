@@ -893,6 +893,15 @@ struct Ran {
     started: Option<(String, Option<i64>)>,
 }
 
+/// Where a task's files are, for an agent on another computer than the daemon's. `av submit` and
+/// not the `submit` tool: only the command sends what changed in the checkout.
+fn get_the_files(task: &str) -> String {
+    format!(
+        "not on this computer yet. In the project's folder run `av remote clone {task}` and work \
+         only in the folder it prints; when done, run `av submit` there (it sends your files)"
+    )
+}
+
 /// Runs one tool. The `Err` is a protocol error (unknown tool, bad arguments).
 async fn run_tool(
     st: &AppState,
@@ -903,13 +912,15 @@ async fn run_tool(
     phase: Option<crate::routing_api::NextPhase>,
 ) -> Result<Ran, RpcError> {
     let agent = s.agent.as_str();
+    let elsewhere = st.caller_elsewhere();
+    let checkout = elsewhere || args["checkout"] == true;
     let (method, uri, body, generation, render): Call = match name {
         "start_task" if args["title"].is_null() && args["goal"].is_null() => (
             "POST",
             "/v1/backlog/next".into(),
             Some(json!({"repo": args["repo"], "agent": agent, "session": sid,
                         "budget": args["budget"], "wait_secs": args["wait"],
-                        "remote_checkout": args["checkout"] == true})),
+                        "remote_checkout": checkout})),
             None,
             |r| {
                 if r["task"].is_null() && r["at_capacity"].is_object() {
@@ -978,7 +989,7 @@ async fn run_tool(
                 Some(
                     json!({"repo": args["repo"], "title": args["title"], "goal": args["goal"],
                                 "agent": agent, "session": sid, "budget": args["budget"],
-                                "remote_checkout": args["checkout"] == true}),
+                                "remote_checkout": checkout}),
                 ),
                 None,
                 |r| {
@@ -1001,7 +1012,7 @@ async fn run_tool(
                 enc(str_arg(args, "task_id").unwrap_or_default())
             ),
             Some(json!({"agent": agent, "budget": args["budget"],
-                        "remote_checkout": args["checkout"] == true})),
+                        "remote_checkout": checkout})),
             None,
             |r| {
                 format!(
@@ -1262,7 +1273,7 @@ async fn run_tool(
         "review_task" => (
             "GET",
             format!(
-                "/v1/tasks/{}/bundle?kind=pr&budget={}",
+                "/v1/tasks/{}/bundle?kind=pr&budget={}&remote_checkout={elsewhere}",
                 enc(str_arg(args, "task_id").unwrap_or_default()),
                 args["budget"].as_u64().unwrap_or(4000)
             ),
@@ -1308,7 +1319,7 @@ async fn run_tool(
                 "get_context" => {
                     let mut uri =
                         context_uri(&format!("/v1/tasks/{t}"), sid, s.client.as_deref(), args);
-                    if args["checkout"] == true {
+                    if checkout {
                         uri.push_str("&remote_checkout=true");
                     }
                     ("GET", uri, None, None, pack_text)
@@ -1451,12 +1462,17 @@ async fn run_tool(
     };
     let (status, mut out) = inner_with(st, method, &uri, body, generation, phase, Some(s)).await;
     // a render is a plain `fn`, so the daemon's path it would print is replaced here
-    if args["checkout"] == true
+    if checkout
         && ["start_task", "claim_task"].contains(&name)
-        && out["from"] != "review"
-        && out["task"]["workspace_path"].is_string()
+        && (elsewhere || out["from"] != "review")
+        && let Some(id) = out["task"]["id"].as_str()
     {
-        out["task"]["workspace_path"] = json!("your checkout");
+        let named = match (elsewhere, out["from"] == "review") {
+            (false, _) => "your checkout".to_owned(),
+            (true, false) => get_the_files(id),
+            (true, true) => format!("not on this computer; `av remote clone {id}` makes a copy"),
+        };
+        out["task"]["workspace_path"] = json!(named);
     }
     if status.is_success() {
         let mut started = None;

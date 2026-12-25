@@ -1337,7 +1337,9 @@ joined by U+200D shows as its parts, and one after a Devanagari virama is remove
 U+FE0F (text or emoji presentation) is kept right after a character that can take one: an emoji
 or symbol (a character outside ASCII that is not a letter, a space or a control), or a digit, `#`
 or `*` (keycaps); a second one in a row, one at the start or one after a letter is removed. Where a record is shown, the same characters are removed
-again, so a record stored before this rule is covered. Nothing is refused for any of it.
+again, so a record stored before this rule is covered. Nothing is refused for any of it. The title,
+goal and `why` of a backlog item lose the same characters when it is added, so that whoever accepts
+it reads all that an agent is given.
 
 Known limits: task titles and goals, backlog items, conventions and the rules' text, and an
 anchor's path and symbol are not checked for pack structure (an anchor is kept on one line); the
@@ -2589,6 +2591,62 @@ av import memory.ndjson                # again: "nothing new: myrepo has the 171
 64 MB; 20,000 notes (48 MB) took 23 seconds on a 4-core machine. The route, its answer and every
 rule are in [docs/record-format.md](record-format.md#reading-it-back-in-av-import-file).
 
+### Tasks picked up on your computer
+
+A task added on the board (or with `av post`) waits until an agent asks for work. There are three
+ways an agent on your own computer gets to it. In none of them does an agent you opened for your
+own work start a task by itself.
+
+- **A new session says so.** When Claude Code starts in a project (or after `/clear`), it shows
+  `1 task is waiting in shop: "Fix the login page". Say "take the next task" to have it done here.`
+  Your agent knows of it too, and is told not to take it unless you ask. Tools with no line of
+  their own for the person (Codex, Cursor, Grok and the others) get it in the agent's context,
+  which is asked to tell you. A task is told again after 20 hours. `AV_HOOK_WAITING=0` turns this
+  off.
+- **An idle Claude Code window asks.** While the window waits for you, `av hook idle` looks every 20
+  s (every minute after ten) for a new task that fits, and wakes the agent to ask whether to take
+  it. A half-typed message stays as it is. One task is asked about once on a computer, whichever
+  window gets there first, and a window asks once until you write in it. Each question is one short
+  answer from your model. It looks for 50 minutes after the window was last used (4 minutes with an
+  API key): that is how long Claude Code's cache of the conversation lasts, after which the same
+  question would cost the whole conversation again. `av hook idle --off` stops it on this computer
+  and `--on` brings it back; `AV_HOOK_IDLE_SECS` sets the time (`0` is off). It never runs in
+  `claude -p`, in a task, or outside a project.
+- **`av watch` does them.** Run in a project's folder without a command, it takes the project's
+  tasks as they are added and starts your own tool on each, with nobody at the keyboard: Claude
+  Code (`claude --permission-mode auto -p`, whose safety check still reviews what it runs) or Codex
+  (`codex exec --approve-for-me`, in its sandbox). `--for claude|codex` picks one; without it, the
+  one that is installed. It says at the start that it works without asking and uses your plan or
+  key. One task is done at a time on the computer, also with a watch in each of two projects;
+  `--max-agents N` allows more. A task the tool does not finish is not tried again by that watch;
+  its work is sent and kept, and the watch says in which folder. When the tool ends with an error on
+  two tasks in a row (signed out, or your plan's limit reached), the watch stops and leaves the
+  rest of the list alone. Reviews and merges stay with you.
+  `--once` does one task and ends, and `--every` and `--max-runs` work as with a command. Another
+  tool needs its command: `av watch --agent NAME -- <command>`
+  ([Many agents at once](#many-agents-at-once)).
+
+**Whose tasks.** What a task says is an instruction to the agent that does it. Where people sign in
+(Margincode Cloud), `av watch` therefore takes only what you added or accepted: not what another
+member or an agent of theirs wrote, not a hosted agent's, and not your own task when someone else
+sent it back. It says how many of those wait, and `av watch --anyone` takes them too. A session's
+first line and the question of an idle window name who wrote a task when it was not you, so that you
+say yes to it knowingly, and a session that finished a task goes on by itself only with yours. A
+daemon on another machine that does not know its people cannot tell whose a task is: there `av
+watch` starts only with `--anyone`. On your own computer's daemon every task is yours. A command
+after `--` gets every task that fits, whoever wrote it.
+
+`av next` takes the next task by hand, and `av next --item ID` one certain task (a backlog item's or
+a task's id), whatever its tags and whichever agent it is kept for, since you picked it.
+
+**Where the files are.** With the daemon on this computer, in its workspace of the task. With a
+daemon on another machine (Margincode Cloud, a team's server), `av next`, `claim`, `task start` and
+`watch` make a checkout of the task at `.av/tasks/<task>` inside the project and print it. `/.av/tasks/`
+goes into the project's `.git/info/exclude`, so git does not list it. A task that comes back to
+you goes on in the folder it had. When a new checkout is made, those of merged or abandoned tasks
+are removed if their last use is over a day ago and nothing in them was left unsent; files git
+ignores, such as build output, go with them. See [An agent on another host](#an-agent-on-another-host).
+
 ### Many agents at once
 
 Run as many agents as you like on one daemon. There is no seat cap: each distinct agent
@@ -2732,6 +2790,7 @@ av next                                    # as an agent: the next job that fits
 av next --wait 50                          # ... waiting up to 50 s for one
 av next --take review,merge                # only reviews and merges (--take work: never reviews)
 av next --skip TASK_ID                     # pass over that task this time (repeatable, at most 64)
+av next --item ID                          # only this one: a backlog item's or a task's id
 av next --checkout ~/src/next-job          # work in a checkout there (a daemon on another host)
 av handoff --done … --remaining … --needs image   # hand off to an agent that has the tag
 av --agent grok watch -- grok -p "take your next av job"   # start grok only when work fits it
@@ -2771,7 +2830,16 @@ tasks (one without tags keeps its item's tags, with the same exception), open ta
 quiet for a whole lease (the owner may resume its own), and backlog items. A review offered to one
 agent is reserved for it for 10 minutes. `wait_secs` (MCP `wait`, CLI `--wait`, at most 50) holds
 the call until something fits; `dry_run` says what it would give without taking it, which is what
-`av watch` polls. `skip_tasks` (a list of task ids, at most 64, CLI `--skip`) makes that one call
+`av watch` polls: `would`, then `waiting`, the first five that fit the caller now, in order, and
+`waiting_total`, how many there are. `item` (a backlog item's or a task's id, CLI `--item`) limits
+the call to that one, and gives it whatever its tags and reserve window: a person picked it.
+`own: true` limits it to work whose words come from the caller's own person or their agents: who
+posted the item, or accepted it, and for a task that exists also the agent that had it and the
+reviewer who sent it back. The answer's `own_only` says whether the daemon can tell (only where an
+extension knows the callers, `CallerResolver::is_own`; elsewhere nothing is held back) and `others`
+how many it held back. Where it can tell, each of `waiting` has `by`, whose words it carries, and
+`own`.
+`skip_tasks` (a list of task ids, at most 64, CLI `--skip`) makes that one call
 pass over those tasks: it does not offer, claim, resume or reserve them, and a waiting call does
 not answer with one. Nothing about them changes; the next call without the list may get them.
 More than 64 is a `400`, an entry that is not a task id a `422`, and an id that names no task is
@@ -2827,6 +2895,7 @@ new.
 export AV_URL=http://daemon-host:7420 AV_TOKEN=...      # the daemon on the other machine
 av task start --repo pantry --title "Atomic save" --goal "..." --checkout ~/src/atomic-save
 av remote clone <task-id> ~/src/atomic-save             # or: a checkout of a task that exists
+av next                                                 # with no --checkout: at .av/tasks/<task> in the project
 cd ~/src/atomic-save
 av checkpoint                    # sends `git diff` since the last sync; the daemon applies + snapshots
 av remote pull                   # takes the daemon's head (after `av sync`, a same-host edit, ...)
@@ -2842,8 +2911,8 @@ files; resolve them and `av checkpoint` again. The local edits are also kept as 
 before the pull, named in the message if they could not be put back.
 
 **Something to look at with the work.** When the server shows people what finished work looks like
-(Margincode Cloud does, the Community daemon does not), it says so when a task is checked out, and
-`av submit` sends it the files the agent put in `target/av-show` at the top of the task's files: the
+(Margincode Cloud does, the Community daemon does not), it says so when a task is checked out, also
+in what `av watch` tells its tool, and `av submit` sends it the files the agent put in `target/av-show` at the top of the task's files: the
 first four by name, pictures (`.png`, `.jpg`, up to 2 MB each) and texts (`.txt`, `.log`, `.md`; the
 last 16 KB, with what looks like a key blanked). Everybody in the workspace can see them. A picture is
 not searched for keys.
@@ -3958,7 +4027,7 @@ opens with a warning naming the culprit merge.
   does the same anywhere, for example with the plugin turned on only in a project's
   `.claude/settings.json`); after `claude plugin uninstall margincode@margincode`, run `av init`
   again to get the hooks in `settings.json`. `av uninstall` does not touch the plugin.
-- **Claude Code**: `integrations/claude-code/install.sh` (needs `jq`) copies three hooks to `~/.claude/av-hooks/` and
+- **Claude Code**: `integrations/claude-code/install.sh` (needs `jq`) copies the hooks to `~/.claude/av-hooks/` and
   merges them into `~/.claude/settings.json` (previous file kept as `settings.json.bak`; running it again replaces
   them). `SessionStart` prints an 800-token pack for the task of the session's directory (a fresh pack session at
   start-up, after compaction or after `/clear`, so a new Claude Code process gets everything even when `av next` already
@@ -3996,7 +4065,8 @@ opens with a warning naming the culprit merge.
   **Keep agents busy.** After that check, `Stop` asks the daemon for this agent's next work (a dry run of
   `POST /v1/backlog/next`, the call `av watch` polls). If something fits (queued work, a review, a handoff or an
   abandoned task), it blocks the stop with `av: <what is waiting> - call start_task with no title`, so the agent
-  carries on instead of idling. Claude Code's hook given no name (no `--agent`, no `AV_AGENT`) asks as the task's owner,
+  carries on instead of idling. Where people sign in it names only its own person's work, by
+  `av next --item ID`. Claude Code's hook given no name (no `--agent`, no `AV_AGENT`) asks as the task's owner,
   not as `agent`. For the session that owns the task, that is the name its own MCP tools act under (Claude
   Code's `claude-code`), so the hook does not offer it its own task as a review. An unnamed session in a task
   it does not own (a previous owner still running after a claim over MCP) is asked for as the owner too; give
@@ -4007,6 +4077,12 @@ opens with a warning naming the culprit merge.
   agent session at most `AV_HOOK_MAX_CONTINUES` times (default 20, counted in `.av-task`), and a daemon that
   cannot be reached allows the stop (below). `install.sh` sets the hook's timeout to `AV_HOOK_WAIT_SECS` + 60 s,
   so run it again after changing the wait: `AV_HOOK_WAIT_SECS=120 integrations/claude-code/install.sh`.
+
+  **Tasks that wait.** Outside a task, `SessionStart` tells you which tasks nobody has, and
+  `av hook idle`, on `SessionStart` and `Stop` with `async` and `asyncRewake`, asks about a new one
+  while the window is idle: [Tasks picked up on your computer](#tasks-picked-up-on-your-computer).
+  To know that the window is idle, it looks at the time and the size of the conversation's file,
+  never into it. What was told is kept in `$AV_HOME/told` (one empty file per task, 60 days).
 
   **When the daemon does not answer.** Each hook waits on the daemon for at most its budget, all its
   requests together: `session-start` 15 s, or 35 s for a daemon on another machine, which may be a

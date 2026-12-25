@@ -127,9 +127,12 @@ fn token_may_go_to(url: &str) -> bool {
     if url.starts_with("https://") {
         return true;
     }
-    if !url.starts_with("http://") {
-        return false;
-    }
+    url.starts_with("http://") && on_this_machine(&url)
+}
+
+/// Whether the daemon at `url` is this machine's own.
+pub fn on_this_machine(url: &str) -> bool {
+    let url = url.trim().to_ascii_lowercase();
     let host = host_of(&url);
     host == "localhost"
         || host

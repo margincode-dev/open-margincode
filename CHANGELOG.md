@@ -8,6 +8,31 @@
   leaves the file alone. The line for the terminal that is open is the last thing on the screen.
 - **The installers say which copy of `av` they changed.** WSL and Windows each have one, and an update of
   one leaves the other as it was. `install.sh` in WSL and `install.ps1` on a computer with WSL say so.
+- **A task added on the board finds an agent on your computer, and never by surprise.** Before, it
+  waited until someone typed the right sentence in a terminal. Now:
+  - A new session says which tasks wait: *"2 tasks are waiting in shop: ... Say "take the next
+    task" to have it done here."* An agent you opened for your own work never takes one by itself.
+    Each task is told once a day. `AV_HOOK_WAITING=0` turns it off.
+  - An open Claude Code window that is doing nothing asks when a task is added, without touching
+    what you were typing. It asks once per task and spends one short answer of your model. `av hook
+    idle --off` turns it off on this computer.
+  - `av watch`, now also without a command, keeps the computer ready: it takes the project's tasks
+    as they are added and your own Claude Code or Codex does them, one at a time on the computer
+    (`--max-agents` for more), each in its own copy of the project. It works without asking, on your
+    plan or key, until you press Ctrl+C or the tool fails on two tasks in a row.
+  - What a task says is an instruction to your agent, so on a board with members `av watch` takes only
+    what you added or accepted; `av watch --anyone` also takes what other people and agents wrote. A
+    session names who wrote a task when it was not you, and one that finished a task goes on by
+    itself only with yours. Characters nobody can see are taken out of a task when it is added, so
+    you accept all of what your agent is told. `POST /v1/backlog/next` has `own` for it, and the extension trait
+    `CallerResolver` has `author` and `is_own`, both with a default.
+- **The files of a task come along when the server is on another machine.** `av next`, `av claim`
+  and `av task start` printed a folder that did not exist on your computer. They now make a copy
+  of the project under `.av/tasks/<task>` inside it, hidden from git, and `av submit` there sends
+  your changes. An agent connected over MCP is told how to get it. The copy of a task that ended is
+  removed a day later when all of its work was sent. `av remote clone ID` needs no folder any more.
+- **`av next --item ID`** takes one certain task, whatever its tags. `POST /v1/backlog/next` takes `item`, and its
+  `dry_run` answers `waiting` (the first five that fit) and `waiting_total` beside `would`.
 - **From a board to a working agent in one line.** The line a board gives you
   (`curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start URL CODE`, or
   `npx --yes margincode@latest start URL CODE`) installs `av`, signs in with the one-time code, sends

@@ -13,10 +13,11 @@ use super::*;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0";
 
 /// (seat and query, claim generation, body) of each file sent.
-type Got = Arc<Mutex<Vec<(String, String, Vec<u8>)>>>;
+pub(super) type Got = Arc<Mutex<Vec<(String, String, Vec<u8>)>>>;
 
-/// A server that takes files, but none with `bad` in its name; with `asks` it says so when asked.
-fn server(asks: bool) -> (Daemon, Got) {
+/// What a server that takes files answers, but none with `bad` in its name; with `asks` it says so
+/// when asked.
+pub(super) fn takes(asks: bool) -> (axum::Router, Got) {
     let got = Got::default();
     let keep = got.clone();
     let take = async move |Param((_, seat)): Param<(String, String)>,
@@ -40,6 +41,11 @@ fn server(asks: bool) -> (Daemon, Got) {
         let say = get(async || r#"{"say": "Leave pictures in target/av-show."}"#);
         more = more.route("/v1/tasks/{id}/show", say);
     }
+    (more, got)
+}
+
+fn server(asks: bool) -> (Daemon, Got) {
+    let (more, got) = takes(asks);
     (start_daemon_serving("127.0.0.1", None, more), got)
 }
 
@@ -233,4 +239,37 @@ fn one_setting_turns_it_off() {
     let mut args = vec!["task", "start", "--repo", "demo", "--title", "More"];
     args.extend(["--goal", "g", "--checkout", more.to_str().unwrap()]);
     assert!(!off(&args, scratch.path()).contains("av-show"));
+}
+
+/// Nobody named a folder: `av` made the checkout by itself, and it says the same.
+#[test]
+fn a_checkout_av_makes_by_itself_is_told_too() {
+    const ASKED: &str = "\nLeave pictures in target/av-show.\n";
+    let (d, project) = project_elsewhere_serving(takes(true).0);
+    let here = project.path().join("demo");
+    let next = ok(av(&d, &here, &["next"]));
+    assert!(next.ends_with(ASKED), "{next}");
+    let off = av_command(&d.url, &here)
+        .args(["task", "start", "--repo", "demo", "--title", "Quiet"])
+        .args(["--goal", "g"])
+        .env("AV_SHOW", "off")
+        .output()
+        .unwrap();
+    assert!(!ok(off).contains("av-show"));
+    let start = ["task", "start", "--repo", "demo", "--title", "Two"];
+    let started = ok(av(&d, &here, &[&start[..], &["--goal", "g"]].concat()));
+    assert!(started.ends_with(ASKED), "{started}");
+
+    let dir = here.join(".av/tasks/two");
+    let note = ["record", "--kind", "note", "--summary", "half of it"];
+    ok(av(&d, &dir, &note));
+    ok(av(
+        &d,
+        &dir,
+        &["handoff", "--done", "half", "--remaining", "rest"],
+    ));
+    let id = started.split("task: ").nth(1).unwrap();
+    let id = id.split(' ').next().unwrap();
+    let claimed = ok(av(&d, &here, &["--agent", "other", "claim", id]));
+    assert!(claimed.ends_with(ASKED), "{claimed}");
 }

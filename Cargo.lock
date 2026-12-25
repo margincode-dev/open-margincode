@@ -2834,6 +2834,7 @@ dependencies = [
 name = "margincode-cli"
 version = "0.0.14"
 dependencies = [
+ "async-trait",
  "axum 0.8.9",
  "chrono",
  "clap",

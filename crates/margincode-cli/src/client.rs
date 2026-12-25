@@ -60,6 +60,7 @@ pub struct Client {
     caller: Option<String>,
     warned: Cell<bool>,
     budget: Option<Budget>,
+    background: bool,
 }
 
 /// How long a hook may wait on the daemon, all its requests together: the sum of each request's
@@ -176,6 +177,7 @@ impl Client {
             caller,
             warned: Cell::new(false),
             budget: None,
+            background: false,
         }
     }
 
@@ -194,6 +196,22 @@ impl Client {
                 failed: Cell::new(false),
                 timed_out: Cell::new(false),
             }),
+            background: self.background,
+        }
+    }
+
+    /// The same daemon for looks that no person waits for: they neither wake a sleeping workspace
+    /// nor keep one awake, and warn of nothing.
+    pub fn in_background(&self) -> Client {
+        Client {
+            base: self.base.clone(),
+            agent: agent(&self.base, CONNECT.min(self.overall), self.overall),
+            overall: self.overall,
+            token: self.token.clone(),
+            caller: self.caller.clone(),
+            warned: Cell::new(true),
+            budget: None,
+            background: true,
         }
     }
 
@@ -335,7 +353,10 @@ impl Client {
     /// Every request says it comes from `av` (`X-Av-Client`): the daemon stores records written
     /// through it with source `cli` (or `hook`, for the Stop hook's draft). A claim, not proof.
     fn authed(&self, req: ureq::Request) -> Result<ureq::Request> {
-        let req = req.set("X-Av-Client", "cli");
+        let mut req = req.set("X-Av-Client", "cli");
+        if self.background {
+            req = req.set("X-Av-Background", "1");
+        }
         let req = match &self.token {
             Some(t) => {
                 if !is_valid_header_value(t) {

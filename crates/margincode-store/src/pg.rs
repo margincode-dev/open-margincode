@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use globset::Glob;
+use margincode_core::hidden;
 use margincode_core::private;
 use margincode_core::routing::{self, BacklogEntry, BacklogState};
 use margincode_core::*;
@@ -1561,12 +1562,17 @@ impl IntentStore for PgStore {
     }
 
     async fn post_backlog(&self, item: routing::NewBacklogItem) -> Result<BacklogEntry> {
+        // a person says yes to what they can see of it
+        let seen = |text: &str| private::strip(&hidden::strip(text)).into_owned();
         let (repo, title, goal) = (
             non_blank("repo", &item.repo)?,
-            non_blank("title", &private::strip(&item.title))?,
-            non_blank("goal", &private::required("this item's goal", &item.goal)?)?,
+            non_blank("title", &seen(&item.title))?,
+            non_blank(
+                "goal",
+                &private::required("this item's goal", &hidden::strip(&item.goal))?,
+            )?,
         );
-        let why = item.why.as_deref().map(private::strip);
+        let why = item.why.as_deref().map(seen);
         self.refuse_secret(
             "this backlog item",
             secretscan::first_secret([&title, &goal, why.as_deref().unwrap_or_default()]),

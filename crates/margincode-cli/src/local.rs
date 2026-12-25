@@ -958,6 +958,19 @@ fn claude_hook(sub: &str) -> Value {
     h
 }
 
+/// `av hook idle`, which Claude Code runs in the background and which wakes the window when it
+/// exits 2 (code.claude.com/docs/en/hooks, `asyncRewake`).
+fn idle_hook() -> Value {
+    let mut h = claude_hook("idle");
+    h["command"] = json!(finding_av(format!(
+        "command -v av >/dev/null 2>&1 && av hook idle; [ $? -eq {} ] && exit 2; exit 0",
+        crate::hook::WAKE
+    )));
+    h["async"] = json!(true);
+    h["asyncRewake"] = json!(true);
+    h
+}
+
 /// The tools after which `av hook outside` reports outside content: web fetch and search, the
 /// shells (it reports only a command that downloads) and every MCP tool (it skips av's own).
 pub const OUTSIDE_MATCHER: &str = "^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$";
@@ -971,7 +984,7 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
     let add = [
         (
             "SessionStart",
-            vec![json!({ "hooks": [claude_hook("session-start --outside-hook")] })],
+            vec![json!({ "hooks": [claude_hook("session-start --outside-hook"), idle_hook()] })],
         ),
         (
             "PostToolUse",
@@ -986,7 +999,10 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
             "PreToolUse",
             vec![json!({ "matcher": "Read|Edit|MultiEdit", "hooks": [claude_hook("pre-read")] })],
         ),
-        ("Stop", vec![json!({ "hooks": [claude_hook("stop")] })]),
+        (
+            "Stop",
+            vec![json!({ "hooks": [claude_hook("stop"), idle_hook()] })],
+        ),
     ];
     let hooks = settings
         .as_object_mut()
@@ -1370,12 +1386,13 @@ fn hooks_without_ours(path: &Path) -> Result<agents::Undo> {
 }
 
 /// The scripts `integrations/claude-code/install.sh` copies into `~/.claude/av-hooks/`.
-const INSTALL_SH_HOOKS: [&str; 5] = [
+const INSTALL_SH_HOOKS: [&str; 6] = [
     "session-start.sh",
     "pre-read.sh",
     "post-edit.sh",
     "outside.sh",
     "stop.sh",
+    "idle.sh",
 ];
 
 /// One file `av uninstall` checks, and what it would do to it.
@@ -2200,6 +2217,7 @@ mod tests {
                 "pre-read" => json!(10),
                 "post-edit" => json!(30),
                 "outside" => json!(10),
+                "idle" => json!(3060),
                 _ => json!(default_wait),
             };
             assert_eq!(hook.4, "bash", "{hook:?}");
@@ -2209,6 +2227,18 @@ mod tests {
             expected,
             "the plugin's hooks.json and install_claude_hooks differ"
         );
+        for hooks in [&plugin["hooks"], &written["hooks"]] {
+            for event in ["SessionStart", "Stop"] {
+                let idle = &hooks[event][0]["hooks"][1];
+                assert_eq!(idle["async"], true, "{idle}");
+                assert_eq!(idle["asyncRewake"], true, "{idle}");
+                let command = idle["command"].as_str().unwrap();
+                assert!(
+                    command.ends_with("av hook idle; [ $? -eq 10 ] && exit 2; exit 0"),
+                    "{command}"
+                );
+            }
+        }
         let start = plugin["hooks"]["SessionStart"][0]["hooks"][0]["command"]
             .as_str()
             .unwrap();
@@ -2858,7 +2888,7 @@ mod tests {
             &json!({ "model": "x", "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": command }] }] } })
                 .to_string(),
         );
-        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 7);
+        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 8);
         assert!(!dir.exists());
         same_config(&settings, r#"{"model":"x"}"#);
 
@@ -2895,7 +2925,10 @@ mod tests {
         let dir = home.path().join(".claude/av-hooks");
         std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&target, &dir).unwrap();
-        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 5);
+        assert_eq!(
+            uninstall_in(home.path(), &[Agent::Claude], false),
+            INSTALL_SH_HOOKS.len()
+        );
         assert!(dir.is_symlink());
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
     }

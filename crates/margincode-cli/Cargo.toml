@@ -38,6 +38,7 @@ tempfile = "3"
 libc = "0.2"
 
 [dev-dependencies]
+async-trait.workspace = true
 margincode-daemon = { path = "../margincode-daemon" }
 margincode-index = { path = "../margincode-index" }
 margincode-store = { path = "../margincode-store" }

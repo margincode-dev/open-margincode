@@ -206,7 +206,7 @@ fn takes_job(agent: Agent) -> bool {
 }
 
 /// `program` in a directory of `PATH`: with a Windows ending there.
-fn find(program: &str) -> Option<PathBuf> {
+pub fn find(program: &str) -> Option<PathBuf> {
     let endings: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd", ".bat"]
     } else {

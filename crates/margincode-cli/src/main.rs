@@ -9,6 +9,7 @@ mod disk;
 mod dream;
 mod edited;
 mod footprint;
+mod handed;
 mod hook;
 mod import_file;
 mod local;
@@ -18,6 +19,7 @@ mod notes;
 mod outcomes;
 mod pr_check;
 mod pull;
+mod ready;
 mod remote;
 mod remove;
 mod rule_check;
@@ -28,6 +30,7 @@ mod start;
 mod target_dir;
 mod taskfile;
 mod trust;
+mod waiting;
 mod watch;
 
 use std::path::{Path, PathBuf};
@@ -35,6 +38,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use client::{CliError, Client, Result};
+use handed::{Folder, Handed};
 use margincode_agentrun::slots::{self, Kind};
 use margincode_core::{MAX_SUMMARY_CHARS, RecordKind, fit_summary};
 use serde_json::{Value, json};
@@ -751,7 +755,8 @@ enum Cmd {
         state: Option<String>,
     },
     /// Take the next task that fits --agent: a backlog item (a new workspace and a pack) or a
-    /// handed-off task that names tags the agent has (the handoff bundle).
+    /// handed-off task that names tags the agent has (the handoff bundle). When the daemon is on
+    /// another computer, the task's files come to `.av/tasks/<slug>` in this project.
     Next {
         #[arg(long)]
         repo: Option<String>,
@@ -768,12 +773,20 @@ enum Cmd {
         /// comma-separate, at most 64.
         #[arg(long, value_name = "TASK_ID", value_delimiter = ',')]
         skip: Vec<uuid::Uuid>,
+        /// Only this backlog item or task (its id).
+        #[arg(long, value_name = "ID")]
+        item: Option<uuid::Uuid>,
         /// Work in a checkout in DIR on this host instead of the daemon's workspace, as `task
         /// start --checkout` does. A review is printed as without it.
         #[arg(long, value_name = "DIR", value_parser = parse_local_path)]
         checkout: Option<PathBuf>,
     },
-    /// Run an agent command whenever work fits --agent: looks every --every seconds without taking
+    /// Keep this computer ready: without a command, take this project's tasks as they are added and do
+    /// them with your own Claude Code or Codex, one at a time on this computer (--max-agents), each
+    /// in a copy of its own under `.av/tasks`. It works without asking, on your plan or key, until
+    /// you stop it (Ctrl+C).
+    ///
+    /// With a command, run it whenever work fits --agent: looks every --every seconds without taking
     /// anything, then runs the command (with AV_AGENT and AV_URL set, and AV_HOOK_WAIT_SECS=0 unless
     /// set for av watch, so the agent's Stop hook does not also wait for work) and waits for it. The
     /// command takes the work itself, e.g. `av watch --agent grok -- grok -p "take your next av task"`.
@@ -800,8 +813,17 @@ enum Cmd {
         /// per watch; it counts as a run.
         #[arg(long, value_name = "D", value_parser = dream::parse_every, requires = "repo")]
         dream: Option<std::time::Duration>,
+        /// Without a command: the tool that does the tasks, `claude` or `codex` (default: the
+        /// one that is installed, `claude` when both are).
+        #[arg(long = "for", value_name = "TOOL", conflicts_with = "cmd")]
+        tool: Option<agents::Agent>,
+        /// Without a command: also take tasks that other people and agents wrote. Without it, on
+        /// a board with members, only what you added or accepted: a task's text is an
+        /// instruction to your tool. A command always gets every task that fits.
+        #[arg(long, conflicts_with = "cmd")]
+        anyone: bool,
         /// The agent command, after `--`.
-        #[arg(last = true, required = true)]
+        #[arg(last = true)]
         cmd: Vec<String>,
     },
     /// A second look at records: start an agent that checks the records the daemon chose
@@ -1136,6 +1158,18 @@ enum HookCmd {
     /// then, if av has work that fits this agent, keep it going (waits up to AV_HOOK_WAIT_SECS,
     /// default 600, 0 = off; at most AV_HOOK_MAX_CONTINUES, default 20, continues per session).
     Stop,
+    /// In the background of an idle Claude Code window without a task: when a task is added to its
+    /// project, wake the agent so that it asks whether to do it. Once per task on this computer;
+    /// it uses your model for that one question. For up to AV_HOOK_IDLE_SECS (default 3000, 240
+    /// with an API key, 0 = off) after the window was last used.
+    Idle {
+        /// Never ask this on this computer.
+        #[arg(long, conflicts_with = "on")]
+        off: bool,
+        /// Ask again.
+        #[arg(long)]
+        on: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1513,8 +1547,8 @@ enum TaskCmd {
 
 #[derive(Subcommand)]
 enum RemoteCmd {
-    /// Make DIR (default: the task's slug) a git checkout of the task at its head. `av checkpoint`,
-    /// the hooks, `submit`, `record`, `handoff` and `sync` there send its changes as patches.
+    /// Make DIR (default: `.av/tasks/<slug>` in this project, which git does not list) a git
+    /// checkout of the task at its head. `av checkpoint`, the hooks, `submit`, `record`, `handoff` and `sync` there send its changes as patches.
     Clone {
         /// Task id.
         task: String,
@@ -3103,29 +3137,21 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 show::invite(&client, s(&task["id"]));
                 return Ok(());
             }
-            let workspace = PathBuf::from(s(&task["workspace_path"]));
-            let (agent, aliases) = taskfile::owned_by(&client, task);
-            let tf = TaskFile {
-                task: s(&task["id"]).to_owned(),
-                session: session.clone(),
-                generation: task["generation"].as_i64(),
-                agent,
-                aliases,
-                last_checkpoint_ms: None,
-                nudged_session: None,
-                draft_text: None,
-                drafted_session: None,
-                told_session: None,
-                continue_session: None,
-                continues: 0,
-                remote: None,
-            };
-            write_taskfile(&workspace, &tf);
-            println!("workspace: {}", workspace.display());
+            let folder = Folder::of(
+                &client,
+                task,
+                &session,
+                task["generation"].as_i64(),
+                &cwd()?,
+            )?;
+            folder.print();
             println!("task: {} ({})", s(&task["id"]), s(&task["slug"]));
             println!("session: {session}\n");
-            println!("{}", s(&r["pack"]["markdown"]));
+            println!("{}", folder.named_in(s(&r["pack"]["markdown"])));
             print_receipt(&r["pack"]);
+            if folder.is_checkout() {
+                show::invite(&client, s(&task["id"]));
+            }
         }
         Cmd::Checkpoint => {
             let (task, _) = resolve_task(&cli)?;
@@ -3153,16 +3179,20 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             cmd: RemoteCmd::Clone { task, dir },
         } => {
             let r = client.get(&format!("/v1/tasks/{task}"), &[])?;
-            let slug = s(&r["task"]["slug"]).to_owned();
-            let dir = dir.clone().unwrap_or_else(|| PathBuf::from(&slug));
+            let task = &r["task"];
             let session = cli
                 .session
                 .clone()
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let c = remote::clone(&client, task, &dir, &session)?;
+            let dir = match dir {
+                Some(dir) => {
+                    remote::clone(&client, s(&task["id"]), dir, &session)?;
+                    dir.clone()
+                }
+                None => remote::checkout_here(&client, task, &session, &cwd()?)?,
+            };
             println!("checkout: {}", dir.display());
-            println!("task: {} ({slug})", s(&r["task"]["id"]));
-            println!("head: {}", short(s(&c["head_change"])));
+            println!("task: {} ({})", s(&task["id"]), s(&task["slug"]));
             println!("session: {session}");
             show::invite(&client, s(&r["task"]["id"]));
         }
@@ -4154,6 +4184,22 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             HookCmd::PreRead => hook::pre_read(&client),
             HookCmd::Outside => hook::outside(&client),
             HookCmd::Stop => hook::stop(&client, &hook::hook_agent(&cli.agent)),
+            HookCmd::Idle { off: true, .. } => {
+                hook::idle_switch(false).map_err(|e| CliError::Local(e.to_string()))?;
+                println!(
+                    "An idle Claude Code window on this computer no longer asks about new tasks. \
+                     `av hook idle --on` brings the questions back."
+                );
+            }
+            HookCmd::Idle { on: true, .. } => {
+                hook::idle_switch(true).map_err(|e| CliError::Local(e.to_string()))?;
+                println!("An idle Claude Code window on this computer asks about new tasks again.");
+            }
+            HookCmd::Idle { .. } => {
+                if hook::idle(&client, &hook::hook_agent(&cli.agent)) {
+                    std::process::exit(hook::WAKE);
+                }
+            }
         },
         Cmd::Search { query, repo, limit } => {
             let repo = match read_repo(&cli, &client, repo) {
@@ -4604,32 +4650,16 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 &json!({"agent": cli.agent, "budget": budget}),
             )?;
             let task = &r["task"];
-            let workspace = PathBuf::from(s(&task["workspace_path"]));
             let session = s(&r["session"]).to_owned();
-            let (agent, aliases) = taskfile::owned_by(&client, task);
-            write_taskfile(
-                &workspace,
-                &TaskFile {
-                    task: s(&task["id"]).to_owned(),
-                    session: session.clone(),
-                    generation: r["generation"].as_i64(),
-                    agent,
-                    aliases,
-                    last_checkpoint_ms: None,
-                    nudged_session: None,
-                    draft_text: None,
-                    drafted_session: None,
-                    told_session: None,
-                    continue_session: None,
-                    continues: 0,
-                    remote: None,
-                },
-            );
-            println!("workspace: {}", workspace.display());
+            let folder = Folder::of(&client, task, &session, r["generation"].as_i64(), &cwd()?)?;
+            folder.print();
             println!("task: {} ({})", s(&task["id"]), s(&task["slug"]));
             println!("session: {session}");
             println!("generation: {}\n", r["generation"]);
-            println!("{}", s(&r["bundle"]["markdown"]));
+            println!("{}", folder.named_in(s(&r["bundle"]["markdown"])));
+            if folder.is_checkout() {
+                show::invite(&client, s(&task["id"]));
+            }
         }
         Cmd::Agent {
             cmd:
@@ -4892,22 +4922,39 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             once,
             max_agents,
             dream,
+            tool,
+            anyone,
             cmd,
         } => {
+            let mut max_agents = *max_agents;
+            let work = if cmd.is_empty() {
+                if dream.is_some() {
+                    return Err(CliError::Local(
+                        "--dream needs the agent command, after `--`".into(),
+                    ));
+                }
+                let named = hook::agent_named().then_some(cli.agent.as_str());
+                let ready =
+                    ready::Ready::here(&client, repo.as_deref(), *tool, named, *anyone, &cwd()?)?;
+                ready.print(*max_agents.get_or_insert(1));
+                watch::Work::Tasks(ready)
+            } else {
+                watch::Work::Command(cmd)
+            };
             let outcome = watch::run(
                 &client,
                 &watch::Watch {
-                    agent: &cli.agent,
+                    agent: work.agent(&cli.agent),
                     url: &url,
                     repo: repo.as_deref(),
                     every: std::time::Duration::from_secs((*every).max(1)),
                     max_runs: *max_runs,
                     once: *once,
-                    max_agents: *max_agents,
+                    max_agents,
                     dream: *dream,
                     slots_dir: Kind::Agents.host_dir(),
                     dreams_dir: margincode_agentrun::slots::av_home().join("dreams"),
-                    cmd,
+                    work: &work,
                 },
             );
             dream::die_of_caught_signal(&outcome);
@@ -5107,6 +5154,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             wait,
             take,
             skip,
+            item,
             checkout,
         } => {
             if let Some(dir) = checkout {
@@ -5119,7 +5167,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             let r = client.post_naming_owner(
                 "/v1/backlog/next",
                 &json!({"repo": repo, "agent": cli.agent, "session": session, "budget": budget,
-                        "wait_secs": wait, "take": take, "skip_tasks": skip,
+                        "wait_secs": wait, "take": take, "skip_tasks": skip, "item": item,
                         "remote_checkout": checkout.is_some()}),
             )?;
             if r["task"].is_null() && r["at_capacity"].is_object() {
@@ -5128,6 +5176,15 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                     "You hold {open} open task{}, your limit: submit or hand off one before \
                      taking new work. Reviews of others' work are still offered.",
                     if open == 1 { "" } else { "s" }
+                );
+                return Ok(());
+            }
+            if let Some(item) = item
+                && r["task"].is_null()
+            {
+                println!(
+                    "{item} is not waiting: it is taken or gone, or it waits for another task. \
+                     `av backlog` lists what is there."
                 );
                 return Ok(());
             }
@@ -5148,65 +5205,53 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                     s(&task["slug"]),
                     s(&task["owner_agent"])
                 );
-                println!("workspace: {}", s(&task["workspace_path"]));
+                let workspace = s(&task["workspace_path"]);
+                if Path::new(workspace).is_dir() {
+                    println!("workspace: {workspace}");
+                } else {
+                    println!(
+                        "workspace: on another computer; `av remote clone {}` makes a copy here",
+                        s(&task["id"])
+                    );
+                }
                 println!("{}", s(&r["next"]));
                 return Ok(());
             }
-            // a claimed or resumed task comes with its handoff bundle
-            let handoff = ["handoff", "abandoned", "conflicted", "changes_requested"]
-                .iter()
-                .any(|from| r["from"] == *from);
-            let workspace = PathBuf::from(s(&task["workspace_path"]));
-            let session = if handoff {
-                s(&r["session"]).to_owned()
-            } else {
-                session
+            let Handed {
+                session,
+                generation,
+                bundle,
+            } = Handed::of(&r, session);
+            let folder = match checkout {
+                Some(dir) => {
+                    remote::clone(&client, s(&task["id"]), dir, &session)?;
+                    println!("checkout: {}", dir.display());
+                    None
+                }
+                None => {
+                    let folder = Folder::of(&client, task, &session, generation, &cwd()?)?;
+                    folder.print();
+                    Some(folder)
+                }
             };
-            let generation = if handoff {
-                r["generation"].as_i64()
-            } else {
-                task["generation"].as_i64()
+            let shown = |markdown: &Value| match &folder {
+                Some(f) => f.named_in(s(markdown)),
+                None => s(markdown).to_owned(),
             };
-            if let Some(dir) = checkout {
-                remote::clone(&client, s(&task["id"]), dir, &session)?;
-                println!("checkout: {}", dir.display());
-            } else {
-                // a claim starts a fresh session; the owner name is the profile's, with its aliases
-                let (agent, aliases) = taskfile::owned_by(&client, task);
-                write_taskfile(
-                    &workspace,
-                    &TaskFile {
-                        task: s(&task["id"]).to_owned(),
-                        session: session.clone(),
-                        generation,
-                        agent,
-                        aliases,
-                        last_checkpoint_ms: None,
-                        nudged_session: None,
-                        draft_text: None,
-                        drafted_session: None,
-                        told_session: None,
-                        continue_session: None,
-                        continues: 0,
-                        remote: None,
-                    },
-                );
-                println!("workspace: {}", workspace.display());
-            }
             println!("task: {} ({})", s(&task["id"]), s(&task["slug"]));
             println!("session: {session}");
-            if handoff {
+            if bundle {
                 println!("generation: {}\n", r["generation"]);
                 if let Some(todo) = r["next"].as_str() {
                     println!("{todo}\n");
                 }
-                println!("{}", s(&r["bundle"]["markdown"]));
+                println!("{}", shown(&r["bundle"]["markdown"]));
             } else {
                 println!();
-                println!("{}", s(&r["pack"]["markdown"]));
+                println!("{}", shown(&r["pack"]["markdown"]));
                 print_receipt(&r["pack"]);
             }
-            if checkout.is_some() {
+            if folder.as_ref().is_none_or(Folder::is_checkout) {
                 show::invite(&client, s(&task["id"]));
             }
         }

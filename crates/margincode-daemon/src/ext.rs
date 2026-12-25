@@ -329,7 +329,7 @@ pub trait MergeGuard: Send + Sync {
 
 /// Who sent a request, beyond the shared `AV_TOKEN`, as an extension's `CallerResolver` names
 /// it. The daemon only hands it on: to `MergeGuard::check_as`, and to `current_caller`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Caller {
     /// The extension's own namespace for `id` (a persona, a member, a runner).
     pub kind: String,
@@ -362,6 +362,31 @@ pub trait CallerResolver: Send + Sync {
     async fn agent_name(&self, caller: &Caller, name: &str) -> Result<String, String> {
         let _ = caller;
         Ok(name.to_owned())
+    }
+
+    /// Who is stored as the author of an instruction (a posted or accepted backlog item, a review)
+    /// that a request of `caller` (`None`: none was found) says is `name`'s, after `agent_name`: the
+    /// same, or the person behind the request when the name could be another's. What `is_own` answers
+    /// rests on it. `Err(reason)` is HTTP 422.
+    async fn author(&self, caller: Option<&Caller>, name: &str) -> Result<String, String> {
+        let _ = caller;
+        Ok(name.to_owned())
+    }
+
+    /// Whether `name`, a stored author, is the person behind `caller` or an agent of theirs: an
+    /// agent that works with nobody at the keyboard asks for its own person's work only (`own` of
+    /// `POST /v1/backlog/next`). `None`, the default: it is not known who the people are.
+    async fn is_own(&self, caller: &Caller, name: &str) -> Result<Option<bool>, String> {
+        let _ = (caller, name);
+        Ok(None)
+    }
+
+    /// Whether `caller`'s agent works on another computer than the daemon's, where the path of a
+    /// task's workspace means nothing. The MCP tools then name the agent's own checkout as with
+    /// `checkout: true`, and say how to make it (`av remote clone`). The default is `false`.
+    fn works_elsewhere(&self, caller: &Caller) -> bool {
+        let _ = caller;
+        false
     }
 }
 

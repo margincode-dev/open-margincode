@@ -153,6 +153,14 @@ pub fn is_test_path(path: &str) -> bool {
             ".test.tsx",
             ".spec.ts",
             ".spec.tsx",
+            ".test.js",
+            ".test.jsx",
+            ".test.mjs",
+            ".test.cjs",
+            ".spec.js",
+            ".spec.jsx",
+            ".spec.mjs",
+            ".spec.cjs",
         ]
         .iter()
         .any(|suffix| file.ends_with(suffix))
@@ -333,6 +341,7 @@ mod tests {
             "pkg/test_util.py",
             "src/a_test.rs",
             "web/app.test.ts",
+            "web/app.spec.jsx",
             "web/__tests__/a.ts",
         ] {
             assert!(is_test_path(p), "{p}");

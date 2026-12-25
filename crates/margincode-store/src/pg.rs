@@ -904,6 +904,69 @@ impl PgStore {
     }
 }
 
+impl PgStore {
+    /// The symbols that records are anchored to in files main's index does not hold, each with its
+    /// repo and the head of the record's task while that is open.
+    pub async fn symbol_anchors_not_indexed(
+        &self,
+    ) -> Result<Vec<(String, Anchor, Option<ChangeId>)>> {
+        let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT DISTINCT t.repo, a.path, a.symbol,
+                    CASE WHEN t.status NOT IN ('merged', 'abandoned')
+                         THEN nullif(t.head_change, '') END
+             FROM anchors a
+             JOIN records r ON r.id = a.record_id
+             JOIN tasks t ON t.id = r.task_id
+             WHERE a.symbol IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM index_files f
+                               WHERE f.repo = t.repo AND f.scope = 'main' AND f.path = a.path)",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        let row = |(repo, path, symbol, head): (_, _, _, Option<_>)| {
+            let symbol = Some(symbol);
+            (repo, Anchor { path, symbol }, head.map(ChangeId))
+        };
+        Ok(rows.into_iter().map(row).collect())
+    }
+
+    /// Where a record of `repo` or a verdict on one saw `a` as `was`, it saw it as `now`: the same
+    /// code, which the index reads in another way.
+    pub async fn rehash_anchor(&self, repo: &str, a: &Anchor, was: &str, now: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(serr)?;
+        for sql in [
+            "UPDATE anchors a SET content_hash = $5
+             FROM records r JOIN tasks t ON t.id = r.task_id
+             WHERE r.id = a.record_id AND t.repo = $1
+               AND a.path = $2 AND a.symbol = $3 AND a.content_hash = $4",
+            // a verdict's hashes are in the order `hydrate_records` gives the anchors in
+            "UPDATE record_verdicts v
+             SET anchor_hashes = jsonb_set(v.anchor_hashes, ARRAY[n.at::text], to_jsonb($5::text))
+             FROM (SELECT a.record_id, a.path, a.symbol,
+                          (row_number() OVER (PARTITION BY a.record_id ORDER BY
+                              a.path COLLATE \"C\", a.symbol COLLATE \"C\"))::int - 1 AS at
+                   FROM anchors a
+                   JOIN records r ON r.id = a.record_id
+                   JOIN tasks t ON t.id = r.task_id
+                   WHERE t.repo = $1) n
+             WHERE v.record_id = n.record_id AND n.path = $2 AND n.symbol = $3
+               AND v.anchor_hashes ->> n.at = $4",
+        ] {
+            sqlx::query(sql)
+                .bind(repo)
+                .bind(&a.path)
+                .bind(&a.symbol)
+                .bind(was)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .map_err(serr)?;
+        }
+        tx.commit().await.map_err(serr)
+    }
+}
+
 #[async_trait]
 impl IntentStore for PgStore {
     async fn add_verdict(

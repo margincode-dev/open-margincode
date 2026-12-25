@@ -391,6 +391,7 @@ pub(crate) fn lang_of(path: &str) -> &'static str {
     match path.rsplit_once('.').map(|(_, e)| e) {
         Some("py") => "python",
         Some("ts") | Some("tsx") => "typescript",
+        Some("js" | "jsx" | "mjs" | "cjs") => "javascript",
         Some("rs") => "rust",
         _ => "",
     }

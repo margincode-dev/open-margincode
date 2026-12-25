@@ -1557,3 +1557,26 @@ deleted by any of them; most hide one, or stop something without saying so. In t
   on the idle machine, in about 2 s each.
 - **Guess.** The machine was busy; the limit is on wall-clock time.
 - **Status.** Open.
+
+## 2026-12-25: linking names takes most of a big repository's import
+
+- **Where.** `PgIndex::index_paths` (`rebuild_edges`), release build, 4 cores, one fresh database
+  per run, 200 files per batch.
+- **Seen.** webpack 5's `lib` (988 `.js` files, 17 MB): parsing 1.6 s, the whole index 88.6 s,
+  12,720 symbols, 355,471 links; the five batches took 5, 6, 10, 23 and 43 s. The same files named
+  `.tsx`: 86.6 s. This repository's `crates/` (265 files, 6 MB): 1.2 s and 40.2 s, 238,209 links.
+  Smaller packages: eslint's `lib` (396 files) 1.0 s, axios 0.15 s, express 0.04 s.
+- **Ruled out.** The language: `.js` and `.tsx` cost the same.
+- **Guess.** Every batch links its names again to each symbol of the same name (735 `constructor`s
+  in webpack), and the fresh database has no statistics yet. `AV_INDEX_MAX_FANOUT` was not tried.
+- **Status.** Open.
+
+## 2026-12-25: one changed line sends every symbol of its file to the embedder again
+
+- **Where.** `PgIndex::index_paths_inner`: a changed file's symbols are deleted and inserted, each
+  with an outbox row, whether its text changed or not.
+- **Seen.** By reading, and by counting on webpack 5.114's `lib`: an edit of
+  `lib/css/syntax-core.js` (746 symbols) is 746 texts, about 12 minutes at 60 a minute. In 10 of 16
+  npm packages counted a file has fewer than 7 symbols on average, where it does not matter.
+- **Idea.** Keep the symbol's row, and with it its vector, when its chunk's text is the same.
+- **Status.** Open.

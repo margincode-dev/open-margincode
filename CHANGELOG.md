@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **`av` reads JavaScript.** Functions, classes, methods and constants of `.js`, `.jsx`, `.mjs` and
+  `.cjs` files, JSX and CommonJS (`exports.load = ...`, `Cart.prototype.add = ...`) included, are in
+  packs, in the map and in search, and a note on `cart.js:add` is about that function: an edit
+  elsewhere in the file no longer marks it. What a tool wrote is left out: minified files and
+  bundles by their long lines, files marked `@generated` or `DO NOT EDIT`, and JavaScript in `dist`,
+  `.next` and `coverage`. In a project you already have, files come in as they change; `av reindex`
+  brings in all of them at once. Notes you already have stay as they are.
+
 ## 0.0.15 (2026-12-25)
 
 One line from a board now ends with your agent at work, a task added there finds an agent on your computer,

@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use margincode_core::{AvError, NewOutbox, OutboxOp, Result, SemanticKind, TaskId};
-use margincode_index::IndexStats;
+use margincode_core::{Anchor, AvError, NewOutbox, OutboxOp, Result, SemanticKind, TaskId};
+use margincode_index::{IndexStats, is_indexable};
 use margincode_store::PgStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -259,7 +259,9 @@ async fn refresh_main(st: &AppState, repo: Option<&str>) -> Result<(usize, Vec<S
     let repos: Vec<String> = match repo {
         Some(r) => vec![r.to_owned()],
         None => sqlx::query_scalar(
-            "SELECT DISTINCT repo FROM index_files WHERE scope = 'main' ORDER BY repo",
+            // a repo whose files no version could read before has a scope and no files
+            "SELECT repo FROM index_files WHERE scope = 'main'
+             UNION SELECT repo FROM index_scopes WHERE scope = 'main' ORDER BY repo",
         )
         .fetch_all(st.pg.pool())
         .await
@@ -287,6 +289,32 @@ async fn refresh_repo(st: &AppState, repo: &str) -> Result<IndexStats> {
     let trunk = st.vcs.trunk(repo).await?;
     crate::backup::finish_index(st, repo, &trunk).await?;
     Ok(stats)
+}
+
+/// Once at start-up, before anything is served: a version that could not read a file kept the hash
+/// of the whole file for a note on one of its functions. Where that is still the code on main, or
+/// at the head of the note's open task, the function's own hash takes its place. Returns how many
+/// anchors it looked at.
+pub async fn rehash_newly_read(st: &AppState) -> Result<usize> {
+    let mut anchors = st.pg.symbol_anchors_not_indexed().await?;
+    anchors.retain(|(_, a, _)| is_indexable(&a.path));
+    for (repo, a, head) in &anchors {
+        let file = Anchor {
+            path: a.path.clone(),
+            symbol: None,
+        };
+        let both = [file, a.clone()];
+        let trunk = st.vcs.trunk(repo).await.ok();
+        for change in trunk.iter().chain(head) {
+            let hashes = st.packer.anchor_hashes_on_main(repo, change, &both).await;
+            if let [Some(was), Some(now)] = &hashes[..]
+                && was != now
+            {
+                st.pg.rehash_anchor(repo, a, was, now).await?;
+            }
+        }
+    }
+    Ok(anchors.len())
 }
 
 /// Every embeddable entity of `repo` (or all repos), as upserts. Code chunks follow the

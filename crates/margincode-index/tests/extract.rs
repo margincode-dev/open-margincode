@@ -233,3 +233,85 @@ fn a_long_constant_keeps_only_its_first_line_as_signature() {
     assert_eq!(t.signature, "TABLE = {");
     assert_eq!((t.start_line, t.end_line), (1, 4));
 }
+
+const JS: &str = "\
+import React from 'react';
+export default function App({ items }) { return <Cart items={items} />; }
+export const Cart = ({ items }) => <ul>{items.map(line)}</ul>;
+class Store extends Base {
+  #total = 0;
+  add(item) { return price(item); }
+}
+async function load() {}
+const MAX_ITEMS = 5;
+let count = 0;
+";
+
+const COMMON_JS: &str = "\
+'use strict';
+const line = require('./line');
+exports.price = function (item) { return line(item); };
+module.exports.sum = (items) => items.length;
+Cart.prototype.add = function add(item) { this.items.push(item); };
+app.use = function use(fn) {};
+app[method] = function () {};
+exports.rates = { us: 1 };
+module.exports = function () {};
+";
+
+#[test]
+fn extracts_javascript_with_jsx_and_commonjs() {
+    for path in ["a.js", "a.jsx", "a.mjs", "a.cjs"] {
+        let syms = extract(path, JS.as_bytes()).unwrap();
+        assert_eq!(
+            qnames(&syms),
+            vec!["App", "Cart", "MAX_ITEMS", "Store", "Store.add", "load"],
+            "{path}"
+        );
+        assert!(find(&syms, "App").refs.contains(&"Cart".to_string()));
+        assert!(find(&syms, "Store.add").refs.contains(&"price".to_string()));
+    }
+    let syms = extract("lib/cart.js", COMMON_JS.as_bytes()).unwrap();
+    assert_eq!(qnames(&syms), vec!["Cart.add", "app.use", "price", "sum"]);
+    let price = find(&syms, "price");
+    assert_eq!(price.kind, SymbolKind::Function);
+    assert_eq!(price.signature, "exports.price = function (item)");
+    assert_eq!((price.start_line, price.end_line), (3, 3));
+    assert!(price.refs.contains(&"line".to_string()));
+    assert_eq!(find(&syms, "Cart.add").kind, SymbolKind::Method);
+}
+
+#[test]
+fn javascript_written_by_a_tool_is_not_read() {
+    let one = "function a(b){return b}";
+    let line = "const icon = \"M12 0C5.37 0 0 5.37 0 12c0 5.3 3.4 9.8 8.2 11.4\";\n";
+    let minified = one.repeat(400);
+    let count = |path: &str, text: &str| extract(path, text.as_bytes()).unwrap().len();
+    for path in [
+        "web/app.min.js",
+        "dist/app.js",
+        ".next/a.js",
+        "coverage/a.js",
+    ] {
+        assert_eq!(count(path, one), 0, "{path}");
+    }
+    // by its look, whatever its name: on one line, split at 500, one long line below short ones
+    assert_eq!(count("public/main.4f3a.js", &minified), 0);
+    let split = format!("{}\n", one.repeat(21)).repeat(20);
+    assert_eq!(count("public/bundle.js", &split), 0);
+    let below = format!("{}{minified}", "// a licence\n".repeat(600));
+    assert_eq!(count("public/bundle.js", &below), 0);
+    assert_eq!(count("api.js", &format!("/** @generated */\n{one}")), 0);
+    assert_eq!(count("api.js", &format!("// DO NOT EDIT.\n{one}")), 0);
+    // written by hand
+    assert_eq!(count("build/webpack.config.js", one), 1);
+    assert_eq!(
+        count("icon.jsx", &format!("{one}\n// {}", "9".repeat(3_000))),
+        1
+    );
+    assert_eq!(
+        count("icons.js", &format!("{one}\n{}", line.repeat(200))),
+        1
+    );
+    assert_eq!(count("dist/app.ts", one), 1);
+}

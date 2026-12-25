@@ -48,7 +48,10 @@ brief, review, merge) shot from the player at a 1000×700 viewport in the dark t
 seconds, looping. After a re-recording, serve `site/` and run `node scripts/demo-gif.mjs` (needs
 Playwright and ffmpeg; its header says how); if the steps moved, change its `PLAN` first.
 
-`/memory-demo` and `docs/img/memory-demo.gif`, the README's top animation, are made the same way:
+The README's top animation, `docs/img/hero.svg`, is drawn by `scripts/hero-svg.py` from the lines of
+`memory-replay.json`; run it after a new recording.
+
+`/memory-demo` and `docs/img/memory-demo.gif`, the animation on the npm page, are made the same way:
 `scripts/memory-replay.py` (see its docstring: it runs `av init`, which starts the daemon, in a
 throwaway HOME, and the session-start hooks `av init` wrote, with the payloads Claude Code and Codex
 send), then `node scripts/demo-gif.mjs <base> docs/img/memory-demo.gif memory-demo.html` (about 58

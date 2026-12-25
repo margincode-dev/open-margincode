@@ -1,7 +1,10 @@
 # Contributing to Margincode
 
-Thanks for looking. Margincode is a small, vibe-coded experiment (see "How this was built" in the
-README), so expect rough edges, and say so in issues when you hit one.
+Thanks for looking. Margincode is young and built mostly by AI coding agents (see "About" in the
+README), so expect rough edges, and say so in issues when you hit one. Pull requests from people are
+welcome, with or without an agent; issues labelled
+[good first issue](https://github.com/margincode-dev/open-margincode/labels/good%20first%20issue) are
+small and name the file to start in.
 
 ## Setup
 

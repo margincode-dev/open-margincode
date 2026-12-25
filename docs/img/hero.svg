@@ -5,29 +5,29 @@ text{font:13.5px ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",mo
 .sans{font:13.5px -apple-system,"Segoe UI",Inter,Helvetica,Arial,sans-serif}
 .cover{fill:#0f1116;transform:translateX(860px)}
 @media (prefers-reduced-motion:no-preference){
-@keyframes a0{0%,1.00%{opacity:0}2.00%,98%{opacity:1}100%{opacity:0}}.a0{animation:a0 20.0s linear infinite}
-@keyframes t1{0%,3.00%{transform:none;animation-timing-function:steps(32)}10.00%,100%{transform:translateX(275px)}}.t1{animation:t1 20.0s infinite}
-@keyframes a2{0%,3.00%{opacity:0}4.00%,98%{opacity:1}100%{opacity:0}}.a2{animation:a2 20.0s linear infinite}
-@keyframes a3{0%,12.00%{opacity:0}13.00%,98%{opacity:1}100%{opacity:0}}.a3{animation:a3 20.0s linear infinite}
-@keyframes a4{0%,21.00%{opacity:0}22.00%,98%{opacity:1}100%{opacity:0}}.a4{animation:a4 20.0s linear infinite}
-@keyframes t5{0%,24.00%{transform:none;animation-timing-function:steps(57)}28.00%,100%{transform:translateX(478px)}}.t5{animation:t5 20.0s infinite}
-@keyframes a6{0%,24.00%{opacity:0}25.00%,98%{opacity:1}100%{opacity:0}}.a6{animation:a6 20.0s linear infinite}
-@keyframes t7{0%,28.00%{transform:none;animation-timing-function:steps(56)}32.00%,100%{transform:translateX(470px)}}.t7{animation:t7 20.0s infinite}
-@keyframes a8{0%,28.00%{opacity:0}29.00%,98%{opacity:1}100%{opacity:0}}.a8{animation:a8 20.0s linear infinite}
-@keyframes a9{0%,33.00%{opacity:0}34.00%,98%{opacity:1}100%{opacity:0}}.a9{animation:a9 20.0s linear infinite}
-@keyframes t10{0%,37.00%{transform:none;animation-timing-function:steps(63)}41.00%,100%{transform:translateX(526px)}}.t10{animation:t10 20.0s infinite}
-@keyframes a11{0%,37.00%{opacity:0}38.00%,98%{opacity:1}100%{opacity:0}}.a11{animation:a11 20.0s linear infinite}
-@keyframes t12{0%,41.00%{transform:none;animation-timing-function:steps(56)}45.00%,100%{transform:translateX(470px)}}.t12{animation:t12 20.0s infinite}
-@keyframes a13{0%,41.00%{opacity:0}42.00%,98%{opacity:1}100%{opacity:0}}.a13{animation:a13 20.0s linear infinite}
-@keyframes a14{0%,46.00%{opacity:0}47.00%,98%{opacity:1}100%{opacity:0}}.a14{animation:a14 20.0s linear infinite}
-@keyframes a15{0%,52.00%{opacity:0}53.00%,98%{opacity:1}100%{opacity:0}}.a15{animation:a15 20.0s linear infinite}
-@keyframes a16{0%,55.00%{opacity:0}56.00%,98%{opacity:1}100%{opacity:0}}.a16{animation:a16 20.0s linear infinite}
-@keyframes a17{0%,58.00%{opacity:0}59.00%,98%{opacity:1}100%{opacity:0}}.a17{animation:a17 20.0s linear infinite}
-@keyframes a18{0%,58.00%{opacity:0}59.00%,98%{opacity:1}100%{opacity:0}}.a18{animation:a18 20.0s linear infinite}
-@keyframes a19{0%,62.00%{opacity:0}63.00%,98%{opacity:1}100%{opacity:0}}.a19{animation:a19 20.0s linear infinite}
-@keyframes a20{0%,62.00%{opacity:0}63.00%,98%{opacity:1}100%{opacity:0}}.a20{animation:a20 20.0s linear infinite}
-@keyframes a21{0%,62.00%{opacity:0}63.00%,98%{opacity:1}100%{opacity:0}}.a21{animation:a21 20.0s linear infinite}
-@keyframes a22{0%,66.00%{opacity:0}67.00%,98%{opacity:1}100%{opacity:0}}.a22{animation:a22 20.0s linear infinite}
+@keyframes a0{0%,1.00%{opacity:0}2.00%,98%{opacity:1}100%{opacity:0}}.a0{animation:a0 20.0s linear -13.6s infinite}
+@keyframes t1{0%,3.00%{transform:none;animation-timing-function:steps(32)}10.00%,100%{transform:translateX(275px)}}.t1{animation:t1 20.0s -13.6s infinite}
+@keyframes a2{0%,3.00%{opacity:0}4.00%,98%{opacity:1}100%{opacity:0}}.a2{animation:a2 20.0s linear -13.6s infinite}
+@keyframes a3{0%,12.00%{opacity:0}13.00%,98%{opacity:1}100%{opacity:0}}.a3{animation:a3 20.0s linear -13.6s infinite}
+@keyframes a4{0%,21.00%{opacity:0}22.00%,98%{opacity:1}100%{opacity:0}}.a4{animation:a4 20.0s linear -13.6s infinite}
+@keyframes t5{0%,24.00%{transform:none;animation-timing-function:steps(57)}28.00%,100%{transform:translateX(478px)}}.t5{animation:t5 20.0s -13.6s infinite}
+@keyframes a6{0%,24.00%{opacity:0}25.00%,98%{opacity:1}100%{opacity:0}}.a6{animation:a6 20.0s linear -13.6s infinite}
+@keyframes t7{0%,28.00%{transform:none;animation-timing-function:steps(56)}32.00%,100%{transform:translateX(470px)}}.t7{animation:t7 20.0s -13.6s infinite}
+@keyframes a8{0%,28.00%{opacity:0}29.00%,98%{opacity:1}100%{opacity:0}}.a8{animation:a8 20.0s linear -13.6s infinite}
+@keyframes a9{0%,33.00%{opacity:0}34.00%,98%{opacity:1}100%{opacity:0}}.a9{animation:a9 20.0s linear -13.6s infinite}
+@keyframes t10{0%,37.00%{transform:none;animation-timing-function:steps(63)}41.00%,100%{transform:translateX(526px)}}.t10{animation:t10 20.0s -13.6s infinite}
+@keyframes a11{0%,37.00%{opacity:0}38.00%,98%{opacity:1}100%{opacity:0}}.a11{animation:a11 20.0s linear -13.6s infinite}
+@keyframes t12{0%,41.00%{transform:none;animation-timing-function:steps(56)}45.00%,100%{transform:translateX(470px)}}.t12{animation:t12 20.0s -13.6s infinite}
+@keyframes a13{0%,41.00%{opacity:0}42.00%,98%{opacity:1}100%{opacity:0}}.a13{animation:a13 20.0s linear -13.6s infinite}
+@keyframes a14{0%,46.00%{opacity:0}47.00%,98%{opacity:1}100%{opacity:0}}.a14{animation:a14 20.0s linear -13.6s infinite}
+@keyframes a15{0%,52.00%{opacity:0}53.00%,98%{opacity:1}100%{opacity:0}}.a15{animation:a15 20.0s linear -13.6s infinite}
+@keyframes a16{0%,55.00%{opacity:0}56.00%,98%{opacity:1}100%{opacity:0}}.a16{animation:a16 20.0s linear -13.6s infinite}
+@keyframes a17{0%,58.00%{opacity:0}59.00%,98%{opacity:1}100%{opacity:0}}.a17{animation:a17 20.0s linear -13.6s infinite}
+@keyframes a18{0%,58.00%{opacity:0}59.00%,98%{opacity:1}100%{opacity:0}}.a18{animation:a18 20.0s linear -13.6s infinite}
+@keyframes a19{0%,62.00%{opacity:0}63.00%,98%{opacity:1}100%{opacity:0}}.a19{animation:a19 20.0s linear -13.6s infinite}
+@keyframes a20{0%,62.00%{opacity:0}63.00%,98%{opacity:1}100%{opacity:0}}.a20{animation:a20 20.0s linear -13.6s infinite}
+@keyframes a21{0%,62.00%{opacity:0}63.00%,98%{opacity:1}100%{opacity:0}}.a21{animation:a21 20.0s linear -13.6s infinite}
+@keyframes a22{0%,66.00%{opacity:0}67.00%,98%{opacity:1}100%{opacity:0}}.a22{animation:a22 20.0s linear -13.6s infinite}
 }
 </style>
 <clipPath id="w"><rect width="860" height="502" rx="12"/></clipPath>

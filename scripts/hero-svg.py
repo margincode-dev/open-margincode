@@ -4,8 +4,8 @@
     scripts/memory-replay.py && scripts/hero-svg.py
 
 Every line on the picture is taken from that recording of the real `av`; a line that is no longer
-there stops the script. A reader who asked for reduced motion sees the last frame. Standard library
-only.
+there stops the script. The loop opens on the finished picture, so a reader who scrolls past still sees
+the point; one who asked for reduced motion sees only that. Standard library only.
 """
 import json
 import pathlib
@@ -16,7 +16,7 @@ from html import escape
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 STEPS = json.loads((ROOT / "site/memory-replay.json").read_text())["steps"]
-WIDTH, LEFT, CHAR, LINE, LOOP = 860, 28, 8.1, 21, 20.0  # px, px, px a character, px a line, seconds
+WIDTH, LEFT, CHAR, LINE, LOOP, OPEN = 860, 28, 8.1, 21, 20.0, 13.6  # px, px, px a character, px a line, s, s
 TEXT, DIM, CORAL, GREEN, BLUE = "#e9e7e1", "#8b8e99", "#ff7a5c", "#7fd1a0", "#8fb0ff"
 
 body: list[str] = []
@@ -40,7 +40,7 @@ def appear(at: float) -> str:
     """A class that shows its element from second `at` to the end of the loop."""
     name, on = f"a{len(style)}", at / LOOP * 100
     style.append(f"@keyframes {name}{{0%,{on:.2f}%{{opacity:0}}{on + 1:.2f}%,98%{{opacity:1}}100%{{opacity:0}}}}"
-                 f".{name}{{animation:{name} {LOOP}s linear infinite}}")
+                 f".{name}{{animation:{name} {LOOP}s linear -{OPEN}s infinite}}")
     return name
 
 
@@ -59,7 +59,7 @@ def typed(at: float, seconds: float, words: str, prompt: str = "$") -> None:
     on, off = at / LOOP * 100, (at + seconds) / LOOP * 100
     style.append(f"@keyframes {name}{{0%,{on:.2f}%{{transform:none;animation-timing-function:steps({len(words)})}}"
                  f"{off:.2f}%,100%{{transform:translateX({long:.0f}px)}}}}"
-                 f".{name}{{animation:{name} {LOOP}s infinite}}")
+                 f".{name}{{animation:{name} {LOOP}s -{OPEN}s infinite}}")
     body.append(f'<g class="{appear(at)}"><text x="{LEFT}" y="{y}" fill="{GREEN}">{prompt}</text>'
                 f'<text x="{LEFT + 2 * CHAR:.1f}" y="{y}" fill="{TEXT}" textLength="{len(words) * CHAR:.1f}">'
                 f'{escape(words)}</text>'

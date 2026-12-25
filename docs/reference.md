@@ -27,7 +27,10 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.14:** a task checkout outside the project uses the login it was made with; the list of large
+**New in 0.0.15:** one line from a board to a working agent (`av start`), a project sent to a daemon
+elsewhere and kept up to date (`av send`, `av pull`), agents on the same code told of each other, a note
+taken out for good (`av remove`), an export read back in (`av import FILE`), proxies and the computer's own
+certificates. **In 0.0.14:** a task checkout outside the project uses the login it was made with; the list of large
 folders and Docker containers goes to a daemon on this machine only, and the home folder is no longer
 looked through; lite mode starts its own Postgres again when it dies. **In 0.0.13:** the installers cover older Linux, Windows in one line and Intel macOS; Cursor and
 Antigravity get their memory from `av login`; git worktrees share the main checkout's memory.
@@ -2598,8 +2601,8 @@ nothing for `AV_TIMEOUT_SECS` (300 s by default).
 
 ### Read an export back in (`av import FILE`)
 
-`av import` reads what `av export` wrote back in, so a project's memory moves to another computer,
-from your own daemon to Margincode Cloud, or back.
+`av import` reads what `av export` wrote back in, so a project's memory moves to a daemon of your own on
+another computer. A Margincode Cloud workspace does not take a file from `av` yet.
 
 ```bash
 av export -o memory.ndjson             # on the first computer

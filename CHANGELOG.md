@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.0.15 (2026-12-25)
+
+One line from a board now ends with your agent at work, and two agents that change the same code hear of
+each other. A note with a password in it can be taken out for good. After the update run `av up`: it stops
+the older daemon it had started and starts this one, and your notes stay.
+
+**What leaves your computer.** Without a login, still nothing. In a project connected with `av login`, `av`
+now also sends the names of the functions your agent changes, an id for the conversation and a hash that
+stands for the folder, so that two agents on the same code can be told. If you send a project
+(`av start`, `av send`), its default branch goes with its whole history, old versions of files and the names
+and addresses of the people who committed included, and the new commits when a later session starts;
+`av send --stop` ends that. Pictures and texts in a task's `target/av-show` go only to a server that shows
+them (`AV_SHOW=off` ends it).
 
 - **A new terminal finds `av` after the one-line install.** `install.sh` adds `~/.local/bin` to `PATH`
   in the start-up file of zsh or bash when it is not there; until now it only said so, and `av` was
@@ -83,9 +95,9 @@
   change a leaked password first. `POST /v1/records/{id}/remove` (`{by, dry_run}`),
   `Guarded::RemoveRecord`, the event `record:removed`, migration 0045. No MCP tool removes a note.
   A removed note is in no export.
-- **Your notes move with you.** `av import memory.ndjson` reads what `av export` wrote back in, on
-  another computer or from your own to Margincode Cloud and back. Notes keep their ids, authors and
-  times, and a corrected, disputed or held note stays so. The same file twice adds nothing, and
+- **Your notes move to another computer.** `av import memory.ndjson` reads what `av export` wrote back
+  in, on a daemon of your own. A Margincode Cloud workspace does not take a file from `av` yet. Notes
+  keep their ids, authors and times, and a corrected, disputed or held note stays so. The same file twice adds nothing, and
   neither do notes both computers read from the same git history. Every note passes the write screen
   and the secret check again, whatever the file says; a rule agreed on elsewhere waits for a person
   here; a file that looks like another project's is refused unless you add `--anyway`. `--dry-run`

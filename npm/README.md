@@ -52,7 +52,7 @@ and no install script. It contacts `github.com`, which hands the two downloads t
 |---|---|
 | `--for AGENT` | Connect an agent (repeatable): `claude`, `codex`, `gemini`, `cursor`, `grok`, `antigravity`, `opencode` |
 | `--dir PATH` | Install directory (or `MARGINCODE_INSTALL_DIR`) |
-| `--version TAG` | A specific release, such as `release/0.0.14` (or `MARGINCODE_VERSION`) |
+| `--version TAG` | A specific release, such as `release/0.0.15` (or `MARGINCODE_VERSION`) |
 | `--no-init` | Install the binaries only |
 
 `npx --yes margincode@latest start URL CODE`, with the address and the code of the line a Margincode

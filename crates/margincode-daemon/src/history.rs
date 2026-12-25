@@ -164,8 +164,10 @@ fn after(mut commits: Vec<LogEntry>, from: &ChangeId) -> Vec<LogEntry> {
     let mut old = HashSet::new();
     let mut next = vec![from.clone()];
     while let Some(c) = next.pop() {
-        next.extend(parents.get(&c).into_iter().copied().flatten().cloned());
-        old.insert(c);
+        // each commit once: the ways back double with every merge
+        if old.insert(c.clone()) {
+            next.extend(parents.get(&c).into_iter().copied().flatten().cloned());
+        }
     }
     commits.retain(|c| !old.contains(&c.change));
     commits
@@ -294,4 +296,37 @@ pub(crate) async fn post_history(
     Ok(Json(
         mine(&st, &repo, b.limit.unwrap_or(DEFAULT_MINE), None, false).await?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two commits side by side and a merge of them, `merges` times over. Every merge doubles the
+    /// ways back to the first commit.
+    fn ladder(merges: usize) -> Vec<LogEntry> {
+        let id = |s: String| ChangeId(s);
+        let entry = |change: ChangeId, parents: Vec<ChangeId>| LogEntry {
+            change,
+            parents,
+            description: String::new(),
+        };
+        let mut log = vec![entry(id("m0".into()), vec![])];
+        for n in 1..=merges {
+            let below = id(format!("m{}", n - 1));
+            let (a, b) = (id(format!("a{n}")), id(format!("b{n}")));
+            log.push(entry(a.clone(), vec![below.clone()]));
+            log.push(entry(b.clone(), vec![below]));
+            log.push(entry(id(format!("m{n}")), vec![a, b]));
+        }
+        log.reverse();
+        log
+    }
+
+    #[test]
+    fn after_walks_a_history_of_many_merges_once() {
+        let new = after(ladder(64), &ChangeId("m63".into()));
+        let new: Vec<&str> = new.iter().map(|c| c.change.0.as_str()).collect();
+        assert_eq!(new, ["m64", "b64", "a64"]);
+    }
 }

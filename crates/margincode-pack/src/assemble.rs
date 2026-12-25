@@ -1263,7 +1263,10 @@ async fn gather_structural(
         Some(change) => d.vcs.list_files(repo, change).await,
         None => Ok(vec![]),
     };
-    let named_paths = paths_named(&named_files, files.as_deref().unwrap_or_default());
+    let named_paths = paths_named(
+        &lexical::path_like(&task.goal),
+        files.as_deref().unwrap_or_default(),
+    );
 
     let wanted: BTreeSet<String> = located.iter().map(|l| l.sym.symbol.path.clone()).collect();
     let mut contents: HashMap<String, String> = HashMap::new();

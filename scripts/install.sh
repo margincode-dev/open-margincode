@@ -7,12 +7,15 @@
 # MARGINCODE_VERSION   a release tag (`release/0.0.14`, `v0.1.0`); default: the newest release,
 #                    pre-releases included
 # MARGINCODE_INSTALL_DIR  where the binaries go; default: ~/.local/bin
+# MARGINCODE_NO_MODIFY_PATH=1  leaves the shell's start-up file alone; else a line there puts that
+#                    directory on PATH when it is not
 #
 # `av init` in a git repository then starts the daemon with its own Postgres (lite mode).
 set -eu
 
 repo=margincode-dev/open-margincode
 dir=${MARGINCODE_INSTALL_DIR:-${SCHOLION_INSTALL_DIR:-$HOME/.local/bin}}
+case "$dir" in /*) ;; *) dir=$PWD/$dir ;; esac
 
 say() { printf 'margincode install: %s\n' "$*" >&2; }
 die() { say "$*"; exit 1; }
@@ -84,11 +87,47 @@ Docker and building from source: https://github.com/$repo/blob/main/docs/install
 done
 say "installed margincode, av and margincode-daemon into $dir"
 
+if grep -qis microsoft /proc/sys/kernel/osrelease; then
+    say "this is the copy for WSL; Windows has one of its own, which this does not update"
+fi
+
+line=
 case ":$PATH:" in
     *":$dir:"*) ;;
-    *) say "$dir is not on PATH; add it, e.g.: export PATH=\"$dir:\$PATH\"" ;;
+    *)
+        line="export PATH=\"$dir:\$PATH\""
+        rc=
+        case "${SHELL:-}" in
+            */zsh) rc=${ZDOTDIR:-$HOME}/.zshrc ;;
+            */bash)
+                rc=$HOME/.bashrc
+                # a terminal on a Mac opens a login shell, which reads the first of these alone
+                if [ "$(uname -s)" = Darwin ]; then
+                    rc=$HOME/.bash_profile
+                    for f in "$HOME/.profile" "$HOME/.bash_login" "$HOME/.bash_profile"; do
+                        [ ! -f "$f" ] || rc=$f
+                    done
+                fi
+                ;;
+        esac
+        [ "${MARGINCODE_NO_MODIFY_PATH:-}" != 1 ] || rc=
+        if [ -n "$rc" ] && grep -qsxF "$line" "$rc"; then
+            say "$rc already puts $dir on PATH: a new terminal finds av"
+        elif [ -n "$rc" ] && printf '\n# margincode\n%s\n' "$line" 2>/dev/null >>"$rc"; then
+            say "added $dir to PATH in $rc: a new terminal finds av"
+        else
+            say "$dir is not on PATH: add the line below to your shell's start-up file"
+        fi
+        ;;
 esac
+# a script cannot change the terminal it was started from
+this_terminal() {
+    [ -n "$line" ] || return 0
+    say "to use av in this terminal, run this line first:"
+    printf '\n    %s\n\n' "$line" >&2
+}
 if [ "${1:-}" = start ]; then
+    this_terminal
     rm -rf "$tmp" # exec runs no trap
     # stdin is this script; av start asks its question at the terminal
     if (: </dev/tty) 2>/dev/null; then exec "$dir/av" "$@" </dev/tty; fi
@@ -97,3 +136,4 @@ fi
 say "next: if a page gave you this line, go back to it. Otherwise, in your project's folder, run: av init"
 say "or, in Claude Code: claude plugin marketplace add margincode-dev/open-margincode && claude plugin install margincode@margincode, then ask Claude to set up Margincode"
 say "if Margincode helps, a star helps others find it: https://github.com/margincode-dev/open-margincode"
+this_terminal # last, where it is seen

@@ -1,0 +1,174 @@
+# What Margincode does on your computer
+
+You are about to run a program from people you don't know, next to your code. Here is every file it
+changes, every address it contacts, what we can't promise, and how to check each point yourself.
+
+**The short version**
+
+- Everything stays on your computer. After the install, Margincode contacts nothing on the internet
+  unless you set that up. Pull the network cable and it still works.
+- It has no telemetry, no account and no automatic updates.
+- It doesn't open your keys, passwords, browser data or `.env` files.
+- If you sign in to a server, it sends that server what [this list](#if-you-connect-to-margincode-cloud) says.
+- `av uninstall`, `av down` and three deletes remove it.
+
+This describes version 0.0.15. We recorded every file and every connection of version 0.0.14 during real
+installs, agent sessions, sign-ins and removals on Linux. What is new in 0.0.15 comes from its code and from
+tries of each new part, not from a new recording. We have not recorded macOS or Windows.
+
+## What it contacts
+
+| When | Address | Why |
+|---|---|---|
+| Install with `npx` | `registry.npmjs.org`, `github.com`, `release-assets.githubusercontent.com` | npm fetches the installer, the installer fetches the program and its checksum |
+| Install with the script | `open.margincode.dev`, `raw.githubusercontent.com`, `api.github.com`, `github.com`, `release-assets.githubusercontent.com` | the script, the latest version's number, the program and its checksum |
+| After that | `127.0.0.1` (your own computer) only | `av` talks to its own background program and database |
+
+It goes further only when you ask it to: `av login` (see [below](#if-you-connect-to-margincode-cloud)),
+`av repo backup --remote`, a pull request number given to `av notes` or `av pr-check`, or the address of
+a search model you run. `av dream`, `av start` and `av watch` start your own coding agent, which contacts its own provider.
+Your coding agent (Claude Code, Codex and so on) keeps its own connections. Those are not ours.
+
+## What it changes
+
+| Step | Files |
+|---|---|
+| Install | `margincode`, `av` and `margincode-daemon` in `~/.local/bin`, and one line in the start-up file of zsh or bash (`~/.zshrc`, `~/.bashrc` or, on a Mac, bash's login file) when a new terminal would not find `av`. `MARGINCODE_NO_MODIFY_PATH=1` leaves that file alone |
+| `av init` | `~/.margincode` (its database, its log and a copy of your repository's committed files), `~/ws` (where tasks get their own copy of the code), and the settings of the agents you name |
+| Working | more in those two folders, and edits your agent makes itself |
+
+The agents' settings, and only for the agents you choose with `--for`:
+
+| Agent | Files |
+|---|---|
+| Claude Code (the default) | `~/.claude/settings.json`, `~/.claude.json` |
+| Codex | `~/.codex/config.toml`, `~/.codex/hooks.json` |
+| Gemini CLI | `~/.gemini/settings.json` |
+| Cursor | `~/.cursor/mcp.json`, `~/.cursor/hooks.json` |
+| Grok Build | `~/.grok/config.toml`, `~/.grok/hooks/av.json` |
+| Antigravity | `~/.gemini/config/hooks.json`, `~/.gemini/config/mcp_config.json` |
+| OpenCode | `~/.config/opencode/opencode.json`, `~/.config/opencode/plugins/av.js` |
+
+A settings file you already had is first copied to the same name with `.bak`. Your project's own files aren't
+changed by `av`. When a server on another machine holds the project, a task's copy of it goes into
+`.av/tasks` inside your project folder, and one line in git's own `info/exclude` keeps it out of your commits. Nothing asks for an administrator password.
+
+**What it reads.** Your repository's committed files and its commit messages. Files git ignores, such as
+`.env`, are not copied. If your agent starts a task, its changes in that task's folder are saved too.
+
+**What its hooks see.** Your agent runs `av` when a session starts, when it opens or edits a file, and when
+it finishes. `av` then learns which file it was. When your agent uses the web, downloads something with a shell
+command or uses another tool server (MCP), the hook notes only that it did, and the name of that server's tool: not
+the address, the command or the result. A check run with `av validate` is different, see
+[below](#if-you-connect-to-margincode-cloud). If a task changed code and
+nobody wrote down why, `av` saves up to 4,000 characters of the agent's last message as a draft note
+(`AV_DRAFT_NOTES=0` turns that off).
+
+**Where it looks.** At the start and end of a session it measures build folders, such as `node_modules` or
+`target`, in your project and in the temporary folder, and asks Docker, if you have it, for the names of
+your containers. That is how it warns your agent about leftovers. The list stays on your computer;
+`AV_FOOTPRINT=off` stops it. Up to version 0.0.13 this also listed file names across the home folder,
+`~/.ssh` included, without opening them, and sent the list of build folders to the server you were signed
+in to. We found that while writing this page and fixed it.
+
+**What it remembers for itself.** `~/.margincode/last-notes.json` says which agent last got its notes, from which
+address and when, so that `av doctor` can tell you when an agent gets none. It is never sent.
+
+## If you connect to Margincode Cloud
+
+Without `av login`, none of this applies. With it, your team's memory is on our servers, so this leaves
+your computer:
+
+- when you sign in: your computer's name, so you can recognise it in the list;
+- for the project you connect: the path of each file your agent opens or edits, which agent and model it is, and
+  the notes it writes;
+- there too: **the names of the functions your agent changed**, an id for the conversation and a hash that stands
+  for the folder, so that two agents on the same code can be told of each other;
+- in a task: the code changes, and the draft note described above;
+- in a task: **the checks your agent runs with `av validate`**, which is how it shows that its tests pass: the
+  command as it was typed, whether it passed, and the last 20 lines it printed. The same goes for the checks your
+  project requires, and for a check that `av runner` runs (30 lines). Those lines can hold names, paths, or a secret
+  that a test prints;
+- in a task: that your agent used the web, a download or another tool server, and the name of that server's tool;
+- in a task: **pictures and texts of the finished work**, if your agent put any in the task's folder
+  `target/av-show`: the first four, up to 2 MB a picture and the last 16 KB of a text. Everybody in your workspace
+  can see them. `av` takes no picture itself. `AV_SHOW=off` turns this off;
+- **a question whether tasks wait for you**: when an agent session starts, every 20 to 60 seconds while a Claude
+  Code window is doing nothing (for up to 50 minutes), and as long as you run `av watch`. So the server knows which
+  tool is open on which project. To see that a window is doing nothing, `av` looks at the time and size of the
+  conversation's file, never at its text. `AV_HOOK_WAITING=0` turns the first two off, `av hook idle --off` only the second;
+- in any folder, a request for the list of your workspace's projects, to see whether that folder is one
+  of them.
+
+**If you send a project** (`av start` or `av send`), its main branch goes with its whole history: old versions
+of files, deleted files, and the names and email addresses of the people who made its commits. A password that was
+once committed is in there, so change it first. New commits of that branch follow when a later agent session starts.
+Files git ignores, changes you have not committed and other branches stay here. `av send --stop` ends the sending,
+and `--notes-only` sends no code at all.
+
+The hooks do not send the web addresses, shell commands or results they see, and `av` does not send your model keys.
+But a check run with `av validate` is sent as described above, and a note says what the agent writes in it, so an
+agent can put any of that in a note, or in a text it shows with finished work.
+
+On your computer, `av login` adds `~/.margincode/credentials.json`, which only your user can read, and writes
+the server's address into your agents' settings; Claude Code, Cursor, Antigravity and OpenCode also keep the
+sign-in token there. `av logout` cancels the token.
+
+## Check it yourself
+
+**See its connections** (macOS and Linux, while your agent works). Every address should be `127.0.0.1`, plus the
+server's if you signed in to one:
+
+```bash
+lsof -nP -i | grep -Ei '^(margin|av |postgres)'
+```
+
+**Turn the network off** after installing and run `av status`, `av record` or `av context`. They work.
+
+**See what it would change** in your agents' settings, without changing it:
+
+```bash
+av uninstall --dry-run
+```
+
+**Compare a settings file** with the copy from before:
+
+```bash
+diff ~/.claude/settings.json.bak ~/.claude/settings.json
+```
+
+**Read the code.** All of it is [here](https://github.com/margincode-dev/open-margincode), under the MIT
+licence, and you can build it yourself with `cargo build --release`. Or ask your own coding agent to look
+for anything that sends data out.
+
+**Check that the download is ours.** Each file on the
+[releases page](https://github.com/margincode-dev/open-margincode/releases) has a `.sha256` beside it, and
+the installers refuse a file that doesn't match. In a project that has the npm package,
+`npm audit signatures` checks that it was built from this repository.
+
+## Remove it
+
+```bash
+av uninstall        # takes our entries out of your agents' settings and the PATH line, leaves yours
+av down             # stops the background program
+rm ~/.local/bin/{margincode,av,margincode-daemon}
+rm -rf ~/.margincode ~/ws     # deletes the memory and the task folders, for good
+```
+
+Look in `~/ws` first if an agent has unfinished work there. The `.bak` copies stay, and a few empty folders.
+Homebrew, Scoop, Windows and Docker: see [Uninstall](install.md#uninstall).
+
+## What we can't promise
+
+- **The programs aren't signed** with an Apple or a Microsoft certificate, so your system can't name us as
+  the maker.
+- **No outside company has audited the code.** Most of it is written by AI coding agents, with one person
+  steering and reviewing.
+- **We recorded these runs on Linux only**, with a stand-in for the AI model. macOS and Windows use the same
+  code, but we haven't watched them the same way.
+- **It runs as you.** Like any program you start, it could read what you can read. The list above is what it
+  does, not what your system prevents.
+- **The memory is not encrypted** in `~/.margincode`. Anyone who can read your home folder can read it.
+
+Found something that doesn't match this page? That is a bug: tell us the way
+[SECURITY.md](../SECURITY.md) says.

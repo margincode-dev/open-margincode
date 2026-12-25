@@ -173,9 +173,11 @@ The CLI is `margincode`, with the short alias `av`.
 
 Everything (repositories, tasks, records, briefs) stays in the local daemon on `127.0.0.1:7420`
 and its Postgres, unless you connect a project to a server elsewhere (`av login`, `av start`,
-`av send`): then its notes go there, and its code if you send it. **No telemetry.** The installers contact GitHub, for the
+`av send`): then its notes go there, its code if you send it, and what the page below lists. **No telemetry.** The installers contact GitHub, for the
 archive and its checksum. Before that, npx gets the installer from npm's registry, and
 `open.margincode.dev/install.sh` sends you to the script on GitHub. Margincode never sees your model keys.
+Every file it changes, every address it contacts and how to check both:
+[What Margincode does on your computer](docs/what-it-does-on-your-computer.md).
 
 ## About
 

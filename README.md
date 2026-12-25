@@ -37,7 +37,7 @@ Free and open source (MIT). No account, no Docker, no telemetry: the memory stay
 |:-:|:-:|:-:|
 | runs accepted with a **wrong note** in memory, once agents could correct it. 11 of 30 before that; 12 of 30 with the note in `NOTES.md`. | cost per accepted task than a flat `NOTES.md`, with **500 unrelated notes** beside the 10 that matter. Both solved every task. | is what **one agent alone** cost in our tracker run, against plain Claude Code. If you only ever run one agent, you may not need this. |
 
-<div align="center"><sub>Measured on small test repositories with Claude Haiku and DeepSeek Flash. Sizes, limits and the runs we lost: <a href="#does-it-help">Does it help?</a></sub></div>
+<div align="center"><sub>Measured on earlier versions (0.0.2 to 0.0.4), on small test repositories, with Claude Haiku and DeepSeek Flash. Sizes, limits and the runs we lost: <a href="#does-it-help">Does it help?</a></sub></div>
 
 ## Why
 
@@ -63,8 +63,8 @@ npx margincode@latest install --for codex --for cursor     # or the agents you u
 Then restart your agent and ask it: *what do you remember about this project?* Day one is not empty:
 the memory starts with notes from your `CLAUDE.md`, `AGENTS.md`, Cursor rules and git history.
 
-**What it changes on your machine.** Three programs in `~/.local/bin`, a local daemon with its own
-Postgres on `127.0.0.1:7420` (data in `~/.margincode`), and av's entries in each agent's settings.
+**What it changes on your machine.** Three programs in `~/.local/bin`, a local daemon on
+`127.0.0.1:7420` with its own Postgres (data in `~/.margincode`), and av's entries in each agent's settings.
 `av uninstall` takes those entries out again, and [the rest is a few deletes](docs/install.md#uninstall).
 
 <details>
@@ -206,8 +206,10 @@ The CLI is `margincode`, with the short alias `av`.
 ## Privacy
 
 Everything (repositories, tasks, records, briefs) stays in the local daemon on `127.0.0.1:7420`
-and its Postgres. **No telemetry.** The installers contact GitHub, for the
-archive and its checksum. Before that, npx gets the installer from npm's registry, and
+and its Postgres. **No telemetry**: you can check it in the code, which has no address of ours to
+report to. `av` calls the daemon you point it at, and the daemon calls only what you set up, such as
+an embedding server or a git remote; built from source, it also downloads Postgres once. The
+installers contact GitHub, for the archive and its checksum. Before that, npx gets the installer from npm's registry, and
 `open.margincode.dev/install.sh` sends you to the script on GitHub. Margincode never sees your model keys.
 
 ## About

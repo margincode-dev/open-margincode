@@ -2676,6 +2676,16 @@ both sides changed get conflict markers in the checkout and the command exits no
 files; resolve them and `av checkpoint` again. The local edits are also kept as a git commit
 before the pull, named in the message if they could not be put back.
 
+**Something to look at with the work.** `av submit` (from any directory of the task, checkout or
+not) offers the server the files the agent left in `target/av-show` at the top of the task's files:
+the first four by name, pictures (`.png`, `.jpg`, up to 2 MB each) and texts (`.txt`, `.log`, `.md`;
+the last 16 KB, with what looks like a key blanked). No checkpoint takes `/target/`, so they are no
+part of the change. A server that shows them to people (Margincode Cloud) says so when the task is
+checked out; what it took is removed from the directory after the submit, so that later work does
+not show it again. The Community daemon has no such page: it answers `404`, `av` says nothing and
+the files stay. No link there is followed. A file left out is an `advisory:` line, and the work is
+handed in all the same.
+
 Packs and bundles asked for from a checkout name it instead of the daemon's workspace path, which
 need not exist on that host: the pack's Task and the bundle's Goal say `Workspace: your checkout,
 the directory holding .av-task (the daemon keeps its own copy)`, and the pack has no `Not on disk`
@@ -2698,6 +2708,9 @@ The API, for other clients:
   the workspace or in `.jj`, `.git` or `.av-task`; nothing is written. `422`: a write under a
   lost claim (`X-Av-Generation`), as for every write. Without `base` the route is the usual
   local checkpoint and ignores its body.
+- Only on a server that shows files with finished work: `GET /v1/tasks/{id}/show` answers `say`, what
+  to tell the agent, and `POST /v1/tasks/{id}/show/{seat}?name=<file name>`, body the file's bytes,
+  leaves one (`seat` 0 to 3, 0 beginning a new set).
 - `GET /v1/tasks/{id}/patch?from=<change>` (`main`, `task:<slug>` or a commit id or prefix; without `from`
   the empty tree, so a whole checkout): the task's head as a patch `git apply` accepts, conflicted
   files with their markers; headers `X-Av-Head` and `X-Av-Tree`. Reads the store only.

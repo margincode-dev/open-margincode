@@ -18,6 +18,7 @@ mod pr_check;
 mod remote;
 mod rule_check;
 mod runner;
+mod show;
 mod target_dir;
 mod taskfile;
 mod trust;
@@ -2967,6 +2968,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 println!("session: {session}\n");
                 println!("{}", s(&r["pack"]["markdown"]));
                 print_receipt(&r["pack"]);
+                show::invite(&client, s(&task["id"]));
                 return Ok(());
             }
             let workspace = PathBuf::from(s(&task["workspace_path"]));
@@ -3030,6 +3032,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             println!("task: {} ({slug})", s(&r["task"]["id"]));
             println!("head: {}", short(s(&c["head_change"])));
             println!("session: {session}");
+            show::invite(&client, s(&r["task"]["id"]));
         }
         Cmd::Remote {
             cmd: RemoteCmd::Pull,
@@ -3649,17 +3652,16 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             if !records.is_empty() {
                 body["records"] = Value::Array(records);
             }
-            let r = client.post_as(
-                &format!("/v1/tasks/{task}/submit"),
-                &body,
-                generation_for(&cli, &task)?,
-            )?;
+            let generation = generation_for(&cli, &task)?;
+            let shown = show::send(&client, &task, generation, &cwd()?);
+            let r = client.post_as(&format!("/v1/tasks/{task}/submit"), &body, generation)?;
             println!(
                 "submitted ({}) · head {} · {} changed",
                 s(&r["status"]),
                 s(&r["head"]).chars().take(12).collect::<String>(),
                 r["changed"].as_array().map_or(0, Vec::len)
             );
+            show::done(&shown);
             let recorded = r["recorded"].as_array().map_or(0, Vec::len);
             if recorded > 0 {
                 println!("recorded {recorded}{}", warning_lines(&r));
@@ -5032,6 +5034,9 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 println!();
                 println!("{}", s(&r["pack"]["markdown"]));
                 print_receipt(&r["pack"]);
+            }
+            if checkout.is_some() {
+                show::invite(&client, s(&task["id"]));
             }
         }
         Cmd::Expand { id } => {

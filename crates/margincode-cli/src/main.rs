@@ -1819,7 +1819,7 @@ fn record_to_memory(
     let mut memory = String::new();
     let sent = items.len();
     for (i, mut item) in items.into_iter().enumerate() {
-        item["agent"] = json!(cli.agent);
+        item["agent"] = json!(hook::author(&cli.agent));
         if item["receipt"].is_null() {
             item["receipt"] = json!(receipt);
         }
@@ -3216,7 +3216,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             fit_summaries("records", &mut items);
             let sent = items.len();
             for (i, mut item) in items.into_iter().enumerate() {
-                item["agent"] = json!(cli.agent);
+                item["agent"] = json!(hook::author(&cli.agent));
                 item["session"] = json!(session);
                 item["outside_lost"] = json!(hook::outside_unknown(&client, &task, &session));
                 if item["receipt"].is_null() {
@@ -3253,7 +3253,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                         "why": why, "depends": depends, "undo": undo, "anchors": anchors,
                         "state": {"done": done.clone().unwrap_or_default(),
                                   "remaining": remaining.clone().unwrap_or_default()},
-                        "agent": cli.agent, "session": session,
+                        "agent": hook::author(&cli.agent), "session": session,
                         "outside_lost": hook::outside_unknown(&client, &task, &session)}),
                 generation_for(&cli, &task)?,
             )?;
@@ -3777,7 +3777,7 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 r["session"] = json!(session);
                 r["outside_lost"] = json!(hook::outside_unknown(&client, &task, &session));
             }
-            let mut body = json!({"agent": cli.agent});
+            let mut body = json!({"agent": hook::author(&cli.agent)});
             if !records.is_empty() {
                 body["records"] = Value::Array(records);
             }

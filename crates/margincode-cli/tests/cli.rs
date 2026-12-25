@@ -223,6 +223,11 @@ fn av_command(url: &str, cwd: &Path) -> Command {
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CLAUDE_CODE_SESSION_ATTENDED")
         .env_remove("CLAUDE_PID")
+        // the suite may run in an agent's shell, which would sign for it
+        .env_remove("CLAUDE_CODE_CHILD_SESSION")
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CURSOR_AGENT")
+        .env_remove("GEMINI_CLI")
         // This process may be a Grok session. Those variables would make `av hook` act as grok.
         .env_remove("GROK_HOOK_EVENT")
         .env_remove("GROK_SESSION_ID")
@@ -511,21 +516,25 @@ fn submit_with_record_flags_records_and_submits_in_one_call() {
         "class Greeter:\n    def hello(self, name):\n        return name.upper()\n",
     )
     .unwrap();
-    let stdout = ok(av(
-        &d,
-        &ws,
-        &[
+    let stdout = ok(av_command(&d.url, &ws)
+        .env("CLAUDE_CODE_CHILD_SESSION", "1")
+        .args([
             "submit",
             "--record",
             "decision: Shout the greeting @ app/greeter.py:Greeter.hello",
-        ],
-    ));
+        ])
+        .output()
+        .unwrap());
     assert!(stdout.contains("submitted (in_review)"), "{stdout}");
     assert!(
         stdout.contains("a reviewer approves it or asks for changes"),
         "the daemon's next step: {stdout}"
     );
     assert!(stdout.contains("recorded 1"), "{stdout}");
+    let all = ok(av(&d, &ws, &["export"]));
+    let line = all.lines().find(|l| l.contains("Shout the greeting"));
+    let signed = line.is_some_and(|l| l.contains(r#""author_agent":"claude-code""#));
+    assert!(signed, "by the tool that wrote it: {line:?}");
     let st = ok(av(&d, &ws, &["status"]));
     assert!(st.contains("in_review"), "{st}");
     let md = ok(av(&d, &ws, &["context", "--budget", "3000"]));
@@ -3455,6 +3464,45 @@ fn record_and_context_outside_a_task_use_the_repos_memory() {
         !d.src.join(".av-task").exists(),
         "nothing written to the checkout"
     );
+}
+
+#[test]
+fn a_record_is_signed_by_the_tool_whose_shell_writes_it() {
+    let (d, _scratch) = memory_only();
+    let author = |env: &[(&str, &str)], args: &[&str]| {
+        static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let summary = format!("signed note {n}");
+        let mut cmd = av_command(&d.url, &d.src);
+        cmd.envs(env.iter().copied()).args(args);
+        ok(cmd
+            .args(["record", "--kind", "note", "--summary", &summary])
+            .output()
+            .unwrap());
+        let all = ok(av(&d, &d.src, &["export", "--repo", "demo"]));
+        let line = all.lines().find(|l| l.contains(&summary)).unwrap();
+        serde_json::from_str::<serde_json::Value>(line).unwrap()["author_agent"].clone()
+    };
+    assert_eq!(
+        author(&[("CLAUDE_CODE_CHILD_SESSION", "1")], &[]),
+        "claude-code"
+    );
+    assert_eq!(author(&[("CODEX_THREAD_ID", "t-1")], &[]), "codex");
+    assert_eq!(author(&[("GROK_SESSION_ID", "s-1")], &[]), "grok");
+    assert_eq!(author(&[("CURSOR_AGENT", "1")], &[]), "cursor");
+    assert_eq!(author(&[("GEMINI_CLI", "1")], &[]), "gemini");
+    assert_eq!(author(&[], &[]), "agent", "a person's own terminal");
+    let both = [
+        ("CLAUDE_CODE_CHILD_SESSION", "1"),
+        ("CODEX_THREAD_ID", "t-1"),
+    ];
+    assert_eq!(
+        author(&both, &[]),
+        "agent",
+        "one started the other: which is not known"
+    );
+    assert_eq!(author(&[both[0], ("AV_AGENT", "ada")], &[]), "ada");
+    assert_eq!(author(&both[..1], &["--agent", "ada"]), "ada");
 }
 
 #[test]

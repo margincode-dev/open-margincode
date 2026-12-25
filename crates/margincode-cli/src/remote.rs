@@ -280,11 +280,23 @@ fn tasks_dir(cwd: &Path) -> Result<PathBuf> {
     Ok(root.join(TASKS_DIR))
 }
 
+/// `slug` when it is the name of one folder. The server sent it, and may lead nowhere else on this
+/// computer.
+fn folder_name(slug: &str) -> Result<&str> {
+    let leads = |c: char| matches!(c, '/' | '\\' | ':') || c.is_control();
+    if slug.trim_matches(['.', ' ']).is_empty() || slug.contains(leads) {
+        return Err(local(format!(
+            "the server calls the task {slug:?}, which names no folder"
+        )));
+    }
+    Ok(slug)
+}
+
 /// The checkout of `task` in the project `cwd` is in, handed out as `session`: the one it had, brought up to the
 /// daemon's head with its edits kept, else a new one named after the task.
 pub fn checkout_here(client: &Client, task: &Value, session: &str, cwd: &Path) -> Result<PathBuf> {
     let id = task["id"].as_str().unwrap_or_default();
-    let slug = task["slug"].as_str().unwrap_or(id);
+    let slug = folder_name(task["slug"].as_str().unwrap_or(id))?;
     let tasks = tasks_dir(&std::path::absolute(cwd).map_err(local)?)?;
     tidy(client, &tasks);
     for n in 1.. {
@@ -548,5 +560,36 @@ pub fn push_if_remote(
             Ok(true)
         }
         _ => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_task_whose_name_leads_out_of_the_tasks_folder_gets_no_checkout() {
+        let project = tempfile::tempdir().unwrap();
+        let client = Client::new("http://127.0.0.1:9", None, None);
+        let outside = project.path().join("outside");
+        for name in [
+            "",
+            ".",
+            "..",
+            "../../outside",
+            "a/b",
+            "a/",
+            "/tmp/x",
+            r"..\x",
+            r"C:\x",
+        ] {
+            let task = json!({"id": "0b5c", "slug": name});
+            let e = checkout_here(&client, &task, "s", project.path()).unwrap_err();
+            assert!(e.to_string().contains("names no folder"), "{name}: {e}");
+        }
+        assert!(!outside.exists());
+        let task = json!({"id": "0b5c", "slug": "größe-2"});
+        let e = checkout_here(&client, &task, "s", project.path()).unwrap_err();
+        assert!(matches!(e, CliError::Unreachable { .. }), "{e}");
     }
 }

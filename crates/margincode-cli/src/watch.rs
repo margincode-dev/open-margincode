@@ -216,6 +216,8 @@ fn take_slot(w: &Watch, slot: &mut Option<std::fs::File>, said_full: &mut bool) 
 pub fn run(client: &Client, w: &Watch) -> Result<()> {
     // tasks its tool gave up on: it is not handed them again
     let mut skip: Vec<String> = Vec::new();
+    // tasks in a row that a tool ended with an error and left undone
+    let mut failed = 0u32;
     let mut runs = 0u32;
     let mut pause = w.every;
     let mut said_full = false;
@@ -347,6 +349,15 @@ pub fn run(client: &Client, w: &Watch) -> Result<()> {
             let done = ready.after(client, &task);
             if !done {
                 skip.push(task.id);
+            }
+            failed = if done || ok { 0 } else { failed + 1 };
+            if failed == 2 {
+                // signed out, or its plan's limit reached: it would take every task and do none
+                return Err(CliError::Local(format!(
+                    "{0} ended with an error on two tasks in a row, so av watch stops here and \
+                     leaves the other tasks alone. See what {0} says, then start `av watch` again",
+                    ready.tool_name()
+                )));
             }
             ok &= done;
         }

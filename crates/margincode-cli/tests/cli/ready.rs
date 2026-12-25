@@ -167,6 +167,28 @@ fn a_task_the_tool_leaves_open_is_kept_and_named() {
     );
 }
 
+/// A tool that cannot work here (signed out, or its plan's limit reached) does not go through the
+/// whole list, taking each task and leaving it.
+#[test]
+fn a_tool_that_fails_twice_in_a_row_leaves_the_other_tasks_alone() {
+    let c = Computer::new(&["codex"], "echo 'Not logged in' >&2\nexit 1");
+    for title in ["Second", "Third"] {
+        let add = ["post", "--repo", "demo", "--title", title, "--goal", "g"];
+        ok(av(&c.d, &c.here(), &add));
+    }
+    let o = c.watch(&c.here(), &["--every", "1", "--max-runs", "3"]);
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success(), "{said}");
+    assert!(
+        said.contains(
+            "Codex ended with an error on two tasks in a row, so av watch stops here and leaves \
+             the other tasks alone"
+        ),
+        "{said}"
+    );
+    assert_eq!(c.calls().matches("av gave you this task").count(), 2);
+}
+
 /// A hosted daemon that sleeps has no work; the look does not wake it and is no error.
 #[test]
 fn watch_leaves_a_sleeping_daemon_asleep() {

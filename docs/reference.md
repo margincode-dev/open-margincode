@@ -2549,7 +2549,9 @@ own work start a task by itself.
   one that is installed. It says at the start that it works without asking and uses your plan or
   key. One task is done at a time on the computer, also with a watch in each of two projects;
   `--max-agents N` allows more. A task the tool does not finish is not tried again by that watch;
-  its work is sent and kept, and the watch says in which folder. Reviews and merges stay with you.
+  its work is sent and kept, and the watch says in which folder. When the tool ends with an error on
+  two tasks in a row (signed out, or your plan's limit reached), the watch stops and leaves the
+  rest of the list alone. Reviews and merges stay with you.
   `--once` does one task and ends, and `--every` and `--max-runs` work as with a command. Another
   tool needs its command: `av watch --agent NAME -- <command>`
   ([Many agents at once](#many-agents-at-once)).

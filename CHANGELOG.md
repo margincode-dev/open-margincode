@@ -13,7 +13,7 @@
   - `av watch`, now also without a command, keeps the computer ready: it takes the project's tasks
     as they are added and your own Claude Code or Codex does them, one at a time on the computer
     (`--max-agents` for more), each in its own copy of the project. It works without asking, on your
-    plan or key, until you press Ctrl+C.
+    plan or key, until you press Ctrl+C or the tool fails on two tasks in a row.
   - What a task says is an instruction to your agent, so on a board with members `av watch` takes only
     what you added or accepted; `av watch --anyone` also takes what other people and agents wrote. A
     session names who wrote a task when it was not you, and one that finished a task goes on by

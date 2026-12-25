@@ -14,9 +14,9 @@ and addresses of the people who committed included, and the new commits when a l
 `av send --stop` ends that. Pictures and texts in a task's `target/av-show` go only to a server that shows
 them (`AV_SHOW=off` ends it).
 
-- **A new terminal finds `av` after the one-line install.** `install.sh` and `npx margincode install` add `~/.local/bin` to `PATH`
-  in the start-up file of zsh or bash when it is not there; until now they only said so, and `av` was
-  not found in the next terminal, nor by an agent started from it. `MARGINCODE_NO_MODIFY_PATH=1`
+- **A new terminal finds `av` after the one-line install.** `install.sh` and `npx margincode install`
+  add `~/.local/bin` to `PATH` in the start-up file of zsh or bash when it is not there; until now they
+  only said so, and `av` was not found in the next terminal, nor by an agent started from it. `MARGINCODE_NO_MODIFY_PATH=1`
   leaves the file alone, and `av uninstall` takes the line out. The line for the terminal that is open
   is the last thing on the screen.
 - **The installers say which copy of `av` they changed.** WSL and Windows each have one, and an update of

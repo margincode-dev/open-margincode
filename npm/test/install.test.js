@@ -10,9 +10,11 @@ import path from "node:path";
 import {
   archiveName,
   defaultInstallDir,
+  fromWsl,
   main,
   onPath,
   releaseTag,
+  startFile,
   tarCommand,
   targetFor,
 } from "../lib/install.js";
@@ -170,9 +172,10 @@ test("installs the three binaries, runs av init in a git repository and cleans u
   }
   assert.equal(avRuns(s.log), "init --for cursor\n");
   assert.deepEqual(fs.readdirSync(s.tmp), []);
-  assert.ok(s.stderr.every((l) => l.startsWith("margincode install: ")));
+  assert.ok(s.stderr.slice(0, -1).every((l) => l.startsWith("margincode install: ")));
   assert.ok(s.stderr.some((l) => l.includes("is not on PATH")));
-  assert.ok(s.stderr.at(-1).includes("https://github.com/margincode-dev/open-margincode"));
+  assert.ok(s.stderr.at(-3).includes("https://github.com/margincode-dev/open-margincode"));
+  assert.equal(s.stderr.at(-1), `\n    export PATH="${s.bin}:$PATH"\n`);
   assert.deepEqual(s.server.requests, [
     `/${TAG}/${archiveName(TAG, ownTarget)}`,
     `/${TAG}/${archiveName(TAG, ownTarget)}.sha256`,
@@ -205,6 +208,46 @@ test("start installs, then hands every other argument to av start in this direct
   assert.equal(await main(line, s.ctx(s.repo)), 0, s.stderr.join("\n"));
   assert.equal(avRuns(s.log), "start https://board.example BCDF-GHJK --for codex --notes-only\n");
   assert.ok(fs.existsSync(path.join(s.bin, "margincode-daemon")));
+});
+
+test("npm and install.sh put the same line in the same start-up file, once between them", async (t) => {
+  if (!ownTarget || ownTarget.windows) return t.skip("no fake release for this platform");
+  for (const shell of ["zsh", "bash"]) {
+    const s = await setup(t);
+    const SHELL = `/bin/${shell}`;
+    const ctx = s.ctx(s.repo);
+    ctx.env.SHELL = SHELL;
+    assert.equal(await main(["install", "--no-init"], ctx), 0, s.stderr.join("\n"));
+    const rc = startFile(process.platform, ctx.env, s.home);
+    assert.ok(s.stderr.some((l) => l.includes(`added ${s.bin} to PATH in ${rc}`)), s.stderr.join("\n"));
+    const after = fs.readFileSync(rc, "utf8");
+    assert.equal(after, `\n# margincode\nexport PATH="${s.bin}:$PATH"\n`);
+    assert.ok(installSh(s, [], { SHELL }).stderr.includes(`${rc} already puts ${s.bin} on PATH`));
+    assert.equal(fs.readFileSync(rc, "utf8"), after);
+    fs.rmSync(rc);
+    ctx.env.MARGINCODE_NO_MODIFY_PATH = "1";
+    assert.equal(await main(["install", "--no-init"], ctx), 0);
+    assert.ok(!fs.existsSync(rc));
+  }
+});
+
+test("Windows' npx started in WSL installs nothing and gives the line to paste there", async (t) => {
+  const s = await setup(t, null);
+  const env = { INIT_CWD: "\\\\wsl.localhost\\Ubuntu\\home\\ann\\projects" };
+  const ctx = { ...s.ctx("C:\\Windows"), platform: "win32", arch: "x64", env };
+  assert.equal(await main(["install", "--no-init"], ctx), 1);
+  assert.match(s.stderr.join("\n"), /nothing was installed[^]*\n    curl -fsSL https:\/\/open\.margincode\.dev\/install\.sh \| sh\n$/);
+  s.stderr.length = 0;
+  assert.equal(await main(["start", "https://board.example", "BCDF-GHJK", "--for", "codex"], ctx), 1);
+  assert.ok(s.stderr.join("\n").includes("install.sh | sh -s -- start https://board.example BCDF-GHJK --for codex\n"));
+  assert.deepEqual(s.server.requests, []);
+
+  const wsl = (cwd, platform = "win32") => fromWsl(platform, {}, cwd);
+  assert.ok(wsl("\\\\wsl$\\Ubuntu\\home\\ann"));
+  assert.ok(wsl("\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home"));
+  assert.ok(!wsl("C:\\Users\\ann\\wsl.localhost\\x"));
+  assert.ok(!wsl("\\\\server\\share"));
+  assert.ok(!wsl("/home/ann", "linux"));
 });
 
 test("start without an address and a code prints the usage and installs nothing", async (t) => {

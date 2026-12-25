@@ -29,15 +29,18 @@ fn on() -> bool {
     !["off", "0", "false", "no"].contains(&set.trim().to_ascii_lowercase().as_str())
 }
 
-/// What a server that shows files tells the agent about them.
-fn invitation(client: &Client, task: &str) -> Option<String> {
+/// What a server that shows files tells the agent about them; nothing with `AV_SHOW=off`.
+pub fn invitation(client: &Client, task: &str) -> Option<String> {
+    if !on() {
+        return None;
+    }
     let r = client.get(&format!("/v1/tasks/{task}/show"), &[]).ok()?;
     r["say"].as_str().map(str::to_owned)
 }
 
 /// Prints the server's invitation, if it has one.
 pub fn invite(client: &Client, task: &str) {
-    if let Some(say) = on().then(|| invitation(client, task)).flatten() {
+    if let Some(say) = invitation(client, task) {
         println!("\n{say}");
     }
 }
@@ -50,7 +53,7 @@ pub fn send(client: &Client, task: &str, generation: Option<i64>, cwd: &Path) ->
         return sent;
     };
     let files = files(&root);
-    if files.is_empty() || !on() || invitation(client, task).is_none() {
+    if files.is_empty() || invitation(client, task).is_none() {
         return sent;
     }
     let server = client.base();

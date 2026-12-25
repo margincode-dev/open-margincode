@@ -850,20 +850,22 @@ impl Inner {
             .map_err(verr)?;
         block_on(async {
             let mut stream = from_tree.diff_stream(&to_tree, &EverythingMatcher);
-            let mut diffs = vec![];
+            let mut out = vec![];
             while let Some(entry) = stream.next().await {
                 let values = entry.values.map_err(verr)?;
                 let path = entry.path.as_ref();
                 let before =
                     blob_of(&store, path, values.before, from_tree.labels(), style).await?;
                 let after = blob_of(&store, path, values.after, to_tree.labels(), style).await?;
-                diffs.push(FileDiff {
+                // written file by file: a first checkout is the whole project
+                let diff = FileDiff {
                     path: path.as_internal_file_string().to_owned(),
                     before,
                     after,
-                });
+                };
+                patch::render_one(&mut out, &diff);
             }
-            Ok(patch::render(&diffs))
+            Ok(out)
         })
     }
 

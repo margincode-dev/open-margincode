@@ -213,8 +213,9 @@ pub(crate) async fn mine(
         task: Some(format!("{repo}/{}", task.slug)),
         ..Mined::default()
     };
+    let mut notes = vec![];
     for c in commits {
-        if out.records + if in_all { out.already } else { 0 } >= limit {
+        if notes.len() + if in_all { out.already } else { 0 } >= limit {
             break;
         }
         out.scanned += 1;
@@ -269,6 +270,10 @@ pub(crate) async fn mine(
         if st.pg.check_record(&note).is_err() {
             continue;
         }
+        notes.push(note);
+    }
+    // the oldest first, so that the newest commit is the newest note wherever notes are listed
+    for note in notes.into_iter().rev() {
         st.store.add_record(note).await?;
         out.records += 1;
     }

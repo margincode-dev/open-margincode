@@ -1,19 +1,75 @@
 # Changelog
 
-## Unreleased
+## 0.0.15 (2026-12-25)
 
-- **A new terminal finds `av` after the one-line install.** `install.sh` adds `~/.local/bin` to `PATH`
-  in the start-up file of zsh or bash when it is not there; until now it only said so, and `av` was
-  not found in the next terminal, nor by an agent started from it. `MARGINCODE_NO_MODIFY_PATH=1`
-  leaves the file alone. The line for the terminal that is open is the last thing on the screen.
+One line from a board now ends with your agent at work, a task added there finds an agent on your computer,
+and two agents that change the same code hear of each other. `av doctor` says why an agent gets no notes, and a
+note with a password in it can be taken out for good. After the update run `av up`: it stops
+the older daemon it had started and starts this one, and your notes stay.
+
+**What leaves your computer.** Without a login, still nothing. In a project connected with `av login`, `av`
+now also sends the names of the functions your agent changes, an id for the conversation and a hash that
+stands for the folder, so that two agents on the same code can be told. If you send a project
+(`av start`, `av send`), its default branch goes with its whole history, old versions of files and the names
+and addresses of the people who committed included, and the new commits when a later session starts;
+`av send --stop` ends that. Pictures and texts in a task's `target/av-show` go only to a server that shows
+them (`AV_SHOW=off` ends it). When a session starts, and in a Claude Code window that is doing nothing,
+`av` asks the server whether tasks wait for you, so it knows which tool is open on which project
+(`AV_HOOK_WAITING=0` and `av hook idle --off` end that). `last-notes.json` in `av`'s own folder says when each
+tool last got its notes, for `av doctor`; it stays here.
+
+- **A new terminal finds `av` after the one-line install.** `install.sh` and `npx margincode install`
+  add `~/.local/bin` to `PATH` in the start-up file of zsh or bash when it is not there; until now they
+  only said so, and `av` was not found in the next terminal, nor by an agent started from it. `MARGINCODE_NO_MODIFY_PATH=1`
+  leaves the file alone, and `av uninstall` takes the line out. The line for the terminal that is open
+  is the last thing on the screen.
 - **The installers say which copy of `av` they changed.** WSL and Windows each have one, and an update of
   one leaves the other as it was. `install.sh` in WSL and `install.ps1` on a computer with WSL say so.
+- **A task added on the board finds an agent on your computer, and never by surprise.** Before, it
+  waited until someone typed the right sentence in a terminal. Now:
+  - A new session says which tasks wait: *"2 tasks are waiting in shop: ... Say "take the next
+    task" to have it done here."* An agent you opened for your own work never takes one by itself.
+    Each task is told once a day. `AV_HOOK_WAITING=0` turns it off.
+  - An open Claude Code window that is doing nothing asks when a task is added, without touching
+    what you were typing. It asks once per task and spends one short answer of your model. `av hook
+    idle --off` turns it off on this computer.
+  - `av watch`, now also without a command, keeps the computer ready: it takes the project's tasks
+    as they are added and your own Claude Code or Codex does them, one at a time on the computer
+    (`--max-agents` for more), each in its own copy of the project. It works without asking, on your
+    plan or key, until you press Ctrl+C or the tool fails on two tasks in a row.
+  - What a task says is an instruction to your agent, so on a board with members `av watch` takes only
+    what you added or accepted; `av watch --anyone` also takes what other people and agents wrote. A
+    session names who wrote a task when it was not you, and one that finished a task goes on by
+    itself only with yours. Characters nobody can see are taken out of a task when it is added, so
+    you accept all of what your agent is told. `POST /v1/backlog/next` has `own` for it, and the extension trait
+    `CallerResolver` has `author` and `is_own`, both with a default.
+- **The files of a task come along when the server is on another machine.** `av next`, `av claim`
+  and `av task start` printed a folder that did not exist on your computer. They now make a copy
+  of the project under `.av/tasks/<task>` inside it, hidden from git, and `av submit` there sends
+  your changes. An agent connected over MCP is told how to get it. The copy of a task that ended is
+  removed a day later when all of its work was sent. `av remote clone ID` needs no folder any more.
+- **`av next --item ID`** takes one certain task, whatever its tags. `POST /v1/backlog/next` takes `item`, and its
+  `dry_run` answers `waiting` (the first five that fit) and `waiting_total` beside `would`.
+- **`av doctor` says whether your agents get their notes.** Hooks never fail an agent, so a setup
+  that stopped working looked like one that works. Run it in the project's folder: it checks the
+  daemon, the login and the project, then each agent on this computer (its hooks and `av` tools are
+  in its config, the hooks still find `av` after a Node.js update moved it, the address and key are
+  the current ones), says when each last got notes, and prints the command that repairs each
+  fault. It changes nothing and exits `1` when something is broken. For the last part, a session
+  start that got notes writes the time to `$AV_HOME/last-notes.json`, by agent and daemon address.
+- **Say a rule once.** "From now on, never push to main" was lost with the session, or ended up as one
+  note among many, next to an older one that said the opposite. Your agent now asks once whether to
+  keep such a rule for every agent on the project. On your yes it goes into the constitution, which
+  every pack shows first, or amends the article it changes. `av rule` is a shorter name for
+  `av constitution`; both now work in a checkout without `--repo`, and a repository holds up to
+  twenty articles instead of ten. `av` does not read what you type: the agent is told at the start
+  of its session.
 - **From a board to a working agent in one line.** The line a board gives you
   (`curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start URL CODE`, or
   `npx --yes margincode@latest start URL CODE`) installs `av`, signs in with the one-time code, sends
   the project, connects the agent (`--for`, default Claude Code) and starts it with its first job. It
   shows all of that first and asks once. With `av` installed, `av start URL CODE` does the same.
-  A tool with no command to open it with (Cursor, say) is connected all the same, and `av` prints
+  A tool with no command to open it with (Cursor's app, say) is connected all the same, and `av` prints
   the first job to paste into it.
 - **Send a project to a daemon on another machine.** `av send` sends the default branch with its
   history, never a file git ignores or that is not committed; `--notes-only` keeps the code here
@@ -26,11 +82,20 @@
   the login's token into their configuration, once it is readable by its owner only. Before, the
   entry read `AV_TOKEN`, which a login does not set, so Margincode's tools were refused in every
   session started by hand. A token given in `AV_TOKEN` or `--token` is still only named there.
-- **A note is signed by the tool that wrote it.** Claude Code, Codex, Cursor, Gemini CLI and Grok
-  write their notes with `av record`, which signed them all as `agent`: one tool showed as two
-  agents, and its notes were not counted as its own. Without `--agent` or `AV_AGENT`, `av record`,
-  `av ask` and `av submit --record` now take the name of the tool whose shell runs them, such as
-  `claude-code`.
+- **Notes and tasks carry the name of the tool that made or took them.** A board showed "agent" where
+  Antigravity or Claude Code was at work, and one tool could show as two. Without `--agent` or
+  `AV_AGENT`, `av record`, `av ask`, `av submit --record`, `av next`, `av task start` and `av claim` now
+  take the name of the tool whose shell runs them, for all seven tools. Where the shell does not say,
+  a task is taken under the tool the login was made for (`--for`), when that is one tool. A task taken
+  as `agent` before the update can still be submitted, handed off and abandoned from its workspace.
+- **`av start` opens Antigravity and Cursor too**, with the first job, when their terminal command is
+  installed. When Claude Code, Codex, Gemini CLI or Grok is missing, it prints the maker's own line to
+  install it. What it shows before it asks stays in its column in a narrow terminal.
+- **Signing in from WSL.** `av login` says to open its link in the Windows browser, and tries to open it
+  there. Windows' own `npx`, which WSL finds when it has no Node, no longer installs the Windows copy
+  from a WSL folder: it stops and gives the line for WSL.
+- **Claude Code installed with npm is found on Windows.** `av login`, `av init` and `av uninstall` said "Claude
+  Code CLI not found" and left its `av` tools out.
 - **A second sign-in brings no older notes.** Each `av init`, `av login` or `av start` read 200 more
   notes from the project's git history, further back every time. What was read before counts now.
   `av repo mine` still goes further back.
@@ -44,9 +109,9 @@
   change a leaked password first. `POST /v1/records/{id}/remove` (`{by, dry_run}`),
   `Guarded::RemoveRecord`, the event `record:removed`, migration 0045. No MCP tool removes a note.
   A removed note is in no export.
-- **Your notes move with you.** `av import memory.ndjson` reads what `av export` wrote back in, on
-  another computer or from your own to Margincode Cloud and back. Notes keep their ids, authors and
-  times, and a corrected, disputed or held note stays so. The same file twice adds nothing, and
+- **Your notes move to another computer.** `av import memory.ndjson` reads what `av export` wrote back
+  in, on a daemon of your own. A Margincode Cloud workspace does not take a file from `av` yet. Notes
+  keep their ids, authors and times, and a corrected, disputed or held note stays so. The same file twice adds nothing, and
   neither do notes both computers read from the same git history. Every note passes the write screen
   and the secret check again, whatever the file says; a rule agreed on elsewhere waits for a person
   here; a file that looks like another project's is refused unless you add `--anyway`. `--dry-run`
@@ -75,6 +140,9 @@
   code had left main from its first minute, and a real change of it was never noticed: `av` reads
   symbols in Python, TypeScript and Rust only. In any other language such a note now stands for the
   whole file: no mark while the file is as it was, `changed since recorded` after an edit.
+  So does a name `av` has no symbol for in a file it does read, such as a React component inside
+  `memo(...)`, a nested function or a lower-case variable: such a note was marked as gone from its
+  first minute too. It is called gone once the file no longer says the name.
 - **A note anchored with a full path or `./` is shown when its file is read.** The path is stored
   from the repository's root, for `av` and for MCP clients; a full path outside the project is
   kept with a warning.
@@ -168,6 +236,21 @@
   sent, never through a link, with keys in a text blanked; `av` prints what it sent and where, and
   `AV_SHOW=off` turns it off. Nothing is sent to a server that can't show them, such as the Community
   daemon.
+- **The first agent on a project reads about the code that is there.** Notes that come from git
+  history were ranked by age alone, so the context of a first task was mostly about files deleted
+  years ago. A commit's note whose files are all gone now comes after the others, and notes on a file
+  the task's goal names (`README.md`, `src/cart.py`) come first, also when av reads no functions in
+  that file.
+- **The newest commit is the newest note.** Notes from git history were saved newest commit first, so
+  every list that shows the newest note on top (`av context` without a task, a board's memory page)
+  opened with the oldest commits.
+- **A first checkout of a large project needs far less memory.** `av task start --checkout` and `av
+  next --checkout` made the daemon hold every file of the project beside the answer it was writing: a
+  project of 370 MB took almost 1 GB, now half of that.
+- **`av send` and `av start` say what they can't take before they send it.** A committed file name that
+  is not UTF-8 is refused with its name and the way out; before, the import failed half way with
+  git's own words and left a broken project there. The code of submodules never was in the copy, and
+  now the line says so.
 
 ## 0.0.14 (2026-12-24)
 

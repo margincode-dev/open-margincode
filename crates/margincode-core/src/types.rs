@@ -473,7 +473,7 @@ pub fn article_handle(shared: bool, number: i32) -> String {
 }
 
 /// The most articles in force for one repository, the shared ones included.
-pub const MAX_ARTICLES: usize = 10;
+pub const MAX_ARTICLES: usize = 20;
 /// Limits in characters: an article's title and text, an amendment's reason.
 pub const MAX_ARTICLE_TITLE: usize = 60;
 pub const MAX_ARTICLE_TEXT: usize = 400;

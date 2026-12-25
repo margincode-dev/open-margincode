@@ -56,6 +56,20 @@ impl Agent {
         }
     }
 
+    /// The name its MCP session acts under, unless `av init` was given another.
+    pub fn session_name(self) -> Option<&'static str> {
+        match self {
+            Agent::Claude => Some("claude-code"),
+            Agent::Codex => Some("codex"),
+            Agent::Grok => Some("grok"),
+            Agent::Gemini => Some("gemini"),
+            Agent::Cursor => Some("cursor"),
+            Agent::Antigravity => Some("antigravity"),
+            Agent::Opencode => Some("opencode"),
+            Agent::McpJson => None,
+        }
+    }
+
     /// The config file `av init` writes for this agent, under `home`.
     /// [`Agent::McpJson`] has none: that file is `--path`.
     pub fn config_path(

@@ -378,14 +378,16 @@ async fn bundle_item(
     let task = margincode_core::screen::shown_task(&*st.store, task).await?;
     let mut code = vec![];
     for ((a, hash), awaited) in rec.anchors.iter().zip(now).zip(awaited) {
-        let text = st.packer.anchored_code_on_main(repo, trunk, a).await;
-        let mut entry = match a.symbol {
-            Some(_) if is_indexable(&a.path) => {
-                json!({"path": a.path, "symbol": a.symbol, "text": text.map(clip)})
-            }
+        let (text, whole_file) = match st.packer.anchored_code_on_main(repo, trunk, a).await {
+            Some((text, whole_file)) => (Some(text), whole_file),
+            None => (None, a.symbol.is_none() || !is_indexable(&a.path)),
+        };
+        let mut entry = if whole_file {
             // a clipped file head rarely holds the line a record is about; `av show` reads it
-            _ => json!({"path": a.path, "symbol": null,
-                        "lines": text.map(|t| t.lines().count()), "hash": hash}),
+            json!({"path": a.path, "symbol": null,
+                   "lines": text.map(|t| t.lines().count()), "hash": hash})
+        } else {
+            json!({"path": a.path, "symbol": a.symbol, "text": text.map(clip)})
         };
         if awaited {
             entry["not_on_main_yet"] = json!(NOT_ON_MAIN_YET);

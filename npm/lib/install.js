@@ -8,6 +8,7 @@ import { parseArgs } from "node:util";
 const REPO = "margincode-dev/open-margincode";
 const RELEASES = `https://github.com/${REPO}/releases/download`;
 const BUILD_FROM_SOURCE = "cargo build --release -p margincode-cli -p margincode-daemon";
+const WSL_LINE = "curl -fsSL https://open.margincode.dev/install.sh | sh";
 const OTHER_ROUTES = `Docker and building from source: https://github.com/${REPO}/blob/main/docs/install.md`;
 
 export const USAGE = `usage: npx margincode@latest install [--for AGENT]... [--dir PATH] [--version TAG] [--no-init]
@@ -21,8 +22,10 @@ start (the line a Margincode board gives you) installs them the same way, then r
 \`av start\` with the same arguments: it signs in, sends this project and starts your agent.
 
   --dir PATH      where the binaries go (else MARGINCODE_INSTALL_DIR, else ~/.local/bin;
-                  on Windows %LOCALAPPDATA%\\margincode\\bin)
-  --version TAG   a release tag such as release/0.0.14 (else MARGINCODE_VERSION, else the
+                  on Windows %LOCALAPPDATA%\\margincode\\bin); on Linux and macOS one that is
+                  not on PATH is added in your shell's start-up file, unless
+                  MARGINCODE_NO_MODIFY_PATH=1 is set
+  --version TAG   a release tag such as release/0.0.15 (else MARGINCODE_VERSION, else the
                   release of this package's version)`;
 
 class InstallError extends Error {}
@@ -63,6 +66,37 @@ export function defaultInstallDir(platform, env, home) {
     return path.win32.join(local, "margincode", "bin");
   }
   return path.posix.join(home, ".local", "bin");
+}
+
+// Without Node of its own, WSL finds Windows' npx, which runs this as a Windows program: npm notes
+// the folder it was started in, because cmd.exe cannot stay in it.
+export function fromWsl(platform, env, cwd) {
+  const wsl = /^[\\/]{2}(\?\\UNC\\)?(wsl\.localhost|wsl\$)[\\/]/i;
+  return platform === "win32" && [env.INIT_CWD, cwd].some((dir) => wsl.test(dir || ""));
+}
+
+// The start-up file every new terminal of the person's shell reads, as scripts/install.sh picks it.
+export function startFile(platform, env, home) {
+  const shell = path.posix.basename(env.SHELL || "");
+  if (shell === "zsh") return path.join(env.ZDOTDIR || home, ".zshrc");
+  if (shell !== "bash") return null;
+  if (platform !== "darwin") return path.join(home, ".bashrc");
+  const login = [".bash_profile", ".bash_login", ".profile"].map((f) => path.join(home, f));
+  return login.find((f) => fs.existsSync(f)) || login[0];
+}
+
+// Puts `line` in that file once; the file, or null when it was left alone. `av uninstall` takes
+// out what this writes.
+function addToPath(line, ctx) {
+  const file = startFile(ctx.platform, ctx.env, ctx.home);
+  if (!file || ctx.env.MARGINCODE_NO_MODIFY_PATH === "1") return null;
+  try {
+    const old = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+    if (!old.split("\n").includes(line)) fs.appendFileSync(file, `\n# margincode\n${line}\n`);
+    return file;
+  } catch {
+    return null;
+  }
 }
 
 function binaries(target) {
@@ -140,12 +174,18 @@ export function onPath(dir, env, platform) {
     .some((p) => p && norm(p) === want);
 }
 
-// Installs the release's binaries: the directory they are in and whether this is Windows.
+// Installs the release's binaries: the directory they are in, whether this is Windows, and the
+// line this terminal needs to find them, if any.
 async function fetchBinaries(opts, ctx) {
   const say = (msg) => ctx.log(`margincode install: ${msg}`);
   const target = targetFor(ctx.platform, ctx.arch);
   if (!target) {
     throw new InstallError(`no prebuilt binary for ${ctx.platform} ${ctx.arch}; build from source: ${BUILD_FROM_SOURCE}`);
+  }
+  if (fromWsl(ctx.platform, ctx.env, ctx.cwd)) {
+    throw new InstallError(
+      `nothing was installed: this npx is the Windows one, and you are in WSL. Paste this in the WSL terminal instead:\n\n    ${opts.wslLine || WSL_LINE}\n`,
+    );
   }
   const tag = releaseTag(opts.version, ctx.env, packageVersion());
   const name = archiveName(tag, target);
@@ -189,29 +229,44 @@ async function fetchBinaries(opts, ctx) {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   say(`installed ${bins.join(", ")} into ${dir}`);
-  if (!onPath(dir, ctx.env, ctx.platform)) {
-    say(target.windows
-      ? `${dir} is not on PATH; add it in the user environment variables`
-      : `${dir} is not on PATH; add it, e.g.: export PATH="${dir}:$PATH"`);
+  const found = onPath(dir, ctx.env, ctx.platform);
+  if (found || target.windows) {
+    if (!found) say(`${dir} is not on PATH; add it in the user environment variables`);
+    return { dir, windows: target.windows };
   }
-  return { dir, windows: target.windows };
+  const line = `export PATH="${dir}:$PATH"`;
+  const file = addToPath(line, ctx);
+  say(file
+    ? `added ${dir} to PATH in ${file}: a new terminal finds av`
+    : `${dir} is not on PATH: add the line below to your shell's start-up file`);
+  return { dir, windows: false, line };
 }
 
 const sayStar = (ctx) =>
   ctx.log(`margincode install: if Margincode helps, a star helps others find it: https://github.com/${REPO}`);
 
+// The last thing on the screen: an installer cannot change the terminal it was started from.
+function sayLine(line, ctx) {
+  if (!line) return;
+  ctx.log("margincode install: to use av in this terminal, run this line first:");
+  ctx.log(`\n    ${line}\n`);
+}
+
 async function start(args, ctx) {
-  const { dir, windows } = await fetchBinaries({}, ctx);
+  const wslLine = `${WSL_LINE} -s -- start ${args.join(" ")}`;
+  const { dir, windows, line } = await fetchBinaries({ wslLine }, ctx);
   const code = await run(path.join(dir, windows ? "av.exe" : "av"), ["start", ...args], ctx.cwd, ctx.env);
   if (code === 0) sayStar(ctx);
+  sayLine(line, ctx);
   return code;
 }
 
 async function install(opts, ctx) {
   const say = (msg) => ctx.log(`margincode install: ${msg}`);
-  const { dir, windows } = await fetchBinaries(opts, ctx);
+  const { dir, windows, line } = await fetchBinaries(opts, ctx);
   let code = 0;
   if (windows) {
+    say(`this is the copy for Windows; WSL has one of its own, which you install or update there: ${WSL_LINE}`);
     say("Windows gets the CLI only: run the daemon elsewhere (Docker or WSL), set AV_URL, then run: av init");
   } else if (opts["no-init"]) {
     say("next: if a page gave you this line, go back to it. Otherwise, in your project's folder, run: av init");
@@ -227,6 +282,7 @@ async function install(opts, ctx) {
     }
   }
   sayStar(ctx);
+  sayLine(line, ctx);
   return code;
 }
 

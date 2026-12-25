@@ -18,13 +18,13 @@ case "$wait" in
 esac
 stop_timeout=$((wait + 60))
 mkdir -p "$dest"
-install -m 0755 "$here/hooks/session-start.sh" "$here/hooks/pre-read.sh" "$here/hooks/post-edit.sh" "$here/hooks/outside.sh" "$here/hooks/stop.sh" "$dest/"
+install -m 0755 "$here/hooks/session-start.sh" "$here/hooks/pre-read.sh" "$here/hooks/post-edit.sh" "$here/hooks/outside.sh" "$here/hooks/stop.sh" "$here/hooks/idle.sh" "$dest/"
 [ -f "$settings" ] || echo '{}' >"$settings"
 jq empty "$settings" || { echo "install.sh: $settings is not valid JSON; nothing changed" >&2; exit 1; }
 cp "$settings" "$settings.bak"
 snippet=$(jq --arg dir "$dest" --argjson stop_timeout "$stop_timeout" \
     'walk(if type == "string" then sub("__AV_HOOKS__"; $dir) else . end)
-     | .hooks.Stop[].hooks[].timeout = $stop_timeout' \
+     | (.hooks.Stop[].hooks[] | select(.command | endswith("/stop.sh"))).timeout = $stop_timeout' \
     "$here/settings.snippet.json")
 jq --argjson add "$snippet" '
   def ours: (.hooks // []) | any(.command | test("/av-hooks/"));

@@ -37,14 +37,18 @@ pub fn start(args: StartArgs) -> Result<()> {
         .ok_or_else(|| fail("av start connects one agent CLI: for another client use av login"))?;
     let project = Project::here(args.name, args.notes_only)?;
     let tool = board_name(args.agent);
-    // only one that av opens itself needs a command: Cursor is often an app without one
-    let opens = args.launch && takes_job(args.agent);
-    if opens && !on_path(program) {
+    let here = on_path(program);
+    if args.launch
+        && !here
+        && let Some(install) = install_line(args.agent, cfg!(windows))
+    {
         return Err(fail(format!(
-            "{tool} is not installed here (no `{program}` command): install it first, or pick \
-             another tool on the board. The line stays good for 30 minutes"
+            "{tool} is not installed here (no `{program}` command). Install it with\n\n    \
+             {install}\n\nthen open a new terminal and paste the board's line again: it stays good \
+             for 30 minutes. Or pick another tool on the board"
         )));
     }
+    let opens = args.launch && here && takes_job(args.agent);
     let asked = args.yes || (std::io::stdin().is_terminal() && std::io::stdout().is_terminal());
     if !asked {
         return Err(fail(
@@ -55,7 +59,7 @@ pub fn start(args: StartArgs) -> Result<()> {
     let setup = login::setup(&base, args.code)?;
     let job = checked_job(&setup.job)?;
     println!("Margincode at {base}");
-    let show = |what: &str, value: String| println!("  {what:<11}{value}");
+    let show = |what: &str, value: String| println!("{}", in_column(what, &value));
     show(
         "account",
         format!("{} in {}", plain(&setup.account), plain(&setup.org)),
@@ -87,7 +91,8 @@ pub fn start(args: StartArgs) -> Result<()> {
         return Ok(());
     }
 
-    let (url, signed_in) = login::redeem(&base, args.code, &project.root)?;
+    let (url, signed_in) =
+        login::redeem(&base, args.code, &project.root, args.agent, args.agent_name)?;
     set_up(&args, &project, &url, &signed_in.token).map_err(|e| {
         fail(format!(
             "{e}\nThe line is used up: copy a new one from the board and paste it here to go on"
@@ -197,16 +202,48 @@ fn program(agent: Agent) -> Option<&'static str> {
     })
 }
 
-/// The CLIs whose documentation gives a way to open them with a first prompt.
+/// `value` in the column beside `what`, in lines of up to 78 characters; a longer word stays whole.
+fn in_column(what: &str, value: &str) -> String {
+    const START: usize = 13;
+    let mut out = format!("  {what:<11}");
+    let mut at = START;
+    for word in value.split_whitespace() {
+        let len = word.chars().count();
+        if at > START && at + 1 + len > 78 {
+            out.push('\n');
+            out.extend(std::iter::repeat_n(' ', START));
+            at = START;
+        } else if at > START {
+            out.push(' ');
+            at += 1;
+        }
+        out.push_str(word);
+        at += len;
+    }
+    out
+}
+
+/// The CLIs that their own help says can be opened with a first prompt.
 fn takes_job(agent: Agent) -> bool {
-    matches!(
-        agent,
-        Agent::Claude | Agent::Codex | Agent::Grok | Agent::Gemini
-    )
+    !matches!(agent, Agent::Opencode | Agent::McpJson)
+}
+
+/// The maker's own line to install a tool that is only a command. None for one that is also an
+/// app, which a computer without the command may well have.
+fn install_line(agent: Agent, windows: bool) -> Option<&'static str> {
+    Some(match (agent, windows) {
+        (Agent::Claude, false) => "curl -fsSL https://claude.ai/install.sh | bash",
+        (Agent::Claude, true) => "irm https://claude.ai/install.ps1 | iex",
+        (Agent::Grok, false) => "curl -fsSL https://x.ai/cli/install.sh | bash",
+        (Agent::Grok, true) => "irm https://x.ai/cli/install.ps1 | iex",
+        (Agent::Codex, _) => "npm install -g @openai/codex",
+        (Agent::Gemini, _) => "npm install -g @google/gemini-cli",
+        _ => return None,
+    })
 }
 
 /// `program` in a directory of `PATH`: with a Windows ending there.
-fn find(program: &str) -> Option<PathBuf> {
+pub fn find(program: &str) -> Option<PathBuf> {
     let endings: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd", ".bat"]
     } else {
@@ -238,7 +275,7 @@ fn launch(agent: Agent, program: &str, job: &str, root: &Path, token: &str) -> R
         path = std::env::join_paths(dirs).unwrap_or(path);
     }
     let mut cmd = Command::new(find(program).unwrap_or_else(|| program.into()));
-    if agent == Agent::Gemini {
+    if matches!(agent, Agent::Gemini | Agent::Antigravity) {
         cmd.arg("-i");
     }
     cmd.arg(job)
@@ -255,6 +292,31 @@ fn launch(agent: Agent, program: &str, job: &str, root: &Path, token: &str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_person_reads_before_saying_yes_stays_in_its_column() {
+        assert_eq!(
+            in_column("account", "ann in Acme"),
+            "  account    ann in Acme"
+        );
+        let path = format!("/{}", "x".repeat(90));
+        let text = format!("a copy of main with its history, 12 commits, to {path} in Acme there");
+        let shown = in_column("sends", &text);
+        let lines: Vec<&str> = shown.lines().collect();
+        assert!(lines.len() > 2, "{shown}");
+        assert!(lines[0].starts_with("  sends      a copy"), "{shown}");
+        for l in &lines[1..] {
+            assert!(
+                l.starts_with(&" ".repeat(13)) && !l[13..].starts_with(' '),
+                "{shown}"
+            );
+        }
+        for l in &lines {
+            assert!(l.chars().count() <= 78 || l.trim() == path, "{shown}");
+        }
+        let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(words(&shown)[1..], words(&text));
+    }
 
     #[test]
     fn a_job_is_one_plain_line_and_never_an_option_or_a_command() {

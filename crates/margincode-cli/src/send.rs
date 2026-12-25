@@ -28,6 +28,8 @@ pub struct Project {
     from: String,
     files: usize,
     commits: usize,
+    /// Directories git keeps only a commit id for: their code is in another repository.
+    submodules: Vec<String>,
 }
 
 impl Project {
@@ -56,16 +58,24 @@ impl Project {
         }
         let (branch, from) = default_branch(&git)
             .ok_or_else(|| fail("no branch is checked out here: `git switch` to one first"))?;
-        let count = |text: Option<String>| text.map_or(0, |t| t.lines().count());
+        let (files, submodules) = committed(&root, &from);
+        if !notes_only && let Some(name) = files.iter().find(|n| str::from_utf8(n).is_err()) {
+            return Err(fail(format!(
+                "a file name in this project is not UTF-8: {}. Rename it (`git mv`) and commit \
+                 that first, or pass --notes-only",
+                String::from_utf8_lossy(name)
+            )));
+        }
         Ok(Project {
             name: match name {
                 Some(n) => n.to_owned(),
                 None => local::repo_name(local::main_checkout(&root).as_deref().unwrap_or(&root)),
             },
-            files: count(git(&["ls-tree", "-r", "--name-only", &from])),
+            files: files.len(),
             commits: git(&["rev-list", "--count", &from])
                 .and_then(|n| n.parse().ok())
                 .unwrap_or(0),
+            submodules,
             root,
             branch,
             from,
@@ -77,8 +87,16 @@ impl Project {
         let n = |count: usize, what: &str| {
             format!("{count} {what}{}", if count == 1 { "" } else { "s" })
         };
+        let without = match self.submodules.as_slice() {
+            [] => String::new(),
+            [one] => format!(" (without the code of its submodule {one})"),
+            [one, rest @ ..] => format!(
+                " (without the code of its submodules, {one} and {} more)",
+                rest.len()
+            ),
+        };
         format!(
-            "{} and {} of {}",
+            "{} and {} of {}{without}",
             n(self.files, "file"),
             n(self.commits, "commit"),
             self.branch
@@ -93,6 +111,30 @@ impl Project {
     pub(crate) fn follows(&self, a: &str, b: &str) -> bool {
         git(&self.root, &["merge-base", "--is-ancestor", a, b]).is_some()
     }
+}
+
+/// The names of the files in the commit `at`, as git has them, and its submodules.
+fn committed(dir: &Path, at: &str) -> (Vec<Vec<u8>>, Vec<String>) {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(["ls-tree", "-r", "-z", "--full-tree", at])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let (mut files, mut submodules) = (vec![], vec![]);
+    for entry in out.iter().flat_map(|o| o.stdout.split(|b| *b == 0)) {
+        // mode SP type SP id TAB name
+        let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
+            continue;
+        };
+        let name = &entry[tab + 1..];
+        if entry.starts_with(b"160000 ") {
+            submodules.push(String::from_utf8_lossy(name).into_owned());
+        } else {
+            files.push(name.to_vec());
+        }
+    }
+    (files, submodules)
 }
 
 /// The trimmed output of `git args` in `dir`, when it succeeds.
@@ -324,13 +366,32 @@ fn send_whole(client: &Client, p: &Project, notes_only: bool) -> Result<String> 
         run_git(&p.root, &["bundle", "create", "--quiet", &to, &p.from])?;
         &p.branch
     };
-    post(client, p, "import/bundle", branch, &file)?;
+    post(client, p, "import/bundle", branch, &file).map_err(too_old)?;
     crate::wait_import(client, name)?;
     Ok(if notes_only {
         format!("{name} added for notes; your code stays on this machine")
     } else {
         format!("{name} sent: {}", p.contents())
     })
+}
+
+/// A server from before `av send` has no such route: the project gets there by its address.
+fn too_old(e: CliError) -> CliError {
+    match e {
+        CliError::Api {
+            status: 404,
+            message,
+            body,
+        } if body.is_null() => CliError::Api {
+            status: 404,
+            message: format!(
+                "{message}. Until then, add the project on its board by its address, then run \
+                 `av login` here again"
+            ),
+            body,
+        },
+        e => e,
+    }
 }
 
 fn post(client: &Client, p: &Project, route: &str, branch: &str, file: &Path) -> Result<Value> {

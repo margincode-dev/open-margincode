@@ -137,6 +137,19 @@ pub fn named_identifiers(goal: &str) -> Vec<String> {
 
 /// Files the goal names, by path or by file name alone (`pg.rs`, `crates/x/src/pg.rs`), quoted or not.
 pub fn named_files(goal: &str) -> Vec<String> {
+    path_like(goal)
+        .into_iter()
+        .filter(|t| {
+            let last = t.rsplit('/').next().unwrap_or(t);
+            last.rsplit_once('.')
+                .is_some_and(|(stem, ext)| !stem.is_empty() && FILE_EXTS.contains(&ext))
+        })
+        .collect()
+}
+
+/// Words of the goal that could be a file, in any language (`src/Cart.java`, `Dockerfile` in
+/// `deploy/Dockerfile`): only the project's own files tell which are.
+pub fn path_like(goal: &str) -> Vec<String> {
     let mut seen = BTreeSet::new();
     goal.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/')))
         .map(|t| {
@@ -144,11 +157,7 @@ pub fn named_files(goal: &str) -> Vec<String> {
                 .trim_start_matches("./")
                 .trim_start_matches('/')
         })
-        .filter(|t| {
-            let last = t.rsplit('/').next().unwrap_or(t);
-            last.rsplit_once('.')
-                .is_some_and(|(stem, ext)| !stem.is_empty() && FILE_EXTS.contains(&ext))
-        })
+        .filter(|t| t.contains(['.', '/']))
         .filter(|t| seen.insert(t.to_string()))
         .map(str::to_owned)
         .collect()
@@ -369,6 +378,21 @@ mod tests {
         assert!(names_file("pg.rs", "crates/margincode-store/src/pg.rs"));
         assert!(names_file("src/pg.rs", "crates/margincode-store/src/pg.rs"));
         assert!(!names_file("g.rs", "crates/margincode-store/src/pg.rs"));
+    }
+
+    #[test]
+    fn a_file_in_any_language_could_be_named() {
+        let goal =
+            "Fix the limits in `gson/src/NumberLimits.java`, version.rb and deploy/Dockerfile.";
+        assert_eq!(
+            path_like(goal),
+            vec![
+                "gson/src/NumberLimits.java",
+                "version.rb",
+                "deploy/Dockerfile"
+            ]
+        );
+        assert!(named_files(goal).is_empty());
     }
 
     #[test]

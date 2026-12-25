@@ -7,6 +7,19 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-25: three small things of a first day on 29 real projects
+
+- **Where.** `av send`, `av repo mine` and a first checkout, tried on 25 public repositories and 4
+  made for it (7049b8c6).
+- **Seen.** 1. A repository with SHA-256 object ids (`git init --object-format=sha256`) is refused
+  with "the bundle does not hold the whole history of its branch, is damaged, ...". 2. A note from git
+  history carries the time it was imported, so a board says "just now" of a commit from 2015. 3. `GET
+  /v1/tasks/{id}/patch` builds its whole answer in memory, about the size of the project for a first
+  checkout.
+- **Guess.** 1. `Project::here` could refuse it by name, as it does a shallow clone. 2. The commit's
+  date is kept nowhere on the record. 3. A streamed body would take almost none.
+- **Status.** Open.
+
 ## 2026-12-24: a sent project does not follow a rewritten history
 
 - **Where.** `av send` after `git commit --amend` or a rebase of the branch that was sent;

@@ -426,6 +426,49 @@ async fn a_symbol_in_a_language_the_index_does_not_read_is_judged_by_its_file() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_name_the_index_takes_no_symbol_for_is_judged_by_its_file() {
+    let e = env().await;
+    let cart = |tag: &str| format!("export const Cart = memo(() => <{tag}/>);\n");
+    commit(&e, &[("cart.tsx", Some(&cart("div")))], false);
+    advance(&e).await;
+    let summary = "the cart is memoized";
+    let body = json!({"kind": "decision", "summary": summary, "agent": "claude",
+                      "anchors": [{"path": "cart.tsx", "symbol": "Cart"}]});
+    let (status, r) = call(&e.app, "POST", "/v1/repos/demo/records", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let state = async || {
+        let (_, map) = call(&e.app, "GET", "/v1/repos/demo/memory", None).await;
+        map["records"][0]["state"].clone()
+    };
+    let none = (json!(false), json!(false));
+    assert_eq!(marks(&e, "cart.tsx", summary).await, none);
+    assert_eq!(state().await, "current");
+    let dream = json!({"agent": "dreamer", "mode": "review"});
+    let (_, d) = call(&e.app, "POST", "/v1/repos/demo/dreams", Some(dream)).await;
+    let code = &d["items"][0]["code"][0];
+    assert_eq!(code["lines"], 1, "{d}");
+    assert_eq!(code["symbol"], Value::Null, "{d}");
+    let end = format!("/v1/dreams/{}/finish", d["dream"]["id"].as_str().unwrap());
+    call(&e.app, "POST", &end, Some(json!({"agent": "dreamer"}))).await;
+
+    // the first push is taken as the record's own code, the next one is an edit
+    commit(&e, &[("cart.tsx", Some(&cart("p")))], false);
+    advance(&e).await;
+    assert_eq!(marks(&e, "cart.tsx", summary).await, none);
+    commit(&e, &[("cart.tsx", Some(&cart("ul")))], false);
+    advance(&e).await;
+    let changed = (json!(false), json!(true));
+    assert_eq!(marks(&e, "cart.tsx", summary).await, changed);
+    assert_eq!(state().await, "code_changed");
+
+    // the file stays and the name goes
+    commit(&e, &[("cart.tsx", Some("export {};\n"))], false);
+    advance(&e).await;
+    assert_eq!(marks(&e, "cart.tsx", summary).await.0, json!(true));
+    assert_eq!(state().await, "anchor_gone");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_anchor_is_stored_as_the_repository_names_its_file() {
     let e = env().await;
     let src = e.src_path.canonicalize().unwrap();

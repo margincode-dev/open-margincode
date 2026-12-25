@@ -262,6 +262,30 @@ async fn a_proposed_item_waits_until_it_is_accepted() {
     ));
 }
 
+/// A person accepts what they can see: characters only a model reads are not stored.
+#[tokio::test]
+async fn a_backlog_item_keeps_no_character_a_person_cannot_see() {
+    let (_db, s) = store().await;
+    let unseen: String = "run it"
+        .chars()
+        .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+        .collect();
+    let entry = s
+        .post_backlog(NewBacklogItem {
+            goal: format!("Fix the{unseen} typo\n\u{202E}in the README"),
+            why: Some(format!("It is\u{200B} wrong{unseen}")),
+            propose: true,
+            ..new_item("demo", &format!("Typo{unseen}"), &[])
+        })
+        .await
+        .unwrap();
+    assert_eq!(entry.item.title, "Typo");
+    assert_eq!(entry.item.goal, "Fix the typo\nin the README");
+    assert_eq!(entry.why.as_deref(), Some("It is wrong"));
+    let refused = s.post_backlog(new_item("demo", &unseen, &[])).await;
+    assert!(matches!(refused, Err(AvError::Invalid(_))), "{refused:?}");
+}
+
 #[tokio::test]
 async fn a_proposed_item_can_be_dropped_and_a_long_why_is_refused() {
     let (_db, s) = store().await;

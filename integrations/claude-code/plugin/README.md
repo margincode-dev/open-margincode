@@ -33,6 +33,8 @@ on Windows, use WSL.
 | Claude has edited a file | Checkpoints the edit, inside a Margincode task only |
 | Claude has read outside content (a web page, a command's output, an MCP tool) | Notes that it did, so that later notes can carry that mark |
 | Claude stops | Asks once for a note, if changes have none |
+| A session starts and tasks are waiting | Tells you which; Claude takes one only when you say so |
+| The window is idle and someone adds a task | Claude asks once whether to take it. `av hook idle --off` turns that off |
 
 The hooks do nothing until `av` is installed, and they let Claude carry on when the daemon does not
 answer. The plugin also connects the `av` MCP server, at `http://127.0.0.1:7420` unless you give it

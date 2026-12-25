@@ -29,7 +29,7 @@ pub fn home_dir() -> Option<PathBuf> {
     margincode_agentrun::slots::home_dir()
 }
 
-fn env_path(key: &str) -> Option<PathBuf> {
+pub(crate) fn env_path(key: &str) -> Option<PathBuf> {
     std::env::var_os(key)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -958,6 +958,19 @@ fn claude_hook(sub: &str) -> Value {
     h
 }
 
+/// `av hook idle`, which Claude Code runs in the background and which wakes the window when it
+/// exits 2 (code.claude.com/docs/en/hooks, `asyncRewake`).
+fn idle_hook() -> Value {
+    let mut h = claude_hook("idle");
+    h["command"] = json!(finding_av(format!(
+        "command -v av >/dev/null 2>&1 && av hook idle; [ $? -eq {} ] && exit 2; exit 0",
+        crate::hook::WAKE
+    )));
+    h["async"] = json!(true);
+    h["asyncRewake"] = json!(true);
+    h
+}
+
 /// The tools after which `av hook outside` reports outside content: web fetch and search, the
 /// shells (it reports only a command that downloads) and every MCP tool (it skips av's own).
 pub const OUTSIDE_MATCHER: &str = "^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$";
@@ -971,7 +984,7 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
     let add = [
         (
             "SessionStart",
-            vec![json!({ "hooks": [claude_hook("session-start --outside-hook")] })],
+            vec![json!({ "hooks": [claude_hook("session-start --outside-hook"), idle_hook()] })],
         ),
         (
             "PostToolUse",
@@ -986,7 +999,10 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
             "PreToolUse",
             vec![json!({ "matcher": "Read|Edit|MultiEdit", "hooks": [claude_hook("pre-read")] })],
         ),
-        ("Stop", vec![json!({ "hooks": [claude_hook("stop")] })]),
+        (
+            "Stop",
+            vec![json!({ "hooks": [claude_hook("stop"), idle_hook()] })],
+        ),
     ];
     let hooks = settings
         .as_object_mut()
@@ -1059,7 +1075,7 @@ fn claude_config_home(path: &Path) -> Option<PathBuf> {
 }
 
 /// Grok reads that file, so a second copy in `~/.grok/hooks` would fire twice.
-fn claude_settings_have_ours(path: &Path) -> bool {
+pub(crate) fn claude_settings_have_ours(path: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(path) else {
         return false;
     };
@@ -1370,13 +1386,17 @@ fn hooks_without_ours(path: &Path) -> Result<agents::Undo> {
 }
 
 /// The scripts `integrations/claude-code/install.sh` copies into `~/.claude/av-hooks/`.
-const INSTALL_SH_HOOKS: [&str; 5] = [
+const INSTALL_SH_HOOKS: [&str; 6] = [
     "session-start.sh",
     "pre-read.sh",
     "post-edit.sh",
     "outside.sh",
     "stop.sh",
+    "idle.sh",
 ];
+
+/// [`Step::what`] of an agent's MCP entry; every other step is a hook of some kind.
+pub const MCP_SERVER: &str = "MCP server `av`";
 
 /// One file `av uninstall` checks, and what it would do to it.
 pub struct Step {
@@ -1395,7 +1415,7 @@ pub fn plan_uninstall(
     mcp_json: Option<&Path>,
 ) -> Vec<Step> {
     let mut steps = Vec::new();
-    let server = "MCP server `av`";
+    let server = MCP_SERVER;
     for &agent in agents {
         let path = match agent {
             Agent::McpJson => match mcp_json {
@@ -1570,7 +1590,7 @@ fn install_sh_steps(dir: &Path) -> Vec<Step> {
 }
 
 /// The copy of Cursor's hooks `av init --cursor-project` wrote into the repository at `root`.
-fn cursor_project_step(root: &Path) -> Step {
+pub(crate) fn cursor_project_step(root: &Path) -> Step {
     let path = root.join(".cursor/hooks.json");
     let undo = cursor_hooks_without_ours(&path);
     Step {
@@ -1749,8 +1769,14 @@ pub fn claude_mcp_remove(dry_run: bool) -> Result<bool> {
     }
 }
 
+/// Whether Claude Code has an `av` MCP server in any scope, by its own CLI.
+pub(crate) fn claude_has_server() -> bool {
+    claude_quiet(&["mcp", "get", agents::SERVER]).is_ok_and(|s| s.success())
+}
+
 fn claude_quiet(args: &[&str]) -> std::io::Result<std::process::ExitStatus> {
-    Command::new("claude")
+    // npm installs it on Windows as `claude.cmd`, which its bare name does not start
+    Command::new(crate::start::find("claude").unwrap_or_else(|| "claude".into()))
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -2200,6 +2226,7 @@ mod tests {
                 "pre-read" => json!(10),
                 "post-edit" => json!(30),
                 "outside" => json!(10),
+                "idle" => json!(3060),
                 _ => json!(default_wait),
             };
             assert_eq!(hook.4, "bash", "{hook:?}");
@@ -2209,6 +2236,18 @@ mod tests {
             expected,
             "the plugin's hooks.json and install_claude_hooks differ"
         );
+        for hooks in [&plugin["hooks"], &written["hooks"]] {
+            for event in ["SessionStart", "Stop"] {
+                let idle = &hooks[event][0]["hooks"][1];
+                assert_eq!(idle["async"], true, "{idle}");
+                assert_eq!(idle["asyncRewake"], true, "{idle}");
+                let command = idle["command"].as_str().unwrap();
+                assert!(
+                    command.ends_with("av hook idle; [ $? -eq 10 ] && exit 2; exit 0"),
+                    "{command}"
+                );
+            }
+        }
         let start = plugin["hooks"]["SessionStart"][0]["hooks"][0]["command"]
             .as_str()
             .unwrap();
@@ -2858,7 +2897,7 @@ mod tests {
             &json!({ "model": "x", "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": command }] }] } })
                 .to_string(),
         );
-        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 7);
+        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 8);
         assert!(!dir.exists());
         same_config(&settings, r#"{"model":"x"}"#);
 
@@ -2895,7 +2934,10 @@ mod tests {
         let dir = home.path().join(".claude/av-hooks");
         std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&target, &dir).unwrap();
-        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 5);
+        assert_eq!(
+            uninstall_in(home.path(), &[Agent::Claude], false),
+            INSTALL_SH_HOOKS.len()
+        );
         assert!(dir.is_symlink());
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
     }

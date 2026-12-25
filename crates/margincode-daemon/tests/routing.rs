@@ -2707,3 +2707,88 @@ async fn work_for_a_project_that_does_not_exist_is_refused() {
     let (status, body) = post_json(&e, json!({"repo": " demo ", "title": "x", "goal": "x"})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+#[tokio::test]
+async fn a_peek_lists_what_waits_best_first() {
+    let e = env().await;
+    put_agent(&e, "muse", &[], &["code"], 1).await;
+    let mut ids = Vec::new();
+    for n in 1..=7 {
+        ids.push(post_item(&e, "demo", &format!("task {n}"), &[], 0).await["id"].clone());
+    }
+    let p = peek(&e, "muse").await;
+    assert_eq!(p["waiting_total"], 7, "{p}");
+    let waiting = p["waiting"].as_array().unwrap();
+    assert_eq!(waiting.len(), 5, "the first few are enough to name: {p}");
+    assert_eq!(p["would"], waiting[0], "{p}");
+    for (w, id) in waiting.iter().zip(&ids) {
+        assert_eq!(w["backlog_id"], *id, "{p}");
+    }
+}
+
+/// A person names one of the waiting tasks.
+#[tokio::test]
+async fn next_of_one_item_gives_that_item_or_nothing() {
+    let e = env().await;
+    put_agent(&e, "muse", &[], &["code"], 1).await;
+    post_item(&e, "demo", "first", &[], 0).await;
+    let second = post_item(&e, "demo", "second", &[], 0).await;
+    let one = json!({"item": second["id"]});
+    let body = next_with(&e, "muse", one.clone()).await;
+    assert_eq!(body["backlog_id"], second["id"], "{body}");
+    let body = next_with(&e, "muse", one).await;
+    assert_eq!(body, json!({"task": null, "queued": 1}), "it is taken");
+
+    // its tags and the time it is kept for another agent say who is offered it, not who may do it
+    put_agent(&e, "grok", &["rust"], &[], 1).await;
+    let rust = post_item(&e, "demo", "in rust", &["rust"], 600).await;
+    assert_eq!(peek(&e, "muse").await["waiting_total"], 1);
+    let body = next_with(&e, "muse", json!({"item": rust["id"]})).await;
+    assert_eq!(body["backlog_id"], rust["id"], "{body}");
+}
+
+/// Who is looking for work, for a page that says who will take a queued task.
+#[tokio::test]
+async fn agents_that_look_for_work_are_known_until_they_find_some() {
+    let e = env().await;
+    put_agent(&e, "muse", &[], &["code"], 1).await;
+    let look = |agent: &'static str, session: &'static str| json!({"agent": agent, "session": session, "repo": "demo", "dry_run": true});
+    for (agent, session) in [("grok", "av-watch"), ("claude", "av-idle"), ("x", "s-peek")] {
+        let (status, b) = call(
+            &e.app,
+            "POST",
+            "/v1/backlog/next",
+            Some(look(agent, session)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{b}");
+    }
+    let known = |e: &Env| json!(e.state.looking());
+    let grok = json!({"agent": "grok", "repo": "demo", "takes": true, "own": false});
+    let claude = json!({"agent": "claude", "repo": "demo", "takes": false, "own": false});
+    assert_eq!(
+        known(&e),
+        json!([claude, grok]),
+        "a single look is not kept"
+    );
+
+    let waiting = tokio::spawn(call_owned(
+        e.app.clone(),
+        json!({"agent": "muse", "session": "s", "wait_secs": 30}),
+    ));
+    let muse = json!({"agent": "muse", "repo": null, "takes": true, "own": false});
+    for _ in 0..100 {
+        if known(&e).as_array().unwrap().contains(&muse) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(known(&e), json!([claude, grok, muse]));
+    post_item(&e, "demo", "louder hello", &[], 0).await;
+    assert_eq!(waiting.await.unwrap()["from"], "backlog");
+    assert_eq!(known(&e), json!([claude, grok]), "muse is busy now");
+}
+
+async fn call_owned(app: axum::Router, body: Value) -> Value {
+    call(&app, "POST", "/v1/backlog/next", Some(body)).await.1
+}

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -53,9 +53,21 @@ pub struct Login {
     pub account: String,
     #[serde(default)]
     pub org: String,
+    /// The agent names of the tools this login was given to (`--for`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub tools: BTreeSet<String>,
 }
 
 impl Login {
+    fn give_to(&mut self, agents: &[Agent], agent_name: &str) {
+        if agent_name != local::DEFAULT_AGENT {
+            self.tools.insert(agent_name.to_owned());
+            return;
+        }
+        let names = agents.iter().filter_map(|a| a.session_name());
+        self.tools.extend(names.map(str::to_owned));
+    }
+
     fn is_for(&self, workspace: &str) -> bool {
         self.org.eq_ignore_ascii_case(workspace.trim())
     }
@@ -98,6 +110,12 @@ impl Target {
     }
 }
 
+/// The tool the login at `url` was given to, when it is one.
+pub fn only_tool(url: &str) -> Option<String> {
+    let tools = stored(url)?.tools;
+    (tools.len() == 1).then(|| tools.into_iter().next())?
+}
+
 fn path() -> PathBuf {
     margincode_agentrun::slots::av_home().join("credentials.json")
 }
@@ -127,9 +145,12 @@ fn token_may_go_to(url: &str) -> bool {
     if url.starts_with("https://") {
         return true;
     }
-    if !url.starts_with("http://") {
-        return false;
-    }
+    url.starts_with("http://") && on_this_machine(&url)
+}
+
+/// Whether the daemon at `url` is this machine's own.
+pub fn on_this_machine(url: &str) -> bool {
+    let url = url.trim().to_ascii_lowercase();
     let host = host_of(&url);
     host == "localhost"
         || host
@@ -454,23 +475,45 @@ fn pick_machine_name(
     named(hostname()).unwrap_or_else(|| "this machine".to_owned())
 }
 
-/// Opens `url` in the browser; one that does not open is not an error.
-fn open_browser(url: &str) {
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("rundll32");
-        c.arg("url.dll,FileProtocolHandler");
-        c
+/// The programs that open a page here, best first. In WSL that is Windows' own: a browser inside
+/// WSL is rare.
+fn openers(wsl: bool) -> &'static [&'static [&'static str]] {
+    const PROTOCOL: &str = "url.dll,FileProtocolHandler";
+    if cfg!(windows) {
+        &[&["rundll32", PROTOCOL]]
     } else if cfg!(target_os = "macos") {
-        Command::new("open")
+        &[&["open"]]
+    } else if wsl {
+        &[&["rundll32.exe", PROTOCOL], &["xdg-open"]]
     } else {
-        Command::new("xdg-open")
-    };
-    let _ = cmd
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+        &[&["xdg-open"]]
+    }
+}
+
+/// Opens `url` in the browser; one that does not open is not an error.
+fn open_browser(url: &str, wsl: bool) {
+    for opener in openers(wsl) {
+        let started = Command::new(opener[0])
+            .args(&opener[1..])
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if started.is_ok() {
+            return;
+        }
+    }
+}
+
+/// Whether this Linux runs under Windows (WSL), by its kernel's name.
+fn in_wsl() -> bool {
+    cfg!(target_os = "linux")
+        && std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| wsl_kernel(&r))
+}
+
+fn wsl_kernel(release: &str) -> bool {
+    release.to_ascii_lowercase().contains("microsoft")
 }
 
 fn start(issuer: &Client, base: &str) -> Result<Start> {
@@ -580,9 +623,19 @@ fn keep(creds: &mut Credentials, base: &str, granted: Granted) -> Result<(String
         expires_at: granted.expires_at,
         account: granted.account,
         org: granted.org,
+        tools: creds
+            .logins
+            .get(&url)
+            .map_or_else(BTreeSet::new, |l| l.tools.clone()),
     };
     creds.logins.insert(url.clone(), login.clone());
     Ok((url, login))
+}
+
+fn give_to(creds: &mut Credentials, url: &str, agents: &[Agent], agent_name: &str) {
+    if let Some(login) = creds.logins.get_mut(url) {
+        login.give_to(agents, agent_name);
+    }
 }
 
 fn bind(creds: &mut Credentials, root: &Path, url: &str) {
@@ -645,7 +698,13 @@ fn used_up() -> CliError {
 
 /// Signs in with `code`, which ends it, and binds the git root `root` to the login: the address
 /// `av` uses and the login.
-pub fn redeem(base: &str, code: &str, root: &Path) -> Result<(String, Login)> {
+pub fn redeem(
+    base: &str,
+    code: &str,
+    root: &Path,
+    agent: Agent,
+    agent_name: &str,
+) -> Result<(String, Login)> {
     let file = path();
     let mut creds = load(&file)?.unwrap_or_default();
     let body = json!({ "device_code": code, "name": machine_name() });
@@ -665,6 +724,7 @@ pub fn redeem(base: &str, code: &str, root: &Path) -> Result<(String, Login)> {
         Err(e) => return Err(e),
     };
     let (url, login) = keep(&mut creds, base, granted)?;
+    give_to(&mut creds, &url, &[agent], agent_name);
     bind(&mut creds, &real(root).unwrap_or_else(|| root.into()), &url);
     save(&file, &creds)?;
     Ok((url, login))
@@ -712,6 +772,12 @@ pub fn login(args: LoginArgs) -> Result<()> {
             if let Some(link) = &start.verification_uri_complete {
                 println!("  or open this link, which carries the code: {link}");
             }
+            let wsl = in_wsl();
+            if wsl {
+                println!(
+                    "  You are in WSL: open the link in your Windows browser, then come back here."
+                );
+            }
             let open = start
                 .verification_uri_complete
                 .as_deref()
@@ -719,7 +785,7 @@ pub fn login(args: LoginArgs) -> Result<()> {
             let no_browser =
                 args.no_browser || std::env::var_os("AV_NO_BROWSER").is_some_and(|v| !v.is_empty());
             if !no_browser {
-                open_browser(open);
+                open_browser(open, wsl);
             }
             if let Some(workspace) = args.workspace {
                 println!("Pick the workspace {workspace} there.");
@@ -763,6 +829,7 @@ pub fn login(args: LoginArgs) -> Result<()> {
         save(&file, &creds)?;
         return Err(e);
     }
+    give_to(&mut creds, &url, args.agents, args.agent_name);
     bind(&mut creds, &root, &url);
     save(&file, &creds)?;
     println!("{} now uses {url}", root.display());
@@ -882,6 +949,17 @@ pub fn logout(address: Option<&str>, cwd: Option<&Path>) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn wsl_is_known_by_its_kernel_and_opens_the_windows_browser_first() {
+        assert!(wsl_kernel("5.15.167.4-microsoft-standard-WSL2\n"));
+        assert!(wsl_kernel("4.4.0-19041-Microsoft"));
+        assert!(!wsl_kernel("6.8.0-49-generic"));
+        if cfg!(target_os = "linux") {
+            assert_eq!(openers(true)[0][0], "rundll32.exe");
+            assert_eq!(openers(false), [["xdg-open"]]);
+        }
+    }
+
     fn creds(dir: &Path, url: &str) -> Credentials {
         let mut c = Credentials::default();
         c.logins.insert(
@@ -892,6 +970,7 @@ mod tests {
                 expires_at: String::new(),
                 account: String::new(),
                 org: String::new(),
+                tools: BTreeSet::new(),
             },
         );
         c.repos.insert(

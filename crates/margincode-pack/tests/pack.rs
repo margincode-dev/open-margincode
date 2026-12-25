@@ -528,6 +528,54 @@ async fn anchor_on_existing_non_code_file_is_not_stale_but_missing_file_is() {
     );
 }
 
+/// The index takes no symbol for a component inside `memo(...)`, a lower-case variable or a nested
+/// function: that it finds none does not say that the code is gone.
+#[tokio::test]
+async fn a_name_the_index_takes_no_symbol_for_is_stale_only_when_the_file_does_not_say_it() {
+    let fx = fixture().await;
+    let mut files = HEAD.to_vec();
+    files.push((
+        "web/cart.tsx",
+        "export const Cart = memo(() => <div/>);\nexport const taxRates = { us: 1 };\n",
+    ));
+    fx.vcs.set("head", &files);
+    let head = files
+        .iter()
+        .map(|(p, c)| (p.to_string(), c.as_bytes().to_vec()));
+    fx.index
+        .index_paths("demo", &fx.task.slug, head.collect())
+        .await
+        .unwrap();
+    // the index still lists a file that the head no longer has
+    let gone = vec![("web/gone.tsx".to_string(), b"export {};\n".to_vec())];
+    let slug = &fx.task.slug;
+    fx.index.index_paths("demo", slug, gone).await.unwrap();
+    let at = vec![anchor("web/gone.tsx", Some("Gone"))];
+    let rec = record(fx.task.id, RecordKind::Note, "gone is lazy", "", at);
+    fx.store.add_record(rec).await.unwrap();
+    for (summary, symbol) in [
+        ("the cart is memoized", "Cart"),
+        ("rates are per country", "taxRates"),
+        ("the basket was a class", "Basket"),
+        ("part of a longer word", "Car"),
+    ] {
+        let at = vec![anchor("web/cart.tsx", Some(symbol))];
+        let rec = record(fx.task.id, RecordKind::Note, summary, "", at);
+        fx.store.add_record(rec).await.unwrap();
+    }
+    let pack = fx.packer.build(req(&fx.task, 4000, "s")).await.unwrap();
+    let stale = |summary: &str| {
+        let line = pack.markdown.lines().find(|l| l.contains(summary));
+        line.unwrap_or_else(|| panic!("no {summary}:\n{}", pack.markdown))
+            .contains("anchor_stale")
+    };
+    assert!(!stale("the cart is memoized"));
+    assert!(!stale("rates are per country"));
+    assert!(stale("the basket was a class"));
+    assert!(stale("part of a longer word"));
+    assert!(stale("gone is lazy"));
+}
+
 #[tokio::test]
 async fn convention_only_when_scope_matches() {
     let fx = fixture().await;
@@ -2938,6 +2986,50 @@ async fn a_record_mined_from_git_history_does_not_lead_even_when_it_matches_best
     assert_eq!(
         ids,
         vec![short(&attempt), short(&mined)],
+        "{}",
+        pack.markdown
+    );
+}
+
+/// A first task on a project just imported: all there is to know is its git history.
+#[tokio::test]
+async fn of_git_history_what_is_about_the_file_the_goal_names_comes_first_and_removed_files_last() {
+    let fx = fixture().await;
+    let holding = fx.store.create_task(new_task("Git history")).await.unwrap();
+    let mut mined = vec![];
+    for (summary, file) in [
+        ("Greet in the old way", "app/removed.py"),
+        ("Greet the world", "app/util.py"),
+        ("Say how to install it", "README.md"),
+    ] {
+        let mut r = record(
+            holding.id,
+            RecordKind::Note,
+            summary,
+            "",
+            vec![anchor(file, None)],
+        );
+        r.author_agent = history::MINED_AUTHOR.into();
+        mined.push(fx.store.add_record(r).await.unwrap());
+    }
+    let [removed, util, readme] = &mined[..] else {
+        unreachable!()
+    };
+    // the README's own note is no hit of the search: the goal names the file
+    let sem = Arc::new(FakeSemantic {
+        hits: vec![record_hit(removed, 0.6), record_hit(util, 0.4)],
+        fail: false,
+        delay: Duration::ZERO,
+        calls: AtomicUsize::new(0),
+    });
+    let task = task_with_goal(&fx, "Readme", "Greet the reader in README.md").await;
+    let pack = packer_with(&fx, sem)
+        .build(req(&task, 3000, "first"))
+        .await
+        .unwrap();
+    assert_eq!(
+        record_ids(section(&pack.markdown, "## Decisions & dead ends")),
+        vec![short(readme), short(util), short(removed)],
         "{}",
         pack.markdown
     );

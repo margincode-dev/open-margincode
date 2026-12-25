@@ -3,7 +3,7 @@ use std::process::{Command, Output};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use margincode_daemon::{AppState, router};
+use margincode_daemon::{AppState, Caller, CallerResolver, router};
 use margincode_index::PgIndex;
 use margincode_store::PgStore;
 use margincode_testutil::TestDb;
@@ -14,6 +14,8 @@ use tokio::sync::oneshot;
 // under tests/cli/, so cargo does not build it as a test binary of its own
 #[path = "cli/check_rules.rs"]
 mod check_rules;
+#[path = "cli/doctor.rs"]
+mod doctor;
 #[path = "cli/export.rs"]
 mod export;
 #[path = "cli/https.rs"]
@@ -22,10 +24,14 @@ mod https;
 mod import_claude_mem;
 #[path = "cli/import_file.rs"]
 mod import_file;
+#[path = "cli/ready.rs"]
+mod ready;
 #[path = "cli/show.rs"]
 mod show;
 #[path = "cli/start.rs"]
 mod start;
+#[path = "cli/waiting.rs"]
+mod waiting;
 
 /// The one bound on any wait in a test: past it, the test hung.
 const HANG: std::time::Duration = std::time::Duration::from_secs(120);
@@ -109,6 +115,33 @@ fn start_daemon_on(host: &'static str, token: Option<&str>) -> Daemon {
 
 /// `more`: routes a daemon built on this one adds.
 fn start_daemon_serving(host: &'static str, token: Option<&str>, more: axum::Router) -> Daemon {
+    start_daemon_at(host, token, None, more)
+}
+
+/// Where the workspaces of a daemon on another computer are: not on this one.
+const ELSEWHERE: &str = "/not/on/this/computer";
+
+/// On a daemon elsewhere: every request is of one member, and `bob` is another.
+struct Members;
+
+#[async_trait::async_trait]
+impl CallerResolver for Members {
+    async fn resolve(&self, _: &axum::http::HeaderMap) -> Result<Option<Caller>, String> {
+        Ok(Some(Caller::new("member", "ana")))
+    }
+
+    async fn is_own(&self, _: &Caller, name: &str) -> Result<Option<bool>, String> {
+        Ok(Some(name != "bob"))
+    }
+}
+
+/// `ws_host_root`: what the daemon calls the folder of its workspaces; `None`: as it is here.
+fn start_daemon_at(
+    host: &'static str,
+    token: Option<&str>,
+    ws_host_root: Option<&'static str>,
+    more: axum::Router,
+) -> Daemon {
     let token = token.map(str::to_owned);
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -143,9 +176,13 @@ fn start_daemon_serving(host: &'static str, token: Option<&str>, more: axum::Rou
                 store,
                 index,
                 ws.path().to_path_buf(),
-                ws.path().to_path_buf(),
+                ws_host_root.map_or_else(|| ws.path().to_path_buf(), PathBuf::from),
             )
             .with_token(token);
+            let state = match ws_host_root {
+                Some(_) => state.with_caller_resolver(Arc::new(Members)),
+                None => state,
+            };
             let listener = tokio::net::TcpListener::bind((host, 0)).await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             ready_tx
@@ -198,17 +235,45 @@ fn av_command(url: &str, cwd: &Path) -> Command {
         .env_remove("CLAUDE_ENV_FILE")
         // this process may be a Claude Code session: av's writes would speak for its conversation
         .env_remove("CLAUDE_CODE_SESSION_ID")
-        // the suite may run in an agent's shell, which would sign for it
-        .env_remove("CLAUDE_CODE_CHILD_SESSION")
-        .env_remove("CODEX_THREAD_ID")
-        .env_remove("CURSOR_AGENT")
-        .env_remove("GEMINI_CLI")
-        // This process may be a Grok session. Those variables would make `av hook` act as grok.
-        .env_remove("GROK_HOOK_EVENT")
-        .env_remove("GROK_SESSION_ID")
+        .env_remove("CLAUDE_CODE_SESSION_ATTENDED")
+        .env_remove("CLAUDE_PID")
         .env(TRUST_CHECKS.0, TRUST_CHECKS.1);
+    without_tool(&mut cmd);
     cmd
 }
+
+/// The suite may run in an agent's shell, which would sign for its commands.
+fn without_tool(cmd: &mut Command) {
+    for name in [
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CODEX_THREAD_ID",
+        "CURSOR_AGENT",
+        "CURSOR_CONVERSATION_ID",
+        "GEMINI_CLI",
+        "GROK_AGENT",
+        "GROK_HOOK_EVENT",
+        "GROK_SESSION_ID",
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "OPENCODE",
+    ] {
+        cmd.env_remove(name);
+    }
+}
+
+/// What each agent CLI sets in the shell of its commands, and the name its MCP session has.
+const TOOL_SHELLS: [(&str, &str); 10] = [
+    ("CLAUDE_CODE_CHILD_SESSION", "claude-code"),
+    ("CODEX_THREAD_ID", "codex"),
+    ("CURSOR_AGENT", "cursor"),
+    ("CURSOR_CONVERSATION_ID", "cursor"),
+    ("GEMINI_CLI", "gemini"),
+    ("GROK_AGENT", "grok"),
+    ("GROK_SESSION_ID", "grok"),
+    ("ANTIGRAVITY_AGENT", "antigravity"),
+    ("ANTIGRAVITY_CONVERSATION_ID", "antigravity"),
+    ("OPENCODE", "opencode"),
+];
 
 fn av(d: &Daemon, cwd: &Path, args: &[&str]) -> Output {
     av_with(&d.url, cwd, args)
@@ -968,6 +1033,71 @@ fn a_person_writes_the_constitution_and_an_agent_cannot() {
     );
     assert!(list.contains("have the same text"), "{list}");
     assert!(ok(av(&d, &ws, &["constitution", "show"])).contains("have the same text"));
+}
+
+#[test]
+fn a_rule_the_person_says_is_kept_from_a_checkout_and_a_newer_one_replaces_it() {
+    let (d, _scratch) = memory_only();
+    let start = |session: &str| {
+        let start = serde_json::json!({"session_id": session, "source": "startup", "cwd": d.src});
+        ok(av_stdin(
+            &d,
+            &d.src,
+            &["hook", "session-start"],
+            &start.to_string(),
+        ))
+    };
+    let printed = start("cc-1");
+    let line = printed
+        .lines()
+        .find(|l| l.contains("av rule add"))
+        .unwrap_or_else(|| panic!("{printed}"));
+    assert!(
+        line.contains("ask once") && line.contains("On a yes") && line.contains("av rule amend N"),
+        "{line}"
+    );
+    assert!(line.split_whitespace().count() < 80, "{line}");
+
+    // no task here and no --repo: the checkout's project
+    let rule = |args: &[&str]| ok(av(&d, &d.src, &[&["rule"], args].concat()));
+    let added = rule(&[
+        "add",
+        "--title",
+        "Every change goes through a pull request",
+        "--reason",
+        "said by the person",
+        "Never push to main.",
+    ]);
+    assert!(added.contains("art:1 added (v1)"), "{added}");
+    assert!(start("cc-2").contains("- art:1 Every change goes through a pull request"));
+
+    rule(&[
+        "amend",
+        "1",
+        "--title",
+        "Small fixes go straight to main",
+        "--reason",
+        "said by the person",
+        "Only a new feature needs a pull request.",
+    ]);
+    let printed = start("cc-3");
+    assert!(
+        printed.contains("- art:1 Small fixes go straight to main")
+            && !printed.contains("Every change goes through"),
+        "{printed}"
+    );
+    let shown = rule(&["show"]);
+    assert!(shown.starts_with("constitution of demo: v2 "), "{shown}");
+    assert_eq!(rule(&["history"]).lines().count(), 2);
+}
+
+#[test]
+fn a_task_session_is_told_to_ask_about_rules_unless_it_is_a_named_agents() {
+    let (d, ws, _scratch) = started();
+    let start = |args: &[&str]| ok(av(&d, &ws, &[args, &["hook", "session-start"]].concat()));
+    assert!(start(&[]).contains("av rule add"));
+    // a named agent is refused as the author, and often has no person to ask
+    assert!(!start(&["--agent", "builder"]).contains("av rule add"));
 }
 
 #[test]
@@ -2396,6 +2526,14 @@ fn cli_sends_av_token() {
 /// A stand-in daemon answering `body` to every request; it keeps each request's head (request
 /// line and headers, lower-cased).
 fn header_log(body: &'static str) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    answers("200 OK", body)
+}
+
+/// [`header_log`] with another status than 200.
+fn answers(
+    status: &'static str,
+    body: &'static str,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::Write as _;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -2414,7 +2552,7 @@ fn header_log(body: &'static str) -> (String, std::sync::Arc<std::sync::Mutex<Ve
                 .push(String::from_utf8_lossy(&got[..end]).to_ascii_lowercase());
             let _ = write!(
                 conn,
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
         }
@@ -2631,7 +2769,7 @@ fn init_leaves_the_hooks_to_the_claude_code_plugin() {
     std::fs::write(&settings, older(r#"{"margincode@margincode":false}"#)).unwrap();
     let shown = ok(av_env(&url, repo.path(), &env, &["init", "--name", "demo"]));
     assert!(!shown.contains("margincode plugin"), "{shown}");
-    assert_eq!(av_hooks(&read()), 6, "{}", read());
+    assert_eq!(av_hooks(&read()), 8, "{}", read());
 }
 
 /// The plugin's SessionStart hook, run as Claude Code runs it: one line when `av` is missing or
@@ -2938,6 +3076,16 @@ fn install_sh_merges_both_hooks_and_is_idempotent() {
             .unwrap()
             .ends_with("/av-hooks/session-start.sh")
     );
+    for event in ["SessionStart", "Stop"] {
+        let idle = &settings["hooks"][event][0]["hooks"][1];
+        let script = idle["command"].as_str().unwrap();
+        assert!(script.ends_with("/av-hooks/idle.sh"), "{settings}");
+        assert!(Path::new(script).is_file(), "{script}");
+        assert_eq!(
+            [&idle["timeout"], &idle["async"], &idle["asyncRewake"]],
+            [&serde_json::json!(3060), &true.into(), &true.into()]
+        );
+    }
     assert!(claude.join("settings.json.bak").is_file());
 }
 
@@ -3440,14 +3588,9 @@ fn a_record_is_signed_by_the_tool_whose_shell_writes_it() {
         let line = all.lines().find(|l| l.contains(&summary)).unwrap();
         serde_json::from_str::<serde_json::Value>(line).unwrap()["author_agent"].clone()
     };
-    assert_eq!(
-        author(&[("CLAUDE_CODE_CHILD_SESSION", "1")], &[]),
-        "claude-code"
-    );
-    assert_eq!(author(&[("CODEX_THREAD_ID", "t-1")], &[]), "codex");
-    assert_eq!(author(&[("GROK_SESSION_ID", "s-1")], &[]), "grok");
-    assert_eq!(author(&[("CURSOR_AGENT", "1")], &[]), "cursor");
-    assert_eq!(author(&[("GEMINI_CLI", "1")], &[]), "gemini");
+    for (set, name) in TOOL_SHELLS {
+        assert_eq!(author(&[(set, "1")], &[]), name, "{set}");
+    }
     assert_eq!(author(&[], &[]), "agent", "a person's own terminal");
     let both = [
         ("CLAUDE_CODE_CHILD_SESSION", "1"),
@@ -3460,6 +3603,99 @@ fn a_record_is_signed_by_the_tool_whose_shell_writes_it() {
     );
     assert_eq!(author(&[both[0], ("AV_AGENT", "ada")], &[]), "ada");
     assert_eq!(author(&both[..1], &["--agent", "ada"]), "ada");
+}
+
+#[test]
+fn a_task_is_taken_by_the_tool_whose_shell_asks_and_given_back_by_any_unnamed_command() {
+    let (d, _scratch) = memory_only();
+    let run = |cwd: &Path, tool: Option<&str>, args: &[&str]| {
+        let mut cmd = av_command(&d.url, cwd);
+        cmd.envs(tool.map(|t| (t, "1"))).args(args);
+        cmd.output().unwrap()
+    };
+    for (i, (set, name)) in TOOL_SHELLS.into_iter().enumerate() {
+        let title = format!("Task {i}");
+        let ws = if i % 2 == 0 {
+            post_item(&d, &d.src, &title);
+            ok(run(&d.src, Some(set), &["next"]))
+        } else {
+            let args = ["task", "start", "--repo", "demo", "--title", &title];
+            ok(run(
+                &d.src,
+                Some(set),
+                &[&args[..], &["--goal", "g"]].concat(),
+            ))
+        };
+        let ws = PathBuf::from(
+            ws.lines()
+                .find_map(|l| l.strip_prefix("workspace: "))
+                .unwrap(),
+        );
+        let task = task_id_of(&ws);
+        assert_eq!(task_now(&d, &task)["owner_agent"], name, "{set}");
+        let checked = run(&ws, Some(set), &["checkpoint"]);
+        assert!(checked.status.success(), "{}", err(&checked));
+        assert!(
+            !err(&checked).contains("no agent name"),
+            "{}",
+            err(&checked)
+        );
+        // the owner's own terminal says no tool; it could always hand off a task of `agent`
+        ok(run(&ws, None, &["abandon"]));
+    }
+    // a task taken before av knew the tool is still handed off from its workspace
+    post_item(&d, &d.src, "Older");
+    let old = ok(run(&d.src, None, &["next"]));
+    let ws = PathBuf::from(
+        old.lines()
+            .find_map(|l| l.strip_prefix("workspace: "))
+            .unwrap(),
+    );
+    assert_eq!(task_now(&d, &task_id_of(&ws))["owner_agent"], "agent");
+    ok(run(
+        &ws,
+        None,
+        &["record", "--kind", "decision", "--summary", "half"],
+    ));
+    ok(run(
+        &ws,
+        Some("ANTIGRAVITY_CONVERSATION_ID"),
+        &["handoff", "--done", "half", "--remaining", "rest"],
+    ));
+    // another shell takes it over under its own name
+    ok(run(
+        &d.src,
+        Some("CODEX_THREAD_ID"),
+        &["claim", &task_id_of(&ws)],
+    ));
+    assert_eq!(task_now(&d, &task_id_of(&ws))["owner_agent"], "codex");
+}
+
+#[test]
+fn a_shell_that_names_no_tool_takes_a_task_as_the_one_the_login_was_made_for() {
+    let (d, _scratch) = memory_only();
+    let s = login_server(vec![granted(&d.url)]);
+    let home = TempDir::new().unwrap();
+    let av = |args: &[&str]| av_signed(home.path(), &d.src, &[], args);
+    let owner = |title: &str| {
+        post_item(&d, &d.src, title);
+        let taken = ok(av(&["next"]));
+        let ws = PathBuf::from(
+            taken
+                .lines()
+                .find_map(|l| l.strip_prefix("workspace: "))
+                .unwrap(),
+        );
+        task_now(&d, &task_id_of(&ws))["owner_agent"].clone()
+    };
+    ok(av(&["login", &s.url, "--for", "antigravity"]));
+    assert_eq!(owner("One"), "antigravity");
+    ok(av(&["login", &s.url, "--for", "codex"]));
+    assert_eq!(
+        owner("Two"),
+        "agent",
+        "one of two tools: which is not known"
+    );
 }
 
 #[test]
@@ -6086,7 +6322,7 @@ fn hooks_find_av_when_the_agents_path_lacks_it() {
     assert_eq!(first, commands, "a second install changes nothing");
     assert_eq!(
         commands.iter().map(Vec::len).collect::<Vec<_>>(),
-        [6, 4, 3, 3],
+        [8, 4, 3, 3],
         "0.0.12's entries are replaced: {commands:?}"
     );
     let shared = read(&repo.join(".cursor/hooks.json"));
@@ -9379,6 +9615,10 @@ fn a_server_elsewhere_of_another_version_is_named_only_when_a_command_fails_for_
         e.contains("probably older than this av (daemon version 0.0.1"),
         "{e}"
     );
+    assert!(
+        e.contains("next update") && !e.contains("update the daemon"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -10611,6 +10851,176 @@ fn next_with_a_checkout_dir_that_is_not_empty_takes_nothing() {
     assert!(err(&o).contains("not empty"), "{}", err(&o));
     let queued = ok(av(&d, scratch.path(), &["backlog", "--state", "queued"]));
     assert!(queued.contains("Improve greeting"), "{queued}");
+}
+
+/// A project's folder on a computer that is not the daemon's, with one task on the list.
+fn project_elsewhere() -> (Daemon, TempDir) {
+    project_elsewhere_serving(axum::Router::new())
+}
+
+/// `more`: as for `start_daemon_serving`.
+fn project_elsewhere_serving(more: axum::Router) -> (Daemon, TempDir) {
+    let d = start_daemon_at("127.0.0.1", None, Some(ELSEWHERE), more);
+    let project = TempDir::new().unwrap();
+    git(
+        project.path(),
+        &["clone", "-q", d.src.to_str().unwrap(), "demo"],
+    );
+    let here = project.path().join("demo");
+    ok(av(
+        &d,
+        &here,
+        &["repo", "add", "demo", d.src.to_str().unwrap()],
+    ));
+    ok(av(
+        &d,
+        &here,
+        &[
+            "post",
+            "--repo",
+            "demo",
+            "--title",
+            "Improve greeting",
+            "--goal",
+            "Make hello louder",
+        ],
+    ));
+    (d, project)
+}
+
+/// The daemon's workspace is not on this computer: `next` makes the checkout by itself, inside
+/// the project and out of its git status, and names it wherever the pack names a workspace.
+#[test]
+fn next_makes_a_checkout_in_the_project_when_the_workspace_is_on_another_computer() {
+    let (d, project) = project_elsewhere();
+    let here = project.path().join("demo");
+    let got = ok(av(&d, &here.join("app"), &["next"]));
+    let dir = here
+        .canonicalize()
+        .unwrap()
+        .join(".av/tasks/improve-greeting");
+    assert!(
+        got.starts_with(&format!("workspace: {}\n", dir.display())),
+        "{got}"
+    );
+    assert!(
+        got.contains("## Task") && got.contains("`av submit`"),
+        "{got}"
+    );
+    assert!(!got.contains(ELSEWHERE), "{got}");
+    let status = Command::new("git")
+        .current_dir(&here)
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert_eq!(out(&status), "", "the project's own git sees nothing new");
+
+    std::fs::write(dir.join("app/far.py"), "F = 1\n").unwrap();
+    ok(av(&d, &dir, &["checkpoint"]));
+    assert!(d.ws.join("demo/improve-greeting/app/far.py").exists());
+
+    // from inside a checkout the next one is made beside it, not in it
+    let second = ok(av(
+        &d,
+        &dir.join("app"),
+        &[
+            "task",
+            "start",
+            "--repo",
+            "demo",
+            "--title",
+            "Second one",
+            "--goal",
+            "g",
+        ],
+    ));
+    let beside = dir.with_file_name("second-one");
+    assert!(
+        second.starts_with(&format!("workspace: {}\n", beside.display())),
+        "{second}"
+    );
+    assert!(beside.join("app/greeter.py").exists());
+}
+
+/// A task that comes back (a review asked for changes) goes on in the folder it had, whose files
+/// are kept; another folder in its place is never written over.
+#[test]
+fn a_task_that_comes_back_goes_on_in_its_own_checkout() {
+    let (d, project) = project_elsewhere();
+    let here = project.path().join("demo");
+    let taken = here.join(".av/tasks/improve-greeting");
+    std::fs::create_dir_all(&taken).unwrap();
+    std::fs::write(taken.join("mine.txt"), "mine\n").unwrap();
+    ok(av(&d, &here, &["next"]));
+    let dir = here.join(".av/tasks/improve-greeting-2");
+    assert!(dir.join("app/greeter.py").exists());
+    assert_eq!(
+        std::fs::read_to_string(taken.join("mine.txt")).unwrap(),
+        "mine\n"
+    );
+
+    std::fs::write(dir.join("app/far.py"), "F = 1\n").unwrap();
+    ok(av(
+        &d,
+        &dir,
+        &["submit", "--record", "decision: far @ app/far.py"],
+    ));
+    let task = task_of(&dir);
+    ok(av_as(
+        &d,
+        &here,
+        "reviewer",
+        &[
+            "review",
+            &task,
+            "--verdict",
+            "request-changes",
+            "--finding",
+            "too far",
+        ],
+    ));
+    std::fs::write(dir.join("notes.txt"), "not sent yet\n").unwrap();
+    let back = ok(av(&d, &here, &["next"]));
+    let dir = dir.canonicalize().unwrap();
+    assert!(
+        back.contains(&format!("workspace: {}\n", dir.display())),
+        "{back}"
+    );
+    assert!(back.contains("too far"), "{back}");
+    assert!(dir.join("notes.txt").exists());
+    ok(av(&d, &dir, &["checkpoint"]));
+    assert!(d.ws.join("demo/improve-greeting/notes.txt").exists());
+}
+
+/// `av remote clone ID` without a folder makes the same one, once.
+#[test]
+fn remote_clone_without_a_folder_makes_the_projects_own_one_once() {
+    let (d, project) = project_elsewhere();
+    let here = project.path().join("demo");
+    ok(av(
+        &d,
+        &here,
+        &[
+            "task",
+            "start",
+            "--repo",
+            "demo",
+            "--title",
+            "Far",
+            "--goal",
+            "g",
+            "--checkout",
+            "x",
+        ],
+    ));
+    let task = task_of(&here.join("x"));
+    let dir = here.canonicalize().unwrap().join(".av/tasks/far");
+    for _ in 0..2 {
+        let o = ok(av(&d, &here, &["remote", "clone", &task]));
+        assert!(o.contains(&format!("checkout: {}\n", dir.display())), "{o}");
+    }
+    assert!(dir.join("app/greeter.py").exists());
+    assert!(!here.join(".av/tasks/far-2").exists());
 }
 
 /// `av` as `agent` with its own `$AV_HOME`, so a run's directory is the test's.
@@ -13726,8 +14136,6 @@ fn av_signed_command(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str
         .env_remove("AV_AGENT")
         .env_remove("AV_CALLER")
         .env_remove("CLAUDE_ENV_FILE")
-        .env_remove("GROK_HOOK_EVENT")
-        .env_remove("GROK_SESSION_ID")
         .env("AV_HOME", at("av"))
         .env("HOME", home)
         .env("USERPROFILE", home)
@@ -13738,6 +14146,7 @@ fn av_signed_command(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str
         .env("AV_FOOTPRINT", "off")
         .env("COMPUTERNAME", "test-box")
         .env("HOSTNAME", "test-box");
+    without_tool(&mut cmd);
     for (k, v) in env {
         cmd.env(k, v);
     }

@@ -27,7 +27,11 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.14:** a task checkout outside the project uses the login it was made with; the list of large
+**New in 0.0.15:** one line from a board to a working agent (`av start`), tasks from the board told to your
+agents (`av watch`, `av next --item`), `av doctor`, a rule said once (`av rule`), a project sent to a daemon
+elsewhere and kept up to date (`av send`, `av pull`), agents on the same code told of each other, a note
+taken out for good (`av remove`), an export read back in (`av import FILE`), proxies and the computer's own
+certificates. **In 0.0.14:** a task checkout outside the project uses the login it was made with; the list of large
 folders and Docker containers goes to a daemon on this machine only, and the home folder is no longer
 looked through; lite mode starts its own Postgres again when it dies. **In 0.0.13:** the installers cover older Linux, Windows in one line and Intel macOS; Cursor and
 Antigravity get their memory from `av login`; git worktrees share the main checkout's memory.
@@ -98,7 +102,7 @@ Flash for about $0.03; it shows the loop working, not token savings. What change
 
 **Ask Claude to set it up**: `claude plugin marketplace add margincode-dev/open-margincode`, then `claude plugin
 install margincode@margincode`, then say *"set up Margincode for this repo"* (`/margincode:setup`; `/margincode:team`
-for several agents, `/margincode:doctor` when something is broken). The plugin, in
+for several agents, `/margincode:doctor` when something is broken; without the plugin, `av doctor`). The plugin, in
 `integrations/claude-code/plugin/`, carries the skills, Claude Code's four av hooks
 (`hooks/hooks.json`) and the `av` MCP server (`.mcp.json`; for Margincode Cloud, give it your
 organisation's address and a member token when Claude Code asks); setup installs the binaries and runs `av init --claude-plugin`, which
@@ -218,7 +222,9 @@ the code and hands any agent a deterministic, token-budgeted context pack built 
   stored as given, covering no symbol, with a `warning:` line in the answer (`warnings` in the
   JSON of a record or a submit).
   A symbol in a language the index does not read (any but `.py`, `.ts`, `.tsx` and `.rs`) stands
-  for its whole file: it is marked once the file changed, or is gone. The path is stored from the
+  for its whole file: it is marked once the file changed, or is gone. So does a name the index has
+  no symbol for in a file it does read (a component inside `memo(...)`, a nested function, a
+  lower-case variable), as long as the file still says that name. The path is stored from the
   repository's root: a full path below the checkout, `./x` and, in `av`, a path from the folder it
   runs in (`app.py` in `web/`) are turned into it. A full path of another machine is, when a
   folder named as the project is in it and the rest is a file of the project; any other full path
@@ -239,7 +245,7 @@ the code and hands any agent a deterministic, token-budgeted context pack built 
   matching files. A `required` convention's line is reserved before the section shares are
   applied, so ranking never drops it; only a budget too small for the reserved lines themselves
   leaves one out, and it is then listed in the footer's omitted items.
-- **Constitution**: up to ten numbered articles a person writes for a repository, which every
+- **Constitution**: up to twenty numbered articles a person writes for a repository, which every
   pack of its tasks carries, whatever they changed (see [The constitution](#the-constitution)).
   Precedence, for agents and reviewers: an article outranks a convention, and a convention
   outranks a record.
@@ -329,7 +335,7 @@ once per agent session with the same sentence, also when that stop continues an 
 (the file keeps the session it told, `told_session`, apart from the record nudge's); after that
 it lets the agent stop, without waiting for new work or nudging. An unnamed
 command there is let through under the file's generation, with a warning that names the owner and
-asks for `AV_AGENT`: it cannot be told from the owner's own unnamed hooks. So after a claim, a
+asks for `AV_AGENT` (none when the owner is the tool that runs it): it cannot be told from the owner's own unnamed hooks. So after a claim, a
 previous owner with no name still writes under the new generation and is accepted (the MCP tools
 of its session are still fenced). `--generation` (`AV_GENERATION`) is sent as given, over the
 rule. A Grok whose MCP session is named by `X-Av-Agent` as something other than `grok` (a
@@ -671,6 +677,34 @@ then fails. The listed backups beside the Antigravity and OpenCode configs can h
 itself. It keeps the daemon's data, the workspaces and the binaries; `docs/install.md`,
 "Uninstall", says how to remove those.
 
+### Is my memory working? (`av doctor`)
+
+Hooks never fail an agent, so a setup that stopped working looks like one that works. `av doctor`,
+run in the project's folder, checks the way from each agent to the project's notes and prints one
+line a check, with the repair under each line marked `!!`:
+
+```text
+av 0.0.15 in /home/ana/shop
+ok  project shop at https://daemon.example.com: 214 notes, signed in until 2027-03-05
+ok  Claude Code: last got notes 3 hours ago
+!!  Codex: its hooks look for av in /home/ana/.nvm/versions/node/v20.11.0/bin, where it no longer is, so they do nothing
+    av login https://daemon.example.com --for codex
+--  Cursor Agent: on this computer, not connected
+    av login https://daemon.example.com --for cursor
+```
+
+It checks that the daemon answers, takes the key and has this folder's project; then, for each
+agent `av init` can wire, that its hooks and its `av` MCP server are in its config, that the hooks
+can still find `av`, and that the server's address and key are the ones this folder uses. `--`
+is not a fault: an agent that is on this computer and not connected, or one that no session has
+started with notes yet (Codex runs new hooks only once you trust them, in `/hooks`). It changes
+nothing, never prints a key, and exits `1` when a line is marked `!!`. With no daemon it still
+checks the agents, except for the address and key.
+
+"Last got notes" is what this computer saw: each session start that got them writes the time to
+`$AV_HOME/last-notes.json`, by agent and daemon address (no project, path or session), and nothing
+is sent.
+
 ### Signing in to a shared daemon (`av login`)
 
 A daemon someone else runs for a team can offer a sign-in, so a member needs no token copied by
@@ -808,17 +842,18 @@ Each installs the binaries, then runs `av start` with the same arguments (with `
 
 1. It checks this machine first and sends nothing until that passes: the address is `https://` (or
    this machine's own), the directory is in a git repository with a commit that is not a shallow
-   clone, and the agent CLI (`--for`, default Claude Code) is installed, when `av` opens it (step 4).
+   clone, and the agent CLI (`--for`, default Claude Code) is installed, when it is only a command
+   (Claude Code, Codex, Gemini CLI, Grok Build): if not, it prints the maker's line to install it.
 2. It asks the address what the code is for, prints the account, the project, what is sent, which
    agent is connected and its first job, and asks once. `--yes` does not ask; without a terminal
    it is needed. Until then the code is not used.
 3. It signs in with the code and stores the login as `av login` does, waits up to 2 minutes for a
    workspace that is still being made, sends the project (as `av send`, below), connects the
    agent as `av init` does, and loads the rule files and git history into the memory.
-4. It starts the agent in the project with the first job, for Claude Code, Codex, Gemini CLI and
-   Grok Build. `av` is on that agent's `PATH` and `AV_TOKEN` is set for it. The others, such as
-   Cursor's app, need no command on this machine: it says to open them there and prints the job to
-   paste. `--no-launch` does the same for every agent.
+4. It starts the agent in the project with the first job, for Claude Code, Codex, Gemini CLI, Grok
+   Build, Antigravity (`agy`) and Cursor (`cursor-agent`). `av` is on that agent's `PATH` and `AV_TOKEN`
+   is set for it. Antigravity and Cursor are often an app without that command: then, and for
+   OpenCode, it says to open them there and prints the job to paste. `--no-launch` does the same for every agent.
 
 A job that starts with anything but a letter or a digit is refused, so it cannot reach the agent
 CLI as an option or a command. A code works once; after a failure past the question, copy a new
@@ -1335,7 +1370,9 @@ joined by U+200D shows as its parts, and one after a Devanagari virama is remove
 U+FE0F (text or emoji presentation) is kept right after a character that can take one: an emoji
 or symbol (a character outside ASCII that is not a letter, a space or a control), or a digit, `#`
 or `*` (keycaps); a second one in a row, one at the start or one after a letter is removed. Where a record is shown, the same characters are removed
-again, so a record stored before this rule is covered. Nothing is refused for any of it.
+again, so a record stored before this rule is covered. Nothing is refused for any of it. The title,
+goal and `why` of a backlog item lose the same characters when it is added, so that whoever accepts
+it reads all that an agent is given.
 
 Known limits: task titles and goals, backlog items, conventions and the rules' text, and an
 anchor's path and symbol are not checked for pack structure (an anchor is kept on one line); the
@@ -1432,9 +1469,21 @@ av constitution show       # the articles in force, both versions, notes; --repo
 av constitution history    # every amendment of both levels, oldest first
 ```
 
+`av rule` is the same command under a shorter name. Outside a task and without `--repo`, both mean the
+project of the current folder.
+
+**Say a rule once.** At the start of a session the hook tells the agent what to do when the person
+states a rule for all later work ("always", "never", "from now on"): ask once "Keep this as a rule
+for every agent here?", and on a yes add it with `av rule add`, or amend the article it changes, so
+the older rule is replaced and not contradicted. From the next session on, every agent on the project
+has it. `av` does not read what you type; whether a sentence is a rule is the agent's judgement, and
+nothing is kept before your yes. A session started under an agent's name (`AV_AGENT`) in a task is
+not told this, because an agent may not amend the constitution. An agent without hooks can be told the
+same in its instructions file ([agents-instructions.md](../integrations/agents-instructions.md)).
+
 - An article has a title (at most 60 characters, the line packs show), a text (at most 400)
   and an optional check; every amendment needs a reason (1 to 200 characters), kept in the
-  history. A repository holds at most ten articles in force, its organisation's included. A
+  history. A repository holds at most twenty articles in force, its organisation's included. A
   number is never used again: a repeal leaves a gap. The version is the count of amendments,
   one for the repository and one for the organisation; nothing is edited in place or deleted.
 - An article's check gates approval and carried approvals exactly as a required convention's
@@ -2019,7 +2068,7 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   absence says nothing against the record. An imported note keeps no hashes but is anchored only
   to files `main` had, so it is never one of them.
   A symbol anchor's `code` is its lines (clipped at 6000 characters); an anchor with no symbol,
-  or on a symbol of a language the index does not read, is a whole file (`symbol` null) and
+  or on a symbol that stands for its file ([Anchor](#concepts)), is a whole file (`symbol` null) and
   gives its `lines` (a count) and `hash` (the anchored content hash, as
   stored with records) instead of its text, which the agent reads with `av show`. `others` is
   at most 8 records, those of the record's kind first, then those on one of its own anchors; an
@@ -2235,10 +2284,14 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
 - What `av record`, `av ask` and `av submit --record` write is signed with `--agent` or
   `AV_AGENT`. Without either, run in an agent CLI's own shell, in a task or not, it is signed as
   that tool, by the name its MCP session has: `claude-code` (`CLAUDE_CODE_CHILD_SESSION`, Claude
-  Code 2.1.172 on), `codex` (`CODEX_THREAD_ID`), `cursor` (`CURSOR_AGENT`), `gemini`
-  (`GEMINI_CLI`), `grok` (`GROK_SESSION_ID`). Elsewhere, and when two of these are set (one tool
-  started the other), it is `agent`. Only the signature changes: such a command is still unnamed
-  for a task's claim.
+  Code 2.1.172 on), `codex` (`CODEX_THREAD_ID`), `cursor` (`CURSOR_AGENT` or
+  `CURSOR_CONVERSATION_ID`), `gemini` (`GEMINI_CLI`), `grok` (`GROK_AGENT`; `GROK_SESSION_ID` in its
+  hooks), `antigravity` (`ANTIGRAVITY_AGENT` or `ANTIGRAVITY_CONVERSATION_ID`), `opencode`
+  (`OPENCODE`). Elsewhere, and when two of these are set (one tool started the other), it is
+  `agent`. `av next`, `av task start` and `av claim` take a task under the same name; where the shell
+  names no tool, under the one the login in use was made for (`av login --for`, `av start --for`), when
+  that is one tool. Such a command is still unnamed for a task's claim: in the task's workspace it
+  writes, hands off and abandons as the owner.
 - MCP: `record` and `get_context` take `repo` when no task of that repository is open (with no
   `task_id`): a task the agent has open in another repository is left alone, and `record` answers
   `… in the memory of demo`. `expand` of a `rec:` id needs no task.
@@ -2554,8 +2607,8 @@ nothing for `AV_TIMEOUT_SECS` (300 s by default).
 
 ### Read an export back in (`av import FILE`)
 
-`av import` reads what `av export` wrote back in, so a project's memory moves to another computer,
-from your own daemon to Margincode Cloud, or back.
+`av import` reads what `av export` wrote back in, so a project's memory moves to a daemon of your own on
+another computer. A Margincode Cloud workspace does not take a file from `av` yet.
 
 ```bash
 av export -o memory.ndjson             # on the first computer
@@ -2586,6 +2639,62 @@ av import memory.ndjson                # again: "nothing new: myrepo has the 171
 `--repo NAME` names the project (default: this task's, else this checkout's). A file is at most
 64 MB; 20,000 notes (48 MB) took 23 seconds on a 4-core machine. The route, its answer and every
 rule are in [docs/record-format.md](record-format.md#reading-it-back-in-av-import-file).
+
+### Tasks picked up on your computer
+
+A task added on the board (or with `av post`) waits until an agent asks for work. There are three
+ways an agent on your own computer gets to it. In none of them does an agent you opened for your
+own work start a task by itself.
+
+- **A new session says so.** When Claude Code starts in a project (or after `/clear`), it shows
+  `1 task is waiting in shop: "Fix the login page". Say "take the next task" to have it done here.`
+  Your agent knows of it too, and is told not to take it unless you ask. Tools with no line of
+  their own for the person (Codex, Cursor, Grok and the others) get it in the agent's context,
+  which is asked to tell you. A task is told again after 20 hours. `AV_HOOK_WAITING=0` turns this
+  off.
+- **An idle Claude Code window asks.** While the window waits for you, `av hook idle` looks every 20
+  s (every minute after ten) for a new task that fits, and wakes the agent to ask whether to take
+  it. A half-typed message stays as it is. One task is asked about once on a computer, whichever
+  window gets there first, and a window asks once until you write in it. Each question is one short
+  answer from your model. It looks for 50 minutes after the window was last used (4 minutes with an
+  API key): that is how long Claude Code's cache of the conversation lasts, after which the same
+  question would cost the whole conversation again. `av hook idle --off` stops it on this computer
+  and `--on` brings it back; `AV_HOOK_IDLE_SECS` sets the time (`0` is off). It never runs in
+  `claude -p`, in a task, or outside a project.
+- **`av watch` does them.** Run in a project's folder without a command, it takes the project's
+  tasks as they are added and starts your own tool on each, with nobody at the keyboard: Claude
+  Code (`claude --permission-mode auto -p`, whose safety check still reviews what it runs) or Codex
+  (`codex exec --approve-for-me`, in its sandbox). `--for claude|codex` picks one; without it, the
+  one that is installed. It says at the start that it works without asking and uses your plan or
+  key. One task is done at a time on the computer, also with a watch in each of two projects;
+  `--max-agents N` allows more. A task the tool does not finish is not tried again by that watch;
+  its work is sent and kept, and the watch says in which folder. When the tool ends with an error on
+  two tasks in a row (signed out, or your plan's limit reached), the watch stops and leaves the
+  rest of the list alone. Reviews and merges stay with you.
+  `--once` does one task and ends, and `--every` and `--max-runs` work as with a command. Another
+  tool needs its command: `av watch --agent NAME -- <command>`
+  ([Many agents at once](#many-agents-at-once)).
+
+**Whose tasks.** What a task says is an instruction to the agent that does it. Where people sign in
+(Margincode Cloud), `av watch` therefore takes only what you added or accepted: not what another
+member or an agent of theirs wrote, not a hosted agent's, and not your own task when someone else
+sent it back. It says how many of those wait, and `av watch --anyone` takes them too. A session's
+first line and the question of an idle window name who wrote a task when it was not you, so that you
+say yes to it knowingly, and a session that finished a task goes on by itself only with yours. A
+daemon on another machine that does not know its people cannot tell whose a task is: there `av
+watch` starts only with `--anyone`. On your own computer's daemon every task is yours. A command
+after `--` gets every task that fits, whoever wrote it.
+
+`av next` takes the next task by hand, and `av next --item ID` one certain task (a backlog item's or
+a task's id), whatever its tags and whichever agent it is kept for, since you picked it.
+
+**Where the files are.** With the daemon on this computer, in its workspace of the task. With a
+daemon on another machine (Margincode Cloud, a team's server), `av next`, `claim`, `task start` and
+`watch` make a checkout of the task at `.av/tasks/<task>` inside the project and print it. `/.av/tasks/`
+goes into the project's `.git/info/exclude`, so git does not list it. A task that comes back to
+you goes on in the folder it had. When a new checkout is made, those of merged or abandoned tasks
+are removed if their last use is over a day ago and nothing in them was left unsent; files git
+ignores, such as build output, go with them. See [An agent on another host](#an-agent-on-another-host).
 
 ### Many agents at once
 
@@ -2730,6 +2839,7 @@ av next                                    # as an agent: the next job that fits
 av next --wait 50                          # ... waiting up to 50 s for one
 av next --take review,merge                # only reviews and merges (--take work: never reviews)
 av next --skip TASK_ID                     # pass over that task this time (repeatable, at most 64)
+av next --item ID                          # only this one: a backlog item's or a task's id
 av next --checkout ~/src/next-job          # work in a checkout there (a daemon on another host)
 av handoff --done … --remaining … --needs image   # hand off to an agent that has the tag
 av --agent grok watch -- grok -p "take your next av job"   # start grok only when work fits it
@@ -2769,7 +2879,16 @@ tasks (one without tags keeps its item's tags, with the same exception), open ta
 quiet for a whole lease (the owner may resume its own), and backlog items. A review offered to one
 agent is reserved for it for 10 minutes. `wait_secs` (MCP `wait`, CLI `--wait`, at most 50) holds
 the call until something fits; `dry_run` says what it would give without taking it, which is what
-`av watch` polls. `skip_tasks` (a list of task ids, at most 64, CLI `--skip`) makes that one call
+`av watch` polls: `would`, then `waiting`, the first five that fit the caller now, in order, and
+`waiting_total`, how many there are. `item` (a backlog item's or a task's id, CLI `--item`) limits
+the call to that one, and gives it whatever its tags and reserve window: a person picked it.
+`own: true` limits it to work whose words come from the caller's own person or their agents: who
+posted the item, or accepted it, and for a task that exists also the agent that had it and the
+reviewer who sent it back. The answer's `own_only` says whether the daemon can tell (only where an
+extension knows the callers, `CallerResolver::is_own`; elsewhere nothing is held back) and `others`
+how many it held back. Where it can tell, each of `waiting` has `by`, whose words it carries, and
+`own`.
+`skip_tasks` (a list of task ids, at most 64, CLI `--skip`) makes that one call
 pass over those tasks: it does not offer, claim, resume or reserve them, and a waiting call does
 not answer with one. Nothing about them changes; the next call without the list may get them.
 More than 64 is a `400`, an entry that is not a task id a `422`, and an id that names no task is
@@ -2825,6 +2944,7 @@ new.
 export AV_URL=http://daemon-host:7420 AV_TOKEN=...      # the daemon on the other machine
 av task start --repo pantry --title "Atomic save" --goal "..." --checkout ~/src/atomic-save
 av remote clone <task-id> ~/src/atomic-save             # or: a checkout of a task that exists
+av next                                                 # with no --checkout: at .av/tasks/<task> in the project
 cd ~/src/atomic-save
 av checkpoint                    # sends `git diff` since the last sync; the daemon applies + snapshots
 av remote pull                   # takes the daemon's head (after `av sync`, a same-host edit, ...)
@@ -2840,8 +2960,8 @@ files; resolve them and `av checkpoint` again. The local edits are also kept as 
 before the pull, named in the message if they could not be put back.
 
 **Something to look at with the work.** When the server shows people what finished work looks like
-(Margincode Cloud does, the Community daemon does not), it says so when a task is checked out, and
-`av submit` sends it the files the agent put in `target/av-show` at the top of the task's files: the
+(Margincode Cloud does, the Community daemon does not), it says so when a task is checked out, also
+in what `av watch` tells its tool, and `av submit` sends it the files the agent put in `target/av-show` at the top of the task's files: the
 first four by name, pictures (`.png`, `.jpg`, up to 2 MB each) and texts (`.txt`, `.log`, `.md`; the
 last 16 KB, with what looks like a key blanked). Everybody in the workspace can see them. A picture is
 not searched for keys.
@@ -3956,7 +4076,7 @@ opens with a warning naming the culprit merge.
   does the same anywhere, for example with the plugin turned on only in a project's
   `.claude/settings.json`); after `claude plugin uninstall margincode@margincode`, run `av init`
   again to get the hooks in `settings.json`. `av uninstall` does not touch the plugin.
-- **Claude Code**: `integrations/claude-code/install.sh` (needs `jq`) copies three hooks to `~/.claude/av-hooks/` and
+- **Claude Code**: `integrations/claude-code/install.sh` (needs `jq`) copies the hooks to `~/.claude/av-hooks/` and
   merges them into `~/.claude/settings.json` (previous file kept as `settings.json.bak`; running it again replaces
   them). `SessionStart` prints an 800-token pack for the task of the session's directory (a fresh pack session at
   start-up, after compaction or after `/clear`, so a new Claude Code process gets everything even when `av next` already
@@ -3994,7 +4114,8 @@ opens with a warning naming the culprit merge.
   **Keep agents busy.** After that check, `Stop` asks the daemon for this agent's next work (a dry run of
   `POST /v1/backlog/next`, the call `av watch` polls). If something fits (queued work, a review, a handoff or an
   abandoned task), it blocks the stop with `av: <what is waiting> - call start_task with no title`, so the agent
-  carries on instead of idling. Claude Code's hook given no name (no `--agent`, no `AV_AGENT`) asks as the task's owner,
+  carries on instead of idling. Where people sign in it names only its own person's work, by
+  `av next --item ID`. Claude Code's hook given no name (no `--agent`, no `AV_AGENT`) asks as the task's owner,
   not as `agent`. For the session that owns the task, that is the name its own MCP tools act under (Claude
   Code's `claude-code`), so the hook does not offer it its own task as a review. An unnamed session in a task
   it does not own (a previous owner still running after a claim over MCP) is asked for as the owner too; give
@@ -4005,6 +4126,12 @@ opens with a warning naming the culprit merge.
   agent session at most `AV_HOOK_MAX_CONTINUES` times (default 20, counted in `.av-task`), and a daemon that
   cannot be reached allows the stop (below). `install.sh` sets the hook's timeout to `AV_HOOK_WAIT_SECS` + 60 s,
   so run it again after changing the wait: `AV_HOOK_WAIT_SECS=120 integrations/claude-code/install.sh`.
+
+  **Tasks that wait.** Outside a task, `SessionStart` tells you which tasks nobody has, and
+  `av hook idle`, on `SessionStart` and `Stop` with `async` and `asyncRewake`, asks about a new one
+  while the window is idle: [Tasks picked up on your computer](#tasks-picked-up-on-your-computer).
+  To know that the window is idle, it looks at the time and the size of the conversation's file,
+  never into it. What was told is kept in `$AV_HOME/told` (one empty file per task, 60 days).
 
   **When the daemon does not answer.** Each hook waits on the daemon for at most its budget, all its
   requests together: `session-start` 15 s, or 35 s for a daemon on another machine, which may be a

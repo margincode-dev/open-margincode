@@ -2,7 +2,7 @@
 #
 #   irm https://open.margincode.dev/install.ps1 | iex
 #
-# MARGINCODE_VERSION      a release tag (`release/0.0.14`, `v0.1.0`); default: the newest release,
+# MARGINCODE_VERSION      a release tag (`release/0.0.15`, `v0.1.0`); default: the newest release,
 #                         pre-releases included
 # MARGINCODE_INSTALL_DIR  where the binaries go; default: %LOCALAPPDATA%\margincode\bin
 # MARGINCODE_NO_MODIFY_PATH=1  leave the user PATH as it is

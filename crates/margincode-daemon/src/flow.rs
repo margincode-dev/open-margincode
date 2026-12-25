@@ -1041,7 +1041,7 @@ pub(crate) async fn review(
     ext: axum::http::Extensions,
     Json(mut b): Json<ReviewBody>,
 ) -> ApiResult<Value> {
-    st.own_name(&mut b.reviewer).await?;
+    st.author(&mut b.reviewer).await?;
     b.findings = as_stored(b.findings)?;
     // two reviews of one task never interleave: the second sees the first one's verdict
     let _task_guard = st.lock_task(TaskId(id)).await;

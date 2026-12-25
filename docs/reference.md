@@ -127,9 +127,12 @@ av repo add myrepo /import/myrepo                              # path inside the
 
 ## How it compares (full table)
 
+projectmem, krimto, claude-mem and GitHub Copilot Memory, with where each is the better choice, are
+in [Margincode compared with other agent memory](compare.md).
+
 | | Margincode | Claude Code memory | claude-mem | Beads | Entire | `NOTES.md` by hand |
 |---|---|---|---|---|---|---|
-| Agents from other vendors share it | yes: an MCP server for any client; hooks for Claude Code, Codex, Grok Build and Cursor, a hooks plugin for OpenCode; MCP only for Gemini CLI and Antigravity | `CLAUDE.md` can be an `AGENTS.md` other agents read; auto memory is Claude Code's and machine-local | yes: Claude Code, Codex, Cursor, OpenCode and more | yes: `bd setup` for Codex, Claude, Cursor and more | records Claude Code, Codex, Cursor and more; resuming in another agent not stated | yes, if each agent is told to read it |
+| Agents from other vendors share it | yes: an MCP server for any client; hooks for Claude Code, Codex, Grok Build, Cursor and Antigravity, a hooks plugin for OpenCode; MCP only for Gemini CLI | `CLAUDE.md` can be an `AGENTS.md` other agents read; auto memory is Claude Code's and machine-local | yes: Claude Code, Codex, Cursor, OpenCode and more | yes: `bd setup` for Codex, Claude, Cursor and more | records Claude Code, Codex, Cursor and more; resuming in another agent not stated | yes, if each agent is told to read it |
 | Notes anchored to code | yes: a path or `path:Symbol`, marked when that code changes | rules scoped by path glob; auto memory not stated | not stated | not stated | to commits, by a trailer | no |
 | A wrong note is corrected or retired | yes: `av record --supersedes` | you or Claude edit or delete the files | not stated | `bd close`, `bd update`, a `supersedes` link | not stated | edit the file |
 | Brief cut to a token budget, no model call | yes: 800 tokens by default, deterministic | first 200 lines or 25 KB of `MEMORY.md`; Claude writes auto memory | a second agent writes observations and summaries; a count limit, no token budget stated | `bd prime`; no token budget stated | not stated | no: the agent reads the whole file |
@@ -147,7 +150,7 @@ of it.
 
 ## Editions
 
-Community is this repository. Commercial is not available yet, and this section names no price.
+Community is this repository. Commercial is open by invitation, and this section names no price.
 
 **Community** (free, [MIT](../LICENSE)). Connect any number of agents: Claude Code, Codex, Grok,
 Gemini, Cursor, or any MCP client.
@@ -164,9 +167,15 @@ The daemon does not launch agents and holds no keys for the agents' own models. 
 can include an optional embedding API key and, when auth is on, `AV_TOKEN`. Details:
 [Many agents at once](#many-agents-at-once).
 
-**Commercial** (Margincode Cloud, hosted; its private repository was called `agentvcs`) is not available yet. The plan, and only the plan, is a service that
-runs agents for you: personas, a model connection that is managed or your own key and endpoint,
-budgets in subscription credits, and approval gates. There is nothing to buy.
+**Commercial** (Margincode Cloud, hosted; its private repository was called `agentvcs`) is open by
+invitation at [cloud.margincode.dev](https://cloud.margincode.dev). Keep your
+subscription: your agents keep running on your own machine, in the vendor's own CLI (Claude Code,
+Codex or OpenCode), signed in to your own plan or key, and each member points `av` at the
+organisation's hosted cell with a token of their own. The login and the calls to the model never
+reach its hosts. Margincode Cloud hosts the memory the agents share, a board for the team and
+review before anything merges. For unattended work it also runs hosted agents through OpenCode, on
+a pay-per-use model key of your own; the nightly review of the memory runs there, on a key and
+never on a login.
 
 ## How this was built
 

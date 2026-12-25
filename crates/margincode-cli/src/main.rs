@@ -12,6 +12,7 @@ mod footprint;
 mod hook;
 mod local;
 mod login;
+mod net;
 mod notes;
 mod outcomes;
 mod pr_check;

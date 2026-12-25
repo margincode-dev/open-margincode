@@ -86,6 +86,11 @@ Docker and building from source: https://github.com/$repo/blob/main/docs/install
 done
 say "installed margincode, av and margincode-daemon into $dir"
 
+if grep -qis microsoft /proc/sys/kernel/osrelease; then
+    say "this is the copy for WSL; Windows has one of its own, which this does not update"
+fi
+
+line=
 case ":$PATH:" in
     *":$dir:"*) ;;
     *)
@@ -106,9 +111,9 @@ case ":$PATH:" in
         esac
         if [ -n "$rc" ] && [ "${MARGINCODE_NO_MODIFY_PATH:-}" != 1 ] &&
             { grep -qsxF "$line" "$rc" || printf '\n# margincode\n%s\n' "$line" 2>/dev/null >>"$rc"; }; then
-            say "added $dir to PATH in $rc: a new terminal finds av. In this one, run: $line"
+            say "added $dir to PATH in $rc: a new terminal finds av"
         else
-            say "$dir is not on PATH; add it, e.g.: $line"
+            say "$dir is not on PATH: add the line below to your shell's start-up file"
         fi
         ;;
 esac
@@ -121,3 +126,8 @@ fi
 say "next: if a page gave you this line, go back to it. Otherwise, in your project's folder, run: av init"
 say "or, in Claude Code: claude plugin marketplace add margincode-dev/open-margincode && claude plugin install margincode@margincode, then ask Claude to set up Margincode"
 say "if Margincode helps, a star helps others find it: https://github.com/margincode-dev/open-margincode"
+# last, where it is seen: a script cannot change the terminal it was started from
+if [ -n "$line" ]; then
+    say "to use av in this terminal, run this line first:"
+    printf '\n    %s\n\n' "$line" >&2
+fi

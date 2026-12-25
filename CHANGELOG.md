@@ -5,7 +5,9 @@
 - **A new terminal finds `av` after the one-line install.** `install.sh` adds `~/.local/bin` to `PATH`
   in the start-up file of zsh or bash when it is not there; until now it only said so, and `av` was
   not found in the next terminal, nor by an agent started from it. `MARGINCODE_NO_MODIFY_PATH=1`
-  leaves the file alone.
+  leaves the file alone. The line for the terminal that is open is the last thing on the screen.
+- **The installers say which copy of `av` they changed.** WSL and Windows each have one, and an update of
+  one leaves the other as it was. `install.sh` in WSL and `install.ps1` on a computer with WSL say so.
 - **From a board to a working agent in one line.** The line a board gives you
   (`curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start URL CODE`, or
   `npx --yes margincode@latest start URL CODE`) installs `av`, signs in with the one-time code, sends

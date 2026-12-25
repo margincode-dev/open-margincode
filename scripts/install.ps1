@@ -102,6 +102,10 @@ function Install-Margincode {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }
     Say "installed margincode.exe and av.exe into $dir"
+    # Where Windows lists this user's WSL distributions.
+    if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss\{*}') {
+        Say "this is the copy for Windows; WSL has one of its own. To install or update that one, run in the WSL terminal: curl -fsSL https://open.margincode.dev/install.sh | sh"
+    }
 
     # Read and write HKCU\Environment directly: [Environment]::SetEnvironmentVariable would expand
     # %VAR% entries and store the user PATH as REG_SZ.

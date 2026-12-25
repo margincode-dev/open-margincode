@@ -271,7 +271,8 @@ test("install.sh puts av on PATH in the shell's start-up file, once", async (t) 
   fs.writeFileSync(rc, "alias ll='ls -l'");
   const first = installSh(s, [], { SHELL: "/bin/zsh" });
   assert.equal(first.status, 0, first.stderr);
-  assert.ok(first.stderr.includes(`added ${s.bin} to PATH in ${rc}`) && first.stderr.includes(line), first.stderr);
+  assert.ok(first.stderr.includes(`added ${s.bin} to PATH in ${rc}`), first.stderr);
+  assert.ok(first.stderr.endsWith(`\n\n    ${line}\n\n`), first.stderr);
   const after = fs.readFileSync(rc, "utf8");
   assert.ok(after.startsWith("alias ll='ls -l'\n") && after.split("\n").includes(line), after);
   assert.equal(installSh(s, [], { SHELL: "/bin/zsh" }).status, 0);
@@ -284,7 +285,8 @@ test("install.sh leaves the start-up files alone when told to, for a shell it do
   for (const more of [{ SHELL: "/bin/bash", MARGINCODE_NO_MODIFY_PATH: "1" }, { SHELL: "/usr/bin/fish" }, { SHELL: "" }]) {
     const { status, stderr } = installSh(s, [], more);
     assert.equal(status, 0, stderr);
-    assert.match(stderr, /is not on PATH; add it, e\.g\.: export PATH=/);
+    assert.match(stderr, /is not on PATH: add the line below/);
+    assert.match(stderr, /\n {4}export PATH="[^"]*"\n\n$/);
   }
   const on = installSh(s, [], { SHELL: "/bin/bash", PATH: `${path.join(s.root, "fake-bin")}:${s.bin}:${process.env.PATH}` });
   assert.doesNotMatch(on.stderr, /PATH/);

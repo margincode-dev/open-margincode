@@ -5488,6 +5488,7 @@ impl margincode_daemon::MergeGuard for Refuse {
             | margincode_daemon::Guarded::ReadHeld { .. }
             | margincode_daemon::Guarded::HoldRecord { .. }
             | margincode_daemon::Guarded::ReadSessions { .. }
+            | margincode_daemon::Guarded::ImportRecords { .. }
             | margincode_daemon::Guarded::ActAs { .. } => {
                 return Ok(());
             }

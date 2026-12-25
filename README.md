@@ -117,7 +117,7 @@ and git history.
 | 📋 **One backlog for all agents** | Optional tasks, each in its own [jj](https://github.com/jj-vcs/jj) workspace; another agent reviews and merges. |
 | 🔍 **Memory on pull requests** | `av pr-check` comments what memory says about the files a PR touches, dead ends first ([workflow](integrations/github/README.md#memory-on-any-pull-request-av-pr-check)). |
 | 🛡️ **Guarded against bad notes** | A record that tries to steer other agents is held for a person ([what to do](docs/poisoned-note.md)). |
-| 📦 **Your data, open format** | `av export` writes every record as [documented NDJSON](docs/record-format.md). `av import claude-mem` brings claude-mem notes in. |
+| 📦 **Your data, open format** | `av export` writes every record as [documented NDJSON](docs/record-format.md). `av import FILE` reads them back in on another computer, and `av import claude-mem` brings claude-mem notes in. |
 | 📊 **A dashboard** | Watch your agents at `http://localhost:7420/ui`. |
 
 ## Does it help?

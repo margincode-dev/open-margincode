@@ -4,7 +4,7 @@
 
 use chrono::{DateTime, Utc};
 use margincode_core::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -158,7 +158,7 @@ impl SuspectHold {
 }
 
 /// The convention a `promote` verdict proposes; an accepting review writes it.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Promoted {
     pub text: String,
     pub scope_glob: String,
@@ -296,7 +296,7 @@ async fn superseded_by_only(
 }
 
 /// The record `held` superseded, when `held` was its only live successor, embedded as live again.
-async fn show_superseded_again(
+pub(crate) async fn show_superseded_again(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &str,
     held: Uuid,

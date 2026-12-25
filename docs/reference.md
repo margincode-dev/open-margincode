@@ -1527,7 +1527,7 @@ Older records cannot be filled in: both fields are `null` for them, which means 
   requests, so this one is known); `cli` for one from `av`, and `hook` for the Stop hook's draft
   (`av` sends `X-Av-Client: cli` on every request: in Community this is a claim, and raw HTTP
   can send it too); `import:git-history`, `import:rule-files` and `import:claude-mem` for mined,
-  seeded and imported notes; `null` for raw HTTP without the header. Records an agent or a person
+  seeded and imported notes, and `import:records` for what `av import FILE` read back in; `null` for raw HTTP without the header. Records an agent or a person
   writes through `av` or MCP get a source: notes, decisions, dead ends, handoffs, drafts,
   questions, answers to them and review findings. The records the daemon writes itself are
   `null` in both fields: a task's first intent (from its goal), validation records, the approval
@@ -2455,7 +2455,39 @@ received. With `-o FILE` the export goes to a new file beside FILE, readable and
 owner only (`0600` on Unix), renamed over it only once complete and checked: a failed export
 leaves the previous file as it was. When FILE is a symbolic link, the link's target is replaced
 and the link kept. The export has no overall time limit: it fails only when the daemon sends
-nothing for `AV_TIMEOUT_SECS` (300 s by default). Reading the format back in is not there yet.
+nothing for `AV_TIMEOUT_SECS` (300 s by default).
+
+### Read an export back in (`av import FILE`)
+
+`av import` reads what `av export` wrote back in, so a project's memory moves to another computer,
+from your own daemon to Margincode Cloud, or back.
+
+```bash
+av export -o memory.ndjson             # on the first computer
+av init                                # on the second, in its checkout of the project
+av import memory.ndjson --dry-run      # what would come in; nothing is changed
+av import memory.ndjson                # "brought 171 notes into myrepo"
+av import memory.ndjson                # again: "nothing new: myrepo has the 171 notes of this file already"
+```
+
+- **Notes keep their state.** Ids, authors, times, anchors, what corrects what and every verdict come
+  along: a corrected, disputed or hidden note is so there too. Tasks come in closed, without a
+  workspace.
+- **Nothing is doubled.** What is there already is left alone, notes that both computers read from the
+  same git history, rule files or claude-mem database included. So you can go back and forth, and
+  each file adds only what is new.
+- **The text is checked like any new note's.** A note the write screen stops waits for a person
+  (`av held`) whatever the file says, a held one stays held, and nothing is released. A note with a
+  key in it, or one this version cannot store, is left out and named; the rest come in.
+- **Rules are not carried over.** A decision the other computer had promoted to a rule waits as a
+  proposal (`av verdict list --state proposed`) until a person accepts it here. Conventions, required
+  checks and the constitution are not in the file.
+- **The wrong project is refused.** When main has almost none of the files the notes are about,
+  nothing is written; `--anyway` brings them in.
+
+`--repo NAME` names the project (default: this task's, else this checkout's). A file is at most
+64 MB; 20,000 notes (48 MB) took 23 seconds on a 4-core machine. The route, its answer and every
+rule are in [docs/record-format.md](record-format.md#reading-it-back-in-av-import-file).
 
 ### Many agents at once
 
@@ -3459,7 +3491,8 @@ export (`Guarded::ReadHeld`), `422` when it refuses. The event
 feed carries `record:held` (`record`, `reason`, `by`, and `verdict` when a dream's `suspect`
 held it), `record:released` (`record`, `by`, and `superseded_since` when it superseded nothing,
 below) and `record:unheld` (`record`, `by`, `verdict`: that `suspect` was retracted), without
-the record's text.
+the record's text; an import of an export adds a `record:held` for each record it holds and one
+`records:imported` (`by`, `records`, `verdicts`).
 
 A record written earlier can be held too, by a dream: a `suspect` verdict ([below](#a-second-look-at-records-dreams-and-verdicts))
 holds its record at once with the reason `a dream judged it suspect`, at most

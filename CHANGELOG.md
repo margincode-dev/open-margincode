@@ -1,20 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- **`av` reads JavaScript.** Functions, classes, methods and constants of `.js`, `.jsx`, `.mjs` and
-  `.cjs` files, JSX and CommonJS (`exports.load = ...`, `Cart.prototype.add = ...`) included, are in
-  packs, in the map and in search, and a note on `cart.js:add` is about that function: an edit
-  elsewhere in the file no longer marks it. What a tool wrote is left out: minified files and
-  bundles by their long lines, files marked `@generated` or `DO NOT EDIT`, and JavaScript in `dist`,
-  `.next` and `coverage`. In a project you already have, files come in as they change; `av reindex`
-  brings in all of them at once. Notes you already have stay as they are.
-- **A big project comes in much faster.** webpack takes 10 seconds instead of 81 and three.js 12
-  instead of 91, with the same links between functions: they are made once at the end, not again for
-  every 200 files. Merges that touch a common name are faster too.
-- **An edit sends only the functions it changed to the embedder.** One changed line used to send every
-  function of its file again. Functions that only moved keep their id and their vector.
-
 ## 0.0.15 (2026-12-25)
 
 One line from a board now ends with your agent at work, a task added there finds an agent on your computer,
@@ -86,6 +71,11 @@ tool last got its notes, for `av doctor`; it stays here.
   shows all of that first and asks once. With `av` installed, `av start URL CODE` does the same.
   A tool with no command to open it with (Cursor's app, say) is connected all the same, and `av` prints
   the first job to paste into it.
+- **A plugin for Hermes Agent.** `hermes plugins install
+  margincode-dev/open-margincode/integrations/hermes --enable`, then tell Hermes "set up Margincode for
+  this repo". Hermes (1.1 or later) starts each session with the decisions and dead ends your other
+  agents recorded, sees them again when it opens a file, and records its own. It works beside the
+  memory plugin you already use. [integrations/hermes](integrations/hermes/README.md)
 - **Send a project to a daemon on another machine.** `av send` sends the default branch with its
   history, never a file git ignores or that is not committed; `--notes-only` keeps the code here
   and only the notes there. Until now such a daemon could only add a path or a mount of its own.
@@ -151,10 +141,23 @@ tool last got its notes, for `av doctor`; it stays here.
 - **Commits that arrive later become notes too.** Only the first `av init` or `av login` read the
   git history. In a project whose history was read once, each pull now adds a note for every new
   commit worth one, by the same rules; a project that never asked for it gets none.
-- **Notes on code in any language are judged by its file.** A note on `app.js:greet` read as if its
+- **`av` reads JavaScript.** Functions, classes, methods and constants of `.js`, `.jsx`, `.mjs` and
+  `.cjs` files, JSX and CommonJS (`exports.load = ...`, `Cart.prototype.add = ...`) included, are in
+  packs, in the map and in search, and a note on `cart.js:add` is about that function: an edit
+  elsewhere in the file no longer marks it. What a tool wrote is left out: minified files and
+  bundles by their long lines, files marked `@generated` or `DO NOT EDIT`, and JavaScript in `dist`,
+  `.next` and `coverage`. In a project you already have, files come in as they change; `av reindex`
+  brings in all of them at once. Notes you already have stay as they are.
+- **A big project comes in much faster.** webpack takes 10 seconds instead of 81 and three.js 12
+  instead of 91, with the same links between functions: they are made once at the end, not again for
+  every 200 files. Merges that touch a common name are faster too. Before you go back to an
+  older `av`, let a running import finish: the older one can't read the mark of an unfinished import.
+- **An edit sends only the functions it changed to the embedder.** One changed line used to send every
+  function of its file again. Functions that only moved keep their id and their vector.
+- **Notes on code in any language are judged by its file.** A note on `app.go:greet` read as if its
   code had left main from its first minute, and a real change of it was never noticed: `av` reads
-  symbols in Python, TypeScript and Rust only. In any other language such a note now stands for the
-  whole file: no mark while the file is as it was, `changed since recorded` after an edit.
+  symbols in Python, TypeScript, JavaScript and Rust only. In any other language such a note now
+  stands for the whole file: no mark while the file is as it was, `changed since recorded` after an edit.
   So does a name `av` has no symbol for in a file it does read, such as a React component inside
   `memo(...)`, a nested function or a lower-case variable: such a note was marked as gone from its
   first minute too. It is called gone once the file no longer says the name.

@@ -9,7 +9,7 @@
 Your agents forget everything between sessions, and they never tell each other what they learned.
 Margincode pins their decisions and dead ends to the code, and hands the next agent a short brief.
 
-Claude Code · Codex · Gemini CLI · Cursor · Grok Build · Antigravity · OpenCode · any MCP client
+Claude Code · Codex · Gemini CLI · Cursor · Grok Build · Antigravity · OpenCode · Hermes Agent · any MCP client
 
 [GitHub](https://github.com/margincode-dev/open-margincode) · [Demo replay](https://open.margincode.dev/memory-demo) · [Docs](https://github.com/margincode-dev/open-margincode/blob/main/docs/reference.md)
 

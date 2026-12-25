@@ -18,6 +18,9 @@ mod check_rules;
 mod doctor;
 #[path = "cli/export.rs"]
 mod export;
+#[cfg(unix)]
+#[path = "cli/hermes.rs"]
+mod hermes;
 #[path = "cli/https.rs"]
 mod https;
 #[path = "cli/import_claude_mem.rs"]

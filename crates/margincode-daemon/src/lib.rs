@@ -488,6 +488,11 @@ impl AppState {
             .collect()
     }
 
+    /// Whether this request's agent works on another computer (`CallerResolver::works_elsewhere`).
+    pub(crate) fn caller_elsewhere(&self) -> bool {
+        ext::current_caller().is_some_and(|c| self.callers.works_elsewhere(&c))
+    }
+
     /// Asks the guard whether the caller may act as `agent` (`Guarded::ActAs`); a refusal is
     /// `IllegalState` (HTTP 422).
     pub(crate) async fn may_act_as(&self, agent: &str) -> margincode_core::Result<()> {

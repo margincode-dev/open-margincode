@@ -345,6 +345,14 @@ pub trait CallerResolver: Send + Sync {
         let _ = caller;
         Ok(name.to_owned())
     }
+
+    /// Whether `caller`'s agent works on another computer than the daemon's, where the path of a
+    /// task's workspace means nothing. The MCP tools then name the agent's own checkout as with
+    /// `checkout: true`, and say how to make it (`av remote clone`). The default is `false`.
+    fn works_elsewhere(&self, caller: &Caller) -> bool {
+        let _ = caller;
+        false
+    }
 }
 
 pub struct NoCaller;

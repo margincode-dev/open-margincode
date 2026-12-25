@@ -710,7 +710,8 @@ enum Cmd {
         state: Option<String>,
     },
     /// Take the next task that fits --agent: a backlog item (a new workspace and a pack) or a
-    /// handed-off task that names tags the agent has (the handoff bundle).
+    /// handed-off task that names tags the agent has (the handoff bundle). When the daemon is on
+    /// another computer, the task's files come to `.av/tasks/<slug>` in this project.
     Next {
         #[arg(long)]
         repo: Option<String>,
@@ -1427,8 +1428,8 @@ enum TaskCmd {
 
 #[derive(Subcommand)]
 enum RemoteCmd {
-    /// Make DIR (default: the task's slug) a git checkout of the task at its head. `av checkpoint`,
-    /// the hooks, `submit`, `record`, `handoff` and `sync` there send its changes as patches.
+    /// Make DIR (default: `.av/tasks/<slug>` in this project, which git does not list) a git
+    /// checkout of the task at its head. `av checkpoint`, the hooks, `submit`, `record`, `handoff` and `sync` there send its changes as patches.
     Clone {
         /// Task id.
         task: String,
@@ -2243,6 +2244,60 @@ fn write_taskfile(workspace: &std::path::Path, tf: &TaskFile) {
     }
 }
 
+/// The folder a task just handed out is worked on in: the daemon's workspace when this computer
+/// has it, else a checkout of the task in the project (`remote::checkout_here`).
+struct Folder {
+    dir: PathBuf,
+    /// The daemon's name of the workspace, when `dir` is a checkout.
+    elsewhere: Option<String>,
+}
+
+impl Folder {
+    fn of(client: &Client, task: &Value, session: &str, generation: Option<i64>) -> Result<Folder> {
+        let workspace = s(&task["workspace_path"]);
+        if Path::new(workspace).is_dir() {
+            let tf = taskfile::handed_out(client, task, session, generation);
+            write_taskfile(Path::new(workspace), &tf);
+            return Ok(Folder {
+                dir: workspace.into(),
+                elsewhere: None,
+            });
+        }
+        let dir = remote::checkout_here(client, task, session, &cwd()?).map_err(|e| {
+            CliError::Local(format!(
+                "task {0} ({1}) is yours, but its files did not arrive here: {e}. Get them with \
+                 `av remote clone {0}`",
+                s(&task["id"]),
+                s(&task["slug"])
+            ))
+        })?;
+        Ok(Folder {
+            dir,
+            elsewhere: Some(workspace.to_owned()),
+        })
+    }
+
+    fn print(&self) {
+        println!("workspace: {}", self.dir.display());
+        if self.elsewhere.is_some() {
+            println!(
+                "This is your own copy of the project. Work only in it; `av submit` in it sends \
+                 your changes."
+            );
+        }
+    }
+
+    /// A pack or bundle, with this folder where it names the daemon's.
+    fn named_in(&self, markdown: &str) -> String {
+        match &self.elsewhere {
+            Some(theirs) if !theirs.is_empty() => {
+                markdown.replace(theirs.as_str(), &self.dir.to_string_lossy())
+            }
+            _ => markdown.to_owned(),
+        }
+    }
+}
+
 /// What `av init` and `av login` mine from git history by default.
 const DEFAULT_MINE_AT_INIT: usize = 200;
 
@@ -2969,28 +3024,11 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 print_receipt(&r["pack"]);
                 return Ok(());
             }
-            let workspace = PathBuf::from(s(&task["workspace_path"]));
-            let (agent, aliases) = taskfile::owned_by(&client, task);
-            let tf = TaskFile {
-                task: s(&task["id"]).to_owned(),
-                session: session.clone(),
-                generation: task["generation"].as_i64(),
-                agent,
-                aliases,
-                last_checkpoint_ms: None,
-                nudged_session: None,
-                draft_text: None,
-                drafted_session: None,
-                told_session: None,
-                continue_session: None,
-                continues: 0,
-                remote: None,
-            };
-            write_taskfile(&workspace, &tf);
-            println!("workspace: {}", workspace.display());
+            let folder = Folder::of(&client, task, &session, task["generation"].as_i64())?;
+            folder.print();
             println!("task: {} ({})", s(&task["id"]), s(&task["slug"]));
             println!("session: {session}\n");
-            println!("{}", s(&r["pack"]["markdown"]));
+            println!("{}", folder.named_in(s(&r["pack"]["markdown"])));
             print_receipt(&r["pack"]);
         }
         Cmd::Checkpoint => {
@@ -3019,16 +3057,20 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             cmd: RemoteCmd::Clone { task, dir },
         } => {
             let r = client.get(&format!("/v1/tasks/{task}"), &[])?;
-            let slug = s(&r["task"]["slug"]).to_owned();
-            let dir = dir.clone().unwrap_or_else(|| PathBuf::from(&slug));
+            let task = &r["task"];
             let session = cli
                 .session
                 .clone()
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let c = remote::clone(&client, task, &dir, &session)?;
+            let dir = match dir {
+                Some(dir) => {
+                    remote::clone(&client, s(&task["id"]), dir, &session)?;
+                    dir.clone()
+                }
+                None => remote::checkout_here(&client, task, &session, &cwd()?)?,
+            };
             println!("checkout: {}", dir.display());
-            println!("task: {} ({slug})", s(&r["task"]["id"]));
-            println!("head: {}", short(s(&c["head_change"])));
+            println!("task: {} ({})", s(&task["id"]), s(&task["slug"]));
             println!("session: {session}");
         }
         Cmd::Remote {
@@ -4431,32 +4473,13 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 &json!({"agent": cli.agent, "budget": budget}),
             )?;
             let task = &r["task"];
-            let workspace = PathBuf::from(s(&task["workspace_path"]));
             let session = s(&r["session"]).to_owned();
-            let (agent, aliases) = taskfile::owned_by(&client, task);
-            write_taskfile(
-                &workspace,
-                &TaskFile {
-                    task: s(&task["id"]).to_owned(),
-                    session: session.clone(),
-                    generation: r["generation"].as_i64(),
-                    agent,
-                    aliases,
-                    last_checkpoint_ms: None,
-                    nudged_session: None,
-                    draft_text: None,
-                    drafted_session: None,
-                    told_session: None,
-                    continue_session: None,
-                    continues: 0,
-                    remote: None,
-                },
-            );
-            println!("workspace: {}", workspace.display());
+            let folder = Folder::of(&client, task, &session, r["generation"].as_i64())?;
+            folder.print();
             println!("task: {} ({})", s(&task["id"]), s(&task["slug"]));
             println!("session: {session}");
             println!("generation: {}\n", r["generation"]);
-            println!("{}", s(&r["bundle"]["markdown"]));
+            println!("{}", folder.named_in(s(&r["bundle"]["markdown"])));
         }
         Cmd::Agent {
             cmd:
@@ -4975,7 +4998,15 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                     s(&task["slug"]),
                     s(&task["owner_agent"])
                 );
-                println!("workspace: {}", s(&task["workspace_path"]));
+                let workspace = s(&task["workspace_path"]);
+                if Path::new(workspace).is_dir() {
+                    println!("workspace: {workspace}");
+                } else {
+                    println!(
+                        "workspace: on another computer; `av remote clone {}` makes a copy here",
+                        s(&task["id"])
+                    );
+                }
                 println!("{}", s(&r["next"]));
                 return Ok(());
             }
@@ -4983,7 +5014,6 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             let handoff = ["handoff", "abandoned", "conflicted", "changes_requested"]
                 .iter()
                 .any(|from| r["from"] == *from);
-            let workspace = PathBuf::from(s(&task["workspace_path"]));
             let session = if handoff {
                 s(&r["session"]).to_owned()
             } else {
@@ -4994,32 +5024,22 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
             } else {
                 task["generation"].as_i64()
             };
-            if let Some(dir) = checkout {
-                remote::clone(&client, s(&task["id"]), dir, &session)?;
-                println!("checkout: {}", dir.display());
-            } else {
-                // a claim starts a fresh session; the owner name is the profile's, with its aliases
-                let (agent, aliases) = taskfile::owned_by(&client, task);
-                write_taskfile(
-                    &workspace,
-                    &TaskFile {
-                        task: s(&task["id"]).to_owned(),
-                        session: session.clone(),
-                        generation,
-                        agent,
-                        aliases,
-                        last_checkpoint_ms: None,
-                        nudged_session: None,
-                        draft_text: None,
-                        drafted_session: None,
-                        told_session: None,
-                        continue_session: None,
-                        continues: 0,
-                        remote: None,
-                    },
-                );
-                println!("workspace: {}", workspace.display());
-            }
+            let folder = match checkout {
+                Some(dir) => {
+                    remote::clone(&client, s(&task["id"]), dir, &session)?;
+                    println!("checkout: {}", dir.display());
+                    None
+                }
+                None => {
+                    let folder = Folder::of(&client, task, &session, generation)?;
+                    folder.print();
+                    Some(folder)
+                }
+            };
+            let shown = |markdown: &Value| match &folder {
+                Some(f) => f.named_in(s(markdown)),
+                None => s(markdown).to_owned(),
+            };
             println!("task: {} ({})", s(&task["id"]), s(&task["slug"]));
             println!("session: {session}");
             if handoff {
@@ -5027,10 +5047,10 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
                 if let Some(todo) = r["next"].as_str() {
                     println!("{todo}\n");
                 }
-                println!("{}", s(&r["bundle"]["markdown"]));
+                println!("{}", shown(&r["bundle"]["markdown"]));
             } else {
                 println!();
-                println!("{}", s(&r["pack"]["markdown"]));
+                println!("{}", shown(&r["pack"]["markdown"]));
                 print_receipt(&r["pack"]);
             }
         }

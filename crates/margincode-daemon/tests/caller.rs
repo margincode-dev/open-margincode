@@ -1145,3 +1145,84 @@ async fn a_given_name_is_listed_with_the_name_asked_for_as_its_alias() {
     let own = [(json!("cursor-bob"), json!(["bobs"]))];
     assert_eq!(listed("ana").await, own);
 }
+
+/// `HeaderKey`, where every caller's agent works on a computer of its own.
+struct Elsewhere;
+
+#[async_trait::async_trait]
+impl CallerResolver for Elsewhere {
+    async fn resolve(&self, headers: &HeaderMap) -> Result<Option<Caller>, String> {
+        HeaderKey.resolve(headers).await
+    }
+
+    fn works_elsewhere(&self, caller: &Caller) -> bool {
+        caller.id != "here"
+    }
+}
+
+/// The daemon's workspace path means nothing on another computer: an agent that works there is
+/// told how to get the task's files and how to send them back, without having to say `checkout`.
+#[tokio::test(flavor = "multi_thread")]
+async fn over_mcp_an_agent_on_another_computer_is_told_how_to_get_the_files() {
+    let e = env_with(|s| s.with_caller_resolver(Arc::new(Elsewhere))).await;
+    let session = async |key: &'static str, name: &'static str| {
+        let headers = [(KEY, key), ("x-av-agent", name)];
+        let (status, sid, body) = mcp(&e, &headers, initialize()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        sid.unwrap()
+    };
+    let tool = async |key: &'static str, sid: &str, name: &str, args: Value| {
+        let msg = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                         "params": {"name": name, "arguments": args}});
+        let (_, _, body) = mcp(&e, &[(KEY, key), ("mcp-session-id", sid)], msg).await;
+        assert_eq!(body["result"]["isError"], false, "{body}");
+        body["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let add = async |title: &str| {
+        let body = json!({"repo": "demo", "title": title, "goal": "Make hello louder"});
+        let (status, r) = as_key(&e, "here", "POST", "/v1/backlog", body).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+    };
+
+    add("Improve greeting").await;
+    let ana = session("ana", "claude").await;
+    let next = tool("ana", &ana, "start_task", json!({})).await;
+    assert!(!next.contains(HOST_WS), "{next}");
+    assert!(next.contains("(improve-greeting)"), "{next}");
+    let task = next.split("task: ").nth(1).unwrap().split(' ').next();
+    let clone = format!("`av remote clone {}`", task.unwrap());
+    assert!(
+        next.starts_with("workspace: not on this computer yet"),
+        "{next}"
+    );
+    assert!(
+        next.contains(&clone) && next.contains("`av submit`"),
+        "{next}"
+    );
+    assert!(next.contains(CHECKOUT_LINE), "{next}");
+
+    // its own title, and a pack asked for later, say the same
+    let own = json!({"repo": "demo", "title": "Far away", "goal": "g"});
+    let started = tool("ana", &ana, "start_task", own).await;
+    assert!(started.contains("`av remote clone "), "{started}");
+    assert!(!started.contains(HOST_WS), "{started}");
+    let bob = session("bob", "bob").await;
+    let ask = json!({"task_id": task.unwrap(), "budget": 2000});
+    let pack = tool("bob", &bob, "get_context", ask).await;
+    assert!(
+        pack.contains(CHECKOUT_LINE) && !pack.contains(HOST_WS),
+        "{pack}"
+    );
+
+    // on the daemon's own computer: its path, as before
+    add("Near by").await;
+    let here = session("here", "claude-here").await;
+    let near = tool("here", &here, "start_task", json!({})).await;
+    assert!(
+        near.starts_with(&format!("workspace: {HOST_WS}/demo/near-by\n")),
+        "{near}"
+    );
+}

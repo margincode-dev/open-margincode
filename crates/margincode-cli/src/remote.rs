@@ -240,28 +240,80 @@ pub fn clone(client: &Client, task: &str, dir: &Path, session: &str) -> Result<V
     let commit = commit_of(dir, None, &patch, &head, tree.as_deref())?;
     git.run(&["update-ref", "HEAD", &commit])?;
     git.run(&["reset", "-q", "--hard"])?;
-    let (agent, aliases) = taskfile::owned_by(client, t);
-    let tf = TaskFile {
-        task: id.clone(),
-        session: session.to_owned(),
-        generation: t["generation"].as_i64(),
-        agent,
-        aliases,
-        last_checkpoint_ms: None,
-        nudged_session: None,
-        draft_text: None,
-        drafted_session: None,
-        told_session: None,
-        continue_session: None,
-        continues: 0,
-        remote: Some(Remote {
-            base: head.clone(),
-            commit,
-            url: Some(client.base().to_owned()),
-        }),
-    };
+    let mut tf = taskfile::handed_out(client, t, session, t["generation"].as_i64());
+    tf.remote = Some(Remote {
+        base: head.clone(),
+        commit,
+        url: Some(client.base().to_owned()),
+    });
     taskfile::write(dir, &tf).map_err(local)?;
     Ok(json!({"task": t, "head_change": head}))
+}
+
+/// Where a project keeps the checkouts nobody named a folder for: in the project, so that an
+/// agent opened there may write to them, and out of its git status.
+const TASKS_DIR: &str = ".av/tasks";
+
+/// `TASKS_DIR` of the project `cwd` is in, also from inside one of its checkouts.
+fn tasks_dir(cwd: &Path) -> Result<PathBuf> {
+    let root = crate::local::checkout_root(cwd).unwrap_or(cwd);
+    if let Some(tasks) = root.parent().filter(|p| p.ends_with(TASKS_DIR)) {
+        return Ok(tasks.to_owned());
+    }
+    if root.join(".git").exists() {
+        let git = Git::new(root);
+        let exclude = root.join(git.line(&["rev-parse", "--git-path", "info/exclude"])?);
+        let ours = format!("/{TASKS_DIR}/");
+        let mut text = std::fs::read_to_string(&exclude).unwrap_or_default();
+        if !text.lines().any(|l| l.trim() == ours) {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&ours);
+            text.push('\n');
+            if let Some(dir) = exclude.parent() {
+                std::fs::create_dir_all(dir).map_err(local)?;
+            }
+            std::fs::write(&exclude, text).map_err(local)?;
+        }
+    }
+    Ok(root.join(TASKS_DIR))
+}
+
+/// The checkout of `task` in the project `cwd` is in, handed out as `session`: the one it had, brought up to the
+/// daemon's head with its edits kept, else a new one named after the task.
+pub fn checkout_here(client: &Client, task: &Value, session: &str, cwd: &Path) -> Result<PathBuf> {
+    let id = task["id"].as_str().unwrap_or_default();
+    let slug = task["slug"].as_str().unwrap_or(id);
+    let tasks = tasks_dir(&std::path::absolute(cwd).map_err(local)?)?;
+    for n in 1.. {
+        let dir = match n {
+            1 => tasks.join(slug),
+            n => tasks.join(format!("{slug}-{n}")),
+        };
+        let had = taskfile::find(&dir).filter(|(at, tf)| *at == dir && tf.task == id);
+        if let Some((_, TaskFile { remote, .. })) = had
+            && remote.is_some()
+        {
+            let pulled = pull(client, &dir)?;
+            let mut tf = taskfile::handed_out(client, task, session, task["generation"].as_i64());
+            tf.remote = read_tf(&dir)?.1.into();
+            taskfile::write(&dir, &tf).map_err(local)?;
+            if !pulled.conflicts.is_empty() {
+                eprintln!(
+                    "av: warning: your edits meet the daemon's changes in: {}; resolve the \
+                     conflict markers there",
+                    pulled.conflicts.join(", ")
+                );
+            }
+            return Ok(dir);
+        }
+        if check_empty(&dir).is_ok() {
+            clone(client, id, &dir, session)?;
+            return Ok(dir);
+        }
+    }
+    unreachable!("some number is free")
 }
 
 pub struct Pulled {

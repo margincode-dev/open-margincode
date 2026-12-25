@@ -96,6 +96,18 @@ fn start_daemon_with(token: Option<&str>) -> Daemon {
 }
 
 fn start_daemon_on(host: &'static str, token: Option<&str>) -> Daemon {
+    start_daemon_at(host, token, None)
+}
+
+/// Where the workspaces of a daemon on another computer are: not on this one.
+const ELSEWHERE: &str = "/not/on/this/computer";
+
+/// `ws_host_root`: what the daemon calls the folder of its workspaces; `None`: as it is here.
+fn start_daemon_at(
+    host: &'static str,
+    token: Option<&str>,
+    ws_host_root: Option<&'static str>,
+) -> Daemon {
     let token = token.map(str::to_owned);
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -130,7 +142,7 @@ fn start_daemon_on(host: &'static str, token: Option<&str>) -> Daemon {
                 store,
                 index,
                 ws.path().to_path_buf(),
-                ws.path().to_path_buf(),
+                ws_host_root.map_or_else(|| ws.path().to_path_buf(), PathBuf::from),
             )
             .with_token(token);
             let listener = tokio::net::TcpListener::bind((host, 0)).await.unwrap();
@@ -10550,6 +10562,171 @@ fn next_with_a_checkout_dir_that_is_not_empty_takes_nothing() {
     assert!(err(&o).contains("not empty"), "{}", err(&o));
     let queued = ok(av(&d, scratch.path(), &["backlog", "--state", "queued"]));
     assert!(queued.contains("Improve greeting"), "{queued}");
+}
+
+/// A project's folder on a computer that is not the daemon's, with one task on the list.
+fn project_elsewhere() -> (Daemon, TempDir) {
+    let d = start_daemon_at("127.0.0.1", None, Some(ELSEWHERE));
+    let project = TempDir::new().unwrap();
+    git(
+        project.path(),
+        &["clone", "-q", d.src.to_str().unwrap(), "demo"],
+    );
+    let here = project.path().join("demo");
+    ok(av(
+        &d,
+        &here,
+        &["repo", "add", "demo", d.src.to_str().unwrap()],
+    ));
+    ok(av(
+        &d,
+        &here,
+        &[
+            "post",
+            "--repo",
+            "demo",
+            "--title",
+            "Improve greeting",
+            "--goal",
+            "Make hello louder",
+        ],
+    ));
+    (d, project)
+}
+
+/// The daemon's workspace is not on this computer: `next` makes the checkout by itself, inside
+/// the project and out of its git status, and names it wherever the pack names a workspace.
+#[test]
+fn next_makes_a_checkout_in_the_project_when_the_workspace_is_on_another_computer() {
+    let (d, project) = project_elsewhere();
+    let here = project.path().join("demo");
+    let got = ok(av(&d, &here.join("app"), &["next"]));
+    let dir = here
+        .canonicalize()
+        .unwrap()
+        .join(".av/tasks/improve-greeting");
+    assert!(
+        got.starts_with(&format!("workspace: {}\n", dir.display())),
+        "{got}"
+    );
+    assert!(
+        got.contains("## Task") && got.contains("`av submit`"),
+        "{got}"
+    );
+    assert!(!got.contains(ELSEWHERE), "{got}");
+    let status = Command::new("git")
+        .current_dir(&here)
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert_eq!(out(&status), "", "the project's own git sees nothing new");
+
+    std::fs::write(dir.join("app/far.py"), "F = 1\n").unwrap();
+    ok(av(&d, &dir, &["checkpoint"]));
+    assert!(d.ws.join("demo/improve-greeting/app/far.py").exists());
+
+    // from inside a checkout the next one is made beside it, not in it
+    let second = ok(av(
+        &d,
+        &dir.join("app"),
+        &[
+            "task",
+            "start",
+            "--repo",
+            "demo",
+            "--title",
+            "Second one",
+            "--goal",
+            "g",
+        ],
+    ));
+    let beside = dir.with_file_name("second-one");
+    assert!(
+        second.starts_with(&format!("workspace: {}\n", beside.display())),
+        "{second}"
+    );
+    assert!(beside.join("app/greeter.py").exists());
+}
+
+/// A task that comes back (a review asked for changes) goes on in the folder it had, whose files
+/// are kept; another folder in its place is never written over.
+#[test]
+fn a_task_that_comes_back_goes_on_in_its_own_checkout() {
+    let (d, project) = project_elsewhere();
+    let here = project.path().join("demo");
+    let taken = here.join(".av/tasks/improve-greeting");
+    std::fs::create_dir_all(&taken).unwrap();
+    std::fs::write(taken.join("mine.txt"), "mine\n").unwrap();
+    ok(av(&d, &here, &["next"]));
+    let dir = here.join(".av/tasks/improve-greeting-2");
+    assert!(dir.join("app/greeter.py").exists());
+    assert_eq!(
+        std::fs::read_to_string(taken.join("mine.txt")).unwrap(),
+        "mine\n"
+    );
+
+    std::fs::write(dir.join("app/far.py"), "F = 1\n").unwrap();
+    ok(av(
+        &d,
+        &dir,
+        &["submit", "--record", "decision: far @ app/far.py"],
+    ));
+    let task = task_of(&dir);
+    ok(av_as(
+        &d,
+        &here,
+        "reviewer",
+        &[
+            "review",
+            &task,
+            "--verdict",
+            "request-changes",
+            "--finding",
+            "too far",
+        ],
+    ));
+    std::fs::write(dir.join("notes.txt"), "not sent yet\n").unwrap();
+    let back = ok(av(&d, &here, &["next"]));
+    let dir = dir.canonicalize().unwrap();
+    assert!(
+        back.contains(&format!("workspace: {}\n", dir.display())),
+        "{back}"
+    );
+    assert!(back.contains("too far"), "{back}");
+    assert!(dir.join("notes.txt").exists());
+    ok(av(&d, &dir, &["checkpoint"]));
+    assert!(d.ws.join("demo/improve-greeting/notes.txt").exists());
+}
+
+/// `av remote clone ID` without a folder makes the same one, once.
+#[test]
+fn remote_clone_without_a_folder_makes_the_projects_own_one_once() {
+    let (d, project) = project_elsewhere();
+    let here = project.path().join("demo");
+    ok(av(
+        &d,
+        &here,
+        &[
+            "task",
+            "start",
+            "--repo",
+            "demo",
+            "--title",
+            "Far",
+            "--goal",
+            "g",
+            "--checkout",
+            "x",
+        ],
+    ));
+    let task = task_of(&here.join("x"));
+    let dir = here.canonicalize().unwrap().join(".av/tasks/far");
+    for _ in 0..2 {
+        let o = ok(av(&d, &here, &["remote", "clone", &task]));
+        assert!(o.contains(&format!("checkout: {}\n", dir.display())), "{o}");
+    }
+    assert!(dir.join("app/greeter.py").exists());
+    assert!(!here.join(".av/tasks/far-2").exists());
 }
 
 /// `av` as `agent` with its own `$AV_HOME`, so a run's directory is the test's.

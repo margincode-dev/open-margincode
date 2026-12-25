@@ -20,6 +20,17 @@ the suspected cause, marked as a guess; the status.
   date is kept nowhere on the record. 3. A streamed body would take almost none.
 - **Status.** Open.
 
+## 2026-12-25: the write screen is about 70 times slower on text outside ASCII
+
+- **Where.** `margincode_core::screen::screen`, a release build, a note of 16,000 characters (a full
+  summary and body).
+- **Seen.** English 0.6 ms, Vietnamese 43 ms, emoji 60 ms. In proportion, an ordinary note of a few
+  hundred characters takes about 1 ms.
+- **Cause.** The rules use `\b`, which the regex crate matches on such text with its slowest engine.
+- **Idea.** `(?-u:\b)` where a rule only looks for ASCII words. It changes what counts as a word beside
+  a letter like `é`, so it needs the screen's own tests to say so first.
+- **Status.** Open; nobody waits on it.
+
 ## 2026-12-24: a sent project does not follow a rewritten history
 
 - **Where.** `av send` after `git commit --amend` or a rebase of the branch that was sent;
@@ -224,8 +235,12 @@ deleted by any of them; most hide one, or stop something without saying so. In t
   CPUs. The rest of the run was green.
 - **Ruled out.** Rerun alone (`cargo test -p margincode-bench --test it isolation::`): 16 of 16
   passed. The branch does not touch `margincode-bench`.
-- **Guess.** The probes run under a time limit and were killed on a loaded machine.
-- **Status.** Open.
+- **Cause.** Two test runs on one machine. The end of a session kills every process of the agent's
+  user (`AgentUser::kill_processes`), here `nobody`, the other run's too. Three copies of
+  `isolation::` at once: two of them failed, with this message. Alone under heavy load: 190 of 190.
+- **Status.** Fixed 2026-12-25: `common::serial` holds a lock across the runs on a machine, and
+  `with_an_agent_user_the_plan_says_what_stays_open`, which ran as `nobody` beside the others, takes
+  it too.
 
 ## 2026-12-16: a scrubbed copy keeps a dangling `refs/remotes/origin/HEAD`
 
@@ -249,9 +264,9 @@ deleted by any of them; most hide one, or stop something without saying so. In t
   sharing the 4 CPUs; the other 2069 tests passed. Rerun alone: passed in 13.1 s.
 - **Ruled out.** The branch changes only the git arms (`changed_files` after a baseline, cold or
   notes session); the failing assertion is about an av arm's hooks.
-- **Guess.** Timing: the post-edit hook did not finish, or did not write its line, before the
-  session ended and the working copy and home were taken back.
-- **Status.** Open.
+- **Cause.** Most likely the one of the entry "two `margincode-bench` isolation tests failed once under
+  load" above: the other run killed this session's hook. This assertion was not seen failing again.
+- **Status.** Fixed with it, 2026-12-25.
 
 ## 2026-12-15: `swarm::a_slow_checkpoint_never_overwrites_a_newer_head` failed once under load
 

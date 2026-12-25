@@ -66,7 +66,7 @@ pub use ext::{
     MemoryAction, MergeGuard, NoCaller, NoCheckpointHook, NoUsage, ProfileAction, RuleChange,
     RuleKind, ToolAnnotations, ToolHandler, UsageReport, UsageSink, current_caller,
 };
-pub use reindex::{SEMANTIC_LOCK_KEY, refill_if_lost, worker_tick};
+pub use reindex::{SEMANTIC_LOCK_KEY, refill_if_lost, rehash_newly_read, worker_tick};
 pub use remote::MAX_PATCH_BYTES;
 pub use serve::{BoxError, run_with, serve_with, shutdown_signal};
 pub use wiring::{Config, build_state, embed_authorization};

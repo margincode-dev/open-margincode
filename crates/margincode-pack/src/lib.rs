@@ -13,6 +13,7 @@ mod tokens;
 
 #[doc(hidden)]
 pub use assemble::reads_as_structure;
+pub use assemble::{code_hash, symbol_hashes};
 pub use budget::{Allocation, Item, Section, allocate, allocate_with_shares};
 pub use bundle::{Bundle, BundleRequest};
 pub use packer::{

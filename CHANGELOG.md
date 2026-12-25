@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **`av` reads JavaScript.** Functions, classes, methods and constants of `.js`, `.jsx`, `.mjs` and
+  `.cjs` files, JSX and CommonJS (`exports.load = ...`, `Cart.prototype.add = ...`) included, are in
+  packs, in the map and in search, and a note on `cart.js:add` is about that function: an edit
+  elsewhere in the file no longer marks it. What a tool wrote is left out: minified files and
+  bundles by their long lines, files marked `@generated` or `DO NOT EDIT`, and JavaScript in `dist`,
+  `.next` and `coverage`. In a project you already have, files come in as they change; `av reindex`
+  brings in all of them at once. Notes you already have stay as they are.
+- **A big project comes in much faster.** webpack takes 10 seconds instead of 81 and three.js 12
+  instead of 91, with the same links between functions: they are made once at the end, not again for
+  every 200 files. Merges that touch a common name are faster too.
+- **An edit sends only the functions it changed to the embedder.** One changed line used to send every
+  function of its file again. Functions that only moved keep their id and their vector.
+
 ## 0.0.15 (2026-12-25)
 
 One line from a board now ends with your agent at work, a task added there finds an agent on your computer,

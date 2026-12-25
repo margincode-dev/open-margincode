@@ -1,7 +1,7 @@
 //! `serve_with` / `run_with`: the daemon's start-up as a library call, so a binary built on
 //! Margincode starts like `margincode-daemon` and adds its own routes and migrations.
 
-use crate::common::{HANG, eventually};
+use crate::common::{HANG, call, eventually, git};
 
 use axum::Router;
 use axum::extract::State;
@@ -111,6 +111,69 @@ async fn serve_with_serves_core_and_extension_routes_and_runs_extension_migratio
             get_raw(addr, "/v1/ee/board", Some("secret")).await,
             (200, "rows=0".into())
         );
+        stop.send(()).unwrap();
+    };
+    let (served, ()) = tokio::time::timeout(HANG, async { tokio::join!(server, client) })
+        .await
+        .expect("daemon stops on the shutdown future");
+    served.unwrap();
+}
+
+/// What `rehash_newly_read` does is in `tests/follow.rs`; here, that a start does it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_puts_a_functions_own_hash_on_a_note_from_before_its_language_was_read() {
+    let db = TestDb::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("a.js"), "function a() {}\nfunction b() {}\n").unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    git(&src, &["add", "-A"]);
+    git(&src, &["commit", "-qm", "init"]);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let hash = "SELECT content_hash FROM anchors WHERE symbol IS NOT NULL";
+    let file = "SELECT content_hash FROM anchors WHERE symbol IS NULL";
+    let (own, owned) = tokio::sync::oneshot::channel::<String>();
+
+    let server = serve_with(
+        config(&db, dir.path(), None),
+        listener,
+        |state: AppState| async move {
+            let app = margincode_daemon::router(state.clone());
+            let repo = serde_json::json!({"name": "demo", "git_source": src});
+            let (status, r) = call(&app, "POST", "/v1/repos", Some(repo)).await;
+            assert_eq!(status, 200, "{r}");
+            let note = serde_json::json!({"kind": "note", "summary": "b is empty", "agent": "x",
+                "anchors": [{"path": "a.js"}, {"path": "a.js", "symbol": "b"}]});
+            let (status, r) = call(&app, "POST", "/v1/repos/demo/records", Some(note)).await;
+            assert_eq!(status, 200, "{r}");
+            let pool = state.pool();
+            let now: String = sqlx::query_scalar(hash).fetch_one(pool).await?;
+            own.send(now).unwrap();
+            for old in [
+                "DELETE FROM symbols",
+                "DELETE FROM index_files",
+                &format!("UPDATE anchors SET content_hash = ({file})"),
+            ] {
+                sqlx::query(old).execute(pool).await?;
+            }
+            Ok::<_, BoxError>((state, Router::new()))
+        },
+        async move {
+            let _ = stopped.await;
+        },
+    );
+    let client = async {
+        wait_up(addr).await;
+        assert_eq!(get_raw(addr, "/healthz", None).await.0, 200);
+        let pool = sqlx::PgPool::connect(&db.url).await.unwrap();
+        let read =
+            async |sql: &str| -> String { sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap() };
+        let own = owned.await.unwrap();
+        assert_ne!(read(file).await, own);
+        assert_eq!(read(hash).await, own);
         stop.send(()).unwrap();
     };
     let (served, ()) = tokio::time::timeout(HANG, async { tokio::join!(server, client) })

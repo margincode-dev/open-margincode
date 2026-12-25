@@ -10,7 +10,7 @@ use tokio::net::TcpListener;
 
 use crate::{
     AppState, BACKUP_TICK, Config, EmbedChoice, EmbeddedPg, backup_tick, build_state,
-    refill_if_lost, router_with, start_backups, sync_repos, worker_tick,
+    refill_if_lost, rehash_newly_read, router_with, start_backups, sync_repos, worker_tick,
 };
 
 /// How often the vector index is compared with Postgres ([`refill_if_lost`]), and how long to
@@ -120,6 +120,10 @@ where
         None => tracing::info!("embedder: off"),
     }
     let (state, extra) = customize(state).await?;
+    // after `customize`, which may put another engine in front of the repos
+    if let Err(e) = rehash_newly_read(&state).await {
+        tracing::warn!(error = %e, "notes on files this version reads for the first time");
+    }
     let drain = match state.worker() {
         Some(worker) => {
             tracing::info!(qdrant = ?cfg.qdrant_url, "semantic layer on: outbox worker started");

@@ -4719,3 +4719,28 @@ async fn a_session_start_that_leaves_records_out_says_how_to_search_them() {
         "a task's pack: {md}"
     );
 }
+
+/// The daemon's start-up step hashes a file's symbols without the index (`symbol_hashes`); a note
+/// is compared with `anchor_hash`. The two must agree, before and after the index holds the file.
+#[tokio::test]
+async fn a_symbols_hash_is_the_same_with_and_without_the_index() {
+    let fx = fixture().await;
+    let js = "function add(a) {\r\n  return a\r\n}\r\nfunction add(b) { return b }\n\
+              class Cart {\n  total() { return 'é' }\n}\nexports.load = () => 1";
+    fx.vcs.set("head", &[("cart.js", js)]);
+    let head = margincode_core::ChangeId("head".into());
+    let own = margincode_pack::symbol_hashes("cart.js", js.as_bytes());
+    let mut names: Vec<&str> = own.keys().map(String::as_str).collect();
+    names.sort();
+    assert_eq!(names, ["Cart", "Cart.total", "add", "load"]);
+    let anchors: Vec<_> = names.iter().map(|n| anchor("cart.js", Some(n))).collect();
+    let want: Vec<_> = names.iter().map(|n| own.get(*n).cloned()).collect();
+    let noted = async || {
+        let hashes = fx.packer.anchor_hashes_on_main("demo", &head, &anchors);
+        hashes.await
+    };
+    assert_eq!(noted().await, want);
+    let file = vec![("cart.js".to_string(), js.as_bytes().to_vec())];
+    fx.index.index_paths("demo", "main", file).await.unwrap();
+    assert_eq!(noted().await, want);
+}

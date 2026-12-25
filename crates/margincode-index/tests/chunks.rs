@@ -284,3 +284,57 @@ async fn task_scope_stores_task_id_and_change() {
             .unwrap();
     assert!(main_task.is_none());
 }
+
+#[tokio::test]
+async fn an_edit_embeds_only_the_symbols_whose_text_changed() {
+    let (_db, idx, _store, pool) = setup().await;
+    let src =
+        "def a():\n    return b()\n\n\ndef b():\n    return 1\n\n\ndef c():\n    return b()\n";
+    let index = async |src: &str| {
+        sqlx::query("DELETE FROM outbox")
+            .execute(&pool)
+            .await
+            .unwrap();
+        idx.index_paths("demo", "main", vec![f("a.py", src)])
+            .await
+            .unwrap();
+        ops(&pool).await
+    };
+    let rows = async || -> Vec<(String, i64, i32)> {
+        sqlx::query_as("SELECT qname, id, start_line FROM symbols ORDER BY qname")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(index(src).await.len(), 3);
+    let first = rows().await;
+
+    // lines that move are no new text
+    assert_eq!(index(&format!("# top\n{src}")).await, vec![]);
+    let moved: Vec<_> = first
+        .iter()
+        .map(|(q, id, line)| (q.clone(), *id, line + 1))
+        .collect();
+    assert_eq!(rows().await, moved);
+
+    let sent = index(&src.replace("return 1", "return 2")).await;
+    let edited = rows().await;
+    assert_eq!(
+        sent,
+        vec![
+            ("delete".to_owned(), first[1].1.to_string()),
+            ("upsert".to_owned(), edited[1].1.to_string()),
+        ]
+    );
+    assert_eq!((edited[0].1, edited[2].1), (first[0].1, first[2].1));
+    // the kept callers link to the new row
+    let to_b: i64 = sqlx::query_scalar("SELECT count(*) FROM symbol_refs WHERE dst = $1")
+        .bind(edited[1].1)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(to_b, 2);
+
+    let sent = index(&src.replace("def b():\n    return 1\n\n\n", "")).await;
+    assert_eq!(sent, vec![("delete".to_owned(), edited[1].1.to_string())]);
+}

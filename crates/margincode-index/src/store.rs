@@ -1,6 +1,6 @@
 //! Postgres persistence for the code index: symbols, reference graph, parse cache.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use async_trait::async_trait;
 use margincode_core::{
@@ -16,8 +16,20 @@ use crate::extract::{Symbol, SymbolKind, extract};
 
 const IGNORED_SEGMENTS: [&str; 4] = ["node_modules", ".venv", "target", ".git"];
 const MAX_HOPS: u8 = 2;
+/// In `index_scopes` instead of a change: files of the scope were written without their links.
+/// Only linking the whole scope takes it away; until then no change can be recorded.
+const UNLINKED: &str = "";
 /// Chunk text kept for embedding and lexical code search, counted in Unicode scalars.
 pub const MAX_EMBED_CHARS: usize = 2000;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Links {
+    Now,
+    /// `link_scope` makes them.
+    Later,
+    /// An overlay: its view works them out.
+    Never,
+}
 
 fn ierr(e: sqlx::Error) -> AvError {
     AvError::Index(e.to_string())
@@ -101,7 +113,8 @@ pub trait CodeIndex: Send + Sync {
         self.index_paths_at(repo, scope, None, true, files).await
     }
     /// As `index_paths`, recording `change`. Upserts are enqueued only when `embed` is set;
-    /// symbol deletes are always enqueued.
+    /// symbol deletes are always enqueued. A symbol whose text did not change keeps its id and
+    /// enqueues nothing.
     async fn index_paths_at(
         &self,
         repo: &str,
@@ -110,9 +123,29 @@ pub trait CodeIndex: Send + Sync {
         embed: bool,
         files: Vec<(String, Vec<u8>)>,
     ) -> Result<IndexStats>;
-    /// The change `(repo, scope)` fully reflects, if recorded. Any `index_paths_at` or
-    /// `remove_paths` on the scope clears it; whoever completes an index of one change records it.
+    /// As `index_paths_at`, leaving the links out: an import of many batches makes them once, with
+    /// `link_scope` after the last one. Linking per batch goes over every earlier symbol that
+    /// mentions a common name again.
+    async fn index_paths_unlinked(
+        &self,
+        repo: &str,
+        scope: &str,
+        change: Option<&ChangeId>,
+        embed: bool,
+        files: Vec<(String, Vec<u8>)>,
+    ) -> Result<IndexStats> {
+        self.index_paths_at(repo, scope, change, embed, files).await
+    }
+    /// Links the whole of `(repo, scope)` when `index_paths_unlinked` wrote to it since it was
+    /// last linked, whoever did.
+    async fn link_scope(&self, _repo: &str, _scope: &str) -> Result<()> {
+        Ok(())
+    }
+    /// The change `(repo, scope)` fully reflects, links included, if recorded. `remove_paths` and
+    /// any indexing that finds a changed file clear it;
+    /// whoever completes an index of one change records it.
     async fn scope_change(&self, repo: &str, scope: &str) -> Result<Option<ChangeId>>;
+    /// Does nothing while links are missing (`index_paths_unlinked`): the scope stays unknown.
     async fn set_scope_change(&self, repo: &str, scope: &str, change: &ChangeId) -> Result<()>;
     /// Inserts `scope_overlays(repo, scope, main_at)` when missing. Does not touch overlay paths.
     async fn ensure_overlay(&self, repo: &str, scope: &str, main_at: &ChangeId) -> Result<()>;
@@ -319,7 +352,7 @@ impl PgIndex {
         Ok(true)
     }
 
-    /// Skips stored `symbol_refs` when `write_edges` is false (overlay writes): view neighbors
+    /// Skips stored `symbol_refs` under `Links::Never` (overlay writes): view neighbors
     /// compute those edges at read time.
     async fn index_paths_inner(
         &self,
@@ -327,14 +360,14 @@ impl PgIndex {
         scope: &str,
         change: Option<&ChangeId>,
         embed: bool,
-        write_edges: bool,
+        links: Links,
         files: Vec<(String, Vec<u8>)>,
     ) -> Result<IndexStats> {
         // A fixed number of statements per call, however many files and symbols: per-symbol round
         // trips dominated.
         let mut stats = IndexStats::default();
         let mut tx = self.pool.begin().await.map_err(ierr)?;
-        forget_scope_change(&mut tx, repo, scope).await?;
+        lock_scope(&mut tx, repo, scope).await?;
         let task_id = task_id_for_scope(&mut tx, repo, scope).await?;
 
         // input order is kept (it decides symbol ids); a repeated path keeps its last content
@@ -371,6 +404,24 @@ impl PgIndex {
             } else {
                 changed.push((path, bytes, hash, key));
             }
+        }
+        if changed.is_empty() {
+            tx.commit().await.map_err(ierr)?;
+            return Ok(stats);
+        }
+        if links == Links::Later {
+            sqlx::query(
+                "INSERT INTO index_scopes (repo, scope, change_id) VALUES ($1, $2, $3)
+                 ON CONFLICT (repo, scope) DO UPDATE SET change_id = EXCLUDED.change_id",
+            )
+            .bind(repo)
+            .bind(scope)
+            .bind(UNLINKED)
+            .execute(&mut *tx)
+            .await
+            .map_err(ierr)?;
+        } else {
+            forget_scope_change(&mut tx, repo, scope).await?;
         }
         let keys: Vec<&str> = changed.iter().map(|(_, _, _, k)| k.as_str()).collect();
         let mut cache: HashMap<String, Vec<Symbol>> =
@@ -433,13 +484,89 @@ impl PgIndex {
         }
 
         let paths: Vec<&str> = parsed.iter().map(|(p, ..)| p.as_str()).collect();
+        // A repeated qname in one file keeps its first symbol.
+        let mut seen: HashSet<(&str, &str)> = HashSet::new();
+        let mut syms: Vec<(&str, &Symbol, String)> = vec![];
+        for (path, bytes, _, ss) in &parsed {
+            for s in ss {
+                if seen.insert((path, &s.qname)) {
+                    syms.push((path, s, chunk_text(path, s, bytes)));
+                }
+            }
+        }
+
+        // A symbol whose text is the same keeps its row, and so its id and its vector.
+        let mut texts: HashMap<(String, String), (i64, String)> = sqlx::query_as(
+            "SELECT s.path, s.qname, s.id, c.text
+             FROM symbols s JOIN code_chunks c ON c.symbol_id = s.id
+             WHERE s.repo = $1 AND s.scope = $2 AND s.path = ANY($3)",
+        )
+        .bind(repo)
+        .bind(scope)
+        .bind(&paths)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(ierr)?
+        .into_iter()
+        .map(|(path, qname, id, text)| ((path, qname), (id, text)))
+        .collect();
+        let (mut kept_ids, mut kept): (Vec<i64>, Vec<&Symbol>) = (vec![], vec![]);
+        syms.retain(
+            |(path, s, text)| match texts.remove(&((*path).to_owned(), s.qname.clone())) {
+                Some((id, old)) if old == *text => {
+                    kept_ids.push(id);
+                    kept.push(s);
+                    false
+                }
+                _ => true,
+            },
+        );
+        // Its lines move with the code above it, and a text cut at the cap may hide a new name.
+        let mut relinked: Vec<i64> = sqlx::query_scalar::<_, Option<i64>>(
+            "UPDATE symbols s
+             SET kind = u.kind, signature = u.signature, start_line = u.start_line,
+                 end_line = u.end_line, refs = u.refs
+             FROM (SELECT id, kind, signature, start_line, end_line,
+                          ARRAY(SELECT jsonb_array_elements_text(refs)) AS refs
+                   FROM unnest($1::bigint[], $2::text[], $3::text[], $4::int[], $5::int[],
+                               $6::jsonb[])
+                        AS k(id, kind, signature, start_line, end_line, refs)) u,
+                  symbols was
+             WHERE s.id = u.id AND was.id = u.id
+               AND (was.kind, was.signature, was.start_line, was.end_line, was.refs)
+                   IS DISTINCT FROM (u.kind, u.signature, u.start_line, u.end_line, u.refs)
+             RETURNING CASE WHEN was.refs IS DISTINCT FROM u.refs THEN s.id END",
+        )
+        .bind(&kept_ids)
+        .bind(kept.iter().map(|s| s.kind.as_str()).collect::<Vec<_>>())
+        .bind(
+            kept.iter()
+                .map(|s| s.signature.as_str())
+                .collect::<Vec<_>>(),
+        )
+        .bind(kept.iter().map(|s| s.start_line as i32).collect::<Vec<_>>())
+        .bind(kept.iter().map(|s| s.end_line as i32).collect::<Vec<_>>())
+        .bind(
+            kept.iter()
+                .map(|s| serde_json::json!(s.refs))
+                .collect::<Vec<_>>(),
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(ierr)?
+        .into_iter()
+        .flatten()
+        .collect();
+
         let old: Vec<(i64, String, String)> = sqlx::query_as(
             "DELETE FROM symbols WHERE repo = $1 AND scope = $2 AND path = ANY($3)
+                AND NOT (id = ANY($4))
              RETURNING id, name, path",
         )
         .bind(repo)
         .bind(scope)
         .bind(&paths)
+        .bind(&kept_ids)
         .fetch_all(&mut *tx)
         .await
         .map_err(ierr)?;
@@ -457,10 +584,6 @@ impl PgIndex {
             outbox.push(symbol_outbox(&ctx, OutboxOp::Delete, id, None));
         }
 
-        let syms: Vec<(&str, &Symbol)> = parsed
-            .iter()
-            .flat_map(|(p, _, _, ss)| ss.iter().map(move |s| (p.as_str(), s)))
-            .collect();
         let last = |q: &str| q.rsplit('.').next().unwrap_or(q).to_owned();
         let inserted: Vec<(i64, String, String)> = sqlx::query_as(
             "INSERT INTO symbols (repo, scope, path, qname, name, kind, signature, start_line, end_line, refs)
@@ -476,34 +599,29 @@ impl PgIndex {
         )
         .bind(repo)
         .bind(scope)
-        .bind(syms.iter().map(|(p, _)| *p).collect::<Vec<_>>())
-        .bind(syms.iter().map(|(_, s)| s.qname.as_str()).collect::<Vec<_>>())
-        .bind(syms.iter().map(|(_, s)| last(&s.qname)).collect::<Vec<_>>())
-        .bind(syms.iter().map(|(_, s)| s.kind.as_str()).collect::<Vec<_>>())
-        .bind(syms.iter().map(|(_, s)| s.signature.as_str()).collect::<Vec<_>>())
-        .bind(syms.iter().map(|(_, s)| s.start_line as i32).collect::<Vec<_>>())
-        .bind(syms.iter().map(|(_, s)| s.end_line as i32).collect::<Vec<_>>())
-        .bind(syms.iter().map(|(_, s)| serde_json::json!(s.refs)).collect::<Vec<_>>())
+        .bind(syms.iter().map(|(p, ..)| *p).collect::<Vec<_>>())
+        .bind(syms.iter().map(|(_, s, _)| s.qname.as_str()).collect::<Vec<_>>())
+        .bind(syms.iter().map(|(_, s, _)| last(&s.qname)).collect::<Vec<_>>())
+        .bind(syms.iter().map(|(_, s, _)| s.kind.as_str()).collect::<Vec<_>>())
+        .bind(syms.iter().map(|(_, s, _)| s.signature.as_str()).collect::<Vec<_>>())
+        .bind(syms.iter().map(|(_, s, _)| s.start_line as i32).collect::<Vec<_>>())
+        .bind(syms.iter().map(|(_, s, _)| s.end_line as i32).collect::<Vec<_>>())
+        .bind(syms.iter().map(|(_, s, _)| serde_json::json!(s.refs)).collect::<Vec<_>>())
         .fetch_all(&mut *tx)
         .await
         .map_err(ierr)?;
 
-        // A repeated qname in one file keeps its first symbol.
-        let mut first: HashMap<(&str, &str), (&Symbol, &[u8])> = HashMap::new();
-        for (p, bytes, _, ss) in &parsed {
-            for s in ss {
-                first
-                    .entry((p.as_str(), s.qname.as_str()))
-                    .or_insert((s, bytes));
-            }
-        }
-        let mut rebuild: BTreeSet<i64> = BTreeSet::new();
+        let mut new_text: HashMap<(&str, &str), String> = syms
+            .iter()
+            .map(|(path, s, text)| ((*path, s.qname.as_str()), text.clone()))
+            .collect();
         let (mut chunk_ids, mut chunk_paths, mut chunk_texts) = (vec![], vec![], vec![]);
         for (id, path, qname) in &inserted {
-            let (s, bytes) = first[&(path.as_str(), qname.as_str())];
-            rebuild.insert(*id);
+            let Some(text) = new_text.remove(&(path.as_str(), qname.as_str())) else {
+                continue;
+            };
+            relinked.push(*id);
             touched_names.insert(last(qname));
-            let text = chunk_text(path, s, bytes);
             if embed {
                 let ctx = ChunkCtx {
                     repo,
@@ -559,11 +677,13 @@ impl PgIndex {
         .await
         .map_err(ierr)?;
 
-        if write_edges {
-            rebuild.extend(dependents_of(&mut tx, repo, scope, &touched_names).await?);
-            rebuild_edges(
+        if links == Links::Now {
+            let names: Vec<String> = touched_names.into_iter().collect();
+            relink(
                 &mut tx,
-                &rebuild.into_iter().collect::<Vec<_>>(),
+                repo,
+                scope,
+                Some((&relinked, &names)),
                 self.max_fanout,
             )
             .await?;
@@ -700,59 +820,82 @@ fn view_pairs(max_fanout: Option<u32>) -> String {
     }
 }
 
-/// Recomputes outgoing edges of `ids`. An identifier in `refs` links to every other symbol in the
-/// same scope whose last qname segment equals it; k candidates each get weight 1/k. With a
-/// `max_fanout`, a name with more than that many candidates links to none.
-async fn rebuild_edges(
-    conn: &mut PgConnection,
-    ids: &[i64],
-    max_fanout: Option<u32>,
-) -> Result<()> {
-    if ids.is_empty() {
-        return Ok(());
-    }
-    sqlx::query("DELETE FROM symbol_refs WHERE src = ANY($1)")
-        .bind(ids)
-        .execute(&mut *conn)
-        .await
-        .map_err(ierr)?;
-    sqlx::query(
-        "INSERT INTO symbol_refs (src, dst, weight)
-         SELECT s.id, d.id, (1.0 / cnt.k)::real
-         FROM symbols s
-         CROSS JOIN LATERAL unnest(s.refs) AS r(name)
-         JOIN symbols d ON d.repo = s.repo AND d.scope = s.scope AND d.name = r.name AND d.id <> s.id
-         JOIN LATERAL (SELECT count(*)::real AS k FROM symbols d2
-                       WHERE d2.repo = s.repo AND d2.scope = s.scope AND d2.name = r.name AND d2.id <> s.id) cnt ON true
-         WHERE s.id = ANY($1) AND ($2::real IS NULL OR cnt.k <= $2)
-         ON CONFLICT (src, dst) DO UPDATE SET weight = GREATEST(symbol_refs.weight, EXCLUDED.weight)",
-    )
-    .bind(ids)
-    .bind(max_fanout.map(|c| c as f32))
-    .execute(&mut *conn)
-    .await
-    .map_err(ierr)?;
-    Ok(())
-}
-
-async fn dependents_of(
+/// Makes links again: a symbol links to every other symbol of its scope whose last qname segment
+/// is in its `refs`, each of a name's k candidates with weight 1/k. With a `max_fanout`, a name
+/// with more than that many candidates links to none.
+///
+/// `only` is what an edit changed: the symbols whose own mentions are new, and the names whose
+/// definitions are. A link goes by its target's name alone, so no other link can have changed.
+/// `None` is the whole scope.
+async fn relink(
     conn: &mut PgConnection,
     repo: &str,
     scope: &str,
-    names: &BTreeSet<String>,
-) -> Result<Vec<i64>> {
-    if names.is_empty() {
-        return Ok(vec![]);
+    only: Option<(&[i64], &[String])>,
+    max_fanout: Option<u32>,
+) -> Result<()> {
+    let (ids, names) = only.unwrap_or_default();
+    if only.is_some() && ids.is_empty() && names.is_empty() {
+        return Ok(());
     }
-    let names: Vec<&String> = names.iter().collect();
-    let rows = sqlx::query("SELECT id FROM symbols WHERE repo = $1 AND scope = $2 AND refs && $3")
-        .bind(repo)
-        .bind(scope)
-        .bind(&names)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(ierr)?;
-    rows.iter().map(|r| r.try_get("id").map_err(ierr)).collect()
+    let (stale, mentions, defined): (&[&str], _, _) = if only.is_some() {
+        (
+            &[
+                "DELETE FROM symbol_refs WHERE src = ANY($3)",
+                "DELETE FROM symbol_refs r USING symbols d
+                 WHERE d.id = r.dst AND d.repo = $1 AND d.scope = $2 AND d.name = ANY($4)",
+            ],
+            "SELECT s.id, s.name AS own, r.name
+             FROM symbols s CROSS JOIN LATERAL unnest(s.refs) AS r(name)
+             WHERE s.id = ANY($3)
+             UNION
+             SELECT s.id, s.name, r.name
+             FROM symbols s CROSS JOIN LATERAL unnest(s.refs) AS r(name)
+             WHERE s.repo = $1 AND s.scope = $2 AND s.refs && $4 AND r.name = ANY($4)",
+            "AND name IN (SELECT name FROM mentions)",
+        )
+    } else {
+        (
+            &["DELETE FROM symbol_refs r USING symbols s
+               WHERE s.id = r.src AND s.repo = $1 AND s.scope = $2"],
+            "SELECT DISTINCT s.id, s.name AS own, r.name
+             FROM symbols s CROSS JOIN LATERAL unnest(s.refs) AS r(name)
+             WHERE s.repo = $1 AND s.scope = $2",
+            "",
+        )
+    };
+    // Postgres has no statistics on rows this transaction wrote, takes them for few, and would
+    // compare every mention with every name.
+    sqlx::query(
+        "SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true)",
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(ierr)?;
+    // Each name's candidates are gathered once, not once per link.
+    let insert = format!(
+        "WITH mentions AS MATERIALIZED ({mentions}),
+              defs AS MATERIALIZED (
+                  SELECT name, count(*) AS k, array_agg(id) AS ids FROM symbols
+                  WHERE repo = $1 AND scope = $2 {defined} GROUP BY name)
+         INSERT INTO symbol_refs (src, dst, weight)
+         SELECT m.id, d.id, (1.0 / (n.k - (m.own = m.name)::int))::real
+         FROM mentions m JOIN defs n ON n.name = m.name CROSS JOIN LATERAL unnest(n.ids) AS d(id)
+         WHERE d.id <> m.id AND ($5::bigint IS NULL OR n.k - (m.own = m.name)::int <= $5)
+         ON CONFLICT (src, dst) DO UPDATE SET weight = EXCLUDED.weight"
+    );
+    for sql in stale.iter().copied().chain([insert.as_str()]) {
+        sqlx::query(sql)
+            .bind(repo)
+            .bind(scope)
+            .bind(ids)
+            .bind(names)
+            .bind(max_fanout.map(i64::from))
+            .execute(&mut *conn)
+            .await
+            .map_err(ierr)?;
+    }
+    Ok(())
 }
 
 /// Keeps at most `max_chars` scalars (at least 1). A truncated value ends with `…`.
@@ -816,11 +959,24 @@ async fn task_id_for_scope(
     Ok(id.map(TaskId))
 }
 
+/// Writers of one scope take turns, until the transaction ends: a merge while an import links
+/// would deadlock with it, or leave weights that count the wrong candidates.
+async fn lock_scope(conn: &mut PgConnection, repo: &str, scope: &str) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("av.index:{repo}/{scope}"))
+        .execute(&mut *conn)
+        .await
+        .map_err(ierr)?;
+    Ok(())
+}
+
 /// Any write to a scope makes its recorded change unknown until a complete index records it again.
 async fn forget_scope_change(conn: &mut PgConnection, repo: &str, scope: &str) -> Result<()> {
-    sqlx::query("DELETE FROM index_scopes WHERE repo = $1 AND scope = $2")
+    lock_scope(conn, repo, scope).await?;
+    sqlx::query("DELETE FROM index_scopes WHERE repo = $1 AND scope = $2 AND change_id <> $3")
         .bind(repo)
         .bind(scope)
+        .bind(UNLINKED)
         .execute(&mut *conn)
         .await
         .map_err(ierr)?;
@@ -878,8 +1034,39 @@ impl CodeIndex for PgIndex {
         embed: bool,
         files: Vec<(String, Vec<u8>)>,
     ) -> Result<IndexStats> {
-        self.index_paths_inner(repo, scope, change, embed, true, files)
+        self.index_paths_inner(repo, scope, change, embed, Links::Now, files)
             .await
+    }
+
+    async fn index_paths_unlinked(
+        &self,
+        repo: &str,
+        scope: &str,
+        change: Option<&ChangeId>,
+        embed: bool,
+        files: Vec<(String, Vec<u8>)>,
+    ) -> Result<IndexStats> {
+        self.index_paths_inner(repo, scope, change, embed, Links::Later, files)
+            .await
+    }
+
+    async fn link_scope(&self, repo: &str, scope: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(ierr)?;
+        lock_scope(&mut tx, repo, scope).await?;
+        let unlinked = sqlx::query(
+            "DELETE FROM index_scopes WHERE repo = $1 AND scope = $2 AND change_id = $3",
+        )
+        .bind(repo)
+        .bind(scope)
+        .bind(UNLINKED)
+        .execute(&mut *tx)
+        .await
+        .map_err(ierr)?
+        .rows_affected();
+        if unlinked > 0 {
+            relink(&mut tx, repo, scope, None, self.max_fanout).await?;
+        }
+        tx.commit().await.map_err(ierr)
     }
 
     async fn scope_change(&self, repo: &str, scope: &str) -> Result<Option<ChangeId>> {
@@ -890,17 +1077,19 @@ impl CodeIndex for PgIndex {
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(ierr)?;
-        Ok(at.map(ChangeId))
+        Ok(at.filter(|at| at != UNLINKED).map(ChangeId))
     }
 
     async fn set_scope_change(&self, repo: &str, scope: &str, change: &ChangeId) -> Result<()> {
         sqlx::query(
             "INSERT INTO index_scopes (repo, scope, change_id) VALUES ($1, $2, $3)
-             ON CONFLICT (repo, scope) DO UPDATE SET change_id = EXCLUDED.change_id",
+             ON CONFLICT (repo, scope) DO UPDATE SET change_id = EXCLUDED.change_id
+             WHERE index_scopes.change_id <> $4",
         )
         .bind(repo)
         .bind(scope)
         .bind(&change.0)
+        .bind(UNLINKED)
         .execute(&self.pool)
         .await
         .map_err(ierr)?;
@@ -968,7 +1157,7 @@ impl CodeIndex for PgIndex {
         scope: &str,
         files: Vec<(String, Vec<u8>)>,
     ) -> Result<IndexStats> {
-        self.index_paths_inner(repo, scope, None, false, false, files)
+        self.index_paths_inner(repo, scope, None, false, Links::Never, files)
             .await
     }
 
@@ -1090,10 +1279,10 @@ impl CodeIndex for PgIndex {
             .execute(&mut *tx)
             .await
             .map_err(ierr)?;
-        let mut names = BTreeSet::new();
+        let mut names = vec![];
         for r in &removed {
             let id: i64 = r.try_get("id").map_err(ierr)?;
-            names.insert(r.try_get::<String, _>("name").map_err(ierr)?);
+            names.push(r.try_get::<String, _>("name").map_err(ierr)?);
             let path: String = r.try_get("path").map_err(ierr)?;
             let ctx = ChunkCtx {
                 repo,
@@ -1103,8 +1292,7 @@ impl CodeIndex for PgIndex {
             };
             enqueue_symbol(&mut tx, &ctx, OutboxOp::Delete, id, None).await?;
         }
-        let dependents = dependents_of(&mut tx, repo, scope, &names).await?;
-        rebuild_edges(&mut tx, &dependents, self.max_fanout).await?;
+        relink(&mut tx, repo, scope, Some((&[], &names)), self.max_fanout).await?;
         tx.commit().await.map_err(ierr)
     }
 
@@ -1555,7 +1743,7 @@ impl CodeIndex for PgIndex {
             .await
             .map_err(|e| AvError::Index(e.to_string()))?;
         // edges and chunks go with their symbols (ON DELETE CASCADE)
-        for table in ["symbols", "index_files", "scope_overlays"] {
+        for table in ["symbols", "index_files", "index_scopes", "scope_overlays"] {
             sqlx::query(&format!(
                 "DELETE FROM {table} WHERE repo = $1 AND scope = $2"
             ))

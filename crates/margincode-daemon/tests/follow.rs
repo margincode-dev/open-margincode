@@ -3,6 +3,8 @@
 
 use std::sync::Mutex;
 
+use margincode_core::ChangeId;
+
 use crate::common::*;
 
 const UPPER: &str = "def format_name(n):\n    return n.upper()\n";
@@ -375,12 +377,12 @@ async fn marks(e: &Env, path: &str, summary: &str) -> (Value, Value) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_symbol_in_a_language_the_index_does_not_read_is_judged_by_its_file() {
     let e = env().await;
-    let greet = |text: &str| format!("function greet() {{ return '{text}' }}\n");
-    commit(&e, &[("app.js", Some(&greet("hi")))], false);
+    let greet = |text: &str| format!("func greet() string {{ return \"{text}\" }}\n");
+    commit(&e, &[("app.go", Some(&greet("hi")))], false);
     advance(&e).await;
     let summary = "greet answers in lower case";
     let body = json!({"kind": "decision", "summary": summary, "agent": "claude",
-                      "anchors": [{"path": "app.js", "symbol": "greet"}]});
+                      "anchors": [{"path": "app.go", "symbol": "greet"}]});
     let (status, r) = call(&e.app, "POST", "/v1/repos/demo/records", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "{r}");
     let state = async || {
@@ -388,7 +390,7 @@ async fn a_symbol_in_a_language_the_index_does_not_read_is_judged_by_its_file() 
         map["records"][0]["state"].clone()
     };
     let none = (json!(false), json!(false));
-    assert_eq!(marks(&e, "app.js", summary).await, none);
+    assert_eq!(marks(&e, "app.go", summary).await, none);
     let line = memory_line(&e, "j-1", summary).await;
     assert!(
         !line.contains("anchor_stale") && !line.contains("changed"),
@@ -405,13 +407,13 @@ async fn a_symbol_in_a_language_the_index_does_not_read_is_judged_by_its_file() 
     call(&e.app, "POST", &end, Some(json!({"agent": "dreamer"}))).await;
 
     // the first push is taken as the record's own code, the next one is an edit
-    commit(&e, &[("app.js", Some(&greet("hello")))], false);
+    commit(&e, &[("app.go", Some(&greet("hello")))], false);
     advance(&e).await;
-    assert_eq!(marks(&e, "app.js", summary).await, none);
-    commit(&e, &[("app.js", Some(&greet("good day")))], false);
+    assert_eq!(marks(&e, "app.go", summary).await, none);
+    commit(&e, &[("app.go", Some(&greet("good day")))], false);
     advance(&e).await;
     assert_eq!(
-        marks(&e, "app.js", summary).await,
+        marks(&e, "app.go", summary).await,
         (json!(false), json!(true))
     );
     let line = memory_line(&e, "j-2", summary).await;
@@ -419,10 +421,143 @@ async fn a_symbol_in_a_language_the_index_does_not_read_is_judged_by_its_file() 
     assert_eq!(state().await, "code_changed");
 
     // a file that is gone is still gone
-    commit(&e, &[("app.js", None)], false);
+    commit(&e, &[("app.go", None)], false);
     advance(&e).await;
-    assert_eq!(marks(&e, "app.js", summary).await.0, json!(true));
+    assert_eq!(marks(&e, "app.go", summary).await.0, json!(true));
     assert_eq!(state().await, "anchor_gone");
+}
+
+/// A daemon from before the index read JavaScript kept the hash of the whole file for a note on one
+/// of its functions, and so did a verdict. The file enters main's index when somebody changes it, or
+/// with a reindex; in neither order does a note on a function that is as it was read as changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_that_reads_a_new_language_marks_no_note_as_changed() {
+    let e = env().await;
+    let js = "function greet() { return 'hi' }\nfunction leave() { return 'bye' }\n";
+    let files = ["app.js", "late.js", "web.js"].map(|p| (p, Some(js)));
+    commit(&e, &files, false);
+    advance(&e).await;
+    let note = async |summary: &str, anchors: Value| {
+        let body = json!({"kind": "decision", "summary": summary, "agent": "claude",
+                          "anchors": anchors});
+        let (status, r) = call(&e.app, "POST", "/v1/repos/demo/records", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+        r["id"].as_str().unwrap().to_owned()
+    };
+    let greet = |path: &str| json!({"path": path, "symbol": "greet"});
+    note("greet is short", json!([greet("app.js")])).await;
+    let judged = note(
+        "both are short",
+        json!([{"path": "app.js"}, greet("app.js")]),
+    )
+    .await;
+    note("web greets too", json!([greet("web.js")])).await;
+    // a task that changed the file before the upgrade, with a note on what it wrote
+    let t = start_task(&e, "greet louder").await;
+    let louder = js.replace("hi", "HI");
+    std::fs::write(ws_dir(&e, &t).join("late.js"), &louder).unwrap();
+    let id = t["task"]["id"].as_str().unwrap();
+    let body = json!({"kind": "decision", "summary": "late greets loudly",
+                      "agent": t["task"]["owner_agent"], "anchors": [greet("late.js")]});
+    let uri = format!("/v1/tasks/{id}/checkpoint");
+    let (status, r) = call(&e.app, "POST", &uri, Some(json!({"summary": "wip"}))).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let (status, r) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{id}/records"),
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+
+    // as the older version left it all
+    let sql = async |sql: &str, hash: &str| {
+        let done = sqlx::query(sql).bind(hash).execute(e.store.pool()).await;
+        assert!(done.unwrap().rows_affected() > 0, "{sql}");
+    };
+    let whole = |text: &str| {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(text))
+    };
+    let was = whole(js);
+    for table in ["symbols", "index_files"] {
+        sql(&format!("DELETE FROM {table} WHERE $1 <> ''"), &was).await;
+    }
+    sql(
+        "UPDATE anchors SET content_hash = $1 WHERE path = 'app.js'",
+        &was,
+    )
+    .await;
+    let of_task = "UPDATE anchors SET content_hash = $1 WHERE path = 'late.js'";
+    sql(of_task, &whole(&louder)).await;
+    // old enough that the next change to the code is an edit, not the push of what was noted
+    let older = "UPDATE records SET created_at = created_at - interval '30 days' WHERE $1 <> ''";
+    sql(older, &was).await;
+    // edited after the note, before the upgrade
+    sql(
+        "UPDATE anchors SET content_hash = $1 WHERE path = 'web.js'",
+        "old",
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO record_verdicts (id, record_id, verdict, reason, anchor_hashes, author_agent)
+         VALUES (gen_random_uuid(), $1::uuid, 'confirmed', 'it is so', $2, 'dreamer')",
+    )
+    .bind(&judged)
+    .bind(json!([was, was]))
+    .execute(e.store.pool())
+    .await
+    .unwrap();
+
+    margincode_daemon::rehash_newly_read(&e.state)
+        .await
+        .unwrap();
+    let states = async |both: &str, when: &str| {
+        let (_, map) = call(&e.app, "GET", "/v1/repos/demo/memory", None).await;
+        let state = |summary: &str| {
+            let mut all = map["records"].as_array().unwrap().iter();
+            all.find(|r| r["summary"] == summary).unwrap()["state"].clone()
+        };
+        assert_eq!(state("greet is short"), "current", "{when}: {map}");
+        assert_eq!(state("both are short"), both, "{when}: {map}");
+        assert_eq!(state("web greets too"), "code_changed", "{when}: {map}");
+        assert_eq!(state("late greets loudly"), "current", "{when}: {map}");
+    };
+    let hash = async |path: &str| -> String {
+        let sql = "SELECT min(content_hash) FROM anchors WHERE path = $1 AND symbol IS NOT NULL";
+        let row = sqlx::query_scalar(sql).bind(path);
+        row.fetch_one(e.store.pool()).await.unwrap()
+    };
+    assert_eq!(
+        hash("app.js").await,
+        whole("function greet() { return 'hi' }")
+    );
+    assert_eq!(
+        hash("late.js").await,
+        whole("function greet() { return 'HI' }")
+    );
+    assert!(indexed(&e).await.is_empty());
+    states("current", "started").await;
+    let none = (json!(false), json!(false));
+    assert_eq!(marks(&e, "app.js", "greet is short").await, none);
+
+    // the normal way in: somebody changes another function of the file
+    commit(
+        &e,
+        &[("app.js", Some(&js.replace("bye", "goodbye")))],
+        false,
+    );
+    advance(&e).await;
+    assert_eq!(indexed(&e).await, ["app.js:greet", "app.js:leave"]);
+    assert_eq!(marks(&e, "app.js", "greet is short").await, none);
+    merge_task(&e, &t, "late.js").await;
+    states("code_changed", "changed by hand").await;
+
+    let (status, r) = call(&e.app, "POST", "/v1/reindex", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert!(indexed(&e).await.contains(&"web.js:greet".to_owned()));
+    states("code_changed", "reindexed").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -588,4 +723,73 @@ async fn a_moved_files_records_are_shown_at_its_new_place() {
     .await
     .unwrap();
     assert_eq!(path, "app/util.py");
+}
+
+async fn links(e: &Env) -> Vec<(String, String, f32)> {
+    sqlx::query_as(
+        "SELECT s.path || ':' || s.qname, d.path || ':' || d.qname, r.weight FROM symbol_refs r
+         JOIN symbols s ON s.id = r.src JOIN symbols d ON d.id = r.dst
+         WHERE s.scope = 'main' ORDER BY 1, 2",
+    )
+    .fetch_all(e.store.pool())
+    .await
+    .unwrap()
+}
+
+/// Takes `app/greeter.py` out of main's index and writes it again as an import or a reindex does,
+/// its links left for the end.
+async fn without_links(e: &Env) -> PgIndex {
+    let index = PgIndex::new(e.store.pool().clone());
+    let path = "app/greeter.py".to_owned();
+    index
+        .remove_paths("demo", "main", std::slice::from_ref(&path))
+        .await
+        .unwrap();
+    let bytes = std::fs::read(e.src_path.join(&path)).unwrap();
+    index
+        .index_paths_unlinked("demo", "main", None, true, vec![(path, bytes)])
+        .await
+        .unwrap();
+    assert_eq!(links(e).await, vec![]);
+    index
+}
+
+async fn reindex(e: &Env) {
+    let body = json!({"repo": "demo"});
+    let (status, r) = call(&e.app, "POST", "/v1/reindex", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn links_a_stopped_import_did_not_make_are_made_by_what_finishes_it() {
+    let e = env().await;
+    let all = links(&e).await;
+    assert!(!all.is_empty());
+    without_links(&e).await;
+    advance(&e).await;
+    assert_eq!(links(&e).await, all, "by an advance");
+    without_links(&e).await;
+    reindex(&e).await;
+    assert_eq!(links(&e).await, all, "by a reindex");
+}
+
+/// A reindex does not hold the merge lock while it writes, so a merge may index its own files and
+/// record its commit before the reindex has linked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_during_a_reindex_does_not_hide_that_links_are_missing() {
+    let e = env().await;
+    let all = links(&e).await;
+    let index = without_links(&e).await;
+    let merged = ChangeId(trunk(&e).await);
+    index
+        .set_scope_change("demo", "main", &merged)
+        .await
+        .unwrap();
+    assert_eq!(index.scope_change("demo", "main").await.unwrap(), None);
+    reindex(&e).await;
+    assert_eq!(links(&e).await, all);
+    assert_eq!(
+        index.scope_change("demo", "main").await.unwrap(),
+        Some(merged)
+    );
 }

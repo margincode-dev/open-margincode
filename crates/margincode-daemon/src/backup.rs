@@ -251,10 +251,15 @@ async fn catch_up(
             all
         }
     };
+    // an import cut off before its links has none
+    let link_all = from.is_none() || changed.len() > BATCH_FILES;
     for batch in changed.chunks(BATCH_FILES) {
-        for w in index_changed(st, repo, "main", main, batch).await? {
+        for w in index_changed(st, repo, "main", main, batch, !link_all).await? {
             tracing::warn!(%repo, "advance: {w}");
         }
+    }
+    if link_all {
+        st.index.link_scope(repo, "main").await?;
     }
     crate::memory::settle(st, repo, from, main, &changed).await?;
     if let Some(from) = from {

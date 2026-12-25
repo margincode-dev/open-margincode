@@ -722,3 +722,36 @@ async fn a_moved_files_records_are_shown_at_its_new_place() {
     .unwrap();
     assert_eq!(path, "app/util.py");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn links_a_stopped_import_did_not_make_are_made_by_what_finishes_it() {
+    let e = env().await;
+    let links = async || -> Vec<(String, String, f32)> {
+        sqlx::query_as(
+            "SELECT s.path || ':' || s.qname, d.path || ':' || d.qname, r.weight FROM symbol_refs r
+             JOIN symbols s ON s.id = r.src JOIN symbols d ON d.id = r.dst
+             WHERE s.scope = 'main' ORDER BY 1, 2",
+        )
+        .fetch_all(e.store.pool())
+        .await
+        .unwrap()
+    };
+    let all = links().await;
+    assert!(!all.is_empty());
+    for by_reindex in [false, true] {
+        for table in ["symbol_refs", "index_scopes"] {
+            sqlx::query(&format!("DELETE FROM {table}"))
+                .execute(e.store.pool())
+                .await
+                .unwrap();
+        }
+        if by_reindex {
+            let body = json!({"repo": "demo"});
+            let (status, r) = call(&e.app, "POST", "/v1/reindex", Some(body)).await;
+            assert_eq!(status, StatusCode::OK, "{r}");
+        } else {
+            advance(&e).await;
+        }
+        assert_eq!(links().await, all, "by_reindex: {by_reindex}");
+    }
+}

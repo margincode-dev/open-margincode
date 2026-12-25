@@ -1567,9 +1567,14 @@ deleted by any of them; most hide one, or stop something without saying so. In t
   `.tsx`: 86.6 s. This repository's `crates/` (265 files, 6 MB): 1.2 s and 40.2 s, 238,209 links.
   Smaller packages: eslint's `lib` (396 files) 1.0 s, axios 0.15 s, express 0.04 s.
 - **Ruled out.** The language: `.js` and `.tsx` cost the same.
-- **Guess.** Every batch links its names again to each symbol of the same name (735 `constructor`s
-  in webpack), and the fresh database has no statistics yet. `AV_INDEX_MAX_FANOUT` was not tried.
-- **Status.** Open.
+- **Cause.** Each batch made every link of every symbol that mentions a name the batch defines
+  (`get`, `apply`, `constructor`), so nearly all earlier ones again, and counted a name's
+  candidates once per link.
+- **Status.** Fixed 2026-12-25: an import links once, after its last batch (`link_scope`), and an
+  edit makes only the links to names it defines or removes (`relink`). Same machine: webpack 81 s
+  to 10 s, three 91 s to 12 s, both as one repository 194 s to 31 s, about 12 µs a link in each.
+  The number of links itself grows faster than the files where many symbols share a name
+  (368,890, 565,014 and 1,586,420); `AV_INDEX_MAX_FANOUT` is the limit for that.
 
 ## 2026-12-25: one changed line sends every symbol of its file to the embedder again
 
@@ -1578,5 +1583,5 @@ deleted by any of them; most hide one, or stop something without saying so. In t
 - **Seen.** By reading, and by counting on webpack 5.114's `lib`: an edit of
   `lib/css/syntax-core.js` (746 symbols) is 746 texts, about 12 minutes at 60 a minute. In 10 of 16
   npm packages counted a file has fewer than 7 symbols on average, where it does not matter.
-- **Idea.** Keep the symbol's row, and with it its vector, when its chunk's text is the same.
-- **Status.** Open.
+- **Status.** Fixed 2026-12-25: a symbol whose chunk text is the same keeps its row, and with it its
+  vector. A line added on top of webpack's `JavascriptParser.js` was 343 texts and is none.

@@ -237,7 +237,11 @@ pub(crate) async fn mine(
         let Some(text) = history::worth_mining(c.parents.len(), subject, body, MAX_MESSAGE) else {
             continue;
         };
-        let mut paths = st.vcs.changed_paths(repo, &c.parents[0], &c.change).await?;
+        let mut paths = match st.vcs.changed_paths(repo, &c.parents[0], &c.change).await {
+            // more files than can be listed: a sweep too
+            Err(AvError::Invalid(_)) => continue,
+            paths => paths?,
+        };
         if paths.is_empty() || paths.len() > MAX_FILES {
             continue;
         }

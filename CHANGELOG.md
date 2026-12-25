@@ -269,6 +269,9 @@ tool last got its notes, for `av doctor`; it stays here.
   is not UTF-8 is refused with its name and the way out; before, the import failed half way with
   git's own words and left a broken project there. The code of submodules never was in the copy, and
   now the line says so.
+- **Task titles, goals and first jobs are cleaned the way notes already are.** They keep only
+  characters a person can see.
+- **A project may hold about a million files.** A larger one is refused with a sentence that says so.
 
 ## 0.0.14 (2026-12-24)
 

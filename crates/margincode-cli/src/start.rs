@@ -160,9 +160,10 @@ fn confirmed() -> Result<bool> {
     Ok(answer.ends_with('\n') && matches!(answer.trim(), "" | "y" | "Y" | "yes" | "Yes"))
 }
 
-/// What a server sent, fit to print: no control character moves the cursor or hides text.
+/// What a server sent, fit to print: only what a person can see, and nothing moves the cursor.
 fn plain(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).collect()
+    let seen: String = text.chars().filter(|c| !c.is_control()).collect();
+    margincode_core::hidden::strip(&seen).into_owned()
 }
 
 /// The first job as one line. It becomes an argument of the agent CLI, so one that the CLI would
@@ -327,6 +328,10 @@ mod tests {
         assert_eq!(
             checked_job("Đọc dự án của tôi").unwrap(),
             "Đọc dự án của tôi"
+        );
+        assert_eq!(
+            checked_job("Read\u{200b} my project\u{e0041}").unwrap(),
+            "Read my project"
         );
         assert_eq!(checked_job(" ").unwrap(), "");
         for refused in ["--yolo", "/clear", "!rm -rf .", "\u{1b}-p", "@file"] {

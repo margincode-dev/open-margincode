@@ -9,6 +9,7 @@ av export                       # this repository's records to standard output
 av export -o memory.ndjson      # to a file; prints the count on standard error
 av export --repo myrepo -o myrepo.ndjson
 av export --no-held -o shared.ndjson   # without the records held for a person (not a backup)
+av import memory.ndjson         # reads one back in, on this computer or another (below)
 ```
 
 Inside a task workspace the repository is the task's; in your own checkout it is the
@@ -113,7 +114,7 @@ Each line between the header and the end line is one record, oldest first (by `c
 | Field | Meaning |
 |---|---|
 | `id` | The record's id (UUID). Packs show it as `rec:` and the first 8 hex digits. |
-| `kind` | `intent`, `decision`, `attempt` (a dead end), `note`, `handoff`, `review` or `question`. |
+| `kind` | `intent`, `decision`, `attempt` (a dead end), `note`, `validation`, `handoff`, `review` or `question`. |
 | `summary` | One line, at most 200 characters. |
 | `body` | The rest of the text; may be empty. |
 | `anchors` | The code it is about: `{path, symbol}`, `symbol` `null` for a whole file. Paths are relative to the repository's root. Line numbers are not stored. |
@@ -125,13 +126,13 @@ Each line between the header and the end line is one record, oldest first (by `c
 | `held_reason` | Why the screen held it (for example `download and run`), kept after a release; `null` for a record it never held. |
 | `released_at` | When a person released the held record (RFC 3339, UTC); `null` while it is held and for a record never held. |
 | `released_by` | Who released it; `null` otherwise. |
-| `source` | How the write reached av: `mcp` (av's MCP server; the daemon knows), `cli` (`av`), `hook` (the Stop hook's draft), `import:git-history`, `import:rule-files` or `import:claude-mem`; `null` when the daemon cannot tell (raw HTTP), for the records the daemon writes itself (a task's first intent, validations, a carried approval, merge, revert and undo notes), and for every record from before the release that added this field. Questions, answers and review findings have one. `cli` and `hook` are what `av` says of itself (an `X-Av-Client` header): a claim, not proof. |
+| `source` | How the write reached av: `mcp` (av's MCP server; the daemon knows), `cli` (`av`), `hook` (the Stop hook's draft), `import:git-history`, `import:rule-files`, `import:claude-mem` or `import:records` (read back in from a file of this format); `null` when the daemon cannot tell (raw HTTP), for the records the daemon writes itself (a task's first intent, validations, a carried approval, merge, revert and undo notes), and for every record from before the release that added this field. Questions, answers and review findings have one. `cli` and `hook` are what `av` says of itself (an `X-Av-Client` header): a claim, not proof. |
 | `outside` | What outside content (`web`, `mcp`, `download`) the task's agent sessions had read, as their hooks reported, before the record was written: the kinds when any session of the task reported one; `[]` only when none did, no report was lost, and the writer and every session of the task run Claude Code with av's outside hook installed; `null` (unknown) otherwise, for a repository's memory, for the records the daemon writes itself, and for every record from before the release that added this field. Like the session it rests on, it is a claim. It shows provenance; it proves nothing about the text. |
 | `change_id` | The change the record names when it has one (for a note mined from git, the commit); else `null`. |
 | `supersedes` | The id of the record this one corrects, else `null`. Records are never edited: a correction is a newer record. |
 | `superseded_by` | The id of the first record that corrects this one, else `null`. It can name a record that is not in the file: a correction written after the export began (so after the header's newest record) but before the export read this record's page. (A record only supersedes one of its own repository: the daemon refuses another's.) |
 | `task_id` | The id of the task it belongs to. |
-| `task` | That task: `id`, `slug`, `title`, `goal`, `status` (`open`, `handed_off`, `in_review`, `conflicted`, `merged` or `abandoned`) and `owner_agent`. Nothing of its workspace. |
+| `task` | That task: `id`, `slug`, `title`, `goal`, `status` (`open`, `handed_off`, `in_review`, `conflicted`, `merged` or `abandoned`), `owner_agent` and `reverted_at` (when its merge was last reverted, else `null`). Nothing of its workspace. |
 | `verdicts` | Every verdict on the record, oldest first; `[]` when none. |
 
 ### Verdict fields
@@ -154,6 +155,7 @@ a person makes it take effect.
 | `convention` | For `promote`: `{text, scope_glob}`, the convention it proposes; else `null`. |
 | `against` | For `conflict`: the rule it names (`org:N`, `art:N` or `conv:ID`); absent otherwise. |
 | `holds` | For `suspect`: `true` when it held its record for a person; absent otherwise. |
+| `anchor_hashes` | The hashes of the record's anchored code that it was judged against: per anchor, in the same order, SHA-256 (hex) or `null`. |
 | `evidence` | What it cites: `{code, quote}` (a file of the repository, `commit` when not the dream's), `{record, quote}`, `{rule, quote}` or `{event}` entries; each `quote` with `<private>` spans and key-shaped strings removed (see above). |
 | `reviews` | Its reviews, oldest first (the newest decides its state): `reviewer`, `agree`, `created_at`, `dream` (the verify run, or `null` for a person) and `evidence`. |
 
@@ -195,6 +197,66 @@ held record (`{record, quote}`), which is exported as cited; and the `superseded
 guard about this export apart from the full one (`HeldRead::ExportWithoutHeld`), so it may allow
 it to callers it refuses the full export.
 
+## Reading it back in (`av import FILE`)
+
+```bash
+av import memory.ndjson             # into this directory's project; --repo NAME for another
+av import memory.ndjson --dry-run   # what would come in; nothing is changed
+```
+
+The project has to be there first (`av init`, or `av repo add`). The route is
+`POST /v1/repos/{name}/import/records?by=NAME` with the file as its body, at most 64 MB, and
+`dry_run=true` or `anyway=true`. A file that is not a whole export of version 1 is refused (`400`)
+and nothing of it is written.
+
+**What comes in as it was:** every record with its id, text, author, time, anchors and the hashes
+of their code, `draft`, `supersedes`, and its verdicts with their reviews, so a corrected, disputed
+or hidden record is so on the other computer too. A record gets another id only when another project
+of the same daemon holds that id.
+
+**The same file twice adds nothing twice.** A record or a verdict that is there already is left as
+it is. That is told by its id, or by its time, kind, author and summary; a note mined from the git
+history, seeded from a rule file or imported from claude-mem also by its source, so two computers
+that each read the same commits do not end up with two notes of each. A later file of the same
+project adds what is new in it. When a record was corrected on both sides, both corrections stay and
+the answer counts them (`both_stand`).
+
+**The text is checked as a new record's is:** `<private>` spans, hidden characters, the secret
+check and the write screen, whatever the file says. So:
+
+- a record the screen holds arrives held, even if the file says a person released it: that person
+  was somebody on another computer. A record the file marks `held` arrives held with its reason, and
+  is held here when it was here already, unless a person here released it. The import releases
+  nothing;
+- a task's title and goal, a verdict's reason and the evidence it quotes are cleaned the same way,
+  and shown as `(held for a person)` when the screen would hold them;
+- a record that is refused (a key in its text, a summary over 200 characters, a kind this version
+  does not know) is left out and named with its reason (`refused`); the rest come in.
+
+**What is this project's own to decide or has nothing to stand on:**
+
+- tasks come in closed, with no workspace: `abandoned` when the task was, or when its merge was
+  reverted and it was not merged again, else `merged`. The slug is made from the title. Notes of
+  the four holding tasks (`memory`, `git-history`, `rule-files`, `claude-mem-import`) go to this
+  project's own;
+- an accepted `promote` arrives as a proposal: a rule holds here once a person here accepts it
+  (`rules_waiting`);
+- left out and counted (`verdicts_left_out`): a `conflict` (it names a rule by a number of the
+  project it was written in), a `duplicate` of a record that is not there, a retraction of a rule
+  in force here, and a kind of verdict this version does not know;
+- `source` becomes `import:records`; an `outside` of `[]` becomes `null` (a file cannot vouch that
+  nothing was read); `dream_id` becomes `null`; a time later than now becomes now.
+
+**The wrong project.** When fewer than one in ten of the files the notes are about are on main, and
+none of the notes is there already, the import is refused (`422`) and nothing is written;
+`av import FILE --anyway` brings them in all the same.
+
+The answer counts what happened: `{added, already, held, tasks, both_stand, verdicts,
+verdicts_left_out, rules_waiting, refused: [{id, reason}], dry_run}`. All of it is written at once
+or not at all. The event feed gets one `records:imported` (`by`, `records`, `verdicts`) and a
+`record:held` for each record this import holds. A daemon built on Margincode may refuse an import
+to some callers (`Guarded::ImportRecords`, `422`).
+
 ## Versions
 
 - A new field, on the header, the end line, a record or a verdict, does not change the version. Readers
@@ -204,8 +266,3 @@ it to callers it refuses the full export.
   `held`. A reader skips a verdict whose kind it does not know.
 - A change that would make a version 1 reader read something wrongly (a field removed, renamed
   or given another meaning) is a new version, and the header says so.
-
-## Not yet
-
-- Importing this format back into a daemon. Today the export is for keeping, reading and moving
-  your records to any tool; `av import claude-mem` is the only import.

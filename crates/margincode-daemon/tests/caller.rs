@@ -79,6 +79,7 @@ impl MergeGuard for Seen {
             Guarded::ReadHeld { repo, what } => format!("read held {what:?} of {repo}"),
             Guarded::HoldRecord { by, .. } => format!("hold by {by}"),
             Guarded::ReadSessions { repo } => format!("read sessions of {repo}"),
+            Guarded::ImportRecords { repo, by, .. } => format!("import to {repo} by {by}"),
         };
         self.0
             .lock()

@@ -550,24 +550,31 @@ pub async fn record_decision(e: &Env, t: &Value) {
 pub async fn merge_change(e: &Env, title: &str, path: &str, text: &str) {
     let t = start_task(e, title).await;
     std::fs::write(ws_dir(e, &t).join(path), text).unwrap();
+    merge_task(e, &t, path).await;
+}
+
+/// Records why at `path`, submits, approves and merges `t`.
+pub async fn merge_task(e: &Env, t: &Value, path: &str) {
+    let owner = &t["task"]["owner_agent"];
     let step = |op: &'static str, body: Value| {
-        let uri = format!("/v1/tasks/{}/{op}", id(&t));
+        let uri = format!("/v1/tasks/{}/{op}", id(t));
         async move {
             let (status, b) = call(&e.app, "POST", &uri, Some(body)).await;
             assert_eq!(status, StatusCode::OK, "{op}: {b}");
             b
         }
     };
+    let title = t["task"]["title"].as_str().unwrap();
     step(
         "records",
-        json!({"kind": "decision", "summary": format!("{title}: {path}"), "agent": "claude",
+        json!({"kind": "decision", "summary": format!("{title}: {path}"), "agent": owner,
                "anchors": [{"path": path}]}),
     )
     .await;
-    step("submit", json!({"agent": "claude"})).await;
+    step("submit", json!({"agent": owner})).await;
     step(
         "validate",
-        json!({"agent": "claude", "command": "pytest", "exit_code": 0}),
+        json!({"agent": owner, "command": "pytest", "exit_code": 0}),
     )
     .await;
     step(

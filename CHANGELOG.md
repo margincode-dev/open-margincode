@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Your notes move with you.** `av import memory.ndjson` reads what `av export` wrote back in, on
+  another computer or from your own to Margincode Cloud and back. Notes keep their ids, authors and
+  times, and a corrected, disputed or held note stays so. The same file twice adds nothing, and
+  neither do notes both computers read from the same git history. Every note passes the write screen
+  and the secret check again, whatever the file says; a rule agreed on elsewhere waits for a person
+  here; a file that looks like another project's is refused unless you add `--anyway`. `--dry-run`
+  says what would come in. The export now also carries when a task was reverted (`reverted_at`) and
+  the code a verdict was judged against (`anchor_hashes`). For code built on the daemon:
+  `Guarded::ImportRecords` is new.
 - **A project keeps following a branch whose history was rewritten.** `git commit --amend` or a
   rebase, then a forced push, stopped main for good: every advance answered `diverged`, and the
   records were judged against the old code. Main now goes with the rewritten branch, and with a
@@ -64,6 +73,11 @@
   mistake and reverts them. The hooks send the daemon the file's path, the names of the functions and
   a hash that stands for the folder, never the code. No new hook to install; for OpenCode run `av init
   --for opencode` again.
+- **Two agents that take the same next number are told.** Two migrations both called `0042_...` merge
+  without a conflict, and the database breaks later. The later agent now hears it right after it
+  writes the file, with the other's file and the next number nobody has; also when `main` gave the
+  number out meanwhile. It works in any folder that counts up, one file or folder for each number
+  (migrations, decision records, specs), and says nothing where numbers are dates, versions or shared.
 - **`av next` gives out work that overlaps nobody first.** A queued item whose goal names a
   function or file somebody is changing goes behind the others of its priority, and a new task's
   pack names the functions being changed. `overlap_wait_secs` on `POST /v1/backlog/next` holds such
@@ -97,6 +111,15 @@
 - **Lite mode starts at once after a hard stop.** When a machine or a container was cut off, the number
   Postgres left in its pid file could be another program's after the restart. The daemon asked that
   program to stop, waited two minutes, and failed to start. It now leaves that program alone.
+- **`av` works behind a proxy, and trusts what your computer trusts.** It ignored `HTTPS_PROXY`,
+  `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, and knew only the certificate authorities built into it. So
+  on a network that inspects HTTPS, or in a cloud sandbox, every command and hook failed with
+  `UnknownIssuer` or no connection at all while `curl` worked. It now follows those settings, and also
+  accepts a certificate from an authority in the system's store or in `SSL_CERT_FILE`. Certificates are
+  checked as strictly as before, a daemon on this machine is never asked through a proxy, and a
+  failed request says which setting it went through. With `HTTP_PROXY` set, put the host of a daemon
+  on your own network in `NO_PROXY`
+  ([reference](docs/reference.md#behind-a-proxy-or-on-a-network-that-checks-https)).
 - **An agent on your own computer can show what it made.** With a Margincode Cloud workspace, `av
   submit` sends the pictures and texts the agent put in `target/av-show` of its task (four at most),
   and the person who decides on the work sees them above the code. Only files in that directory are

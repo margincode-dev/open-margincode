@@ -18,6 +18,10 @@ Agent and OpenCode, `GEMINI.md` for Gemini CLI), or say it in the prompt:
 - Record why, not what: `record` a `decision` for a choice someone could undo by mistake, an
   `attempt` for a dead end (what you tried and why it failed), a `note` for anything else worth
   knowing. Summaries are one line (at most 200 characters) and anchor to the file or symbol.
+- When the person states a rule for all later work ("always", "never", "from now on"), ask once: "Keep
+  this as a rule for every agent here?" On a yes, `av rule add --title 'the rule in 60 characters'
+  --reason 'said by the person' 'the rule in their words'`, or `av rule amend N` when it changes a rule
+  listed under Constitution.
 - `checkpoint` after a group of edits. Run the tests yourself, then `validate` with the command and
   its exit code.
 - If your process restarts, the task is forgotten: pass `task_id` on later calls.

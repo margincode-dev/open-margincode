@@ -33,6 +33,20 @@
   removed a day later when all of its work was sent. `av remote clone ID` needs no folder any more.
 - **`av next --item ID`** takes one certain task, whatever its tags. `POST /v1/backlog/next` takes `item`, and its
   `dry_run` answers `waiting` (the first five that fit) and `waiting_total` beside `would`.
+- **`av doctor` says whether your agents get their notes.** Hooks never fail an agent, so a setup
+  that stopped working looked like one that works. Run it in the project's folder: it checks the
+  daemon, the login and the project, then each agent on this computer (its hooks and `av` tools are
+  in its config, the hooks still find `av` after a Node.js update moved it, the address and key are
+  the current ones), says when each last got notes, and prints the command that repairs each
+  fault. It changes nothing and exits `1` when something is broken. For the last part, a session
+  start that got notes writes the time to `$AV_HOME/last-notes.json`, by agent and daemon address.
+- **Say a rule once.** "From now on, never push to main" was lost with the session, or ended up as one
+  note among many, next to an older one that said the opposite. Your agent now asks once whether to
+  keep such a rule for every agent on the project. On your yes it goes into the constitution, which
+  every pack shows first, or amends the article it changes. `av rule` is a shorter name for
+  `av constitution`; both now work in a checkout without `--repo`, and a repository holds up to
+  twenty articles instead of ten. `av` does not read what you type: the agent is told at the start
+  of its session.
 - **From a board to a working agent in one line.** The line a board gives you
   (`curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start URL CODE`, or
   `npx --yes margincode@latest start URL CODE`) installs `av`, signs in with the one-time code, sends

@@ -6,6 +6,7 @@ mod containers;
 mod crates_scope;
 mod diff_check;
 mod disk;
+mod doctor;
 mod dream;
 mod edited;
 mod footprint;
@@ -128,6 +129,10 @@ enum Cmd {
         #[arg(long, value_name = "PATH")]
         source: Option<String>,
     },
+    /// Check whether the agents on this computer get the notes of this folder's project: the
+    /// daemon, the login, the project, then each agent's hooks and `av` tools, with the command
+    /// that repairs what is broken. Changes nothing; fails when something is.
+    Doctor,
     /// Take out what `av init` added to agent configs, entry by entry: hooks, the `av` MCP
     /// server, the OpenCode plugin. Works with no daemon. Keeps av's data and the binaries.
     Uninstall {
@@ -367,8 +372,9 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ConventionCmd,
     },
-    /// The constitution: up to ten numbered articles a person writes, which every pack carries
-    /// and which outrank conventions and records.
+    /// The constitution: up to twenty numbered articles a person writes, which every pack carries
+    /// and which outrank conventions and records. `av rule` is the same command.
+    #[command(visible_alias = "rule")]
     Constitution {
         #[command(subcommand)]
         cmd: ConstitutionCmd,
@@ -2605,6 +2611,10 @@ fn print_rule_notes(r: &Value) {
 
 fn constitution(cli: &Cli, client: &Client, cmd: &ConstitutionCmd) -> Result<()> {
     let base = |repo: &str| format!("/v1/repos/{}/constitution", urlencode(repo));
+    let repo_of = |repo: &Option<String>| match repo_for(cli, client, repo) {
+        Err(CliError::NoTask) => memory_repo(client),
+        r => r,
+    };
     let amended = |r: &Value| {
         let a = &r["amendment"];
         let done = match s(&a["action"]) {
@@ -2616,7 +2626,7 @@ fn constitution(cli: &Cli, client: &Client, cmd: &ConstitutionCmd) -> Result<()>
     };
     match cmd {
         ConstitutionCmd::Show { repo } => {
-            let repo = repo_for(cli, client, repo)?;
+            let repo = repo_of(repo)?;
             let r = client.get(&base(&repo), &[])?;
             let shared = r["articles"]
                 .as_array()
@@ -2650,7 +2660,7 @@ fn constitution(cli: &Cli, client: &Client, cmd: &ConstitutionCmd) -> Result<()>
             reason,
             text,
         } => {
-            let repo = repo_for(cli, client, repo)?;
+            let repo = repo_of(repo)?;
             let r = client.post(
                 &format!("{}/articles", base(&repo)),
                 &json!({"title": title, "text": text, "check": check, "by": person(cli),
@@ -2667,7 +2677,7 @@ fn constitution(cli: &Cli, client: &Client, cmd: &ConstitutionCmd) -> Result<()>
             reason,
             text,
         } => {
-            let repo = repo_for(cli, client, repo)?;
+            let repo = repo_of(repo)?;
             let check = if *no_check {
                 Some("")
             } else {
@@ -2681,7 +2691,7 @@ fn constitution(cli: &Cli, client: &Client, cmd: &ConstitutionCmd) -> Result<()>
             amended(&r);
         }
         ConstitutionCmd::Repeal { n, repo, reason } => {
-            let repo = repo_for(cli, client, repo)?;
+            let repo = repo_of(repo)?;
             let r = client.delete_with(
                 &format!("{}/articles/{n}", base(&repo)),
                 &json!({"by": person(cli), "reason": reason}),
@@ -2689,7 +2699,7 @@ fn constitution(cli: &Cli, client: &Client, cmd: &ConstitutionCmd) -> Result<()>
             amended(&r);
         }
         ConstitutionCmd::History { repo } => {
-            let repo = repo_for(cli, client, repo)?;
+            let repo = repo_of(repo)?;
             let r = client.get(&base(&repo), &[("history", "1")])?;
             for a in r["history"].as_array().into_iter().flatten() {
                 let level = match s(&a["repo"]) {
@@ -2834,6 +2844,9 @@ fn run(cli: Cli, url_given: bool) -> Result<()> {
         env_token,
         workspace.or(here).as_deref(),
     )?;
+    if let Cmd::Doctor = &cli.cmd {
+        return doctor::run(&target, client::caller_from_env()?, &cwd()?);
+    }
     let (url, token) = (target.url.clone(), target.token.clone());
     run_cmd(cli, url, url_given, token).map_err(|e| target.explain(e))
 }
@@ -2850,7 +2863,11 @@ fn run_cmd(cli: Cli, url: String, url_given: bool, token: Option<String>) -> Res
     match &cli.cmd {
         Cmd::Up => local::up(&client, &url)?,
         Cmd::Down => local::down(&client, &url)?,
-        Cmd::Login { .. } | Cmd::Start(_) | Cmd::Logout { .. } | Cmd::CheckRules { .. } => {
+        Cmd::Login { .. }
+        | Cmd::Start(_)
+        | Cmd::Logout { .. }
+        | Cmd::CheckRules { .. }
+        | Cmd::Doctor => {
             unreachable!("handled in run")
         }
         Cmd::Send(SendCmd { stop: true, .. }) => println!("{}", send::stop(&client)?),

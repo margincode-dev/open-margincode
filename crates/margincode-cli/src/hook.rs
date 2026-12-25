@@ -78,25 +78,68 @@ fn budgeted(
     }
 }
 
-/// Written whole or not at all, so another hook never reads half a mark.
 fn mark_unreachable(base: &str) {
-    let file = skip_file();
-    let Some(dir) = file.parent() else { return };
+    write_whole(
+        &skip_file(),
+        &json!({"url": base, "at": now_ms() / 1000}).to_string(),
+    );
+}
+
+/// Whole or not at all, so another hook never reads half a file; a failure is not told.
+fn write_whole(file: &Path, text: &str) {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
+        return;
+    };
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or_default();
     let tmp = dir.join(format!(
-        ".hooks-unreachable.{}.{nanos}.tmp",
+        ".{}.{}.{nanos}.tmp",
+        name.to_string_lossy(),
         std::process::id()
     ));
-    let mark = json!({"url": base, "at": now_ms() / 1000}).to_string();
     let written = std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::write(&tmp, mark))
-        .and_then(|()| std::fs::rename(&tmp, &file));
+        .and_then(|()| std::fs::write(&tmp, text))
+        .and_then(|()| std::fs::rename(&tmp, file));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
+}
+
+/// When a session of each agent tool last started with notes, by the address they came from
+/// (`{"codex": {"https://…": <unix seconds>}}`): for `av doctor`, and only on this computer.
+fn last_notes_file() -> PathBuf {
+    crate::local::av_home().join("last-notes.json")
+}
+
+fn all_last_notes() -> Value {
+    std::fs::read_to_string(last_notes_file())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
+}
+
+fn note_start(input: &Value, base: &str) {
+    let who = Who::of(input);
+    // Codex names itself only on later events; Claude Code always does
+    let codex = || (host_of(input) == Host::Claude && who.model.is_some()).then_some("codex");
+    let Some(tool) = who.tool.as_deref().or_else(codex) else {
+        return;
+    };
+    let mut all = all_last_notes();
+    if !all[tool].is_object() {
+        all[tool] = json!({});
+    }
+    all[tool][base] = json!(now_ms() / 1000);
+    write_whole(&last_notes_file(), &all.to_string());
+}
+
+/// Seconds since a session of `tool` last started with notes from `base`.
+pub fn last_notes(tool: &str, base: &str) -> Option<u64> {
+    let at = all_last_notes()[tool][base].as_u64()?;
+    Some((now_ms() / 1000).saturating_sub(at))
 }
 
 /// The hook's payload. Stdin gives it once, and both the login (`payload_dir`) and the hook need it.
@@ -498,9 +541,10 @@ fn session_start_in(
         .and_then(|(dir, _)| dir.parent()?.parent().map(Path::to_path_buf));
     let mut lines = Vec::new();
     let mut offer = None;
+    let mut got_notes = false;
     if let Some((dir, tf)) = found {
         let task = tf.task.clone();
-        collect_pack(
+        got_notes = collect_pack(
             client,
             &input,
             host != Host::Claude,
@@ -547,7 +591,7 @@ fn session_start_in(
                     max_code,
                     who: &who,
                 };
-                collect_memory_pack(client, &repo, ledger.as_deref(), pack, &mut lines);
+                got_notes = collect_memory_pack(client, &repo, ledger.as_deref(), pack, &mut lines);
                 if let Some(session) = &session {
                     remember_memory_start(client, session, &root, &repo, input["source"].as_str());
                 }
@@ -590,6 +634,9 @@ fn session_start_in(
             json!({"injectSteps": [{"systemMessage": {"systemMessage": lines.join("\n")}}]})
         ),
         Host::Cursor => println!("{}", json!({"additional_context": lines.join("\n")})),
+    }
+    if got_notes {
+        note_start(&input, client.base());
     }
     if let Some(dir) = &dir {
         crate::send::follow(client.base(), dir);
@@ -910,7 +957,7 @@ fn collect_pack(
     // `None` without av's outside hook; with it, the conversation's memory if av vouches for it
     outside_hook: Option<Option<&Path>>,
     lines: &mut Vec<String>,
-) {
+) -> bool {
     // a new process has seen nothing, whatever was printed under this session before it
     // (`av next` or `av task start` print the first pack to whoever ran them). Antigravity's and
     // Cursor's session start fire once per new conversation and send no `source` field. A
@@ -964,8 +1011,15 @@ fn collect_pack(
         Ok(pack) => {
             lines.push(pack["markdown"].as_str().unwrap_or_default().to_owned());
             lines.push(record_first());
+            if !agent_named() {
+                lines.push(KEEP_RULE.to_owned());
+            }
+            true
         }
-        Err(e) => eprintln!("av: hook session-start: {e}"),
+        Err(e) => {
+            eprintln!("av: hook session-start: {e}");
+            false
+        }
     }
 }
 
@@ -978,14 +1032,15 @@ struct PackArgs<'a> {
     who: &'a Who,
 }
 
-/// Outside a task: the memory pack of the repo `repo` and what to record.
+/// Outside a task: the memory pack of the repo `repo` and what to record. True when the daemon
+/// gave it, as for [`collect_pack`].
 fn collect_memory_pack(
     client: &Client,
     repo: &str,
     ledger: Option<&str>,
     pack: PackArgs,
     lines: &mut Vec<String>,
-) {
+) -> bool {
     let budget = pack.budget.to_string();
     let map = pack.map.to_string();
     let mut query = vec![
@@ -1008,11 +1063,14 @@ fn collect_memory_pack(
             if !md.is_empty() {
                 lines.push(md.to_owned());
                 lines.push(record_learned());
+                lines.push(KEEP_RULE.to_owned());
             }
+            true
         }
         Err(e) => {
             eprintln!("av: hook session-start: {e}");
             lines.push(without_memory(client, &e));
+            false
         }
     }
 }
@@ -1116,7 +1174,7 @@ fn remember_memory_start(
 
 /// How many records the memory of `repo` holds (0 before it has any); `None` when the daemon
 /// does not answer.
-fn memory_records(client: &Client, repo: &str) -> Option<u64> {
+pub fn memory_records(client: &Client, repo: &str) -> Option<u64> {
     let route = format!("/v1/repos/{}/records", crate::urlencode(repo));
     client.get(&route, &[]).ok()?["records"].as_u64()
 }
@@ -1192,6 +1250,15 @@ fn memory_nudge(client: &Client, input: &Value, host: Host) -> bool {
 /// confirm it from the code instead of trusting it. The session-start example shows the form.
 const CHECK_ASK: &str = "where it lives, how to check it";
 const CHECK_EXAMPLE: &str = "where: src/app.py:changed_fn; check: pytest -k changed_fn";
+
+/// Said at the start instead of when the person states a rule: a hook on their prompts would have
+/// av read all they type.
+const KEEP_RULE: &str = "av: when the person states a rule for all later work (\"always\", \
+                         \"never\", \"from now on\"), ask once: \"Keep this as a rule for every \
+                         agent here?\" On a yes: `av rule add --title 'the rule in ≤ 60 chars' \
+                         --reason 'why, or said by the person' 'the rule in their words'`. If it \
+                         changes a rule under Constitution, run `av rule amend N` with the same \
+                         arguments instead.";
 
 /// `record_first` for a session with no task: its stop blocks at most once, by `memory_nudge`.
 fn record_learned() -> String {

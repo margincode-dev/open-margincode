@@ -562,7 +562,7 @@ pub trait IntentStore: Send + Sync {
     /// One amendment, in one transaction under the lock every amendment takes. Refuses (as
     /// `IllegalState`) a title over 60 characters, a text over 400, a reason outside 1..=200,
     /// an empty title or text, an article not in force, an amendment that changes nothing, and
-    /// an add that would put more than ten articles (shared ones included) on any repository.
+    /// an add that would put more than twenty articles (shared ones included) on any repository.
     async fn amend_constitution(
         &self,
         level: ConstitutionLevel<'_>,

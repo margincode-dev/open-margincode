@@ -1,0 +1,249 @@
+//! `av doctor`: whether this folder's agents get its project's notes, and the way out when not.
+
+use super::*;
+
+/// A project a signed-in person has at a daemon that wants a token, and their home.
+fn connected() -> (Daemon, TempDir, TempDir, PathBuf) {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let home = TempDir::new().unwrap();
+    let (dir, repo) = git_repo_named("shop");
+    signed_in(home.path(), &d.url, &[&repo]);
+    let add = ["repo", "add", "shop", repo.to_str().unwrap()];
+    ok(av_signed(home.path(), &repo, &[], &add));
+    (d, home, dir, repo)
+}
+
+/// Wires `agent` to `d` as `av login` does for a daemon that wants a token.
+fn wire(d: &Daemon, home: &Path, repo: &Path, agent: &str) {
+    let env = [
+        ("AV_URL", d.url.as_str()),
+        ("AV_TOKEN", FAKE_LOGIN_TOKEN),
+        ("PATH", "/usr/bin:/bin"),
+    ];
+    let init = ["init", "--no-claude", "--no-seed", "--mine-history", "0"];
+    let args = [&init[..], &["--for", agent]].concat();
+    ok(av_signed(home, repo, &env, &args));
+}
+
+fn doctor(home: &Path, repo: &Path) -> Output {
+    doctor_with(home, repo, &[])
+}
+
+fn doctor_with(home: &Path, repo: &Path, env: &[(&str, &str)]) -> Output {
+    // no `claude` of this machine
+    let env = [&[("PATH", "/usr/bin:/bin")], env].concat();
+    let o = av_signed(home, repo, &env, &["doctor"]);
+    let said = format!("{}{}", out(&o), err(&o));
+    assert!(!said.contains(FAKE_LOGIN_TOKEN), "a key is shown: {said}");
+    o
+}
+
+/// The line of `said` about `what`, with the repair under it when there is one.
+fn about(said: &str, what: &str) -> String {
+    let lines: Vec<&str> = said.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.contains(what))
+        .unwrap_or_else(|| panic!("nothing about {what}: {said}"));
+    let mut found = lines[at].to_owned();
+    for l in lines[at + 1..].iter().take_while(|l| l.starts_with("    ")) {
+        found += "\n";
+        found += l;
+    }
+    found
+}
+
+#[test]
+fn a_working_setup_is_all_ok_and_says_when_each_tool_last_got_notes() {
+    let (d, home, _dir, repo) = connected();
+    wire(&d, home.path(), &repo, "cursor");
+    let record = [
+        "record",
+        "--kind",
+        "note",
+        "--summary",
+        "prices are in cents",
+    ];
+    ok(av_signed(home.path(), &repo, &[], &record));
+
+    let before = doctor(home.path(), &repo);
+    let said = ok(before);
+    let project = about(&said, "project shop");
+    assert!(
+        project.starts_with("ok") && project.contains("1 note"),
+        "{said}"
+    );
+    let cursor = about(&said, "Cursor");
+    assert!(cursor.starts_with("--"), "{said}");
+    assert!(cursor.contains("no session"), "{said}");
+
+    let start = serde_json::json!({"cursor_version": "2.1", "conversation_id": "c-1",
+        "hook_event_name": "sessionStart", "workspace_roots": [repo]});
+    let hook = signed_hook(home.path(), &repo, &[], "session-start", start);
+    assert!(out(&hook).contains("prices are in cents"), "{}", out(&hook));
+
+    let said = ok(doctor(home.path(), &repo));
+    let cursor = about(&said, "Cursor");
+    assert!(cursor.starts_with("ok"), "{said}");
+    assert!(
+        cursor.contains("last got notes less than a minute ago"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_codex_start_which_does_not_name_itself_counts_as_codex() {
+    let (d, home, _dir, repo) = connected();
+    wire(&d, home.path(), &repo, "codex");
+    let said = ok(doctor(home.path(), &repo));
+    let codex = about(&said, "Codex");
+    assert!(
+        codex.starts_with("--") && codex.contains("/hooks"),
+        "{said}"
+    );
+
+    let start = serde_json::json!({"session_id": "x-1", "hook_event_name": "SessionStart",
+        "source": "startup", "model": "gpt-5", "cwd": repo});
+    signed_hook(home.path(), &repo, &[], "session-start", start);
+    let said = ok(doctor(home.path(), &repo));
+    assert!(about(&said, "Codex").contains("last got notes"), "{said}");
+}
+
+/// What `av login` wrote for Codex up to 0.0.14: a login sets no `AV_TOKEN`.
+#[test]
+fn an_entry_which_reads_its_key_from_av_token_is_written_again_by_a_login() {
+    let (d, home, _dir, repo) = connected();
+    wire(&d, home.path(), &repo, "codex");
+    let file = home.path().join(".codex/config.toml");
+    let entry = format!(
+        "[mcp_servers.av]\nurl = \"{}/mcp\"\nbearer_token_env_var = \"AV_TOKEN\"\n",
+        d.url
+    );
+    std::fs::write(&file, entry).unwrap();
+
+    let o = doctor(home.path(), &repo);
+    assert!(!o.status.success(), "{}", out(&o));
+    let codex = about(&out(&o), "Codex");
+    assert!(codex.contains("AV_TOKEN, which is not set"), "{codex}");
+    let repair = format!("av login {FAKE_ISSUER} --for codex");
+    assert!(codex.contains(&repair), "{codex}");
+
+    let key = [("AV_TOKEN", FAKE_LOGIN_TOKEN)];
+    ok(doctor_with(home.path(), &repo, &key));
+}
+
+#[test]
+fn no_daemon_on_this_computer_says_av_up_and_fails() {
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+    let url = refused_url();
+    let o = av_signed(home.path(), repo.path(), &[("AV_URL", &url)], &["doctor"]);
+    assert!(!o.status.success(), "{}", out(&o));
+    let line = about(&out(&o), "not running");
+    assert!(line.starts_with("!!") && line.contains("av up"), "{line}");
+}
+
+#[test]
+fn a_refused_login_says_to_sign_in_again() {
+    let home = TempDir::new().unwrap();
+    let repo = git_repo();
+    let d = start_daemon_with(Some("another-token"));
+    signed_in(home.path(), &d.url, &[repo.path()]);
+    let o = doctor(home.path(), repo.path());
+    assert!(!o.status.success(), "{}", out(&o));
+    let line = about(&out(&o), "refused");
+    assert!(line.starts_with("!!"), "{line}");
+    assert!(line.contains(&format!("av login {FAKE_ISSUER}")), "{line}");
+}
+
+#[test]
+fn a_folder_the_daemon_has_no_project_of_says_how_to_add_it() {
+    let (_d, home, _dir, _repo) = connected();
+    let (_other, repo) = git_repo_named("pantry");
+    signed_in(home.path(), &_d.url, &[&repo]);
+    let o = doctor(home.path(), &repo);
+    assert!(!o.status.success(), "{}", out(&o));
+    let line = about(&out(&o), "no project named pantry");
+    assert!(line.starts_with("!!") && line.contains("av send"), "{line}");
+    assert!(line.contains("--name"), "{line}");
+
+    let nowhere = TempDir::new().unwrap();
+    let o = doctor(home.path(), nowhere.path());
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(about(&out(&o), "git").starts_with("!!"), "{}", out(&o));
+}
+
+/// A package manager moves `av` with every new Node.js: the hooks then find nothing, silently.
+#[cfg(unix)]
+#[test]
+fn hooks_that_look_for_av_where_it_no_longer_is_are_named() {
+    let (d, home, _dir, repo) = connected();
+    wire(&d, home.path(), &repo, "codex");
+    let file = home.path().join(".codex/hooks.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let at = Path::new(env!("CARGO_BIN_EXE_av")).parent().unwrap();
+    let moved = text.replace(at.to_str().unwrap(), "/gone/v20/bin");
+    assert_ne!(moved, text, "{text}");
+    std::fs::write(&file, moved).unwrap();
+
+    let o = doctor(home.path(), &repo);
+    assert!(!o.status.success(), "{}", out(&o));
+    let line = about(&out(&o), "Codex");
+    assert!(
+        line.starts_with("!!") && line.contains("/gone/v20/bin"),
+        "{line}"
+    );
+    let repair = format!("av login {FAKE_ISSUER} --for codex");
+    assert!(line.contains(&repair), "{line}");
+}
+
+#[test]
+fn an_entry_for_another_address_or_with_an_old_key_is_named() {
+    let (d, home, _dir, repo) = connected();
+    wire(&d, home.path(), &repo, "cursor");
+    let file = home.path().join(".cursor/mcp.json");
+    let wired = std::fs::read_to_string(&file).unwrap();
+
+    std::fs::write(&file, wired.replace(FAKE_LOGIN_TOKEN, "an-older-key")).unwrap();
+    let o = doctor(home.path(), &repo);
+    assert!(!o.status.success(), "{}", out(&o));
+    let line = about(&out(&o), "Cursor");
+    assert!(line.starts_with("!!") && line.contains("old key"), "{line}");
+    assert!(!line.contains("an-older-key"), "{line}");
+
+    std::fs::write(&file, wired.replace(&d.url, "http://127.0.0.1:7")).unwrap();
+    let line = about(&out(&doctor(home.path(), &repo)), "Cursor");
+    assert!(line.contains("http://127.0.0.1:7/mcp"), "{line}");
+}
+
+#[test]
+fn half_a_setup_a_tool_never_connected_and_a_config_it_cannot_read_are_told_apart() {
+    let (d, home, _dir, repo) = connected();
+    for agent in ["cursor", "antigravity", "gemini"] {
+        wire(&d, home.path(), &repo, agent);
+    }
+    std::fs::remove_file(home.path().join(".cursor/hooks.json")).unwrap();
+    std::fs::write(home.path().join(".gemini/config/mcp_config.json"), "{ nope").unwrap();
+    std::fs::create_dir_all(home.path().join(".grok")).unwrap();
+
+    let o = doctor(home.path(), &repo);
+    assert!(!o.status.success(), "{}", out(&o));
+    let said = out(&o);
+    let cursor = about(&said, "Cursor");
+    assert!(
+        cursor.starts_with("!!") && cursor.contains("hooks"),
+        "{said}"
+    );
+    let antigravity = about(&said, "Antigravity");
+    assert!(antigravity.contains("mcp_config.json"), "{said}");
+    let grok = about(&said, "Grok Build");
+    assert!(
+        grok.starts_with("--") && grok.contains("--for grok"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("OpenCode"),
+        "it is not on this computer: {said}"
+    );
+    assert!(err(&o).contains("to repair"), "{}", err(&o));
+}

@@ -1,6 +1,7 @@
 //! Where `av start` works on a project its workspace already has: the folder it was run in, a copy
 //! this computer has, or a new folder that gets the project from the workspace ([`bring`]).
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -158,30 +159,48 @@ pub fn undo(to: &Path, made: bool) {
     }
 }
 
+fn cannot(to: &Path, e: std::io::Error) -> CliError {
+    fail(format!("cannot write into {}: {e}", to.display()))
+}
+
+fn came(to: &Path) -> CliError {
+    fail(format!(
+        "files came into {} meanwhile, so the project was not put there",
+        to.display()
+    ))
+}
+
 /// Moves everything in `whole`, a folder inside `to`, up into `to`, where nothing else may be. When
-/// that fails, what was moved goes back: nothing in `to` is replaced or deleted.
+/// that fails, what was moved goes back: nothing in `to` is replaced or deleted. `.git` goes last, so
+/// a move that is cut off never looks like a finished copy.
 fn move_up(whole: &Path, to: &Path) -> Result<()> {
     let list = |dir: &Path| -> std::io::Result<Vec<_>> {
         std::fs::read_dir(dir)?
             .map(|e| Ok(e?.file_name()))
             .collect()
     };
-    let cannot = |e: std::io::Error| fail(format!("cannot write into {}: {e}", to.display()));
-    if list(to).map_err(cannot)?.len() != 1 {
-        return Err(fail(format!(
-            "files came into {} meanwhile, so the project was not put there",
-            to.display()
-        )));
+    if list(to).map_err(|e| cannot(to, e))?.len() != 1 {
+        return Err(came(to));
     }
-    let mut moved = Vec::new();
-    for name in list(whole).map_err(cannot)? {
-        if let Err(e) = std::fs::rename(whole.join(&name), to.join(&name)) {
-            for name in moved {
-                let _ = std::fs::rename(to.join(&name), whole.join(&name));
+    let mut names = list(whole).map_err(|e| cannot(to, e))?;
+    names.sort_by_key(|name| name == ".git");
+    move_each(whole, to, &names)
+}
+
+fn move_each(whole: &Path, to: &Path, names: &[OsString]) -> Result<()> {
+    for (n, name) in names.iter().enumerate() {
+        let target = to.join(name);
+        // a rename would replace a file
+        let done = match target.symlink_metadata() {
+            Ok(_) => Err(came(to)),
+            Err(_) => std::fs::rename(whole.join(name), target).map_err(|e| cannot(to, e)),
+        };
+        if done.is_err() {
+            for name in &names[..n] {
+                let _ = std::fs::rename(to.join(name), whole.join(name));
             }
-            return Err(cannot(e));
+            return done;
         }
-        moved.push(name);
     }
     Ok(())
 }
@@ -321,6 +340,37 @@ mod tests {
             let got = beside(Path::new(cwd), root.map(Path::new), home);
             assert_eq!(got, Path::new(into), "{cwd}");
         }
+    }
+
+    #[test]
+    fn a_move_that_cannot_end_leaves_no_git_folder_and_replaces_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (to, whole) = (dir.path(), dir.path().join(".av-x"));
+        std::fs::create_dir_all(whole.join(".git")).unwrap();
+        std::fs::create_dir(whole.join("src")).unwrap();
+        for file in [".git/HEAD", "src/a.py", "b.py"] {
+            std::fs::write(whole.join(file), "ours").unwrap();
+        }
+        let names = |dir: &Path| {
+            let mut names: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        std::fs::write(to.join("b.py"), "theirs").unwrap();
+        assert!(move_up(&whole, to).is_err());
+        // the same file, landing after the first look
+        assert!(move_each(&whole, to, &names(&whole)).is_err());
+        assert_eq!(std::fs::read(to.join("b.py")).unwrap(), b"theirs");
+        assert_eq!(names(to), [".av-x", "b.py"]);
+        assert_eq!(names(&whole), [".git", "b.py", "src"]);
+
+        std::fs::remove_file(to.join("b.py")).unwrap();
+        move_up(&whole, to).unwrap();
+        assert_eq!(names(to), [".av-x", ".git", "b.py", "src"]);
+        assert!(names(&whole).is_empty());
     }
 
     #[test]

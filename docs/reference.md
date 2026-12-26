@@ -874,6 +874,14 @@ Each installs the binaries, then runs `av start` with the same arguments (with `
    project came from an `https://` address, that is the new folder's `origin`, and `git push` signs in there
    as always. Files in Git LFS stay pointers until `git lfs pull`; submodules stay empty.
 
+A terminal that opened in a folder that is not for projects (`/`, `system32`, or in WSL a Windows drive's
+top or Windows' own home, `/mnt/c/Users/NAME`) gets the new folder in your home instead. In WSL
+that is the Linux home, where git and the tools are much faster than on `/mnt/c`; a folder below those is used as it is.
+
+**In WSL** a tool found only on a Windows drive does not count as installed, since it does not work on
+a project in WSL: `av start` says so and offers the Linux one. The agent it opens finds this `av`
+first, also when `PATH` has an older one before it.
+
 The folder is shown before the question. One that has files and is no git repository is never written to:
 `av start` stops, and the line stays good. A project kept for notes only has no code to get. When the
 project does not arrive whole, the new folder is removed. `--name NAME` takes the current directory's

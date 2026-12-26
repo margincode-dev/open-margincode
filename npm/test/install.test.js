@@ -336,6 +336,17 @@ test("install.sh leaves the start-up files alone when told to, for a shell it do
   assert.deepEqual(fs.readdirSync(s.home).filter((f) => /rc$|profile$/.test(f)), []);
 });
 
+test("install.sh goes first when an older av is found before it", async (t) => {
+  if (!ownTarget || ownTarget.windows) return t.skip("no fake release for this platform");
+  const s = await setup(t), old = path.join(s.root, "old");
+  fs.mkdirSync(old);
+  fs.writeFileSync(path.join(old, "av"), "#!/bin/sh\n", { mode: 0o755 });
+  const PATH = `${path.join(s.root, "fake-bin")}:${old}:${s.bin}:${process.env.PATH}`;
+  const { stderr } = installSh(s, [], { SHELL: "/bin/bash", PATH });
+  assert.ok(stderr.includes(`another av is in ${old}/av`), stderr);
+  assert.ok(stderr.includes(`export PATH="${s.bin}:$PATH"`), stderr);
+});
+
 test("install.sh writes the whole path of a folder given as a relative one", async (t) => {
   if (!ownTarget || ownTarget.windows) return t.skip("no fake release for this platform");
   const s = await setup(t);

@@ -88,8 +88,13 @@ fn run(args: &StartArgs, base: &str, at: &mut Option<&'static str>) -> Result<()
         && let Some(install) = install_line(args.agent, cfg!(windows))
     {
         *at = Some(stopped::TOOL);
+        let beside = if in_windows(program) {
+            ". Windows has one, but it does not work with a project in WSL"
+        } else {
+            ""
+        };
         return Err(fail(format!(
-            "{tool} is not installed here (no `{program}` command). Install it with\n\n    \
+            "{tool} is not installed here (no `{program}` command){beside}. Install it with\n\n    \
              {install}\n\nthen open a new terminal and paste the board's line again: it stays good \
              for 30 minutes. Or pick another tool on the board"
         )));
@@ -301,6 +306,13 @@ fn install_claude() -> Result<bool> {
         return Ok(false);
     };
     println!("Claude Code is not installed here. Its maker's line installs it:\n\n    {line}\n");
+    if cfg!(windows) {
+        println!(
+            "Do you use it in WSL? Then say no, and choose WSL on the board for another line.\n"
+        );
+    } else if in_windows("claude") {
+        println!("Windows has one, but it does not work with a project in WSL.\n");
+    }
     if !yes("Install it now?")? {
         return Ok(false);
     }
@@ -412,7 +424,8 @@ fn install_line(agent: Agent, windows: bool) -> Option<&'static str> {
 }
 
 /// `program` in a directory of `PATH`, or in `~/.local/bin`, where Claude Code's installer puts it
-/// and an open terminal does not look yet: with a Windows ending there.
+/// and an open terminal does not look yet: with a Windows ending there. WSL has Windows' `PATH` after
+/// its own, and a tool from there would run outside WSL, where `av` and its hooks are not.
 pub fn find(program: &str) -> Option<PathBuf> {
     let endings: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd", ".bat"]
@@ -420,7 +433,9 @@ pub fn find(program: &str) -> Option<PathBuf> {
         &[""]
     };
     let own = local::home_dir().map(|h| h.join(".local").join("bin"));
+    let wsl = login::in_wsl();
     std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|dir| !(wsl && place::windows_drive(dir).is_some()))
         .chain(own)
         .flat_map(|dir| {
             endings
@@ -434,6 +449,19 @@ fn on_path(program: &str) -> bool {
     find(program).is_some()
 }
 
+/// Whether Windows has `program`, seen from WSL.
+fn in_windows(program: &str) -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    login::in_wsl()
+        && std::env::split_paths(&path)
+            .filter(|dir| place::windows_drive(dir).is_some())
+            .any(|dir| {
+                ["", ".exe", ".cmd"]
+                    .iter()
+                    .any(|e| dir.join(format!("{program}{e}")).is_file())
+            })
+}
+
 /// Runs the agent in the project until it ends. `av` is on its `PATH`, for the hooks, even when
 /// this terminal does not have it yet; `AV_TOKEN` is this login's, whatever the terminal had.
 fn launch(agent: Agent, program: &str, job: &str, root: &Path, token: &str) -> Result<()> {
@@ -443,7 +471,10 @@ fn launch(agent: Agent, program: &str, job: &str, root: &Path, token: &str) -> R
         .as_deref()
         .and_then(Path::parent)
     {
-        let dirs = std::env::split_paths(&path).chain([dir.to_owned()]);
+        // first, before an older `av`
+        let dirs = [dir.to_owned()]
+            .into_iter()
+            .chain(std::env::split_paths(&path));
         path = std::env::join_paths(dirs).unwrap_or(path);
     }
     let mut cmd = Command::new(find(program).unwrap_or_else(|| program.into()));

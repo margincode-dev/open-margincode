@@ -92,9 +92,11 @@ if grep -qis microsoft /proc/sys/kernel/osrelease; then
 fi
 
 line=
-case ":$PATH:" in
-    *":$dir:"*) ;;
+first=$(command -v av || true)
+case "$first" in
+    "$dir/av") ;;
     *)
+        [ -z "$first" ] || say "another av is in $first: this one goes first in a new terminal"
         line="export PATH=\"$dir:\$PATH\""
         rc=
         case "${SHELL:-}" in

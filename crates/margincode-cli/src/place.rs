@@ -29,6 +29,10 @@ pub fn find(cwd: &Path, project: &str, from: &str, known: Option<PathBuf>) -> Re
     if let Some(known) = known {
         return Ok(Place::Copy(known));
     }
+    let here = cwd.join(&folder);
+    if root.is_none() && here.join(".git").exists() {
+        return Ok(Place::Copy(here));
+    }
     // a folder made for it by hand, or its files without git
     let to = if root.is_none() && is_named(&local::repo_name(cwd), &folder) {
         cwd.to_owned()
@@ -66,6 +70,13 @@ fn folder_name(project: &str) -> String {
     name.trim_end_matches('.').to_owned()
 }
 
+/// What of `path` is below a Windows drive as WSL shows it (`/mnt/c`).
+pub fn windows_drive(path: &Path) -> Option<&Path> {
+    let rest = path.strip_prefix("/mnt").ok()?;
+    let drive = rest.iter().next()?;
+    (drive.len() == 1).then(|| rest.strip_prefix(drive).ok())?
+}
+
 /// Windows and macOS take `Shop` and `shop` for one folder.
 fn is_named(name: &str, folder: &str) -> bool {
     name.eq_ignore_ascii_case(folder)
@@ -91,7 +102,8 @@ fn same_address(a: &str, b: &str) -> bool {
 }
 
 /// The folder a new project goes into: this one; beside another project, never inside it; and the
-/// home folder where a terminal opened in a system folder.
+/// home folder where a terminal opened in a system folder, or WSL's in Windows' own home, where
+/// a Linux tool is slow.
 fn beside(cwd: &Path, root: Option<&Path>, home: Option<&Path>) -> PathBuf {
     let at_home = |root: &Path| home.is_some_and(|home| home.starts_with(root));
     if let Some(parent) = root.filter(|root| !at_home(root)).and_then(Path::parent) {
@@ -101,7 +113,11 @@ fn beside(cwd: &Path, root: Option<&Path>, home: Option<&Path>) -> PathBuf {
         .to_string_lossy()
         .replace('\\', "/")
         .to_ascii_lowercase();
-    let system = cwd.parent().is_none() || path.ends_with("/windows/system32");
+    let windows_home = windows_drive(cwd).is_some_and(|rest| {
+        let rest: Vec<_> = rest.iter().collect();
+        rest.is_empty() || rest.len() <= 2 && rest[0].eq_ignore_ascii_case("users")
+    });
+    let system = cwd.parent().is_none() || path.ends_with("/windows/system32") || windows_home;
     match home {
         Some(home) if system => home.to_owned(),
         _ => cwd.to_owned(),
@@ -258,6 +274,10 @@ mod tests {
             ("/home/ana/code", Some("/home/ana"), "/home/ana/code"),
             ("/", None, "/home/ana"),
             ("/mnt/c/WINDOWS/system32", None, "/home/ana"),
+            ("/mnt/c", None, "/home/ana"),
+            ("/mnt/c/Users/Ana", None, "/home/ana"),
+            ("/mnt/c/Users/Ana/code", None, "/mnt/c/Users/Ana/code"),
+            ("/mnt/data", None, "/mnt/data"),
         ] {
             let got = beside(Path::new(cwd), root.map(Path::new), home);
             assert_eq!(got, Path::new(into), "{cwd}");

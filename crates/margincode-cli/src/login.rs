@@ -526,7 +526,7 @@ fn open_browser(url: &str, wsl: bool) {
 }
 
 /// Whether this Linux runs under Windows (WSL), by its kernel's name.
-fn in_wsl() -> bool {
+pub(crate) fn in_wsl() -> bool {
     cfg!(target_os = "linux")
         && std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| wsl_kernel(&r))
 }

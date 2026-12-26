@@ -431,6 +431,15 @@ async fn a_computer_without_the_project_gets_all_of_main_under_its_own_name() {
         git_out(&e.src_path, &[&count[..], &["main"]].concat())
     );
 
+    // with what was merged here and is nowhere else yet
+    merge_change(&e, "louder", "app/louder.txt", "LOUD\n").await;
+    let (status, body) = get(&e, "/v1/repos/demo/trunk/bundle").await;
+    assert_eq!(status, StatusCode::OK);
+    std::fs::write(file, body).unwrap();
+    git(&new, &["fetch", "-q", file, "main"]);
+    let merged = git_out(&new, &["show", "FETCH_HEAD:app/louder.txt"]);
+    assert_eq!(merged, "LOUD");
+
     let (status, _) = get(&e, "/v1/repos/nope/trunk/bundle").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(is_empty(&staging));

@@ -2766,6 +2766,8 @@ av watch --for opencode --model ollama/qwen3.6:35b
 - **Read the work before you merge it.** A small model can say it is done when it is not.
 - When Ollama stops in the middle of a task, OpenCode tries again for about a minute and a half,
   then ends, and what was done is kept. What needs a yes, such as reading `.env`, is refused at once.
+- **A task has no time limit.** A slow or stuck model works on until you press Ctrl+C, which ends the tool
+  and the watch; what was done is kept.
 - When the tool ends with an error on two tasks in a row, for example because Ollama stopped, the
   watch ends and leaves the other tasks alone. One task runs at a time, so the graphics card has
   one model to run.

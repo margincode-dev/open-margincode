@@ -120,18 +120,32 @@ function Install-Margincode {
         if ($noModify) {
             if (-not $onUserPath) { Say "$dir is not on your user PATH; add it to run av from a new terminal" }
         } else {
-            if (-not $onUserPath) {
+            # First, not last: an older av in another folder of the PATH would run instead.
+            $rest = @($entries | Where-Object { (Get-PathEntry $_) -ne $dir })
+            if (-not $entries -or (Get-PathEntry $entries[0]) -ne $dir) {
                 $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
                 if ($key.GetValueNames() -contains 'Path') { $kind = $key.GetValueKind('Path') }
-                $key.SetValue('Path', (($entries + $dir) -join ';'), $kind)
+                $userPath = (@($dir) + $rest) -join ';'
+                $key.SetValue('Path', $userPath, $kind)
                 # Tell Explorer the environment changed (setting any variable broadcasts it).
                 [Environment]::SetEnvironmentVariable('MARGINCODE_INSTALL_BROADCAST', '1', 'User')
                 [Environment]::SetEnvironmentVariable('MARGINCODE_INSTALL_BROADCAST', $null, 'User')
-                Say "added $dir to your user PATH (new terminals see it)"
+                Say "put $dir first in your user PATH (new terminals see it)"
             }
-            if (@($env:Path -split ';' | Where-Object { $_.Trim() } | ForEach-Object { Get-PathEntry $_ }) -notcontains $dir) {
-                $env:Path = (@($env:Path -split ';' | Where-Object { $_ }) + $dir) -join ';'
-            }
+            $env:Path = (@($dir) + @($env:Path -split ';' | Where-Object { $_.Trim() -and (Get-PathEntry $_) -ne $dir })) -join ';'
+        }
+
+        # Windows puts the PATH for all users before the user's own.
+        $before = $true
+        foreach ($entry in "$([Environment]::GetEnvironmentVariable('Path', 'Machine'));$userPath" -split ';') {
+            $folder = Get-PathEntry $entry
+            if (-not $folder) { continue }
+            if ($folder -eq $dir) { $before = $false; continue }
+            $other = @('av.exe', 'av.cmd', 'av.bat') | ForEach-Object { "$folder\$_" } |
+                Where-Object { Test-Path -LiteralPath $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
+            if (-not $other) { continue }
+            if ($before) { Say "another av is at $other, and a new terminal finds that one first: remove it, or run $dir\av.exe" }
+            else { Say "another av is at $other, not updated; av now runs the one just installed" }
         }
     } finally {
         if ($key) { $key.Close() }

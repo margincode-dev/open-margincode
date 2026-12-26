@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **`av watch` does tasks with OpenCode, also on a model of your own computer.** `av watch --for opencode
+  --model ollama/qwen3.6:35b` takes the project's tasks and has OpenCode 2 do them with a model that Ollama
+  runs: no plan and no key. `--model` works for Claude Code and Codex too. OpenCode has no reviewer and no
+  sandbox, so `av watch` says at the start that nothing checks its commands, and never picks it by itself.
+  Without `--model`, OpenCode goes on with another model when its own is not there. OpenCode 1 (npm
+  `opencode-ai`) is refused before a task is taken, and `av init --for opencode` says when it finds it. The steps:
+  "A model on your own computer" in `docs/reference.md`.
+
 ## 0.0.15 (2026-12-25)
 
 One line from a board now ends with your agent at work, a task added there finds an agent on your computer,

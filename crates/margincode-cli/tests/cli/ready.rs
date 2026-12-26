@@ -6,7 +6,8 @@ use std::time::{Duration, SystemTime};
 use super::*;
 
 /// A computer whose `claude` and `codex` are scripts: each appends its arguments, its `AV_AGENT` and
-/// what it was told to `calls`, then runs `does` in the folder it was started in.
+/// what it was told to `calls`, then runs `does` in the folder it was started in. `--version` prints
+/// the file beside it, if there is one.
 struct Computer {
     d: Daemon,
     project: TempDir,
@@ -24,7 +25,7 @@ impl Computer {
             let path = home.path().join(tool);
             let calls = home.path().join("calls");
             let script = format!(
-                "#!/bin/sh\n{{ echo \"$0 $* | $AV_AGENT\"; cat; }} >> {}\n{does}\n",
+                "#!/bin/sh\n[ \"$1\" = --version ] && exec cat \"$0.version\"\n{{ echo \"$0 $* | $AV_AGENT\"; cat; }} >> {}\n{does}\n",
                 calls.display()
             );
             std::fs::write(&path, script).unwrap();
@@ -394,4 +395,59 @@ fn a_finished_session_is_not_handed_what_someone_else_wrote() {
         said.contains("Add a footer") && said.contains("run `av next --item "),
         "{said}"
     );
+}
+
+#[test]
+fn watch_starts_opencode_only_when_it_is_named_and_says_that_nothing_checks_it() {
+    let c = Computer::new(&["opencode"], DOES_IT);
+    let o = c.watch(&c.here(), &["--once"]);
+    assert!(
+        !o.status.success() && err(&o).contains("`av watch --for opencode`"),
+        "{}",
+        err(&o)
+    );
+    assert_eq!(c.calls(), "", "the task is not taken");
+
+    let args = [
+        "--for",
+        "opencode",
+        "--model",
+        "ollama/qwen3.6:35b",
+        "--once",
+    ];
+    let got = ok(c.watch(&c.here(), &args));
+    assert!(got.contains("Ready. OpenCode on this computer"), "{got}");
+    assert!(
+        got.contains("It uses the model ollama/qwen3.6:35b."),
+        "{got}"
+    );
+    assert!(
+        got.contains("Nothing checks the commands OpenCode runs"),
+        "{got}"
+    );
+    assert!(!got.contains("another it can reach"), "{got}");
+    assert!(got.contains("Finished \"Improve greeting\"."), "{got}");
+    let calls = c.calls();
+    assert!(
+        calls.contains(
+            "/opencode run --standalone --title av task --model ollama/qwen3.6:35b | opencode\nav gave you"
+        ),
+        "{calls}"
+    );
+
+    let got = ok(c.watch(&c.here(), &["--for", "opencode", "--once"]));
+    assert!(got.contains("another it can reach"), "{got}");
+}
+
+#[test]
+fn watch_refuses_opencode_1_before_it_takes_a_task() {
+    let c = Computer::new(&["opencode"], DOES_IT);
+    std::fs::write(c.home.path().join("opencode.version"), "1.19.6\n").unwrap();
+    let o = c.watch(&c.here(), &["--for", "opencode", "--once"]);
+    assert!(
+        !o.status.success() && err(&o).contains("this is OpenCode 1"),
+        "{}",
+        err(&o)
+    );
+    assert!(!c.calls().contains("av gave you"), "{}", c.calls());
 }

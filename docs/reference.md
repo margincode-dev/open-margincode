@@ -2666,7 +2666,9 @@ own work start a task by itself.
   tasks as they are added and starts your own tool on each, with nobody at the keyboard: Claude
   Code (`claude --permission-mode auto -p`, whose safety check still reviews what it runs) or Codex
   (`codex exec --approve-for-me`, in its sandbox). `--for claude|codex` picks one; without it, the
-  one that is installed. It says at the start that it works without asking and uses your plan or
+  one that is installed. `--for opencode` uses OpenCode, also with a model on your own computer
+  ([A model on your own computer](#a-model-on-your-own-computer-opencode-and-ollama)). `--model M`
+  is the model, by the tool's own name for it. It says at the start that it works without asking and uses your plan or
   key. One task is done at a time on the computer, also with a watch in each of two projects;
   `--max-agents N` allows more. A task the tool does not finish is not tried again by that watch;
   its work is sent and kept, and the watch says in which folder. When the tool ends with an error on
@@ -2696,6 +2698,39 @@ goes into the project's `.git/info/exclude`, so git does not list it. A task tha
 you goes on in the folder it had. When a new checkout is made, those of merged or abandoned tasks
 are removed if their last use is over a day ago and nothing in them was left unsent; files git
 ignores, such as build output, go with them. See [An agent on another host](#an-agent-on-another-host).
+
+### A model on your own computer (OpenCode and Ollama)
+
+`av watch` can have a model on your own computer do the project's tasks, with no plan and no key:
+[OpenCode](https://opencode.ai) is the tool, [Ollama](https://ollama.com) runs the model.
+
+1. Install OpenCode 2: `npm install -g @opencode/cli`. `opencode --version` must say `v2`. The npm
+   package `opencode-ai` is OpenCode 1, which `av` does not work with.
+2. Install Ollama and get a model that can call tools: `ollama pull qwen3.6:35b` (23 GB).
+3. Give the model room. The task, the notes and the files it reads must fit in Ollama's context
+   length, and what does not fit is cut without a word. Set 64,000 tokens or more in the Ollama
+   app's settings, or start it with `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`. `ollama ps` shows
+   the length in use.
+4. In your project's folder:
+
+```bash
+av init --for opencode            # once; on a board you sign in to: av login ADDRESS --for opencode
+opencode models | grep ollama     # OpenCode finds Ollama's models by itself
+av watch --for opencode --model ollama/qwen3.6:35b
+```
+
+- **Always name the model.** With `--model`, OpenCode uses that model or stops with an error.
+  Without it, OpenCode takes the one in its settings, and when that one is not there (Ollama is
+  not running), it goes on with another model it can reach, which may be one in the cloud.
+- **Nothing checks what OpenCode runs.** Claude Code has a reviewer and Codex a sandbox; OpenCode
+  has neither, so a shell command runs with all your rights. `av watch` keeps its file tools inside
+  the task's folder and turns its web tools off, and that does not bind the shell. A small model
+  follows a bad instruction in a file more easily than a large one. So `av watch` never picks
+  OpenCode by itself, says this at the start, and is best kept to tasks you wrote.
+- **Read the work before you merge it.** A small model can say it is done when it is not.
+- When the tool ends with an error on two tasks in a row, for example because Ollama stopped, the
+  watch ends and leaves the other tasks alone. One task runs at a time, so the graphics card has
+  one model to run.
 
 ### Many agents at once
 

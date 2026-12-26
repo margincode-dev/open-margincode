@@ -1,11 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.0.16 (2026-12-26)
+
+The line from a board now brings the project with it, so you clone nothing yourself, and the `av` you just
+installed is the one that runs. `av watch` can work with OpenCode, also on a model of your own computer.
+After the update run `av up`, as always; your notes stay, and there is no change to the database.
+
+**What leaves your computer.** One thing is new: when `av start` stops, it tells the website your line came
+from where, in one word (see below).
 
 - **Windows: the `av` just installed is the one that runs.** `install.ps1` put its folder last in `PATH`,
   so an older `av` in another folder ran instead, and the board's line ended in
   `unrecognized subcommand 'start'`. The folder now goes first, and the installer names any other `av`
-  it finds. (The script is served from `main`: this needs no new release.)
+  it finds. `av.exe` also has its version in Windows' file properties (it said 0.0.0.0).
 - **A project your workspace has needs no clone of your own.** The board's line, pasted in any folder,
   gets the project from the workspace into a new folder of its name, connects your tool there and
   starts it. It shows the folder before it asks, uses the copy you have when there is one, and never
@@ -18,6 +25,13 @@
   opened in Windows' own home gets the project in the Linux home, where git is much faster.
 - **The newest `av` wins over an older one on `PATH`.** `install.sh` puts its folder first and names the other
   copy, and the agent `av start` opens finds the `av` that opened it.
+- **`av watch` does tasks with OpenCode, also on a model of your own computer.** `av watch --for opencode
+  --model ollama/qwen3.6:35b` takes the project's tasks and has OpenCode 2 do them with a model that Ollama
+  runs: no plan and no key. `--model` works for Claude Code and Codex too. OpenCode has no reviewer and no
+  sandbox, so `av watch` says at the start that nothing checks its commands, and never picks it by itself.
+  Without `--model`, OpenCode goes on with another model when its own is not there. OpenCode 1 (npm
+  `opencode-ai`) is refused before a task is taken, and `av init --for opencode` says when it finds it. The steps:
+  "A model on your own computer" in `docs/reference.md`.
 
 ## 0.0.15 (2026-12-25)
 

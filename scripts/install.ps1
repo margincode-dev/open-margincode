@@ -2,7 +2,7 @@
 #
 #   irm https://open.margincode.dev/install.ps1 | iex
 #
-# MARGINCODE_VERSION      a release tag (`release/0.0.15`, `v0.1.0`); default: the newest release,
+# MARGINCODE_VERSION      a release tag (`release/0.0.16`, `v0.1.0`); default: the newest release,
 #                         pre-releases included
 # MARGINCODE_INSTALL_DIR  where the binaries go; default: %LOCALAPPDATA%\margincode\bin
 # MARGINCODE_NO_MODIFY_PATH=1  leave the user PATH as it is
@@ -141,6 +141,8 @@ function Install-Margincode {
             $folder = Get-PathEntry $entry
             if (-not $folder) { continue }
             if ($folder -eq $dir) { $before = $false; continue }
+            # A network folder that does not answer would make this wait.
+            if ($folder.StartsWith('\\')) { continue }
             $other = @('av.exe', 'av.cmd', 'av.bat') | ForEach-Object { "$folder\$_" } |
                 Where-Object { Test-Path -LiteralPath $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
             if (-not $other) { continue }

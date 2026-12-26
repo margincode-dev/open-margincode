@@ -13,6 +13,8 @@ Set-Content "$old\av.cmd" '@echo the old av'
 $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 $user = [Environment]::GetEnvironmentVariable('Path', 'User')
 $window = $env:Path
+# Without it, each run asks GitHub for the newest release, which it allows 60 times an hour.
+$env:MARGINCODE_VERSION = 'release/0.0.15'
 $script:wrong = 0
 
 function Check([string]$what, [bool]$ok) {
@@ -51,6 +53,10 @@ try {
     $r = Install $user "$old;$machine"
     Check 'an older av for all users: this window' ($r.here -like 'margincode *')
     Check 'an older av for all users: it says a new terminal finds that one' ($r.said -like "*$old\av.cmd, and a new terminal finds that one first*")
+
+    $r = Install "a|b<c>;zz:\nowhere;\\?\bad;::;$old;$user" $machine
+    Check 'entries that are no path: this window' ($r.here -like 'margincode *')
+    Check 'entries that are no path: the script goes on to its end' ($r.said -like '*details:*' -and $r.said -like '*another av is at*')
 } finally {
     [Environment]::SetEnvironmentVariable('Path', $machine, 'Machine')
     [Environment]::SetEnvironmentVariable('Path', $user, 'User')

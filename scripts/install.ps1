@@ -141,6 +141,8 @@ function Install-Margincode {
             $folder = Get-PathEntry $entry
             if (-not $folder) { continue }
             if ($folder -eq $dir) { $before = $false; continue }
+            # A network folder that does not answer would make this wait.
+            if ($folder.StartsWith('\\')) { continue }
             $other = @('av.exe', 'av.cmd', 'av.bat') | ForEach-Object { "$folder\$_" } |
                 Where-Object { Test-Path -LiteralPath $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
             if (-not $other) { continue }

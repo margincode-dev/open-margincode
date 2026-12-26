@@ -2759,10 +2759,13 @@ av watch --for opencode --model ollama/qwen3.6:35b
   not running), it goes on with another model it can reach, which may be one in the cloud.
 - **Nothing checks what OpenCode runs.** Claude Code has a reviewer and Codex a sandbox; OpenCode
   has neither, so a shell command runs with all your rights. `av watch` keeps its file tools inside
-  the task's folder and turns its web tools off, and that does not bind the shell. A small model
+  the task's folder and turns its web tools off. That does not bind the shell, and a `policies` entry
+  in your or the project's OpenCode settings that allows them wins. A small model
   follows a bad instruction in a file more easily than a large one. So `av watch` never picks
   OpenCode by itself, says this at the start, and is best kept to tasks you wrote.
 - **Read the work before you merge it.** A small model can say it is done when it is not.
+- When Ollama stops in the middle of a task, OpenCode tries again for about a minute and a half,
+  then ends, and what was done is kept. What needs a yes, such as reading `.env`, is refused at once.
 - When the tool ends with an error on two tasks in a row, for example because Ollama stopped, the
   watch ends and leaves the other tasks alone. One task runs at a time, so the graphics card has
   one model to run.

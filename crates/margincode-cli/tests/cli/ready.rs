@@ -399,7 +399,8 @@ fn a_finished_session_is_not_handed_what_someone_else_wrote() {
 
 #[test]
 fn watch_starts_opencode_only_when_it_is_named_and_says_that_nothing_checks_it() {
-    let c = Computer::new(&["opencode"], DOES_IT);
+    let does = format!("echo \"$OPENCODE_CONFIG_CONTENT\" > \"$0.config\"\n{DOES_IT}");
+    let c = Computer::new(&["opencode"], &does);
     let o = c.watch(&c.here(), &["--once"]);
     assert!(
         !o.status.success() && err(&o).contains("`av watch --for opencode`"),
@@ -434,6 +435,16 @@ fn watch_starts_opencode_only_when_it_is_named_and_says_that_nothing_checks_it()
         ),
         "{calls}"
     );
+    // permissions alone give way to an agent's own in the project's OpenCode settings
+    let config = std::fs::read_to_string(c.home.path().join("opencode.config")).unwrap();
+    let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+    for tool in ["external_directory:*", "webfetch:*", "websearch:*"] {
+        let deny = serde_json::json!({"action": "tool.use", "resource": tool, "effect": "deny"});
+        assert!(
+            config["policies"].as_array().unwrap().contains(&deny),
+            "{config}"
+        );
+    }
 
     let got = ok(c.watch(&c.here(), &["--for", "opencode", "--once"]));
     assert!(got.contains("another it can reach"), "{got}");

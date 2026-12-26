@@ -56,8 +56,10 @@ const TOOLS: [Tool; 3] = [
         checked: true,
     },
     // opencode.ai/docs/permissions: it has neither, a shell command runs as the person. The rules
-    // bind its own file and web tools only. `--standalone` is a server of its own, which gets this
-    // environment; `--title` saves the model a call that makes one up.
+    // bind its own file and web tools only. They are policies, as an agent's permissions in the
+    // project's settings outrank these permissions; those hide the web tools from the model.
+    // `--standalone` is a server of its own, which gets this environment; `--title` saves the model
+    // a call that makes one up.
     Tool {
         agent: Agent::Opencode,
         program: "opencode",
@@ -65,7 +67,7 @@ const TOOLS: [Tool; 3] = [
         args: &["run", "--standalone", "--title", "av task"],
         env: &[(
             "OPENCODE_CONFIG_CONTENT",
-            r#"{"permissions":[{"action":"external_directory","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"}]}"#,
+            r#"{"permissions":[{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"}],"policies":[{"action":"tool.use","resource":"external_directory:*","effect":"deny"},{"action":"tool.use","resource":"webfetch:*","effect":"deny"},{"action":"tool.use","resource":"websearch:*","effect":"deny"}]}"#,
         )],
         checked: false,
     },

@@ -12,8 +12,8 @@ changes, every address it contacts, what we can't promise, and how to check each
 - If you sign in to a server, it sends that server what [this list](#if-you-connect-to-margincode-cloud) says.
 - `av uninstall`, `av down` and three deletes remove it.
 
-This describes version 0.0.15. We recorded every file and every connection of version 0.0.14 during real
-installs, agent sessions, sign-ins and removals on Linux. What is new in 0.0.15 comes from its code and from
+This describes version 0.0.16. We recorded every file and every connection of version 0.0.14 during real
+installs, agent sessions, sign-ins and removals on Linux. What is new since then comes from its code and from
 tries of each new part, not from a new recording. We have not recorded macOS or Windows.
 
 ## What it contacts

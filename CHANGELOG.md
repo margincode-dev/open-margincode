@@ -1,11 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.0.16 (2026-12-26)
+
+The line from a board now brings the project with it, so you clone nothing yourself, and the `av` you just
+installed is the one that runs. `av watch` can work with OpenCode, also on a model of your own computer.
+After the update run `av up`, as always; your notes stay, and there is no change to the database.
+
+**What leaves your computer.** One thing is new: when `av start` stops, it tells the website your line came
+from where, in one word (see below).
 
 - **Windows: the `av` just installed is the one that runs.** `install.ps1` put its folder last in `PATH`,
   so an older `av` in another folder ran instead, and the board's line ended in
   `unrecognized subcommand 'start'`. The folder now goes first, and the installer names any other `av`
-  it finds. (The script is served from `main`: this needs no new release.)
+  it finds. `av.exe` also has its version in Windows' file properties (it said 0.0.0.0).
 - **A project your workspace has needs no clone of your own.** The board's line, pasted in any folder,
   gets the project from the workspace into a new folder of its name, connects your tool there and
   starts it. It shows the folder before it asks, uses the copy you have when there is one, and never

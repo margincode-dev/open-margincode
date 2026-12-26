@@ -18,6 +18,13 @@
   opened in Windows' own home gets the project in the Linux home, where git is much faster.
 - **The newest `av` wins over an older one on `PATH`.** `install.sh` puts its folder first and names the other
   copy, and the agent `av start` opens finds the `av` that opened it.
+- **`av watch` does tasks with OpenCode, also on a model of your own computer.** `av watch --for opencode
+  --model ollama/qwen3.6:35b` takes the project's tasks and has OpenCode 2 do them with a model that Ollama
+  runs: no plan and no key. `--model` works for Claude Code and Codex too. OpenCode has no reviewer and no
+  sandbox, so `av watch` says at the start that nothing checks its commands, and never picks it by itself.
+  Without `--model`, OpenCode goes on with another model when its own is not there. OpenCode 1 (npm
+  `opencode-ai`) is refused before a task is taken, and `av init --for opencode` says when it finds it. The steps:
+  "A model on your own computer" in `docs/reference.md`.
 
 ## 0.0.15 (2026-12-25)
 

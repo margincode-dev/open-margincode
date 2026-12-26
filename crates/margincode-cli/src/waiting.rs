@@ -54,10 +54,17 @@ pub fn look(client: &Client, agent: &str, repo: &str, session: &str) -> Result<W
 
 fn task(v: &Value) -> Option<Task> {
     let id = v["backlog_id"].as_str().or_else(|| v["task_id"].as_str())?;
+    // `from` ends up in `key()` and so in a file name under `told/`, created by the session-start
+    // hook without asking; accept only a plain lowercase word so a hostile daemon cannot make the
+    // join escape that directory.
+    let from = v["from"].as_str()?;
+    if !crate::local::is_plain_word(from) {
+        return None;
+    }
     Some(Task {
         id: uuid::Uuid::parse_str(id).ok()?.to_string(),
         title: plain(v["title"].as_str()?),
-        from: v["from"].as_str()?.to_owned(),
+        from: from.to_owned(),
         by: v["by"].as_str().filter(|_| v["own"] == false).map(plain),
     })
 }
@@ -265,6 +272,23 @@ mod tests {
                 })
                 .collect(),
             total,
+        }
+    }
+
+    #[test]
+    fn a_tasks_from_cannot_escape_the_told_directory() {
+        let valid = json!({"task_id": uuid::Uuid::new_v4().to_string(),
+                           "title": "Add a footer", "from": "handoff"});
+        let t = task(&valid).expect("a plain from is kept");
+        // the key is a file name under told/: it must stay a single safe segment
+        assert_eq!(t.key(), format!("{}.handoff", t.id));
+        assert!(!t.key().contains(['/', '\\']));
+
+        // a hostile daemon tries to write outside told/ through `from`
+        let id = uuid::Uuid::new_v4().to_string();
+        for bad in ["../../evil", "..\\evil", "a/b", "changes requested", ".."] {
+            let v = json!({"task_id": id, "title": "x", "from": bad});
+            assert!(task(&v).is_none(), "from {bad:?} must be refused");
         }
     }
 

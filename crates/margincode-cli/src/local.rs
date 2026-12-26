@@ -18,6 +18,30 @@ const UP_TIMEOUT: Duration = Duration::from_secs(180);
 /// The daemon stops its Postgres before it exits.
 const DOWN_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// A commit id a server sent, safe to use as a path segment: non-empty and hexadecimal only.
+/// A runner joins this onto its work directory and deletes that directory whole, so anything
+/// but hex (`..`, a separator, a drive letter) could escape it.
+pub fn is_change_id(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A relative path a server sent, safe to join onto a local directory: non-empty, and every
+/// component a plain name. Splits on both `/` and `\` so a Windows separator cannot slip through,
+/// and refuses an empty component (so a leading separator, i.e. an absolute path), `.`, `..`, a
+/// drive letter (`:`) and a NUL.
+pub fn is_plain_relpath(s: &str) -> bool {
+    !s.is_empty()
+        && s.split(['/', '\\'])
+            .all(|seg| !seg.is_empty() && seg != "." && seg != ".." && !seg.contains([':', '\0']))
+}
+
+/// A short machine word a server sent, safe as part of a local file name: non-empty, lowercase
+/// ASCII letters and `_` only. Used for the reasons a task waits (`handoff`, `changes_requested`,
+/// …), which a session-start hook turns into a file name without asking.
+pub fn is_plain_word(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+}
+
 pub fn av_home() -> PathBuf {
     margincode_agentrun::slots::av_home()
 }
@@ -1942,6 +1966,51 @@ pub fn seed_memory_or_warn(client: &Client, repo: &str, rules: bool, mine: usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_id_is_hex_only() {
+        assert!(is_change_id("0a1b2c3d4e5f"));
+        assert!(is_change_id("DEADBEEF"));
+        // a hostile daemon tries to escape the work directory it is about to delete
+        assert!(!is_change_id(""));
+        assert!(!is_change_id(".."));
+        assert!(!is_change_id("../../etc"));
+        assert!(!is_change_id("..\\..\\etc")); // Windows separator
+        assert!(!is_change_id("C:\\x")); // Windows drive
+        assert!(!is_change_id("a/b"));
+        assert!(!is_change_id("xyz")); // not hex
+    }
+
+    #[test]
+    fn a_server_file_path_is_a_plain_relative_path() {
+        assert!(is_plain_relpath("src/main.rs"));
+        assert!(is_plain_relpath("a/b/c.txt"));
+        // traversal, in both separators
+        assert!(!is_plain_relpath("../secret"));
+        assert!(!is_plain_relpath("a/../../secret"));
+        assert!(!is_plain_relpath("..\\secret")); // Windows separator, no '/' to split on
+        assert!(!is_plain_relpath("a\\..\\b"));
+        // absolute, in both forms
+        assert!(!is_plain_relpath("/etc/passwd"));
+        assert!(!is_plain_relpath("\\windows\\system32"));
+        // a Windows drive letter
+        assert!(!is_plain_relpath("C:\\x"));
+        assert!(!is_plain_relpath("C:/x"));
+        assert!(!is_plain_relpath(""));
+        assert!(!is_plain_relpath("."));
+    }
+
+    #[test]
+    fn a_wait_reason_is_a_plain_lowercase_word() {
+        assert!(is_plain_word("handoff"));
+        assert!(is_plain_word("changes_requested"));
+        assert!(!is_plain_word(""));
+        assert!(!is_plain_word("../../evil"));
+        assert!(!is_plain_word("..\\evil")); // Windows separator
+        assert!(!is_plain_word("a/b"));
+        assert!(!is_plain_word("Handoff")); // uppercase
+        assert!(!is_plain_word("a.b"));
+    }
 
     #[test]
     fn repo_in_takes_the_repo_imported_from_this_root_over_one_of_the_same_name() {

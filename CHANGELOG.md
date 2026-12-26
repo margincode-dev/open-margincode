@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Windows: the `av` just installed is the one that runs.** `install.ps1` put its folder last in `PATH`,
+  so an older `av` in another folder ran instead, and the board's line ended in
+  `unrecognized subcommand 'start'`. The folder now goes first, and the installer names any other `av`
+  it finds. (The script is served from `main`: this needs no new release.)
+
 ## 0.0.15 (2026-12-25)
 
 One line from a board now ends with your agent at work, a task added there finds an agent on your computer,

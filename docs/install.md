@@ -33,7 +33,8 @@ irm https://open.margincode.dev/install.ps1 | iex
 
 `scripts/install.ps1` downloads the newest release's zip and its `.sha256` from GitHub Releases,
 checks the SHA-256 (nothing is installed on a mismatch), copies the two programs into
-`%LOCALAPPDATA%\margincode\bin` and adds that folder to your user `PATH`. `MARGINCODE_VERSION`
+`%LOCALAPPDATA%\margincode\bin` and puts that folder first in your user `PATH`, so that an older `av`
+elsewhere does not run instead (it names one that it finds). `MARGINCODE_VERSION`
 picks a release tag, `MARGINCODE_INSTALL_DIR` another folder, and `MARGINCODE_NO_MODIFY_PATH=1`
 leaves `PATH` alone. Windows on Arm installs the x64 build, which runs emulated.
 

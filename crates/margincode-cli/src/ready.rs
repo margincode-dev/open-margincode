@@ -1,9 +1,9 @@
 //! `av watch` without a command: this computer takes a project's tasks as they are added, and the
-//! person's own Claude Code or Codex does them, one at a time, with nobody at the keyboard.
+//! person's own Claude Code, Codex or OpenCode does them, one at a time, with nobody at the keyboard.
 
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ use crate::handed::{Folder, Handed};
 use crate::start::find;
 use crate::{local, login, remote, show, waiting};
 
-/// A tool whose documentation gives a way to work alone that still checks what it runs.
+/// A tool that can work alone.
 struct Tool {
     agent: Agent,
     program: &'static str,
@@ -22,9 +22,13 @@ struct Tool {
     name: &'static str,
     /// To read the prompt from its standard input.
     args: &'static [&'static str],
+    env: &'static [(&'static str, &'static str)],
+    /// Something looks at what it runs (a reviewer, a sandbox). A tool without it is never picked
+    /// for the person: they name it, and are told.
+    checked: bool,
 }
 
-const TOOLS: [Tool; 2] = [
+const TOOLS: [Tool; 3] = [
     // code.claude.com/docs/en/permission-modes: edits in the folder and the allowed commands run,
     // a classifier reviews the rest
     Tool {
@@ -38,6 +42,8 @@ const TOOLS: [Tool; 2] = [
             "auto",
             "-p",
         ],
+        env: &[],
+        checked: true,
     },
     // developers.openai.com/codex/noninteractive: a sandbox that writes to the folder only, and a
     // reviewer for what needs more
@@ -46,6 +52,22 @@ const TOOLS: [Tool; 2] = [
         program: "codex",
         name: "codex",
         args: &["exec", "--approve-for-me", "-"],
+        env: &[],
+        checked: true,
+    },
+    // opencode.ai/docs/permissions: it has neither, a shell command runs as the person. The rules
+    // bind its own file and web tools only. `--standalone` is a server of its own, which gets this
+    // environment; `--title` saves the model a call that makes one up.
+    Tool {
+        agent: Agent::Opencode,
+        program: "opencode",
+        name: "opencode",
+        args: &["run", "--standalone", "--title", "av task"],
+        env: &[(
+            "OPENCODE_CONFIG_CONTENT",
+            r#"{"permissions":[{"action":"external_directory","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"}]}"#,
+        )],
+        checked: false,
     },
 ];
 
@@ -55,6 +77,7 @@ pub struct Ready {
     root: PathBuf,
     tool: &'static Tool,
     program: PathBuf,
+    model: Option<String>,
     /// Also takes what other people and agents wrote.
     anyone: bool,
     /// The daemon can tell who wrote a task.
@@ -80,23 +103,28 @@ fn tool(asked: Option<Agent>) -> Result<(&'static Tool, PathBuf)> {
     let Some(asked) = asked else {
         return TOOLS
             .iter()
+            .filter(|t| t.checked)
             .find_map(|t| Some((t, find(t.program)?)))
             .ok_or_else(|| {
                 fail(
                     "neither Claude Code nor Codex is installed here (no `claude` or `codex` \
-                     command). Another agent CLI works with its own command: `av watch --agent \
-                     NAME -- <command>`",
+                     command). `av watch --for opencode` uses OpenCode. Another agent CLI works with \
+                     its own command: `av watch --agent NAME -- <command>`",
                 )
             });
     };
     let Some(tool) = TOOLS.iter().find(|t| t.agent == asked) else {
         return Err(fail(format!(
-            "av watch starts Claude Code and Codex by itself. For {}, give it the command: `av \
-             watch --agent NAME -- <command>`",
+            "av watch starts Claude Code, Codex and OpenCode by itself. For {}, give it the \
+             command: `av watch --agent NAME -- <command>`",
             asked.name()
         )));
     };
     match find(tool.program) {
+        Some(program) if tool.agent == Agent::Opencode && is_opencode_1(&program) => Err(fail(
+            "this is OpenCode 1, and av works with OpenCode 2: install it as \
+             https://opencode.ai/docs says, then run `av init --for opencode`",
+        )),
         Some(program) => Ok((tool, program)),
         None => Err(fail(format!(
             "{} is not installed here (no `{}` command)",
@@ -106,12 +134,24 @@ fn tool(asked: Option<Agent>) -> Result<(&'static Tool, PathBuf)> {
     }
 }
 
+/// OpenCode 1 (npm `opencode-ai`) prints `1.19.6`, OpenCode 2 `opencode v2.6.7`. It has no
+/// `--standalone`, and does not read the MCP entry `av init` writes.
+pub fn is_opencode_1(program: &Path) -> bool {
+    Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|o| o.stdout.starts_with(b"1."))
+}
+
 impl Ready {
-    /// For the project of the folder `cwd`; `named` is `--agent` or `AV_AGENT` when given.
+    /// For the project of the folder `cwd`; `named` is `--agent` or `AV_AGENT` when given, `model`
+    /// the tool's own name of a model.
     pub fn here(
         client: &Client,
         repo: Option<&str>,
         asked: Option<Agent>,
+        model: Option<&str>,
         named: Option<&str>,
         anyone: bool,
         cwd: &Path,
@@ -138,6 +178,7 @@ impl Ready {
             root,
             tool,
             program,
+            model: model.map(str::to_owned),
             anyone,
             knows,
             others: AtomicU64::new(0),
@@ -200,10 +241,26 @@ impl Ready {
     /// `at_once`: how many agents may run on this computer.
     pub fn print(&self, at_once: u32) {
         let (tool, repo) = (self.tool_name(), &self.repo);
+        let uses = match &self.model {
+            Some(model) => format!("It uses the model {model}."),
+            None => format!("That uses your own {tool} plan or key."),
+        };
         println!(
             "Ready. {tool} on this computer takes the tasks of {repo} by itself from now on and \
-             does them without asking you. That uses your own {tool} plan or key."
+             does them without asking you. {uses}"
         );
+        if !self.tool.checked {
+            println!(
+                "Nothing checks the commands {tool} runs: they can do on this computer what you \
+                 can. Give it only tasks you trust."
+            );
+            if self.model.is_none() {
+                println!(
+                    "It uses the model set in {tool}, and when that one is not there, another it \
+                     can reach, also one in the cloud. `--model ollama/NAME` allows only that one."
+                );
+            }
+        }
         match at_once {
             1 => println!(
                 "One task at a time on this computer, each in its own copy of the project."
@@ -265,6 +322,8 @@ impl Ready {
         let mut command = Command::new(&self.program);
         command
             .args(self.tool.args)
+            .args(self.model.iter().flat_map(|m| ["--model", m]))
+            .envs(self.tool.env.iter().copied())
             .current_dir(&task.dir)
             .stdin(prompt);
         Ok(command)

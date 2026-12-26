@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 
 use crate::agents::{self, Agent};
 use crate::client::{CliError, Client, Result, VERSION, older};
+use crate::ready::is_opencode_1;
+use crate::start::find;
 
 /// First start may unpack Postgres and run initdb.
 const UP_TIMEOUT: Duration = Duration::from_secs(180);
@@ -736,6 +738,12 @@ pub(crate) fn wire(
                 let plugin = agents::install_opencode_plugin(config_dir, &av_bin)?;
                 println!("OpenCode plugin: {}", plugin.display());
                 agents::install_opencode(&path, &mcp_url, named.unwrap_or("opencode"), token)?;
+                if find("opencode").is_some_and(|p| is_opencode_1(&p)) {
+                    println!(
+                        "The `opencode` here is OpenCode 1, and av works with OpenCode 2: \
+                         install it as https://opencode.ai/docs says"
+                    );
+                }
             }
             Agent::McpJson => agents::install_mcp_json(&path, &mcp_url, agent_name, token_set)?,
         }

@@ -821,10 +821,14 @@ enum Cmd {
         /// per watch; it counts as a run.
         #[arg(long, value_name = "D", value_parser = dream::parse_every, requires = "repo")]
         dream: Option<std::time::Duration>,
-        /// Without a command: the tool that does the tasks, `claude` or `codex` (default: the
-        /// one that is installed, `claude` when both are).
+        /// Without a command: the tool that does the tasks, `claude`, `codex` or `opencode`
+        /// (default: `claude` or `codex`, the one that is installed, `claude` when both are).
         #[arg(long = "for", value_name = "TOOL", conflicts_with = "cmd")]
         tool: Option<agents::Agent>,
+        /// Without a command: the model the tool uses, by the tool's own name for it, e.g.
+        /// `--for opencode --model ollama/qwen3.6:35b` for one on this computer.
+        #[arg(long, conflicts_with = "cmd")]
+        model: Option<String>,
         /// Without a command: also take tasks that other people and agents wrote. Without it, on
         /// a board with members, only what you added or accepted: a task's text is an
         /// instruction to your tool. A command always gets every task that fits.
@@ -4965,6 +4969,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
             max_agents,
             dream,
             tool,
+            model,
             anyone,
             cmd,
         } => {
@@ -4976,8 +4981,15 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
                     ));
                 }
                 let named = hook::agent_named().then_some(cli.agent.as_str());
-                let ready =
-                    ready::Ready::here(&client, repo.as_deref(), *tool, named, *anyone, &cwd()?)?;
+                let ready = ready::Ready::here(
+                    &client,
+                    repo.as_deref(),
+                    *tool,
+                    model.as_deref(),
+                    named,
+                    *anyone,
+                    &cwd()?,
+                )?;
                 ready.print(*max_agents.get_or_insert(1));
                 watch::Work::Tasks(ready)
             } else {

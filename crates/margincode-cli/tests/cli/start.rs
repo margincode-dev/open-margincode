@@ -518,6 +518,84 @@ fn start_leaves_no_folder_when_the_project_does_not_come() {
     assert!(std::fs::read_dir(code.path()).unwrap().next().is_none());
 }
 
+/// Somebody saves a file into the project's folder while `av start` works: a `git` that does it at
+/// its `nth` call with the word `at`, and then fails the command `fails`.
+#[cfg(unix)]
+fn start_shop_while_a_file_lands(
+    (s, home, cwd): (&LoginServer, &Path, &Path),
+    (at, nth): (&str, u32),
+    fails: &str,
+) -> Output {
+    let bin = TempDir::new().unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let script = format!(
+        "#!/bin/sh\nPATH='{path}'\ncase \" $* \" in *' {at} '*)\n\
+         echo x >> '{bin}/calls'\n\
+         if [ \"$(wc -l < '{bin}/calls')\" -eq {nth} ]; then\n\
+         mkdir -p '{cwd}/shop/photos'; echo mine > '{cwd}/shop/photos/one.txt'; \
+         echo mine > '{cwd}/shop/app.py'; fi;; esac\n\
+         case \" $* \" in *' {fails} '*) exit 1;; esac\nexec git \"$@\"\n",
+        bin = bin.path().display(),
+        cwd = cwd.display(),
+    );
+    write_script(&bin.path().join("git"), &script);
+    let path = format!("{}:{path}", bin.path().display());
+    let args = ["start", &s.url, "FOR-shop", "--yes", "--no-launch"];
+    av_signed(home, cwd, &[("PATH", &path)], &args)
+}
+
+/// Exactly what [`start_shop_while_a_file_lands`] put there.
+#[cfg(unix)]
+fn only_theirs(shop: &Path) {
+    let mut names: Vec<_> = std::fs::read_dir(shop)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["app.py", "photos"]);
+    for file in ["app.py", "photos/one.txt"] {
+        assert_eq!(std::fs::read(shop.join(file)).unwrap(), b"mine\n");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn start_looks_at_the_folder_again_after_the_yes() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let _there = shop_there(&d);
+    let (s, home, code) = (
+        setup_server(&d),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    );
+    // the second one is made when the folder was found free, just before the question
+    let place = (&s, home.path(), code.path());
+    let o = start_shop_while_a_file_lands(place, ("--show-toplevel", 2), "nothing");
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(err(&o).contains("is there already"), "{}", err(&o));
+    assert!(s.seen("POST /auth/cli/token").is_empty(), "code still good");
+    only_theirs(&code.path().join("shop"));
+}
+
+#[cfg(unix)]
+#[test]
+fn start_takes_away_only_what_it_wrote() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let _there = shop_there(&d);
+    // the project does not come, or it comes and finds the folder taken
+    for fails in ["fetch", "nothing"] {
+        let (s, home, code) = (
+            setup_server(&d),
+            TempDir::new().unwrap(),
+            TempDir::new().unwrap(),
+        );
+        let place = (&s, home.path(), code.path());
+        let o = start_shop_while_a_file_lands(place, ("init", 1), fails);
+        assert!(!o.status.success(), "{fails}: {}", out(&o));
+        only_theirs(&code.path().join("shop"));
+    }
+}
+
 /// Signed in to `d` in `repo`, with no agent wired and no project sent.
 fn signed_in(d: &Daemon, home: &Path, repo: &Path) {
     let canonical = repo.canonicalize().unwrap();

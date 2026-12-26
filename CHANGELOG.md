@@ -9,7 +9,7 @@
 - **A project your workspace has needs no clone of your own.** The board's line, pasted in any folder,
   gets the project from the workspace into a new folder of its name, connects your tool there and
   starts it. It shows the folder before it asks, uses the copy you have when there is one, and never
-  writes into a folder with other files. No sign-in to GitHub is needed for that, and `git push`
+  writes into a folder with other files, or deletes one that came there meanwhile. No sign-in to GitHub is needed for that, and `git push`
   still goes to the project's own address. Needs a board and a daemon of this release.
 - **`av start` says how to install `git`** when it is missing, and offers to install Claude Code for you.
 - **The board knows where `av start` stopped** and shows what to do next. `av` sends it one word (`git`,

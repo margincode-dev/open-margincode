@@ -42,18 +42,26 @@ pub fn find(cwd: &Path, project: &str, from: &str, known: Option<PathBuf>) -> Re
     if to.join(".git").exists() {
         return Ok(Place::Copy(to));
     }
-    let free = match std::fs::read_dir(&to) {
-        Ok(mut files) => files.next().is_none(),
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-    };
-    if !free {
-        return Err(fail(format!(
-            "{} is there already and is no git repository, so {project} was not put into it. Go \
-             to another folder and paste the line again: it stays good for 30 minutes",
-            to.display()
-        )));
+    if !is_free(&to) {
+        return Err(taken(&to));
     }
     Ok(Place::New(to))
+}
+
+/// Nothing is there, or a folder with nothing in it.
+fn is_free(to: &Path) -> bool {
+    match std::fs::read_dir(to) {
+        Ok(mut files) => files.next().is_none(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+fn taken(to: &Path) -> CliError {
+    fail(format!(
+        "{} is there already and has files in it, so the project was not put into it. Go to \
+         another folder and paste the line again: it stays good for 30 minutes",
+        to.display()
+    ))
 }
 
 /// The name of the git repository `cwd` is in, when it is not the one at `root`.
@@ -125,8 +133,12 @@ fn beside(cwd: &Path, root: Option<&Path>, home: Option<&Path>) -> PathBuf {
 }
 
 /// Makes the folder `to` if it is not there, before the line's code is used, so that a place
-/// nobody may write to costs nothing. Whether it was made.
+/// nobody may write to costs nothing. Looks at it again: files may have come while the question
+/// waited. Whether it was made.
 pub fn make(to: &Path) -> Result<bool> {
+    if !is_free(to) {
+        return Err(taken(to));
+    }
     if to.is_dir() {
         return Ok(false);
     }
@@ -139,23 +151,45 @@ pub fn make(to: &Path) -> Result<bool> {
     })
 }
 
-/// Leaves things as they were before [`make`]: `find` took only a folder with nothing in it.
+/// Takes the folder away that [`make`] made, unless somebody put something in it.
 pub fn undo(to: &Path, made: bool) {
-    for entry in std::fs::read_dir(to).into_iter().flatten().flatten() {
-        let path = entry.path();
-        let _ = match entry.file_type() {
-            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(path),
-            _ => std::fs::remove_file(path),
-        };
-    }
     if made {
         let _ = std::fs::remove_dir(to);
     }
 }
 
-/// Puts `project` as the workspace has it into the empty folder `to`: its main branch with its
-/// whole history. `from` becomes `origin`, so `git push` goes where the project came from.
-pub fn bring(client: &Client, project: &str, from: &str, to: &Path) -> Result<()> {
+/// Moves everything in `whole`, a folder inside `to`, up into `to`, where nothing else may be. When
+/// that fails, what was moved goes back: nothing in `to` is replaced or deleted.
+fn move_up(whole: &Path, to: &Path) -> Result<()> {
+    let list = |dir: &Path| -> std::io::Result<Vec<_>> {
+        std::fs::read_dir(dir)?
+            .map(|e| Ok(e?.file_name()))
+            .collect()
+    };
+    let cannot = |e: std::io::Error| fail(format!("cannot write into {}: {e}", to.display()));
+    if list(to).map_err(cannot)?.len() != 1 {
+        return Err(fail(format!(
+            "files came into {} meanwhile, so the project was not put there",
+            to.display()
+        )));
+    }
+    let mut moved = Vec::new();
+    for name in list(whole).map_err(cannot)? {
+        if let Err(e) = std::fs::rename(whole.join(&name), to.join(&name)) {
+            for name in moved {
+                let _ = std::fs::rename(to.join(&name), whole.join(&name));
+            }
+            return Err(cannot(e));
+        }
+        moved.push(name);
+    }
+    Ok(())
+}
+
+/// Puts `project` as the workspace has it into the empty `folder`: its main branch with its
+/// whole history. `from` becomes `origin`, so `git push` goes where the project came from. It is
+/// made in a folder of its own in there, which goes away by itself when a step fails.
+pub fn bring(client: &Client, project: &str, from: &str, folder: &Path) -> Result<()> {
     let repo = format!("/v1/repos/{}", crate::urlencode(project));
     let log = client.get(&format!("{repo}/log"), &[("limit", "200")])?;
     if keeps_only_notes(&log) {
@@ -174,6 +208,11 @@ pub fn bring(client: &Client, project: &str, from: &str, to: &Path) -> Result<()
     drop(out);
 
     let file = file.to_string_lossy();
+    let whole = tempfile::Builder::new()
+        .prefix(".av-")
+        .tempdir_in(folder)
+        .map_err(|e| fail(format!("cannot write into {}: {e}", folder.display())))?;
+    let to = whole.path();
     run_git(to, &["init", "--quiet"])?;
     let heads = run_git(to, &["bundle", "list-heads", &file])?;
     let branch = heads
@@ -196,7 +235,7 @@ pub fn bring(client: &Client, project: &str, from: &str, to: &Path) -> Result<()
         run_git(to, &["config", &format!("branch.{name}.remote"), "origin"])?;
         run_git(to, &["config", &format!("branch.{name}.merge"), branch])?;
     }
-    Ok(())
+    move_up(to, folder)
 }
 
 /// Files in Git LFS stay pointers: getting them asks for a sign-in, and nobody could answer here.

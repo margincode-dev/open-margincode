@@ -174,7 +174,9 @@ fn run(args: &StartArgs, base: &str, at: &mut Option<&'static str>) -> Result<()
             (project, url, login.token)
         }
         Work::New(folder) => {
+            *at = Some(stopped::FOLDER);
             let made = place::make(&folder)?;
+            *at = Some(stopped::FAILED);
             let undo = |_: &CliError| place::undo(&folder, made);
             let (url, login) = sign_in(&folder).inspect_err(undo)?;
             bring(&setup, &folder, &url, &login.token)

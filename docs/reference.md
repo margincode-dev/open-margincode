@@ -883,8 +883,8 @@ a project in WSL: `av start` says so and offers the Linux one. The agent it open
 first, also when `PATH` has an older one before it.
 
 The folder is shown before the question. One that has files and is no git repository is never written to:
-`av start` stops, and the line stays good. A project kept for notes only has no code to get. When the
-project does not arrive whole, the new folder is removed. `--name NAME` takes the current directory's
+`av start` stops, and the line stays good. It looks again after your yes. A project kept for notes only has no code to get. When the
+project does not arrive whole, what `av` wrote is removed, and nothing else. `--name NAME` takes the current directory's
 project instead, as NAME.
 
 A job that starts with anything but a letter or a digit is refused, so it cannot reach the agent

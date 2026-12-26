@@ -26,7 +26,9 @@ tries of each new part, not from a new recording. We have not recorded macOS or 
 
 It goes further only when you ask it to: `av login` (see [below](#if-you-connect-to-margincode-cloud)),
 `av repo backup --remote`, a pull request number given to `av notes` or `av pr-check`, or the address of
-a search model you run. `av dream`, `av start` and `av watch` start your own coding agent, which contacts its own provider.
+a search model you run. `av start` talks to the website your
+line came from, can fetch your project from there, and, after your yes, runs Claude Code's own installer from
+`claude.ai`. `av dream`, `av start` and `av watch` start your own coding agent, which contacts its own provider.
 Your coding agent (Claude Code, Codex and so on) keeps its own connections. Those are not ours.
 
 ## What it changes
@@ -35,6 +37,7 @@ Your coding agent (Claude Code, Codex and so on) keeps its own connections. Thos
 |---|---|
 | Install | `margincode`, `av` and `margincode-daemon` in `~/.local/bin`, and one line in the start-up file of zsh or bash (`~/.zshrc`, `~/.bashrc` or, on a Mac, bash's login file) when a new terminal would not find `av`. `MARGINCODE_NO_MODIFY_PATH=1` leaves that file alone |
 | `av init` | `~/.margincode` (its database, its log and a copy of your repository's committed files), `~/ws` (where tasks get their own copy of the code), and the settings of the agents you name |
+| `av start`, with a line from a website you signed in to | the same settings, and, when the line is for a project this computer doesn't have, a new folder with that project and its whole history. It shows the folder and asks first, and it never writes into a folder that has files in it. When Claude Code is missing, it offers to run Claude Code's own installer (`https://claude.ai/install.sh`, on Windows `https://claude.ai/install.ps1`), and only after your yes |
 | Working | more in those two folders, and edits your agent makes itself |
 
 The agents' settings, and only for the agents you choose with `--for`:

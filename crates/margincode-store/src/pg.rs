@@ -1265,8 +1265,9 @@ impl IntentStore for PgStore {
     }
 
     async fn create_task(&self, mut t: NewTask) -> Result<Task> {
-        t.title = private::strip(&t.title).into_owned();
-        t.goal = private::required("this task's goal", &t.goal)?.into_owned();
+        let seen = margincode_core::hidden::strip;
+        t.title = private::strip(&seen(&t.title)).into_owned();
+        t.goal = private::required("this task's goal", &seen(&t.goal))?.into_owned();
         self.refuse_secret(
             "this task's title or goal",
             secretscan::first_secret([t.title.as_str(), t.goal.as_str()]),

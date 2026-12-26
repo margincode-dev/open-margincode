@@ -236,3 +236,18 @@ async fn a_check_output_is_program_output_and_is_stored_whole_but_its_keys() {
         "<html><private>\nleaked [removed: looks like a GitHub token]\nFAILED test_login"
     );
 }
+
+#[tokio::test]
+async fn a_task_keeps_only_the_characters_a_person_can_see() {
+    let db = TestDb::new().await;
+    let s = PgStore::connect(&db.url).await.unwrap();
+    let unseen = "\u{200b}\u{e0041}\u{202e}";
+    let t = s
+        .create_task(new_task(
+            &format!("Fix{unseen} it"),
+            &format!("One{unseen} word"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!((t.title.as_str(), t.goal.as_str()), ("Fix it", "One word"));
+}

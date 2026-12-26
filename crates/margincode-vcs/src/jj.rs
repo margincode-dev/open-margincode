@@ -16,8 +16,10 @@
 //! change-id semantics are deferred to Plan 3.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -34,7 +36,7 @@ use jj_lib::conflicts::{
 use jj_lib::default_backend_factories::{default_backend_factories, default_working_copy_factory};
 use jj_lib::git::{self, GitImportOptions};
 use jj_lib::gitignore::GitIgnoreFile;
-use jj_lib::matchers::{EverythingMatcher, NothingMatcher};
+use jj_lib::matchers::{EverythingMatcher, Matcher, NothingMatcher, Visit};
 use jj_lib::merge::Merge;
 use jj_lib::merged_tree::MergedTree;
 use jj_lib::object_id::{HexPrefix, ObjectId as _, PrefixResolution};
@@ -400,6 +402,83 @@ pub(crate) fn git_cmd_timeout(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// The most a list of paths may take in memory: about a million files.
+const MAX_PATHS_BYTES: usize = 128 << 20;
+/// What one path takes beside its own bytes.
+const PATH_COST: usize = 64;
+
+/// Matches every path until those seen, files and directories, take [`MAX_PATHS_BYTES`]; then
+/// none, so that a walk ends. Any commit of a history can be listed, not only a checked one.
+#[derive(Debug, Default)]
+struct Bounded(AtomicUsize);
+
+impl Bounded {
+    fn add(&self, path: &RepoPath) -> bool {
+        let cost = path.as_internal_file_string().len() + PATH_COST;
+        self.0.fetch_add(cost, Ordering::Relaxed) + cost <= MAX_PATHS_BYTES
+    }
+
+    /// Refuses a walk that ended early.
+    fn check(&self) -> Result<()> {
+        if self.0.load(Ordering::Relaxed) <= MAX_PATHS_BYTES {
+            return Ok(());
+        }
+        Err(AvError::Invalid(
+            "more files than a project may have (about a million)".into(),
+        ))
+    }
+}
+
+impl Matcher for Bounded {
+    fn matches(&self, file: &RepoPath) -> bool {
+        self.add(file)
+    }
+
+    fn visit(&self, dir: &RepoPath) -> Visit {
+        if self.add(dir) {
+            Visit::AllRecursively
+        } else {
+            Visit::Nothing
+        }
+    }
+}
+
+/// Refuses a commit of `git_dir` with more files than a project may have.
+fn check_size(git_dir: &Path, commit: &str) -> Result<()> {
+    let mut git = git_command(git_dir)
+        .args(["ls-tree", "-r", "-t", "-z", "--name-only", commit])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(verr)?;
+    let mut paths = git
+        .stdout
+        .take()
+        .ok_or_else(|| AvError::Vcs("git ls-tree has no output".into()))?;
+    let (mut buf, mut size) = (vec![0; 1 << 16], 0);
+    while size <= MAX_PATHS_BYTES {
+        let n = paths.read(&mut buf).map_err(verr)?;
+        if n == 0 {
+            break;
+        }
+        size += n + PATH_COST * buf[..n].iter().filter(|b| **b == 0).count();
+    }
+    if size > MAX_PATHS_BYTES {
+        let _ = git.kill();
+        let _ = git.wait();
+        return Err(AvError::Invalid(format!(
+            "{commit} has more files than a project may have (about a million)"
+        )));
+    }
+    if !git.wait().map_err(verr)?.success() {
+        return Err(AvError::Invalid(format!(
+            "the files of {commit} cannot be listed"
+        )));
+    }
+    Ok(())
+}
+
 /// Repo names and workspace slugs become directory names under the store / workspace roots, so they
 /// must be a single plain path component. Unicode is fine (slugs derive from task titles).
 pub fn valid_component(kind: &str, s: &str) -> Result<()> {
@@ -553,6 +632,7 @@ impl Inner {
             ],
         )?;
         let trunk = git_cmd(&git_dir, &["symbolic-ref", "--short", "HEAD"])?;
+        check_size(&git_dir, "HEAD")?;
 
         let (_ws, repo_ro) = block_on(Workspace::init_external_git(
             &settings(self.exec_bit, self.author.as_ref())?,
@@ -849,9 +929,12 @@ impl Inner {
             .get("ui.conflict-marker-style")
             .map_err(verr)?;
         block_on(async {
-            let mut stream = from_tree.diff_stream(&to_tree, &EverythingMatcher);
+            let bounded = Bounded::default();
+            let mut stream = from_tree.diff_stream(&to_tree, &bounded);
             let mut out = vec![];
             while let Some(entry) = stream.next().await {
+                // what the walk still holds is not read
+                bounded.check()?;
                 let values = entry.values.map_err(verr)?;
                 let path = entry.path.as_ref();
                 let before =
@@ -865,6 +948,7 @@ impl Inner {
                 };
                 patch::render_one(&mut out, &diff);
             }
+            bounded.check()?;
             Ok(out)
         })
     }
@@ -883,12 +967,14 @@ impl Inner {
         let store = self.store(repo)?;
         let (b, h) = (self.commit(&store, base)?, self.commit(&store, head)?);
         block_on(async {
-            let mut stream = b.tree().diff_stream(&h.tree(), &EverythingMatcher);
+            let bounded = Bounded::default();
+            let mut stream = b.tree().diff_stream(&h.tree(), &bounded);
             let mut paths = vec![];
             while let Some(entry) = stream.next().await {
                 entry.values.map_err(verr)?;
                 paths.push(entry.path.as_internal_file_string().to_owned());
             }
+            bounded.check()?;
             Ok(paths)
         })
     }
@@ -903,13 +989,15 @@ impl Inner {
         let store = self.store(repo)?;
         let (b, h) = (self.commit(&store, base)?, self.commit(&store, head)?);
         block_on(async {
-            let mut stream = b.tree().diff_stream(&h.tree(), &EverythingMatcher);
+            let bounded = Bounded::default();
+            let mut stream = b.tree().diff_stream(&h.tree(), &bounded);
             let mut gone = HashSet::new();
             while let Some(entry) = stream.next().await {
                 if entry.values.map_err(verr)?.after.is_absent() {
                     gone.insert(entry.path);
                 }
             }
+            bounded.check()?;
             if gone.is_empty() {
                 return Ok(vec![]);
             }
@@ -928,14 +1016,7 @@ impl Inner {
 
     fn list_files(&self, repo: &str, change: &ChangeId) -> Result<Vec<String>> {
         let store = self.store(repo)?;
-        let tree = self.commit(&store, change)?.tree();
-        let mut files = vec![];
-        for (path, value) in tree.entries() {
-            if value.map_err(verr)?.is_present() {
-                files.push(path.as_internal_file_string().to_owned());
-            }
-        }
-        Ok(files)
+        tree_files(&self.commit(&store, change)?.tree())
     }
 
     fn read_files(
@@ -1153,12 +1234,14 @@ fn listed(tree: &MergedTree) -> Result<Option<Vec<String>>> {
 }
 
 fn tree_files(tree: &MergedTree) -> Result<Vec<String>> {
+    let bounded = Bounded::default();
     let mut files = vec![];
-    for (path, value) in tree.entries() {
+    for (path, value) in tree.entries_matching(&bounded) {
         if value.map_err(verr)?.is_present() {
             files.push(path.as_internal_file_string().to_owned());
         }
     }
+    bounded.check()?;
     Ok(files)
 }
 
@@ -1375,6 +1458,7 @@ impl Inner {
             &git_dir,
             &["rev-parse", "--verify", &format!("{local}^{{commit}}")],
         )?;
+        check_size(&git_dir, &fetched)?;
         Ok((ChangeId(fetched), last_seen))
     }
 
@@ -1956,6 +2040,17 @@ impl Vcs for JjVcs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_of_paths_has_a_limit() {
+        let path = |s: &str| RepoPathBuf::from_internal_string(s).unwrap();
+        let list = Bounded::default();
+        assert!(list.matches(&path("a.py")) && !list.visit(&path("src")).is_nothing());
+        list.check().unwrap();
+        assert!(!list.matches(&path(&"x".repeat(MAX_PATHS_BYTES))));
+        assert!(list.visit(&path("src")).is_nothing(), "the walk ends");
+        assert!(matches!(list.check(), Err(AvError::Invalid(_))));
+    }
 
     /// A merge's push lands between the fetch of an advance and the rest of it.
     #[tokio::test]

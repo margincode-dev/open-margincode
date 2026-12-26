@@ -451,6 +451,14 @@ fn newer(client: &Client, p: &Project, head: &str) -> Result<Option<String>> {
     )))
 }
 
+/// Whether the `/log` of a project says that none of its code is there.
+pub(crate) fn keeps_only_notes(log: &Value) -> bool {
+    let says = |c: &Value| c["description"].as_str().map(str::trim) == Some(NOTES_ONLY.1);
+    log["commits"]
+        .as_array()
+        .is_some_and(|all| all.iter().any(says))
+}
+
 /// What the server has under the project's name.
 pub(crate) enum There {
     No,
@@ -477,10 +485,7 @@ pub(crate) fn there(client: &Client, p: &Project) -> Result<There> {
     let path = format!("/v1/repos/{}/log", crate::urlencode(name));
     let log = client.get(&path, &[("limit", "200")])?;
     let commits = log["commits"].as_array().map_or(&[][..], Vec::as_slice);
-    if commits
-        .iter()
-        .any(|c| c["description"].as_str().map(str::trim) == Some(NOTES_ONLY.1))
-    {
+    if keeps_only_notes(&log) {
         return Ok(There::NotesOnly);
     }
     let ids: Vec<&str> = commits

@@ -6,6 +6,18 @@
   so an older `av` in another folder ran instead, and the board's line ended in
   `unrecognized subcommand 'start'`. The folder now goes first, and the installer names any other `av`
   it finds. (The script is served from `main`: this needs no new release.)
+- **A project your workspace has needs no clone of your own.** The board's line, pasted in any folder,
+  gets the project from the workspace into a new folder of its name, connects your tool there and
+  starts it. It shows the folder before it asks, uses the copy you have when there is one, and never
+  writes into a folder with other files, or deletes one that came there meanwhile. No sign-in to GitHub is needed for that, and `git push`
+  still goes to the project's own address. Needs a board and a daemon of this release.
+- **`av start` says how to install `git`** when it is missing, and offers to install Claude Code for you.
+- **The board knows where `av start` stopped** and shows what to do next. `av` sends it one word (`git`,
+  `tool`, `folder`, `no` or `failed`), never a folder's name or the error's text.
+- **In WSL, `av start` no longer takes Windows' copy of a tool for an installed one**, and a terminal that
+  opened in Windows' own home gets the project in the Linux home, where git is much faster.
+- **The newest `av` wins over an older one on `PATH`.** `install.sh` puts its folder first and names the other
+  copy, and the agent `av start` opens finds the `av` that opened it.
 
 ## 0.0.15 (2026-12-25)
 

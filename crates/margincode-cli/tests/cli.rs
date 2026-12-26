@@ -14054,6 +14054,16 @@ impl LoginServer {
     }
 }
 
+/// What a setup server adds for the code `FOR-NAME`: the project NAME, from the web.
+fn for_project(body: &str) -> String {
+    let name = body
+        .split_once("FOR-")
+        .map(|(_, rest)| rest.split('"').next().unwrap());
+    name.map_or(String::new(), |name| {
+        format!(r#","project":"{name}","from":"https://git.example.com/ana/{name}.git""#)
+    })
+}
+
 /// A stand-in sign-in server: `POST /auth/cli/start` hands out a code, each `POST
 /// /auth/cli/token` takes the next of `polls` (the last one repeats), `DELETE /auth/cli/token`
 /// answers 204, `POST /auth/cli/setup` says what a setup code is for (`USED` is over), any other
@@ -14110,7 +14120,10 @@ fn login_server(polls: Vec<(u16, String)>) -> LoginServer {
                     };
                     (
                         200,
-                        format!(r#"{{"account":"ana@example.com","org":"acme","job":"{job}"}}"#),
+                        format!(
+                            r#"{{"account":"ana@example.com","org":"acme","job":"{job}"{}}}"#,
+                            for_project(body)
+                        ),
                     )
                 }
                 _ => (404, String::new()),

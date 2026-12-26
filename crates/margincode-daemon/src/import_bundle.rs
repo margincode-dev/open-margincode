@@ -9,7 +9,8 @@
 //! `POST /v1/repos/{name}/trunk/advance`.
 //!
 //! `GET /v1/repos/{name}/trunk/bundle?branch=B&since=COMMIT` is the way back (`av pull`): the
-//! commits trunk has after that one, as such a bundle.
+//! commits trunk has after that one, as such a bundle. Without `since` it is all of trunk, and
+//! without `branch` under its own name: a computer that has nothing of the project (`av start`).
 
 use std::path::{Path as FsPath, PathBuf};
 
@@ -130,8 +131,8 @@ pub(crate) async fn post_newer(
 
 #[derive(Deserialize)]
 pub(crate) struct SinceQuery {
-    branch: String,
-    since: String,
+    branch: Option<String>,
+    since: Option<String>,
 }
 
 pub(crate) async fn get_newer(
@@ -139,21 +140,27 @@ pub(crate) async fn get_newer(
     Path(name): Path<String>,
     Query(q): Query<SinceQuery>,
 ) -> std::result::Result<Response, ApiError> {
-    check_backup_branch(&q.branch)?;
+    if let Some(branch) = &q.branch {
+        check_backup_branch(branch)?;
+    }
     if !st.store.list_repos().await?.iter().any(|r| r.name == name) {
         return Err(AvError::NotFound(format!("repo {name}")).into());
     }
+    let branch = match q.branch {
+        Some(branch) => branch,
+        None => st.vcs.trunk_branch(&name).await?,
+    };
     crate::disk::ensure_room(&st).await?;
     let staging = staging_dir(&st)?;
     let (repo, bundle) = (staging.path().join("repo"), staging.path().join("b"));
     // through the engine's own push, whichever engine keeps the repository
     margincode_vcs::init_bare(&repo)?;
     st.vcs
-        .push_backup(&name, &repo.to_string_lossy(), Some(&q.branch))
+        .push_backup(&name, &repo.to_string_lossy(), Some(&branch))
         .await?;
     let to = bundle.clone();
     tokio::task::spawn_blocking(move || {
-        margincode_vcs::bundle_since(&repo, &q.branch, &q.since, &to)
+        margincode_vcs::bundle_since(&repo, &branch, q.since.as_deref(), &to)
     })
     .await
     .map_err(|e| AvError::Vcs(format!("making the bundle stopped: {e}")))??;

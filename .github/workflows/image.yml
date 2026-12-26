@@ -12,9 +12,9 @@ on:
         description: Existing tag to (re)build, e.g. release/0.0.2
         required: true
 
+# read-only by default; the one job that pushes the image asks for packages: write itself
 permissions:
   contents: read
-  packages: write
 
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
@@ -24,6 +24,9 @@ jobs:
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

@@ -1,4 +1,5 @@
-//! `av start URL CODE`: from the line a person copied from the board to a working agent.
+//! `av start URL CODE`: from the line a person copied from the board to a working agent, in this
+//! folder's project or in one the workspace has ([`place`]).
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -7,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::agents::Agent;
 use crate::client::{CliError, Client, Result, caller_from_env};
+use crate::place::{self, Place};
 use crate::send::{self, Project};
 use crate::{local, login};
 
@@ -25,79 +27,161 @@ pub struct StartArgs<'a> {
     pub agent_name: &'a str,
 }
 
+/// What `av start` works on.
+enum Work {
+    Here(Project),
+    /// The workspace has it, and this folder gets it.
+    New(PathBuf),
+}
+
 fn fail(m: impl Into<String>) -> CliError {
     CliError::Local(m.into())
 }
 
-/// Everything that can fail on this machine is checked before the server is asked, and
-/// everything is shown before the code is used.
+const GET_GIT: &str = if cfg!(windows) {
+    "winget install --id Git.Git -e --source winget"
+} else if cfg!(target_os = "macos") {
+    "xcode-select --install"
+} else {
+    "sudo apt install git"
+};
+
+/// Where `av start` stopped, one word for the board the line came from: the person reads there what
+/// to do next.
+mod stopped {
+    pub const GIT: &str = "git";
+    pub const TOOL: &str = "tool";
+    pub const FOLDER: &str = "folder";
+    pub const NO: &str = "no";
+    /// After the yes: the code is used up.
+    pub const FAILED: &str = "failed";
+}
+
 pub fn start(args: StartArgs) -> Result<()> {
     let base = login::start_address(args.address)?;
+    let mut at = None;
+    let done = run(&args, &base, &mut at);
+    if let Some(word) = at {
+        login::stopped(&base, args.code, word);
+    }
+    done
+}
+
+/// What can fail on this machine is checked before the code is used, and everything is shown
+/// before that too. `at`: where it stopped, when it did.
+fn run(args: &StartArgs, base: &str, at: &mut Option<&'static str>) -> Result<()> {
     let program = program(args.agent)
         .ok_or_else(|| fail("av start connects one agent CLI: for another client use av login"))?;
-    let project = Project::here(args.name, args.notes_only)?;
+    if !on_path("git") {
+        *at = Some(stopped::GIT);
+        return Err(fail(format!(
+            "git is not installed here, and av needs it. Install it with\n\n    {GET_GIT}\n\nthen \
+             open a new terminal and paste the board's line again: it stays good for 30 minutes"
+        )));
+    }
     let tool = board_name(args.agent);
-    let here = on_path(program);
+    let asks = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let has_tool = on_path(program)
+        || (args.launch && !args.yes && asks && args.agent == Agent::Claude && install_claude()?);
     if args.launch
-        && !here
+        && !has_tool
         && let Some(install) = install_line(args.agent, cfg!(windows))
     {
+        *at = Some(stopped::TOOL);
         return Err(fail(format!(
             "{tool} is not installed here (no `{program}` command). Install it with\n\n    \
              {install}\n\nthen open a new terminal and paste the board's line again: it stays good \
              for 30 minutes. Or pick another tool on the board"
         )));
     }
-    let opens = args.launch && here && takes_job(args.agent);
-    let asked = args.yes || (std::io::stdin().is_terminal() && std::io::stdout().is_terminal());
-    if !asked {
+    let opens = args.launch && has_tool && takes_job(args.agent);
+    if !args.yes && !asks {
         return Err(fail(
             "av start asks before it sends anything: run it in a terminal, or pass --yes",
         ));
     }
 
-    let setup = login::setup(&base, args.code)?;
+    let cwd = std::env::current_dir().map_err(|e| fail(format!("this folder is gone: {e}")))?;
+    let setup = login::setup(base, args.code)?;
     let job = checked_job(&setup.job)?;
+    *at = Some(stopped::FOLDER);
+    let work = match its_place(args, &cwd, base, &setup)? {
+        Some(Place::New(folder)) => Work::New(folder),
+        place => {
+            if let Some(Place::Copy(folder)) = place {
+                go_to(&folder)?;
+            }
+            Work::Here(Project::here(name_there(args, &setup), args.notes_only)?)
+        }
+    };
+    *at = None;
     println!("Margincode at {base}");
     let show = |what: &str, value: String| println!("{}", in_column(what, &value));
-    show(
-        "account",
-        format!("{} in {}", plain(&setup.account), plain(&setup.org)),
-    );
-    show(
-        "project",
-        format!("{} ({})", project.name, project.root.display()),
-    );
-    show(
-        "sends",
-        if args.notes_only {
-            "none of the code: only the notes agents write are kept there".into()
-        } else {
-            format!(
-                "a copy of {} to the workspace of {} there, and new commits of {} when a session \
-                 starts; what git ignores or is not committed stays here",
-                project.contents(),
-                plain(&setup.org),
-                project.branch
-            )
-        },
-    );
+    let org = plain(&setup.org);
+    show("account", format!("{} in {org}", plain(&setup.account)));
+    match &work {
+        Work::Here(project) => {
+            let root = project.root.display();
+            show("project", format!("{} ({root})", project.name));
+        }
+        Work::New(folder) => {
+            show("project", setup.project.clone());
+            show(
+                "gets",
+                format!(
+                    "its files and history from the workspace of {org}, into a new folder: {}",
+                    folder.display()
+                ),
+            );
+        }
+    }
+    show("sends", sends(args, &work, &org, &setup.from));
     show("connects", format!("{tool} on this machine"));
     if !job.is_empty() {
         show("first job", job.clone());
     }
+    let root = match &work {
+        Work::Here(project) => &project.root,
+        Work::New(folder) => folder,
+    };
+    if let Some(other) = place::other_project(&cwd, root) {
+        println!(
+            "This folder is another project, {other}. To set up that one, say no and paste the \
+             line again with --name {other} at its end."
+        );
+    }
     if !args.yes && !confirmed()? {
-        println!("Nothing was sent. The line stays good for 30 minutes.");
+        *at = Some(stopped::NO);
+        println!("Nothing was changed. The line stays good for 30 minutes.");
         return Ok(());
     }
+    *at = Some(stopped::FAILED);
 
-    let (url, signed_in) =
-        login::redeem(&base, args.code, &project.root, args.agent, args.agent_name)?;
-    set_up(&args, &project, &url, &signed_in.token).map_err(|e| {
+    let used_up = |e: CliError| {
         fail(format!(
             "{e}\nThe line is used up: copy a new one from the board and paste it here to go on"
         ))
-    })?;
+    };
+    let sign_in = |root: &Path| login::redeem(base, args.code, root, args.agent, args.agent_name);
+    let (project, url, token) = match work {
+        Work::Here(project) => {
+            let (url, login) = sign_in(&project.root)?;
+            (project, url, login.token)
+        }
+        Work::New(folder) => {
+            let made = place::make(&folder)?;
+            let undo = |_: &CliError| place::undo(&folder, made);
+            let (url, login) = sign_in(&folder).inspect_err(undo)?;
+            bring(&setup, &folder, &url, &login.token)
+                .inspect_err(undo)
+                .map_err(used_up)?;
+            go_to(&folder)?;
+            let project = Project::here(Some(&setup.project), false).map_err(used_up)?;
+            (project, url, login.token)
+        }
+    };
+    set_up(args, &project, &url, &token).map_err(used_up)?;
+    *at = None;
     if !opens || job.is_empty() {
         let root = project.root.display();
         print!("Ready. Now open {tool} in {root}");
@@ -109,7 +193,69 @@ pub fn start(args: StartArgs) -> Result<()> {
         return Ok(());
     }
     println!("Starting {tool}...");
-    launch(args.agent, program, &job, &project.root, &signed_in.token)
+    launch(args.agent, program, &job, &project.root, &token)
+}
+
+/// Where the project of the line is worked on. `None`: in this folder, as the line is for no
+/// project the workspace has, or the person said that this folder is it.
+fn its_place(
+    args: &StartArgs,
+    cwd: &Path,
+    base: &str,
+    setup: &login::Setup,
+) -> Result<Option<Place>> {
+    let project = &setup.project;
+    if project.is_empty() || args.name.is_some() || args.notes_only {
+        return Ok(None);
+    }
+    if plain(project) != *project {
+        return Err(fail(
+            "refused: the project's name has characters nobody can see",
+        ));
+    }
+    let known = login::copy_of(base, &setup.org, project);
+    place::find(cwd, project, &setup.from, known).map(Some)
+}
+
+fn name_there<'a>(args: &StartArgs<'a>, setup: &'a login::Setup) -> Option<&'a str> {
+    let of_line = (!setup.project.is_empty() && !args.notes_only).then_some(&*setup.project);
+    args.name.or(of_line)
+}
+
+fn go_to(folder: &Path) -> Result<()> {
+    std::env::set_current_dir(folder)
+        .map_err(|e| fail(format!("cannot go to {}: {e}", folder.display())))
+}
+
+fn sends(args: &StartArgs, work: &Work, org: &str, from: &str) -> String {
+    match work {
+        _ if args.notes_only => {
+            "none of the code: only the notes agents write are kept there".into()
+        }
+        Work::Here(project) => format!(
+            "a copy of {} to the workspace of {org} there, and new commits of {} when a session \
+             starts; what git ignores or is not committed stays here",
+            project.contents(),
+            project.branch
+        ),
+        // `send` leaves a project alone that came from an address of its own
+        Work::New(_) if !from.is_empty() => {
+            "none of the code from here: only the notes agents write".into()
+        }
+        Work::New(_) => "nothing now, and new commits of its main branch when a session starts; \
+                         what git ignores or is not committed stays here"
+            .into(),
+    }
+}
+
+fn bring(setup: &login::Setup, folder: &Path, url: &str, token: &str) -> Result<()> {
+    let client = Client::new(url, Some(token.to_owned()), caller_from_env()?);
+    let name = &setup.project;
+    wait_for_workspace(&client)?;
+    println!("Getting {name}...");
+    place::bring(&client, name, &setup.from, folder)?;
+    println!("{name} is in {}", folder.display());
+    Ok(())
 }
 
 fn set_up(args: &StartArgs, project: &Project, url: &str, token: &str) -> Result<()> {
@@ -149,8 +295,30 @@ fn wait_for_workspace(client: &Client) -> Result<()> {
     )))
 }
 
+/// The maker's own installer of Claude Code, after a yes: whether its command is here now.
+fn install_claude() -> Result<bool> {
+    let Some(line) = install_line(Agent::Claude, cfg!(windows)) else {
+        return Ok(false);
+    };
+    println!("Claude Code is not installed here. Its maker's line installs it:\n\n    {line}\n");
+    if !yes("Install it now?")? {
+        return Ok(false);
+    }
+    let ran = if cfg!(windows) {
+        let how = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", line];
+        Command::new("powershell").args(how).status()
+    } else {
+        Command::new("bash").args(["-c", line]).status()
+    };
+    Ok(ran.is_ok_and(|s| s.success()) && on_path("claude"))
+}
+
 fn confirmed() -> Result<bool> {
-    print!("Go ahead? [Y/n] ");
+    yes("Go ahead?")
+}
+
+fn yes(question: &str) -> Result<bool> {
+    print!("{question} [Y/n] ");
     let mut answer = String::new();
     std::io::stdout()
         .flush()
@@ -243,14 +411,17 @@ fn install_line(agent: Agent, windows: bool) -> Option<&'static str> {
     })
 }
 
-/// `program` in a directory of `PATH`: with a Windows ending there.
+/// `program` in a directory of `PATH`, or in `~/.local/bin`, where Claude Code's installer puts it
+/// and an open terminal does not look yet: with a Windows ending there.
 pub fn find(program: &str) -> Option<PathBuf> {
     let endings: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd", ".bat"]
     } else {
         &[""]
     };
+    let own = local::home_dir().map(|h| h.join(".local").join("bin"));
     std::env::split_paths(&std::env::var_os("PATH")?)
+        .chain(own)
         .flat_map(|dir| {
             endings
                 .iter()

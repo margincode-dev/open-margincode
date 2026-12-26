@@ -826,11 +826,15 @@ device authorization grant, RFC 8628). All bodies are JSON; `{base}` is the addr
   for and leaves it good: `200` with `account`, `org` and `job` (strings; `job` may be empty), or
   `400` for a code that was used or has expired. `POST {base}/auth/cli/token` then takes that code
   as the `device_code` (with the machine's `name` beside it) and answers at once, as the person
-  approved it by making it.
+  approved it by making it. When `av start` stops, `POST {base}/auth/cli/setup/stopped` with `{"code":
+  "...", "at": "..."}` tells the board where, so that it can say what to do: `git` or `tool` (not
+  installed), `folder` (this one cannot be used), `no` (the person said no) or `failed` (after the yes).
+  Nothing else is in it, and `av` ignores the answer.
 
 ### Starting from one line (`av start`)
 
-A board that offers it gives a signed-in person one line to paste in their project's directory:
+A board that offers it gives a signed-in person one line to paste. For a project the board does not have
+yet, paste it in that project's directory. For one it has, any directory will do:
 
 ```bash
 curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start https://board.example.com CODE --for claude   # macOS, Linux
@@ -841,20 +845,39 @@ npx --yes margincode@latest start https://board.example.com CODE --for claude   
 Each installs the binaries, then runs `av start` with the same arguments (with `av` installed already,
 `av start URL CODE` alone does the rest):
 
-1. It checks this machine first and sends nothing until that passes: the address is `https://` (or
-   this machine's own), the directory is in a git repository with a commit that is not a shallow
-   clone, and the agent CLI (`--for`, default Claude Code) is installed, when it is only a command
-   (Claude Code, Codex, Gemini CLI, Grok Build): if not, it prints the maker's line to install it.
-2. It asks the address what the code is for, prints the account, the project, what is sent, which
+1. It checks this machine first and sends nothing but where it stopped until that passes: the address is `https://` (or
+   this machine's own), `git` is installed, and the agent CLI (`--for`, default Claude Code) is installed, when it is only a command
+   (Claude Code, Codex, Gemini CLI, Grok Build): if not, it prints the maker's line to install it. For
+   Claude Code it asks whether to run that line now, and goes on when it is installed.
+2. It asks the address what the code is for and finds the project's folder ("Which folder", below).
+   A folder that is already a git repository needs a commit and its whole history (no shallow
+   clone). Then it prints the account, the project, what is sent, which
    agent is connected and its first job, and asks once. `--yes` does not ask; without a terminal
    it is needed. Until then the code is not used.
 3. It signs in with the code and stores the login as `av login` does, waits up to 2 minutes for a
-   workspace that is still being made, sends the project (as `av send`, below), connects the
+   workspace that is still being made, gets the project or sends it (as `av send`, below), connects the
    agent as `av init` does, and loads the rule files and git history into the memory.
 4. It starts the agent in the project with the first job, for Claude Code, Codex, Gemini CLI, Grok
    Build, Antigravity (`agy`) and Cursor (`cursor-agent`). `av` is on that agent's `PATH` and `AV_TOKEN`
    is set for it. Antigravity and Cursor are often an app without that command: then, and for
    OpenCode, it says to open them there and prints the job to paste. `--no-launch` does the same for every agent.
+
+**Which folder.** A line for a project the workspace has names it, and `av start` takes the first of:
+
+1. the git repository it is run in, when that is the project: the same name, or `origin` is the
+   project's own address;
+2. a folder of the project that this machine is signed in for;
+3. a git repository of the project's name in the current directory (beside the current repository, when
+   that is another project);
+4. a new folder there with the project's name. It gets the main branch with its whole history from the
+   workspace, so it needs no sign-in to GitHub or another host, also for a private project. When the
+   project came from an `https://` address, that is the new folder's `origin`, and `git push` signs in there
+   as always. Files in Git LFS stay pointers until `git lfs pull`; submodules stay empty.
+
+The folder is shown before the question. One that has files and is no git repository is never written to:
+`av start` stops, and the line stays good. A project kept for notes only has no code to get. When the
+project does not arrive whole, the new folder is removed. `--name NAME` takes the current directory's
+project instead, as NAME.
 
 A job that starts with anything but a letter or a digit is refused, so it cannot reach the agent
 CLI as an option or a command. A code works once; after a failure past the question, copy a new
@@ -911,7 +934,8 @@ the way the branch does not move. If it has commits of its own, nothing moves an
 the merge to make: `git merge margincode/main`. After that `av send` sends the result.
 
 The route is `GET /v1/repos/{name}/trunk/bundle?branch=B&since=COMMIT`: a bundle of `refs/heads/B`
-with what main has after `COMMIT`; `400` when main has no such commit or nothing after it.
+with what main has after `COMMIT`; `400` when main has no such commit or nothing after it. Without
+`since` it holds all of main, and without `branch` the ref has the name main has there.
 
 ### Behind a proxy, or on a network that checks HTTPS
 

@@ -275,6 +275,25 @@ pub fn choose_name(root: &Path, url: &str, name: &str) -> Result<()> {
     save(&file, &creds)
 }
 
+/// A folder on this computer whose project is `project` in the workspace `org` of `issuer`.
+pub fn copy_of(issuer: &str, org: &str, project: &str) -> Option<PathBuf> {
+    let creds = load(&path()).ok()??;
+    let is_there = |url: &String| {
+        let login = creds.logins.get(same_address(url));
+        login.is_some_and(|l| same_address(&l.issuer) == same_address(issuer) && l.is_for(org))
+    };
+    creds
+        .repos
+        .iter()
+        .filter(|(_, url)| is_there(url))
+        .map(|(root, _)| (creds.names.get(root), PathBuf::from(root)))
+        .find(|(named, root)| {
+            let name = named.cloned().unwrap_or_else(|| local::repo_name(root));
+            name == project && root.join(".git").is_dir()
+        })
+        .map(|(_, root)| root)
+}
+
 /// Whether a login is bound to `dir`. `false` for a file that cannot be read: `resolve` says so.
 pub fn is_bound(dir: &Path) -> bool {
     matches!(load(&path()), Ok(Some(creds)) if bound(&creds, dir).is_some())
@@ -658,6 +677,12 @@ pub struct Setup {
     /// The first job for the agent.
     #[serde(default)]
     pub job: String,
+    /// The project the line is for, when the workspace has it already.
+    #[serde(default)]
+    pub project: String,
+    /// That project's web address.
+    #[serde(default)]
+    pub from: String,
 }
 
 /// The address of `av start`, checked before anything is sent to it.
@@ -687,6 +712,16 @@ pub fn setup(base: &str, code: &str) -> Result<Setup> {
         ))),
         Err(e) => Err(e),
     }
+}
+
+/// Tells the board that gave the line where `av start` stopped, in one word. An older board has no
+/// such route, and the terminal has said it already: what comes back does not matter.
+pub fn stopped(base: &str, code: &str, at: &str) {
+    let board = Client::new(base, None, None).with_budget(Duration::from_secs(3));
+    let _ = board.post(
+        "/auth/cli/setup/stopped",
+        &json!({ "code": code, "at": at }),
+    );
 }
 
 fn used_up() -> CliError {

@@ -61,19 +61,27 @@ pub fn init_bare(into: &Path) -> Result<()> {
 }
 
 /// Writes to `bundle` (absolute) the commits `branch` of the bare repository `from` gained since
-/// the commit `since`, as a git bundle of that branch.
-pub fn bundle_since(from: &Path, branch: &str, since: &str, bundle: &Path) -> Result<()> {
+/// the commit `since`, or all it has, as a git bundle of that branch.
+pub fn bundle_since(from: &Path, branch: &str, since: Option<&str>, bundle: &Path) -> Result<()> {
+    let branch = branch_ref(from, branch)?;
+    let what = match since {
+        Some(since) => newer_than(from, &branch, since)?,
+        None => branch,
+    };
+    let to = bundle.to_string_lossy();
+    let args = ["bundle", "create", "--quiet", &to, &what];
+    git_cmd_timeout(from, &args, TIMEOUT).map(|_| ())
+}
+
+fn newer_than(from: &Path, branch: &str, since: &str) -> Result<String> {
     if since.len() < 40 || !since.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AvError::Invalid(format!("{since:?} is not a commit id")));
     }
-    let branch = branch_ref(from, branch)?;
-    git_cmd(from, &["merge-base", "--is-ancestor", since, &branch])
+    git_cmd(from, &["merge-base", "--is-ancestor", since, branch])
         .map_err(|_| AvError::Invalid(format!("this project's main has no commit {since}")))?;
     let range = format!("{since}..{branch}");
     if git_cmd(from, &["rev-list", "--count", &range])? == "0" {
         return Err(AvError::Invalid(format!("main has nothing after {since}")));
     }
-    let to = bundle.to_string_lossy();
-    let args = ["bundle", "create", "--quiet", &to, &range];
-    git_cmd_timeout(from, &args, TIMEOUT).map(|_| ())
+    Ok(range)
 }

@@ -106,6 +106,10 @@ once committed is in there, so change it first. New commits of that branch follo
 Files git ignores, changes you have not committed and other branches stay here. `av send --stop` ends the sending,
 and `--notes-only` sends no code at all.
 
+**If `av start` stops**, it tells the website your line came from where, in one word: `git` or `tool` (not
+installed), `folder` (it cannot be used), `no` (you said no) or `failed`. The website then shows what to do.
+The name of the folder and the error's text are not sent.
+
 The hooks do not send the web addresses, shell commands or results they see, and `av` does not send your model keys.
 But a check run with `av validate` is sent as described above, and a note says what the agent writes in it, so an
 agent can put any of that in a note, or in a text it shows with finished work.

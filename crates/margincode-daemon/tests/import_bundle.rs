@@ -343,6 +343,10 @@ async fn a_guard_can_refuse_new_commits() {
 /// What `GET .../trunk/bundle` answers, and its body as text when it is an error.
 async fn since(e: &Env, name: &str, commit: &str) -> (StatusCode, Vec<u8>) {
     let uri = format!("/v1/repos/{name}/trunk/bundle?branch=main&since={commit}");
+    get(e, &uri).await
+}
+
+async fn get(e: &Env, uri: &str) -> (StatusCode, Vec<u8>) {
     let resp = e
         .app
         .clone()
@@ -392,5 +396,42 @@ async fn a_checkout_gets_the_commits_main_gained_since_one_it_has() {
         assert_eq!(got, status, "{name} {commit}: {said}");
         assert!(!said.contains(".incoming"), "{said}");
     }
+    assert!(is_empty(&staging));
+}
+
+/// `av start` in a folder that is not the project's: it knows the project's name and nothing else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_without_the_project_gets_all_of_main_under_its_own_name() {
+    let staging = TempDir::new().unwrap();
+    let e = env_in(&staging).await;
+    let (status, job) = send(
+        &e,
+        "/v1/repos/sent/import/bundle?branch=trunk",
+        bundle(&e.src_path, "main"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    assert_eq!(finished(&e, "sent").await["state"], "done");
+    let head = git_out(&e.src_path, &["rev-parse", "main"]);
+
+    let (status, body) = get(&e, "/v1/repos/sent/trunk/bundle").await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert!(is_empty(&staging), "the staging directory is gone");
+    let there = TempDir::new().unwrap();
+    let file = there.path().join("whole.bundle");
+    std::fs::write(&file, body).unwrap();
+    git(there.path(), &["init", "-q", "new"]);
+    let (new, file) = (there.path().join("new"), file.to_str().unwrap());
+    let heads = git_out(&new, &["bundle", "list-heads", file]);
+    assert_eq!(heads, format!("{head} refs/heads/trunk"));
+    git(&new, &["fetch", "-q", file, "trunk"]);
+    let count = ["rev-list", "--count"];
+    assert_eq!(
+        git_out(&new, &[&count[..], &["FETCH_HEAD"]].concat()),
+        git_out(&e.src_path, &[&count[..], &["main"]].concat())
+    );
+
+    let (status, _) = get(&e, "/v1/repos/nope/trunk/bundle").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(is_empty(&staging));
 }

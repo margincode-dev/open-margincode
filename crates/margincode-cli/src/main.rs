@@ -19,6 +19,7 @@ mod net;
 mod notes;
 mod outcomes;
 mod path_line;
+mod place;
 mod pr_check;
 mod pull;
 mod ready;
@@ -182,8 +183,9 @@ enum Cmd {
         #[arg(long)]
         no_seed: bool,
     },
-    /// One line from the board: signs in with the one-time CODE in it, sends this project,
-    /// connects the agent and starts it with its first job. Shows all of that first and asks once.
+    /// One line from the board: signs in with the one-time CODE in it, sends this project (or gets
+    /// one the workspace has into a new folder), connects the agent and starts it with its first
+    /// job. Shows all of that first and asks once.
     Start(StartCmd),
     /// Send this project to a server on another machine: the commits of its default branch, never
     /// a file git ignores or that is not committed. When the server has it, only what that branch
@@ -864,7 +866,8 @@ struct StartCmd {
     /// The agent CLI to connect and start.
     #[arg(long = "for", value_enum, default_value = "claude")]
     tool: agents::Agent,
-    /// The project's name there (default: this directory's).
+    /// Take this directory's project, under this name there (default: the project the line is for,
+    /// else this directory's name).
     #[arg(long)]
     name: Option<String>,
     /// Keep the code on this machine: only the notes agents write are kept there.

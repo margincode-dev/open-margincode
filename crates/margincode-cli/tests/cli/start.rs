@@ -198,6 +198,14 @@ fn start_checks_this_machine_before_it_asks_the_server_anything() {
         );
         assert!(!o.status.success() && err(&o).contains(says), "{}", err(&o));
     }
+    assert!(s.seen("POST /auth/cli/token").is_empty(), "code still good");
+    let told = s.seen("POST /auth/cli/setup/stopped");
+    assert_eq!(told.len(), 2, "{told:?}");
+    for t in &told {
+        let body = t.split_once('{').unwrap().1;
+        assert_eq!(body, format!(r#""at":"folder","code":"{CODE}"}}"#));
+    }
+    s.seen.lock().unwrap().clear();
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink("/usr/bin/git", empty_path.path().join("git")).unwrap();
@@ -214,9 +222,97 @@ fn start_checks_this_machine_before_it_asks_the_server_anything() {
             said.contains("\n    npm install -g @openai/codex\n"),
             "{said}"
         );
+        let no_git = TempDir::new().unwrap();
+        let o = av_signed(
+            home.path(),
+            repo.path(),
+            &[("PATH", no_git.path().to_str().unwrap())],
+            &["start", &s.url, CODE, "--yes", "--no-launch"],
+        );
+        assert!(!o.status.success());
+        assert!(err(&o).contains("git is not installed"), "{}", err(&o));
+        let told = std::mem::take(&mut *s.seen.lock().unwrap());
+        assert_eq!(told.len(), 2, "nothing else was sent: {told:?}");
+        for (t, at) in told.iter().zip(["tool", "git"]) {
+            assert!(
+                t.starts_with("POST /auth/cli/setup/stopped - ")
+                    && t.contains(&format!(r#""at":"{at}""#)),
+                "{t}"
+            );
+        }
     }
     let _ = (&repo, &empty_path);
     assert!(s.seen.lock().unwrap().is_empty(), "nothing was sent");
+}
+
+/// `av` in a terminal of its own, with `typed` as what the person types.
+#[cfg(target_os = "linux")]
+fn in_a_terminal(home: &Path, cwd: &Path, path: &str, args: &[&str], typed: &str) -> String {
+    use std::io::Write as _;
+    let line = [&[env!("CARGO_BIN_EXE_av")], args].concat().join(" ");
+    let mut cmd = av_signed_command(home, cwd, &[("PATH", path)], &[]);
+    let env: Vec<_> = cmd
+        .get_envs()
+        .map(|(k, v)| (k.to_owned(), v.map(|v| v.to_owned())))
+        .collect();
+    let mut script = Command::new("/usr/bin/script");
+    script.args(["-qec", &line, "/dev/null"]).current_dir(cwd);
+    for (k, v) in env {
+        match v {
+            Some(v) => script.env(k, v),
+            None => script.env_remove(k),
+        };
+    }
+    cmd = script;
+    let mut child = cmd
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(typed.as_bytes())
+        .unwrap();
+    out(&child.wait_with_output().unwrap())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn start_installs_claude_code_after_a_yes_and_goes_on() {
+    if !Path::new("/usr/bin/script").exists() {
+        return;
+    }
+    let s = login_server(vec![pending()]);
+    let (home, bin, repo) = (TempDir::new().unwrap(), TempDir::new().unwrap(), git_repo());
+    // the maker's script, as `curl` would bring it
+    write_script(
+        &bin.path().join("curl"),
+        "#!/bin/sh\necho 'mkdir -p ~/.local/bin; printf \"#!/bin/sh\\n\" > ~/.local/bin/claude; chmod +x ~/.local/bin/claude'\n",
+    );
+    let path = format!("{}:/usr/bin:/bin", bin.path().display());
+    let args = ["start", &s.url, CODE, "--for", "claude"];
+    let run = |typed: &str| in_a_terminal(home.path(), repo.path(), &path, &args, typed);
+
+    let said = run("n\n");
+    assert!(
+        said.contains("Install it now?") && said.contains("is not installed here"),
+        "{said}"
+    );
+    assert!(!home.path().join(".local/bin/claude").exists());
+    assert!(!said.contains("Go ahead?"), "{said}");
+    assert_eq!(s.seen("POST /auth/cli/setup/stopped").len(), 1);
+
+    let said = run("y\nn\n");
+    assert!(home.path().join(".local/bin/claude").exists(), "{said}");
+    assert!(
+        said.contains("Go ahead?") && said.contains("Nothing was changed"),
+        "{said}"
+    );
+    let told = s.seen("POST /auth/cli/setup/stopped");
+    assert!(told[1].contains(r#""at":"no""#), "{told:?}");
+    assert!(s.seen("POST /auth/cli/token").is_empty(), "code still good");
 }
 
 #[test]
@@ -284,6 +380,142 @@ fn start_refuses_a_job_that_a_tool_could_read_as_an_option() {
     assert!(!o.status.success());
     assert!(err(&o).contains("the job"), "{}", err(&o));
     assert!(s.seen("POST /auth/cli/token").is_empty());
+}
+
+fn git_text(repo: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").current_dir(repo).args(args).output();
+    ok(o.unwrap()).trim().to_owned()
+}
+
+/// `shop` in `d`'s workspace, sent from another computer: its folder there.
+fn shop_there(d: &Daemon) -> (TempDir, PathBuf) {
+    let (home, (dir, shop)) = (TempDir::new().unwrap(), git_repo_named("shop"));
+    commit(&shop, "later.txt");
+    signed_in(d, home.path(), &shop);
+    ok(av_signed(home.path(), &shop, &[], &["send"]));
+    (dir, shop)
+}
+
+/// `av start` with the line of the project `shop`, in `cwd`.
+fn start_shop(s: &LoginServer, home: &Path, cwd: &Path) -> Output {
+    let args = ["start", &s.url, "FOR-shop", "--yes", "--no-launch"];
+    av_signed(home, cwd, &[], &args)
+}
+
+#[test]
+fn start_gets_a_project_this_computer_does_not_have() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (_dir, theirs) = shop_there(&d);
+    let s = setup_server(&d);
+    let (home, code) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let o = start_shop(&s, home.path(), code.path());
+    let (stdout, stderr) = (out(&o), err(&o));
+    assert!(o.status.success(), "{stdout}\n{stderr}");
+    let mine = code.path().canonicalize().unwrap().join("shop");
+    let shown = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+    let gets = "its files and history from the workspace of acme, into a new folder:";
+    assert!(shown.contains(gets), "{stdout}");
+    assert!(stdout.contains(mine.to_str().unwrap()), "{stdout}");
+    assert!(!stdout.contains(FAKE_LOGIN_TOKEN), "{stdout}");
+
+    let head = |repo: &Path| git_text(repo, &["rev-parse", "HEAD"]);
+    assert_eq!(head(&mine), head(&theirs));
+    assert_eq!(git_text(&mine, &["rev-list", "--count", "main"]), "2");
+    assert_eq!(git_text(&mine, &["status", "--porcelain"]), "");
+    assert!(mine.join("app.py").exists() && mine.join("later.txt").exists());
+    let origin = git_text(&mine, &["remote", "get-url", "origin"]);
+    assert_eq!(origin, "https://git.example.com/ana/shop.git");
+
+    // it is a project of this computer now, and its sessions send what is new
+    let av = |args: &[&str]| ok(av_signed(home.path(), &mine, &[], args));
+    av(&["record", "--kind", "note", "--summary", "ships on Fridays"]);
+    assert!(session_starts(home.path(), &mine).contains("ships on Fridays"));
+    commit(&mine, "mine.txt");
+    assert!(av(&["send"]).contains("1 new commit of main sent"));
+
+    // a second line, from any folder, finds it
+    let elsewhere = TempDir::new().unwrap();
+    let said = ok(start_shop(&s, home.path(), elsewhere.path()));
+    assert!(said.contains(mine.to_str().unwrap()), "{said}");
+    assert!(!elsewhere.path().join("shop").exists());
+}
+
+#[test]
+fn start_puts_a_project_beside_another_and_into_no_folder_with_files() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let _there = shop_there(&d);
+    let s = setup_server(&d);
+    let (home, (code, blog)) = (TempDir::new().unwrap(), git_repo_named("blog"));
+    let shop = code.path().join("shop");
+    std::fs::create_dir(&shop).unwrap();
+    std::fs::write(shop.join("mine.txt"), "mine").unwrap();
+    for cwd in [&blog, &shop] {
+        let o = start_shop(&s, home.path(), cwd);
+        assert!(!o.status.success(), "{}", out(&o));
+        assert!(err(&o).contains("is there already"), "{}", err(&o));
+    }
+    assert_eq!(std::fs::read(shop.join("mine.txt")).unwrap(), b"mine");
+    assert!(s.seen("POST /auth/cli/token").is_empty(), "code still good");
+
+    std::fs::remove_file(shop.join("mine.txt")).unwrap();
+    let said = ok(start_shop(&s, home.path(), &blog));
+    assert!(said.contains("--name blog"), "how to add this one: {said}");
+    assert!(shop.join("app.py").exists());
+    assert!(!blog.join("shop").exists());
+}
+
+#[test]
+fn start_in_the_projects_own_folder_makes_no_other() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (_there, theirs) = shop_there(&d);
+    let code = TempDir::new().unwrap();
+    // cloned by hand, under another name, by ssh
+    let from = theirs.to_str().unwrap();
+    git(code.path(), &["clone", "-q", "--no-local", from, "my-copy"]);
+    let copy = code.path().join("my-copy");
+    let ssh = "git@git.example.com:ana/shop.git";
+    git(&copy, &["remote", "set-url", "origin", ssh]);
+    for cwd in [&theirs, &copy] {
+        let (s, home) = (setup_server(&d), TempDir::new().unwrap());
+        let said = ok(start_shop(&s, home.path(), cwd));
+        assert!(said.contains("shop is there and up to date"), "{said}");
+        assert!(!cwd.with_file_name("shop").join("shop").exists());
+        let told = ok(av_signed(home.path(), cwd, &[], &["send"]));
+        assert!(told.starts_with("shop is there"), "{told}");
+    }
+    assert!(!code.path().join("shop").exists());
+}
+
+/// Nothing half made stays: the next line finds the place free.
+#[test]
+fn start_leaves_no_folder_when_the_project_does_not_come() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, notes) = (TempDir::new().unwrap(), git_repo_named("shop"));
+    signed_in(&d, home.path(), &notes.1);
+    ok(av_signed(
+        home.path(),
+        &notes.1,
+        &[],
+        &["send", "--notes-only"],
+    ));
+    let (s, home, code) = (
+        setup_server(&d),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    );
+    let o = start_shop(&s, home.path(), code.path());
+    assert!(!o.status.success(), "{}", out(&o));
+    let said = err(&o);
+    assert!(
+        said.contains("only notes") && said.contains("used up"),
+        "{said}"
+    );
+    assert!(std::fs::read_dir(code.path()).unwrap().next().is_none());
+
+    let refused = login_server(vec![pending()]);
+    let o = start_shop(&refused, home.path(), code.path());
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(std::fs::read_dir(code.path()).unwrap().next().is_none());
 }
 
 /// Signed in to `d` in `repo`, with no agent wired and no project sent.

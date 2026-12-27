@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Margincode works: tasks, notes and the brief an agent gets</title>
+<meta name="description" content="How Margincode builds the brief an agent gets, keeps it inside the token budget with no model call, and lets many agents work on one repository.">
+<link rel="canonical" href="https://open.margincode.dev/how-it-works">
+<meta name="theme-color" content="#0e1311" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://open.margincode.dev/how-it-works">
+<meta property="og:title" content="How Margincode works: tasks, notes and the brief an agent gets">
+<meta property="og:description" content="How Margincode builds the brief an agent gets, keeps it inside the token budget with no model call, and lets many agents work on one repository.">
+<meta property="og:image" content="https://open.margincode.dev/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="alternate" type="text/markdown" href="/llms.txt" title="Margincode for agents (llms.txt)">
+<link rel="preload" href="/fonts/overpass.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/family.css">
+<link rel="stylesheet" href="/metro.css">
+<link rel="stylesheet" href="/open.css">
+<script>try { var t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}</script>
+</head>
+<body>
+<header class="mg-head">
+  <div class="mg-in">
+    <a class="mg-brand" href="https://margincode.dev/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--mg-red)"/><g fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" transform="skewX(-9) translate(2.6 0)"><circle cx="14.2" cy="18.6" r="6"/><path d="M14.2 12.6H24.6"/></g></svg>Margincode</a>
+    <nav aria-label="Margincode">
+      <a href="/" aria-current="true">Open source</a>
+      <a href="https://cloud.margincode.dev/">Cloud</a>
+      <a href="https://cloud.margincode.dev/pricing">Pricing</a>
+      <a href="https://github.com/margincode-dev/open-margincode/blob/main/docs/reference.md">Docs</a>
+    </nav>
+    <div class="mg-tools">
+      <button type="button" class="mg-theme" aria-label="Switch between light and dark"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 2.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"/></svg></button>
+      <a class="mg-signin" href="https://cloud.margincode.dev/app">Sign in</a>
+      <a class="mg-star" href="https://github.com/margincode-dev/open-margincode"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>Star</a>
+    </div>
+  </div>
+  <div class="progress" id="progress" aria-hidden="true"></div>
+</header>
+<nav class="sub" aria-label="Open source">
+  <div class="wrap">
+    <a href="/how-it-works" aria-current="page">How it works</a>
+    <a href="/#quickstart">Quickstart</a>
+    <a href="/benchmarks">Benchmarks</a>
+    <a href="/#editions">Editions</a>
+    <a href="/demo">Demo</a>
+    <a href="/#contribute">Contribute</a>
+    <button class="btn btn-agent" id="agentToggle" aria-pressed="false" title="Read this page the way an agent would (llms.txt)">&lt;/&gt; agent view</button>
+  </div>
+</nav>
+
+<div class="agent-view" id="agentView" aria-hidden="true">
+  <div class="wrap">
+    <div class="bar"><span>GET /llms.txt · text/markdown · what an agent reads instead of this page</span><a class="btn btn-agent" href="/llms.txt">open raw</a></div>
+    <pre id="agentText">Loading /llms.txt …</pre>
+  </div>
+</div>
+
+<main id="top">
+
+<header class="hero page">
+  <div class="wrap">
+    <h1>How Margincode works.</h1>
+    <p class="lede">Every agent you pay for should start where the last one stopped, from a memory that stays right.</p>
+  </div>
+</header>
+
+<!-- ================= PACK ================= -->
+<section id="pack">
+  <div class="wrap">
+    <div class="sec-label">The context pack</div>
+    <h2>More of what matters. <em>Never more than fits.</em></h2>
+    <div class="split">
+      <div>
+        <p class="sec-intro" style="margin-top:0">No LLM in the loop. Seeds (the goal, changed files and symbols) pull in candidates from the reference graph, anchored records, semantic search and other live tasks. Those are scored and fitted into a fixed budget split, with unused share spilling over.</p>
+        <div class="budget" aria-label="Default budget split">
+          <div class="budget-bar">
+            <div style="flex:10;background:#5f6a64">map</div>
+            <div style="flex:10;background:#1556b8">task</div>
+            <div style="flex:20;background:#c2401b">history</div>
+            <div style="flex:50;background:#07755d">code · 50%</div>
+            <div style="flex:10;background:#855c00">conv</div>
+          </div>
+          <div class="budget-legend">
+            <span><i style="background:#5f6a64"></i>Map 10%</span>
+            <span><i style="background:#1556b8"></i>Task 10%</span>
+            <span><i style="background:#c2401b"></i>Decisions &amp; dead ends 20%</span>
+            <span><i style="background:#07755d"></i>Code 50%</span>
+            <span><i style="background:#855c00"></i>Conventions + live work 10%</span>
+          </div>
+        </div>
+        <ul class="checks">
+          <li><div><b>A hard ceiling.</b> <span>A pack never exceeds its budget, and the session ledger refers back to what an agent already saw instead of resending it. Context grows in relevance, not in length, even across a long session.</span></div></li>
+          <li><div><b>Deterministic.</b> <span>Same state, same pack, regardless of database locale. Golden-file tested.</span></div></li>
+          <li><div><b>Signatures first.</b> <span>Agents read a file before editing it, so code arrives as path, lines and signature. A larger budget upgrades items to richer tiers; <code>av expand &lt;id&gt;</code> fetches one in full.</span><div class="tiers"><code>handle</code><code>summary</code><code>full</code></div></div></li>
+          <li><div><b>Graceful degradation.</b> <span>If Qdrant or the embedder is down, packs still return from structure and Postgres full-text, marked <code>degraded: semantic</code>.</span></div></li>
+          <li><div><b>Live-work aware.</b> <span>Warns when another task is touching the same files, and opens with a warning when main is red.</span></div></li>
+        </ul>
+      </div>
+      <div class="terminal reveal">
+        <div class="win-bar"><span class="dots"><i></i><i></i><i></i></span>av context --budget 2000<span class="tag">rcp:5e21c0a7</span></div>
+<pre><span class="h">## Task</span>
+# Add retry · add-retry · open
+Goal: retry embedder calls with backoff
+Changed (1): shared/text.py
+
+<span class="h">## Map</span>
+- shared/text.py
+  L12: def embed(texts: list[str]) -&gt; list[Vec]:
+- shared/errors.py
+  L4: class RateLimited(Exception):
+  L9: class EmbedderDown(Exception):
+
+<span class="h">## Decisions &amp; dead ends</span>
+- <span class="blue">rec:3f9a12c4</span> <span class="warn">attempt</span>: tried tenacity; not installed
+  anchors: shared/text.py:embed
+- <span class="blue">rec:b71e0d55</span> decision: honour Retry-After first
+- <span class="blue">rec:0c44e9a1</span> note: batch size capped at 64
+  <span class="warn">(changed since recorded)</span>
+
+<span class="h">## Code</span>
+- sym:41 embed (shared/text.py:12-19)
+  def embed(texts: list[str]) -&gt; list[Vec]:
+- ↩ sym:7 <span class="dim">(sent earlier)</span>
+
+<span class="h">## Conventions</span>
+- conv:2 (shared/**) <span class="warn">required</span>: no new runtime deps
+
+<span class="h">## Live work</span>
+- <span class="warn">⚠</span> live:batch-embed also touches shared/text.py
+  (owner codex; "Batch embed requests")
+<span class="dim">---
+tokens: 1184/2000</span></pre>
+      </div>
+    </div>
+
+    <div class="sim reveal" id="sim">
+      <div class="sim-head">
+        <div>
+          <h3>Drag the budget. Watch the pack fit.</h3>
+          <p>The same fifteen candidates at any budget. Each one is shown at the richest tier that fits its section's share, and unused share spills over. A simplified model of the real packer, no LLM involved.</p>
+        </div>
+        <div class="sim-read"><output id="budgetOut" for="budget">1,200</output>token budget</div>
+      </div>
+      <label class="sr" for="budget">Token budget</label>
+      <input type="range" id="budget" min="300" max="3600" step="50" value="1200">
+      <div class="sim-ticks"><span>300</span><span>1,200</span><span>2,400</span><span>3,600</span></div>
+      <div class="sim-meter" id="simMeter" aria-hidden="true"></div>
+      <div class="sim-rows" id="simRows" aria-live="polite"></div>
+      <p class="sim-foot">Tiers: <b>handle</b> is a one-line id, <b>summary</b> a signature or record summary, <b>full</b> the body. Agent packs default to signatures; <code>av expand &lt;id&gt;</code> fetches one item in full.</p>
+    </div>
+  </div>
+</section>
+<hr class="divider">
+
+<!-- ================= SWARM ================= -->
+<section id="swarm">
+  <div class="wrap">
+    <div class="sec-label">Many agents, one repo</div>
+    <h2>Add more agents. <em>Nothing</em> gets lost.</h2>
+    <p class="sec-intro">Handoffs carry what's done, remaining, broken and open. Claims are fenced by a generation number, so a stale agent's late write is refused with "claim lost" instead of clobbering the new owner's work. Each agent CLI is a team with its own cap on open tasks: at the cap it only reviews, merges and resumes its own work, and the dashboard shows who is full, who is idle and what each team is good at.</p>
+
+    <div class="life reveal">
+      <svg viewBox="0 0 980 230" role="img" aria-label="Task lifecycle: open to in review to merged; open to handed off and back by claim; in review back to open on request changes; merge can end in conflicted, which resolves back to open; merged can be undone.">
+        <defs>
+          <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--faint)"/></marker>
+        </defs>
+        <g fill="none" stroke="var(--line-2)" stroke-width="1.5" marker-end="url(#ar)">
+          <path d="M210 112 H372"/>
+          <path d="M560 112 H722"/>
+          <path d="M130 88 C130 40, 130 34, 130 34" stroke="none"/>
+          <path d="M112 86 V46"/>
+          <path d="M148 46 V86"/>
+          <path d="M466 138 C466 190, 140 200, 128 142"/>
+          <path d="M800 86 C800 30, 520 24, 490 84"/>
+          <path d="M640 140 V178"/>
+          <path d="M600 200 C300 222, 180 196, 150 142"/>
+        </g>
+        <g font-size="12" fill="var(--faint)">
+          <text x="250" y="102">submit</text>
+          <text x="610" y="102">merge</text>
+          <text x="20" y="72">handoff</text>
+          <text x="158" y="72">claim</text>
+          <text x="250" y="190">request changes</text>
+          <text x="660" y="40">undo</text>
+          <text x="650" y="166">on conflict</text>
+          <text x="330" y="222">resolve</text>
+        </g>
+        <g font-size="14" font-weight="500">
+          <rect x="60" y="88" width="150" height="48" rx="12" fill="var(--panel-2)" stroke="var(--rubric)"/>
+          <text x="135" y="117" text-anchor="middle" fill="var(--text)">open</text>
+          <rect x="70" y="2" width="120" height="42" rx="12" fill="var(--panel-2)" stroke="var(--line-2)"/>
+          <text x="130" y="28" text-anchor="middle" fill="var(--handoff)">handed_off</text>
+          <rect x="376" y="88" width="180" height="48" rx="12" fill="var(--panel-2)" stroke="var(--line-2)"/>
+          <text x="466" y="117" text-anchor="middle" fill="var(--decision)">in_review</text>
+          <rect x="726" y="88" width="150" height="48" rx="12" fill="var(--panel-2)" stroke="var(--line-2)"/>
+          <text x="801" y="117" text-anchor="middle" fill="var(--text)">merged</text>
+          <rect x="580" y="180" width="120" height="40" rx="12" fill="var(--panel-2)" stroke="var(--line-2)"/>
+          <text x="640" y="205" text-anchor="middle" fill="var(--note)">conflicted</text>
+        </g>
+      </svg>
+    </div>
+
+    <div class="agents">
+      <div class="terminal reveal">
+        <div class="win-bar"><span class="dots"><i></i><i></i><i></i></span>agent: claude<span class="tag">generation 1</span></div>
+        <pre class="typed" id="t1" aria-label="Claude hands off a task"></pre>
+      </div>
+      <div class="terminal reveal">
+        <div class="win-bar"><span class="dots"><i></i><i></i><i></i></span>agent: codex<span class="tag">generation 2</span></div>
+        <pre class="typed" id="t2" aria-label="Codex claims the task and receives the handoff bundle"></pre>
+      </div>
+    </div>
+
+    <div class="backlog" id="backlog">
+      <div class="reveal">
+        <h3 style="font-size:26px">One backlog, every agent.</h3>
+        <p class="sec-intro" style="font-size:16px">Post work with tags. Each agent takes what fits its profile: what it is best at, what it can do, and what it costs. A task waits 10 minutes for its best agent, then any agent that can do it may take it. Before new work, an agent is offered the others' submissions to review, and the reviewer merges what it approves. No model makes these choices, and the daemon never starts an agent: <code>av watch</code> starts one on your machine when there is work for it.</p>
+        <div class="copy-block" style="margin-top:18px"><pre><code>av agent set claude --best code,tests --cost 4
+av agent set grok --best image --can ui,docs --cost 2
+av post --repo api --title "Draw the logo" \
+  --goal "…" --needs image</code></pre><button class="copy" aria-label="Copy command"></button></div>
+        <p style="font-size:13.5px;color:var(--muted);margin-top:14px">Try the whole loop with no subscription: <code>examples/routing-smoke/deepseek-demo.sh</code> runs two Claude Code agents on DeepSeek Flash through five tasks, each reviewing and merging the other's work (about $0.03). It shows the loop working; it does not measure token savings.</p>
+      </div>
+    </div>
+  </div>
+</section>
+<hr class="divider">
+
+<!-- ================= BUILT BY AGENTS ================= -->
+<section id="built">
+  <div class="wrap">
+    <div class="sec-label">Made the way it's meant to be used</div>
+    <div class="built">
+      <div>
+        <p class="quote">Written almost entirely by coding agents, <span>with one human steering</span>.</p>
+        <p>Claude Code and other agents wrote almost all of the code, tests and docs; a human chose the direction and reviewed. The plans they worked from are checked in under <code>docs/superpowers/plans/</code>, next to the design spec. Treat it as an experiment, not audited infrastructure, and expect rough edges. That's exactly where you come in.</p>
+      </div>
+      <ol class="timeline">
+        <li><b>Plan 1–2 · Core</b><span>Tasks on jj workspaces, records with anchors, tree-sitter index, the context packer, semantic layer on Qdrant.</span></li>
+        <li><b>Plan 3 · Lifecycle</b><span>Submit gates, review verdicts, merge with conflicts, handoff &amp; claim with leases and fencing, MCP server.</span></li>
+        <li><b>Plan 4 · Benchmarks</b><span><code>margincode-bench</code>: runner, paired analysis, bootstrap intervals, calibration.</span></li>
+        <li><b>Plan 5 · Scion-inspired</b><span>Read API without checkout, carried approvals, post-merge runner, bisect, revert, <code>av why</code>.</span></li>
+        <li><b>Plan 8–9 · Teams</b><span>Work routes by skill and cost. Each CLI is a team with a cap on open tasks; the dashboard shows who is full.</span></li>
+        <li><b>Next · you</b><span>Bigger benchmarks, more languages, more agents.</span></li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+
+</main>
+
+<footer class="mg-foot">
+  <div class="mg-in">
+    <div class="mg-about">
+      <a class="mg-brand" href="https://margincode.dev/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--mg-red)"/><g fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" transform="skewX(-9) translate(2.6 0)"><circle cx="14.2" cy="18.6" r="6"/><path d="M14.2 12.6H24.6"/></g></svg>Margincode</a>
+      <p>One memory for all your coding agents.</p>
+      <p class="mg-small">Independent and MIT licensed, built and maintained by Tri V Holdings Texas LLC. Not affiliated with Anthropic, OpenAI or Google. Not endorsed by or derived from code by Anthropic; it borrows ideas from a public article. Product names belong to their owners.</p>
+      <a class="inception" href="https://www.nvidia.com/en-us/startups/" rel="noopener"><svg class="inception-logo" width="96" height="18" viewBox="215 523 2090 394" role="img" aria-label="NVIDIA" focusable="false"><path fill="#76b900" d="M436.93785,640.78361v-35.49175c3.4459-.24553,6.92613-.42918,10.4726-.54024,97.07249-3.05104,160.75618,83.40761,160.75618,83.40761,0,0-68.78225,95.53503-142.53101,95.53503-10.62215,0-20.12751-1.71234-28.69777-4.58826v-107.62396c37.79122,4.56486,45.3879,21.25692,68.11388,59.12728l50.52954-42.60379s-36.88389-48.37696-99.0625-48.37696c-6.76609,0-13.23133.47815-19.58092,1.15504M436.93785,523.54106v53.0144c3.48438-.27548,6.97313-.49739,10.4726-.62333,134.99401-4.54781,222.93894,110.70911,222.93894,110.70911,0,0-101.01819,122.83652-206.25515,122.83652-9.64223,0-18.67162-.89028-27.15639-2.39142v32.76954c7.25714.92242,14.77052,1.46463,22.61492,1.46463,97.93719,0,168.75864-50.01037,237.34237-109.20595,11.3631,9.10406,57.91698,31.25152,67.49078,40.95975-65.2126,54.58595-217.17638,98.58388-303.32785,98.58388-8.30134,0-16.28653-.50177-24.12021-1.25321v46.05397h372.23407v-392.91789h-372.23407ZM436.93785,779.10599v27.98036c-90.57969-16.14985-115.72071-110.3077-115.72071-110.3077,0,0,43.48994-48.18696,115.72071-55.99504v30.69842c-.05553,0-.09183-.01487-.14102-.01487-37.90229-4.55218-67.51832,30.86283-67.51832,30.86283,0,0,16.59175,59.61825,67.65934,76.776M276.05771,692.6985s53.68509-79.21639,160.88014-87.40665v-28.7364c-118.72891,9.52895-221.54711,110.08578-221.54711,110.08578,0,0,58.23072,168.35047,221.54711,183.76373v-30.54909c-119.84569-15.0781-160.88014-147.15739-160.88014-147.15739Z"/><path fill="currentColor" d="M1479.66576,597.78723l.02592,257.90666h72.83585v-257.90223l-72.86177-.00443ZM906.67774,597.43677v258.25712h73.48583v-196.09803l56.92818.01949c18.8585,0,32.28898,4.69251,41.37629,14.3888,11.5213,12.27737,16.22358,32.06825,16.22358,68.28803v113.4017l71.18818-.01297.01297-142.67253c0-101.83834-64.91535-115.57162-128.42042-115.57162h-130.7946M1596.94459,597.79587v257.89802h118.13971c62.94459,0,83.48829-10.46877,105.70657-33.93954,15.70652-16.47653,25.85275-52.64668,25.85275-92.1744,0-36.24991-8.58863-68.59087-23.57472-88.73-26.98413-36.0142-65.86086-43.05408-123.8987-43.05408h-102.22561ZM1669.19603,653.95164h31.31755c45.4339,0,74.81747,20.40298,74.81747,73.34165,0,52.95174-29.38356,73.35472-74.81747,73.35472h-31.31755v-146.69636ZM1374.64705,597.79587l-60.78862,204.3991-58.24896-204.38603-78.62696-.01307,83.18745,257.89802h104.97972l83.84098-257.89802h-74.3436ZM1880.53784,855.69389h72.84869v-257.88495l-72.86597-.01307.01728,257.89802ZM2084.72543,597.88892l-101.70877,257.71614h71.82122l16.09133-45.55054h120.36811l15.23266,45.55054h77.97807l-102.48525-257.73763-97.29737.02149ZM2132.0067,644.90644l44.12286,120.73556h-89.63895l45.51609-120.73556Z"/></svg><span>Member of NVIDIA Inception</span></a>
+    </div>
+    <nav aria-label="Open source"><b>Open source</b>
+      <a href="/">Overview</a>
+      <a href="https://github.com/margincode-dev/open-margincode/blob/main/docs/install.md">Install</a>
+      <a href="/memory-demo">Watch a run</a>
+      <a href="/guides/memory-for-coding-agents">Guide: agent memory</a>
+      <a href="/guides/handoff-between-ai-coding-agents">Guide: handoffs</a>
+      <a href="/how-it-works">How it works</a>
+      <a href="/benchmarks">Benchmarks</a>
+      <a href="/llms.txt">llms.txt</a>
+      <a href="https://github.com/margincode-dev/open-margincode">GitHub</a></nav>
+    <nav aria-label="Cloud"><b>Cloud</b>
+      <a href="https://cloud.margincode.dev/">Overview</a>
+      <a href="https://cloud.margincode.dev/pricing">Pricing</a>
+      <a href="https://cloud.margincode.dev/security">Security</a>
+      <a href="https://cloud.margincode.dev/app">Sign in</a></nav>
+    <nav aria-label="Company"><b>Company</b>
+      <a href="mailto:hello@margincode.dev">hello@margincode.dev</a>
+      <a href="https://cloud.margincode.dev/privacy">Privacy</a>
+      <a href="https://cloud.margincode.dev/terms">Terms</a></nav>
+  </div>
+</footer>
+
+<script src="/family.js"></script>
+<script src="/open.js"></script>
+</body>
+</html>

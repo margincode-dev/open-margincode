@@ -16,6 +16,8 @@
 - **A session tells you when the tool's key was refused.** The hooks have a key of their own, so notes
   still arrived while the tool's av tools could save nothing, for days in our own work. A starting session
   now says so in one line with the command that repairs it, once a day for each tool.
+- **The website's first page is about half as long**, and starts with the promise and the install line. How the brief
+  is built and how many agents share one repo moved to `/how-it-works`, the benchmarks to `/benchmarks`.
 
 ## 0.0.16 (2026-12-26)
 

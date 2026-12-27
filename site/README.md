@@ -4,7 +4,9 @@ The project website: a static page, no build step. Everything is in this folder.
 
 | File | What |
 |---|---|
-| `index.html` | The page (its own CSS and JS are inline). |
+| `index.html` | The first page: the promise, the install line, how it works in short, a few figures. |
+| `how-it-works.html`, `benchmarks.html` | What stands behind it: the brief and its budget, many agents on one repo; every benchmark and the comparison. Head, second menu and foot are the same in all three: change them together. |
+| `open.css`, `open.js` | The style and the moving parts of these three pages. |
 | `family.css`, `family.js` | The menu and footer that margincode.dev, this site and cloud.margincode.dev share. `family.css` is a copy of `front/public/family.css` in the Cloud's repository: change it there first, then here. |
 | `metro.css` | The look of every page here, light and dark: colours, type, section markers. |
 | `fonts/` | Overpass and JetBrains Mono (SIL Open Font License, `OFL.txt`), Latin only. |
@@ -31,12 +33,12 @@ Numbers on the page come from these result directories, and only these:
 | End-to-end agents, the later tracker run (2026-11-20) | the openevaluations report [`docs/results/2026-11-20-tracker-haiku.md`](https://github.com/vinhqbui/openevaluations/blob/main/docs/results/2026-11-20-tracker-haiku.md) |
 | End-to-end agents, the tracker run on release 0.0.4 (2026-11-21) | the openevaluations report [`docs/results/2026-11-21-tracker-haiku-margincode-0.0.4.md`](https://github.com/vinhqbui/openevaluations/blob/main/docs/results/2026-11-21-tracker-haiku-margincode-0.0.4.md) |
 | Knowledge relay (E4) | `bench/results/2026-10-29-relay-lean/report.md`; the first run (MCP) `bench/results/2026-10-28-relay/report.md`; 500 notes `bench/results/2026-11-e4-scale/README.md` |
-| Hero figures | 500 notes `bench/results/2026-11-e4-scale/README.md`; wrong notes `bench/results/2026-11-14-m0/README.md`; one agent alone, the 2026-11-21 tracker report above |
+| Figures on the first page | 500 notes `bench/results/2026-11-e4-scale/README.md`; wrong notes `bench/results/2026-11-14-m0/README.md`; one agent alone, the 2026-11-21 tracker report above |
 | Wrong notes (M0) | `bench/results/2026-11-14-m0/README.md`; the DeepSeek run `bench/results/2026-11-wrong-lesson-3/README.md` |
 | How it compares | each project's own page, linked under the table, read 2026-11-28 |
 
-When a newer run replaces one, change this table, `index.html` and `llms.txt` in the same commit.
-A hero stat must be something av does that a plain file of notes does not.
+When a newer run replaces one, change this table, `benchmarks.html`, `index.html` and `llms.txt` in the same commit.
+A figure in the first page's row must be something av does that a plain file of notes does not.
 
 ## The replay demo
 

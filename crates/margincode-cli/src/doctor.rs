@@ -6,10 +6,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use clap::ValueEnum;
+use serde_json::Value;
 
 use crate::agents::{self, Agent, Undo};
 use crate::client::{CliError, Client, Result, VERSION};
-use crate::login::Target;
+use crate::login::{self, Target};
 use crate::{hook, local, start, taskfile, urlencode};
 
 /// For all answers together: a workspace that was asleep takes some seconds to wake.
@@ -179,6 +180,60 @@ fn connect(target: &Target, agent: Agent) -> String {
         (None, Some(issuer)) => format!("av login {issuer} --for {name}"),
         (None, None) => format!("av init --for {name}"),
     }
+}
+
+/// For a starting session whose own hooks got their notes from `client`: `tool` (a name of
+/// `hook::last_notes`), when the av tools in its config are refused there, and the repair. It reads
+/// one file, asks the daemon only about a key that is not `client`'s, and starts no process.
+pub fn refused_key(client: &Client, tool: &str, dir: &Path) -> Option<(&'static str, String)> {
+    let agent = match tool {
+        "claude-code" => Agent::Claude,
+        _ => Agent::from_str(tool, false).ok()?,
+    };
+    let home = local::home_dir()?;
+    let config = match agent {
+        Agent::Claude => home.join(".claude.json"),
+        _ => agent.config_path(
+            &home,
+            local::env_path("CODEX_HOME"),
+            local::env_path("XDG_CONFIG_HOME"),
+        )?,
+    };
+    if agent == Agent::Claude && project_has_entry(&config, local::checkout_root(dir)?) {
+        return None;
+    }
+    let entry = entry(agent, &config)?;
+    if entry.url != format!("{}/mcp", client.base()) {
+        return None;
+    }
+    let key = match entry.key {
+        Some(key) if key.contains("AV_TOKEN") => std::env::var("AV_TOKEN").ok(),
+        Some(key) => Some(key.strip_prefix("Bearer ")?.to_owned()),
+        None => None,
+    };
+    if key.as_deref() == client.token() || client.token().is_none() {
+        return None;
+    }
+    let answer = client.with_token(key).get("/v1/repos", &[]);
+    if !matches!(answer, Err(CliError::Api { status: 401, .. })) {
+        return None;
+    }
+    let target = Target {
+        url: client.base().to_owned(),
+        token: None,
+        stored: login::stored(client.base()),
+        not_connected: Vec::new(),
+    };
+    Some((agent.name(), connect(&target, agent)))
+}
+
+/// Whether Claude Code has an `av` server for the project in `root` alone, which it uses instead of
+/// the person's own.
+fn project_has_entry(config: &Path, root: &Path) -> bool {
+    let has = |servers: &Value| servers.get(agents::SERVER).is_some();
+    let read = |file: &Path| agents::read_json_object(file).unwrap_or_default();
+    has(&read(&root.join(".mcp.json"))["mcpServers"])
+        || has(&read(config)["projects"][root.to_string_lossy().as_ref()]["mcpServers"])
 }
 
 /// `agent` on this computer, and whether anything of av's is in its config; `None` when neither.

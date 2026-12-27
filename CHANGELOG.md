@@ -11,6 +11,9 @@
 - **`av doctor` tells the truth right after `av init`.** It counts all the project's notes, also those
   `av init` read from git and from rule files (it said `0 notes`), and a tool that is not on the computer
   is no longer something to repair.
+- **A session tells you when the tool's key was refused.** The hooks have a key of their own, so notes
+  still arrived while the tool's av tools could save nothing, for days in our own work. A starting session
+  now says so in one line with the command that repairs it, once a day for each tool.
 
 ## 0.0.16 (2026-12-26)
 

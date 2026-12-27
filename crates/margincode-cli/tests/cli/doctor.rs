@@ -289,3 +289,72 @@ fn a_new_project_counts_its_imported_notes_and_is_quiet_about_tools_that_are_not
         assert!(line.starts_with("!!") && line.contains("tools"), "{line}");
     }
 }
+
+/// The hooks sign in by themselves, so notes arrive while the tool's own av tools are refused.
+#[test]
+fn a_session_says_once_a_day_that_the_tools_key_was_refused() {
+    let (d, home, _dir, repo) = connected();
+    wire(&d, home.path(), &repo, "cursor");
+    let said = |conversation: &str, env: &[(&str, &str)]| {
+        let start = serde_json::json!({"cursor_version": "2.1", "conversation_id": conversation,
+            "hook_event_name": "sessionStart", "workspace_roots": [repo]});
+        let o = signed_hook(home.path(), &repo, env, "session-start", start);
+        assert!(out(&o).contains("Memory"), "{}", out(&o));
+        let said = out(&o);
+        assert!(!said.contains("an-older-key"), "a key is shown: {said}");
+        said
+    };
+    assert!(!said("c-1", &[]).contains("refused"), "all is well");
+
+    let file = home.path().join(".cursor/mcp.json");
+    let wired = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, wired.replace(FAKE_LOGIN_TOKEN, "an-older-key")).unwrap();
+    assert!(!said("c-2", &[("AV_AGENT", "runner-1")]).contains("refused"));
+    let told = said("c-3", &[]);
+    let told = told.lines().find(|l| l.contains("refused")).unwrap();
+    assert!(told.contains("Cursor Agent's key was refused"), "{told}");
+    let repair = format!("av login {FAKE_ISSUER} --for cursor");
+    assert!(told.contains(&repair), "{told}");
+    assert!(!said("c-4", &[]).contains("refused"), "once a day");
+}
+
+#[test]
+fn claude_code_shows_its_person_the_refused_key() {
+    let (d, home, _dir, repo) = connected();
+    let claude = |key: &str| {
+        let av = serde_json::json!({"type": "http", "url": format!("{}/mcp", d.url),
+            "headers": {"Authorization": key}});
+        serde_json::json!({"mcpServers": {"av": av}})
+    };
+    let file = home.path().join(".claude.json");
+    let env = [("CLAUDE_PROJECT_DIR", repo.to_str().unwrap())];
+    let start = |session: &str| {
+        let mut input = claude_start(&repo);
+        input["session_id"] = session.into();
+        out(&signed_hook(
+            home.path(),
+            &repo,
+            &env,
+            "session-start",
+            input,
+        ))
+    };
+    let key = format!("Bearer {FAKE_LOGIN_TOKEN}");
+    std::fs::write(&file, claude(&key).to_string()).unwrap();
+    assert!(!start("cc-1").contains("refused"));
+
+    // the project's own entry is the one Claude Code uses
+    std::fs::write(&file, claude("Bearer an-older-key").to_string()).unwrap();
+    std::fs::write(repo.join(".mcp.json"), claude(&key).to_string()).unwrap();
+    assert!(!start("cc-2").contains("refused"));
+    std::fs::remove_file(repo.join(".mcp.json")).unwrap();
+
+    let said: serde_json::Value = serde_json::from_str(&start("cc-3")).unwrap();
+    let person = said["systemMessage"].as_str().unwrap();
+    assert!(
+        person.contains("Claude Code's key was refused") && person.contains("--for claude"),
+        "{said}"
+    );
+    let agent = &said["hookSpecificOutput"]["additionalContext"];
+    assert!(agent.as_str().unwrap().contains("av record"), "{said}");
+}

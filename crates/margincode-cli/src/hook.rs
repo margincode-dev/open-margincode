@@ -121,13 +121,18 @@ fn all_last_notes() -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-fn note_start(input: &Value, base: &str) {
+/// The tool whose session starts. Codex names itself only on later events; Claude Code always does.
+fn starting_tool(input: &Value) -> Option<String> {
     let who = Who::of(input);
-    // Codex names itself only on later events; Claude Code always does
-    let codex = || (host_of(input) == Host::Claude && who.model.is_some()).then_some("codex");
-    let Some(tool) = who.tool.as_deref().or_else(codex) else {
+    let codex = host_of(input) == Host::Claude && who.model.is_some();
+    who.tool.or_else(|| codex.then(|| "codex".to_owned()))
+}
+
+fn note_start(input: &Value, base: &str) {
+    let Some(tool) = starting_tool(input) else {
         return;
     };
+    let tool = tool.as_str();
     let mut all = all_last_notes();
     if !all[tool].is_object() {
         all[tool] = json!({});
@@ -601,16 +606,22 @@ fn session_start_in(
             _ => {}
         }
     }
-    let shown = match offer {
-        Some(offer) if Who::of(&input).tool.as_deref() == Some("claude-code") => {
+    let mut shown = Vec::new();
+    if got_notes
+        && let Some(dir) = &dir
+        && let Some((person, agent)) = refused_key(client, &input, dir)
+    {
+        shown.push(person);
+        lines.push(agent);
+    }
+    let shows = Who::of(&input).tool.as_deref() == Some("claude-code");
+    match offer {
+        Some(offer) if shows => {
             lines.push(offer.agent);
-            Some(offer.person)
+            shown.push(offer.person);
         }
-        offer => {
-            lines.extend(offer.map(|o| o.agent_tells));
-            None
-        }
-    };
+        offer => lines.extend(offer.map(|o| o.agent_tells)),
+    }
     if let Some(line) = dir
         .as_deref()
         .and_then(|d| crate::send::stuck(client.base(), d))
@@ -618,9 +629,9 @@ fn session_start_in(
         lines.push(line);
     }
     match host {
-        Host::Claude if shown.is_some() => println!(
+        Host::Claude if shows && !shown.is_empty() => println!(
             "{}",
-            json!({"systemMessage": shown, "hookSpecificOutput": {
+            json!({"systemMessage": shown.join("\n"), "hookSpecificOutput": {
                 "hookEventName": "SessionStart", "additionalContext": lines.join("\n")}})
         ),
         Host::Claude => {
@@ -650,6 +661,47 @@ fn session_start_in(
 /// (`av watch`, a runner), nor Claude Code with nobody at it (`claude -p`).
 fn attended() -> bool {
     !agent_named() && std::env::var("CLAUDE_CODE_SESSION_ATTENDED").map_or(true, |v| v != "0")
+}
+
+/// When this computer last said that a tool's key was refused (`{"codex": <unix seconds>}`).
+fn key_told_file() -> PathBuf {
+    crate::local::av_home().join("key-told.json")
+}
+
+/// The hooks sign in by themselves, so a session gets its notes while the tool's own av tools are
+/// refused and nothing it learns is kept. Says so to the person and the agent, once a day a tool.
+fn refused_key(client: &Client, input: &Value, dir: &Path) -> Option<(String, String)> {
+    const DAY_SECS: u64 = 86_400;
+    let starts = !matches!(input["source"].as_str(), Some("resume" | "compact"));
+    if !starts || !attended() || client.given_up().is_some() {
+        return None;
+    }
+    let tool = starting_tool(input)?;
+    let now = now_ms() / 1000;
+    let mut told = std::fs::read_to_string(key_told_file())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if told[&tool]
+        .as_u64()
+        .is_some_and(|at| now.saturating_sub(at) < DAY_SECS)
+    {
+        return None;
+    }
+    let left = client.budget_left().unwrap_or_default();
+    let quick = client.with_budget(left.min(Duration::from_secs(LOOK_SECS)));
+    let (name, repair) = crate::doctor::refused_key(&quick, &tool, dir)?;
+    told[&tool] = json!(now);
+    write_whole(&key_told_file(), &told.to_string());
+    let person = format!(
+        "Margincode: {name}'s key was refused, so its av tools save nothing it learns. Repair: \
+         `{repair}`, then start {name} again."
+    );
+    let agent = format!(
+        "{person} Tell the user. Until then, save with `av record` in the shell: it has its own key."
+    );
+    Some((person, agent))
 }
 
 /// `AV_HOOK_WAITING=0`: nothing about waiting tasks is said here.

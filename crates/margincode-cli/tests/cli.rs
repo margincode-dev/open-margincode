@@ -14382,10 +14382,11 @@ fn signed_hook(
     let file = home.join("payload.json");
     std::fs::write(&file, payload.to_string()).unwrap();
     let mut cmd = av_signed_command(home, cwd, env, &["hook", hook]);
-    cmd.env_remove("CLAUDE_PROJECT_DIR")
-        .stdin(std::fs::File::open(&file).unwrap());
-    if !env.iter().any(|(k, _)| *k == "AV_HOOK_TOOL") {
-        cmd.env_remove("AV_HOOK_TOOL");
+    cmd.stdin(std::fs::File::open(&file).unwrap());
+    for tool in ["CLAUDE_PROJECT_DIR", "AV_HOOK_TOOL"] {
+        if !env.iter().any(|(k, _)| *k == tool) {
+            cmd.env_remove(tool);
+        }
     }
     let o = cmd.output().unwrap();
     assert!(o.status.success(), "{}", err(&o));

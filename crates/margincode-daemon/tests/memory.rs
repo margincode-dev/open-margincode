@@ -770,7 +770,10 @@ async fn the_repos_memory_counts_its_records_whatever_slug_it_took() {
         assert_eq!(status, StatusCode::OK, "{c}");
         c
     };
-    assert_eq!(count().await, json!({"task": null, "records": 0}));
+    assert_eq!(
+        count().await,
+        json!({"task": null, "records": 0, "notes": 0, "from_git": 0})
+    );
     let (status, t) = call(
         &e.app,
         "POST",
@@ -784,7 +787,19 @@ async fn the_repos_memory_counts_its_records_whatever_slug_it_took() {
     assert_eq!(status, StatusCode::OK, "{t}");
     assert_eq!(t["task"]["slug"], "memory", "{t}");
     let (_, r) = remember(&e, decision("names are title case")).await;
-    assert_eq!(count().await, json!({"task": r["task_id"], "records": 1}));
+    let of_a_task = format!("/v1/tasks/{}/records", id(&t));
+    let (status, n) = call(
+        &e.app,
+        "POST",
+        &of_a_task,
+        Some(decision("prices are in cents")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{n}");
+    assert_eq!(
+        count().await,
+        json!({"task": r["task_id"], "records": 1, "notes": 2, "from_git": 0})
+    );
     let (status, _) = call(&e.app, "GET", "/v1/repos/nope/records", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }

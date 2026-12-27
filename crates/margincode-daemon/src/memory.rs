@@ -126,8 +126,9 @@ pub(crate) async fn post_record(
     Ok(Json(out))
 }
 
-/// How many records the repo's memory holds, 0 before it has a memory task (none is made):
-/// what the Stop hook compares with the count at session start.
+/// How many records the repo's memory task holds, 0 before it has one (none is made): what the
+/// Stop hook compares with the count at session start. `notes` counts those of every task, and
+/// `from_git` the ones among them that were read from the git history: what `av doctor` says.
 pub(crate) async fn record_count(
     State(st): State<AppState>,
     Path(repo): Path<String>,
@@ -138,9 +139,10 @@ pub(crate) async fn record_count(
         Some(t) => st.store.count_task_records(t.id).await?,
         None => 0,
     };
-    Ok(Json(
-        json!({"task": task.map(|t| t.id), "records": records}),
-    ))
+    let (notes, from_git) = st.pg.count_notes(&repo).await?;
+    Ok(Json(json!({
+        "task": task.map(|t| t.id), "records": records, "notes": notes, "from_git": from_git,
+    })))
 }
 
 pub(crate) async fn context(

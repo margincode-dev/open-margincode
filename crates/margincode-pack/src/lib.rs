@@ -2,6 +2,7 @@ mod assemble;
 mod budget;
 mod bundle;
 mod constitution;
+mod day_one;
 pub mod diff;
 mod ledger;
 pub mod lexical;

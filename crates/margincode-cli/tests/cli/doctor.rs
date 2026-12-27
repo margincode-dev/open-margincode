@@ -247,3 +247,146 @@ fn half_a_setup_a_tool_never_connected_and_a_config_it_cannot_read_are_told_apar
     );
     assert!(err(&o).contains("to repair"), "{}", err(&o));
 }
+
+/// Right after `av init`: the notes it made count, and a tool nobody has is no fault.
+#[test]
+fn a_new_project_counts_its_imported_notes_and_is_quiet_about_tools_that_are_not_here() {
+    let d = start_daemon_with(None);
+    let home = TempDir::new().unwrap();
+    let (_dir, repo) = git_repo_named("shop");
+    std::fs::write(
+        repo.join("CLAUDE.md"),
+        "# Shop\n\n## Prices\n\nPrices are kept in cents, never in floats.\n",
+    )
+    .unwrap();
+    git(&repo, &["add", "-A"]);
+    let why = "Keep prices in cents\n\nFloats lost a cent in one order of a hundred.";
+    git(&repo, &["commit", "-q", "-m", why]);
+    let env = [("AV_URL", d.url.as_str()), ("PATH", "/usr/bin:/bin")];
+    ok(av_signed(home.path(), &repo, &env, &["init"]));
+    assert!(home.path().join(".claude/settings.json").exists());
+
+    let said = ok(doctor_with(home.path(), &repo, &env[..1]));
+    let project = about(&said, "project shop");
+    assert!(
+        project.contains("2 notes (1 from git history)"),
+        "{project}"
+    );
+    assert!(!said.contains("Grok"), "nobody has it here: {said}");
+    let claude = about(&said, "Claude Code");
+    assert!(
+        claude.starts_with("--") && claude.contains("not on this computer"),
+        "{said}"
+    );
+
+    // once it is here, half a set-up is a fault again
+    std::fs::write(home.path().join(".claude.json"), "{}").unwrap();
+    std::fs::create_dir_all(home.path().join(".grok")).unwrap();
+    let o = doctor_with(home.path(), &repo, &env[..1]);
+    assert!(!o.status.success(), "{}", out(&o));
+    for tool in ["Claude Code", "Grok Build"] {
+        let line = about(&out(&o), tool);
+        assert!(line.starts_with("!!") && line.contains("tools"), "{line}");
+    }
+}
+
+/// The hooks sign in by themselves, so notes arrive while the tool's own av tools are refused.
+#[test]
+fn a_session_says_once_a_day_that_the_tools_key_was_refused() {
+    let (d, home, _dir, repo) = connected();
+    wire(&d, home.path(), &repo, "cursor");
+    let said = |conversation: &str, env: &[(&str, &str)]| {
+        let start = serde_json::json!({"cursor_version": "2.1", "conversation_id": conversation,
+            "hook_event_name": "sessionStart", "workspace_roots": [repo]});
+        let o = signed_hook(home.path(), &repo, env, "session-start", start);
+        assert!(out(&o).contains("Memory"), "{}", out(&o));
+        let said = out(&o);
+        assert!(!said.contains("an-older-key"), "a key is shown: {said}");
+        said
+    };
+    assert!(!said("c-1", &[]).contains("refused"), "all is well");
+
+    let file = home.path().join(".cursor/mcp.json");
+    let wired = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, wired.replace(FAKE_LOGIN_TOKEN, "an-older-key")).unwrap();
+    assert!(!said("c-2", &[("AV_AGENT", "runner-1")]).contains("refused"));
+    let told = said("c-3", &[]);
+    let told = told.lines().find(|l| l.contains("refused")).unwrap();
+    assert!(told.contains("Cursor Agent's key was refused"), "{told}");
+    let repair = format!("av login {FAKE_ISSUER} --for cursor");
+    assert!(told.contains(&repair), "{told}");
+    assert!(!said("c-4", &[]).contains("refused"), "once a day");
+}
+
+/// Another key that works is asked about once a day, not at every start.
+#[test]
+fn a_key_that_was_taken_is_not_asked_about_again_that_day() {
+    let (d, home, _dir, repo) = connected();
+    wire(&d, home.path(), &repo, "cursor");
+    let said = |conversation: &str| {
+        let start = serde_json::json!({"cursor_version": "2.1", "conversation_id": conversation,
+            "hook_event_name": "sessionStart", "workspace_roots": [repo]});
+        let said = out(&signed_hook(
+            home.path(),
+            &repo,
+            &[],
+            "session-start",
+            start,
+        ));
+        assert!(said.contains("Memory"), "{said}");
+        said
+    };
+    let file = home.path().join(".cursor/mcp.json");
+    let wired = std::fs::read_to_string(&file).unwrap();
+    // HTTP drops the space at the end: another key to av, the same one to the daemon
+    let spaced = wired.replace(FAKE_LOGIN_TOKEN, &format!("{FAKE_LOGIN_TOKEN} "));
+    std::fs::write(&file, spaced).unwrap();
+    assert!(!said("c-1").contains("refused"));
+
+    // with a refused key in its place, a new question would be heard
+    std::fs::write(&file, wired.replace(FAKE_LOGIN_TOKEN, "an-older-key")).unwrap();
+    assert!(!said("c-2").contains("refused"), "asked twice in a day");
+    std::fs::remove_file(home.path().join("av/key-asked.json")).unwrap();
+    assert!(said("c-3").contains("refused"));
+}
+
+#[test]
+fn claude_code_shows_its_person_the_refused_key() {
+    let (d, home, _dir, repo) = connected();
+    let claude = |key: &str| {
+        let av = serde_json::json!({"type": "http", "url": format!("{}/mcp", d.url),
+            "headers": {"Authorization": key}});
+        serde_json::json!({"mcpServers": {"av": av}})
+    };
+    let file = home.path().join(".claude.json");
+    let env = [("CLAUDE_PROJECT_DIR", repo.to_str().unwrap())];
+    let start = |session: &str| {
+        let mut input = claude_start(&repo);
+        input["session_id"] = session.into();
+        out(&signed_hook(
+            home.path(),
+            &repo,
+            &env,
+            "session-start",
+            input,
+        ))
+    };
+    let key = format!("Bearer {FAKE_LOGIN_TOKEN}");
+    std::fs::write(&file, claude(&key).to_string()).unwrap();
+    assert!(!start("cc-1").contains("refused"));
+
+    // the project's own entry is the one Claude Code uses
+    std::fs::write(&file, claude("Bearer an-older-key").to_string()).unwrap();
+    std::fs::write(repo.join(".mcp.json"), claude(&key).to_string()).unwrap();
+    assert!(!start("cc-2").contains("refused"));
+    std::fs::remove_file(repo.join(".mcp.json")).unwrap();
+
+    let said: serde_json::Value = serde_json::from_str(&start("cc-3")).unwrap();
+    let person = said["systemMessage"].as_str().unwrap();
+    assert!(
+        person.contains("Claude Code's key was refused") && person.contains("--for claude"),
+        "{said}"
+    );
+    let agent = &said["hookSpecificOutput"]["additionalContext"];
+    assert!(agent.as_str().unwrap().contains("av record"), "{said}");
+}

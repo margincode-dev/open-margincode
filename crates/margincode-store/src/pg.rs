@@ -502,6 +502,22 @@ impl PgStore {
             .collect()
     }
 
+    /// How many decisions, dead ends and notes agents of `repo` can be given, whatever their task,
+    /// and how many of them were read from its git history.
+    pub async fn count_notes(&self, repo: &str) -> Result<(i64, i64)> {
+        sqlx::query_as(&format!(
+            "SELECT count(*), count(*) FILTER (WHERE r.author_agent = $2)
+             FROM records r JOIN tasks t ON t.id = r.task_id
+             WHERE t.repo = $1 AND r.kind IN ('decision', 'attempt', 'note')
+               AND {NOT_HELD} AND {NOT_SUPERSEDED}"
+        ))
+        .bind(repo)
+        .bind(margincode_core::history::MINED_AUTHOR)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(serr)
+    }
+
     /// The tasks `owner` holds open, in every repo, by repo and slug.
     pub async fn open_tasks_of(&self, owner: &str) -> Result<Vec<Task>> {
         let rows = sqlx::query(&format!(
@@ -2340,6 +2356,26 @@ impl IntentStore for PgStore {
         .fetch_all(&self.pool)
         .await
         .map_err(serr)?;
+        self.hydrate_records(rows).await
+    }
+
+    async fn imported_records(&self, repo: &str, limit: usize) -> Result<Vec<Record>> {
+        let of = |author: &str| {
+            format!(
+                "(SELECT {RECORD_COLS} FROM records r JOIN tasks t ON t.id = r.task_id
+                  WHERE t.repo = $1 AND r.kind = 'note' AND r.author_agent = {author} AND {NOT_HELD}
+                    AND {NOT_SUPERSEDED}
+                  ORDER BY r.created_at DESC, r.id DESC LIMIT $2)"
+            )
+        };
+        let rows = sqlx::query(&format!("{} UNION ALL {}", of("$3"), of("$4")))
+            .bind(repo)
+            .bind(limit as i64)
+            .bind(margincode_core::history::MINED_AUTHOR)
+            .bind(margincode_core::rulefile::AUTHOR)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(serr)?;
         self.hydrate_records(rows).await
     }
 

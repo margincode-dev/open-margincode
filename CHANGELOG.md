@@ -4,6 +4,18 @@
 
 - **The website has the menu, footer and "Metro map" look it shares with margincode.dev and Margincode Cloud**,
   light and dark, and loads its fonts from its own address instead of Google's.
+- **The first session's brief says why, not what `git log` says.** Until your agents have written notes
+  of their own, it leads with commits that undid an earlier one, commits whose message gives a reason
+  (with that sentence), and two notes from your rule files. The list of top folders is gone from it.
+  `av init` now keeps `Revert "…"` commits too; for a project you have already, `av repo mine` adds them.
+- **`av --help` starts with the memory commands.** The commands are in groups with one short line each;
+  the task commands are under a heading of their own, marked optional. `av COMMAND --help` is unchanged.
+- **`av doctor` tells the truth right after `av init`.** It counts all the project's notes, also those
+  `av init` read from git and from rule files (it said `0 notes`), and a tool that is not on the computer
+  is no longer something to repair.
+- **A session tells you when the tool's key was refused.** The hooks have a key of their own, so notes
+  still arrived while the tool's av tools could save nothing, for days in our own work. A starting session
+  now says so in one line with the command that repairs it, once a day for each tool.
 
 ## 0.0.16 (2026-12-26)
 

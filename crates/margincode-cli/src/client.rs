@@ -215,6 +215,14 @@ impl Client {
         }
     }
 
+    /// The same daemon, asked with another key.
+    pub fn with_token(&self, token: Option<String>) -> Client {
+        Client {
+            token,
+            ..self.with_budget(self.budget_left().unwrap_or_default())
+        }
+    }
+
     /// Remaining time in this hook's budget, or `None` outside a budgeted hook.
     pub fn budget_left(&self) -> Option<Duration> {
         let b = self.budget.as_ref()?;

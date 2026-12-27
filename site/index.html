@@ -1116,6 +1116,8 @@ av post --repo api --title "Add retry" --goal "…" --needs code
   }
   var a = document.getElementById('t1'), b = document.getElementById('t2');
   render(a, t1, t1.length); render(b, t2, t2.length);
+  // typing starts from nothing: keep the full height, so the page below does not move
+  [a, b].forEach(function (el) { el.style.minHeight = el.offsetHeight + 'px'; });
   if ('IntersectionObserver' in window) {
     var seen = false;
     new IntersectionObserver(function (e, o) {

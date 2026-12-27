@@ -284,8 +284,13 @@ impl User {
     fn prepare(self, dir: &Path) -> Result<User> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
         let failed = |e| failed("prepare", dir, e);
-        let owner = dir.metadata().map_err(failed)?.uid();
-        if owner != 0 {
+        // the owner of a link counts too: another user's would lead root to a folder of root's
+        let owners = [dir.symlink_metadata(), dir.metadata()];
+        for owner in owners {
+            let owner = owner.map_err(failed)?.uid();
+            if owner == 0 {
+                continue;
+            }
             return Err(AvError::Store(format!(
                 "embedded postgres: {} belongs to user {owner}, and this daemon runs as root: run \
                  av as that user, or set AV_PG_DIR to another folder",
@@ -391,6 +396,9 @@ pub(crate) fn default_dir(av_home: &Path) -> PathBuf {
 
 /// `path` as the name of one folder; two paths never get the same.
 fn one_name(path: &Path) -> String {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    // without a slash at the end or a doubled one
+    let path: PathBuf = path.components().collect();
     let path = path.to_string_lossy();
     path.trim_start_matches('/')
         .replace('%', "%25")
@@ -597,6 +605,8 @@ mod tests {
     fn two_homes_never_share_a_folder() {
         let names = ["/a/b", "/a-b", "/a+b", "/a%2Fb"].map(|home| one_name(Path::new(home)));
         assert_eq!(names, ["a%2Fb", "a-b", "a+b", "a%252Fb"]);
+        assert_eq!(one_name(Path::new("/a//b/")), "a%2Fb");
+        assert!(one_name(Path::new(".x")).ends_with("%2F.x"));
     }
 
     #[cfg(unix)]

@@ -36,7 +36,7 @@ pub fn home() -> tempfile::TempDir {
 #[cfg(unix)]
 #[tokio::test]
 async fn as_root_a_folder_of_another_user_is_refused_and_stays_theirs() {
-    use std::os::unix::fs::{MetadataExt, chown};
+    use std::os::unix::fs::{MetadataExt, chown, lchown, symlink};
     if !margincode_testutil::is_root() {
         return;
     }
@@ -50,6 +50,16 @@ async fn as_root_a_folder_of_another_user_is_refused_and_stays_theirs() {
     assert!(error.contains("belongs to user 12345"), "{error}");
     let after = pg.metadata().unwrap();
     assert_eq!((after.uid(), after.mode()), (12345, mode));
+
+    // nor does their link lead root to a folder of root's
+    let (roots, link) = (home.path().join("roots"), home.path().join("link"));
+    std::fs::create_dir(&roots).unwrap();
+    symlink(&roots, &link).unwrap();
+    lchown(&link, Some(12345), Some(12345)).unwrap();
+    let refused = EmbeddedPg::start(&link, Some(home.path().join("none"))).await;
+    let error = refused.err().expect("refused").to_string();
+    assert!(error.contains("belongs to user 12345"), "{error}");
+    assert!(!roots.join("data").exists());
 }
 
 /// As root, what root runs stays root's: the server's user gets the data alone.

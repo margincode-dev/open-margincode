@@ -53,7 +53,7 @@ await page.goto(`${base}/${pagePath}#step-1`, { waitUntil: 'networkidle' });
 await page.waitForFunction(() => document.querySelectorAll('#dots button').length > 0);
 await page.evaluate(() => document.fonts.ready);
 // The sticky nav would cover the top of the player in an element screenshot.
-await page.addStyleTag({ content: '.nav { position: static; }' });
+await page.addStyleTag({ content: '.mg-head { position: static; }' });
 
 const player = page.locator('.player');
 const pick = (step) => page.locator('#dots button').nth(step - 1).click();

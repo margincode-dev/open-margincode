@@ -4,7 +4,10 @@ The project website: a static page, no build step. Everything is in this folder.
 
 | File | What |
 |---|---|
-| `index.html` | The page (inline CSS and JS; fonts from Google Fonts). |
+| `index.html` | The page (its own CSS and JS are inline). |
+| `family.css`, `family.js` | The menu and footer that margincode.dev, this site and cloud.margincode.dev share. `family.css` is a copy of `front/public/family.css` in the Cloud's repository: change it there first, then here. |
+| `metro.css` | The look of every page here, light and dark: colours, type, section markers. |
+| `fonts/` | Overpass and JetBrains Mono (SIL Open Font License, `OFL.txt`), Latin only. |
 | `llms.txt` | The same story in Markdown for agents ([llmstxt.org](https://llmstxt.org)); the page's "agent view" shows it. |
 | `guides/` | Plain how-to pages aimed at search (handoffs between agents, agent memory). Use real commands and recorded output only. |
 | `demo.html` | `/demo`: plays back `demo-replay.json`, a recorded run of three agents on a toy repo. |
@@ -15,7 +18,7 @@ The project website: a static page, no build step. Everything is in this folder.
 | `404.html` | Served by Cloudflare Pages for unknown paths. |
 | `_headers` | Cloudflare Pages response headers (CSP, `text/markdown` for `llms.txt`). |
 | `og.png` | 1200×630 link preview, rendered from `scripts/og.html` (see "Link preview"). |
-| `img/demo-replay.png` | Screenshot of `/demo` under the hero: `docs/img/demo-replay.png` (which the README uses) with its top 10 px cropped off (a sliver of the page header). If you replace it, keep the `width`/`height` attributes of its `<img>` in `index.html` equal to the file's size. |
+| `img/demo-replay.png` | Screenshot of the player on `/demo`, step 8, dark, under the hero. If you replace it, keep the `width`/`height` attributes of its `<img>` in `index.html` equal to the file's size. |
 | `favicon.svg`, `robots.txt`, `sitemap.xml` | The usual. |
 
 Numbers on the page come from these result directories, and only these:
@@ -63,8 +66,7 @@ python3 -m http.server -d site 8000   # then open http://localhost:8000
 ## Link preview
 
 `og.png` is a screenshot of `scripts/og.html`, which lives outside `site/` so it is not served.
-Edit the template, then render it with headless Chrome (the virtual-time budget gives Google Fonts
-time to load; without it the serif falls back to Georgia) and look at the result:
+Edit the template, then render it with headless Chrome and look at the result:
 
 ```bash
 chrome --headless=new --hide-scrollbars --force-device-scale-factor=1 --window-size=1200,630 \

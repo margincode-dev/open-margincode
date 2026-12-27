@@ -4,7 +4,7 @@
 
 # Margincode
 
-### Shared memory for every coding agent you use.
+### One memory for all your coding agents.
 
 Your agents forget everything between sessions, and they never tell each other what they learned.<br>
 Margincode pins their decisions and dead ends to the code, and hands the next agent a short brief.

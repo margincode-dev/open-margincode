@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **The website has the menu, footer and "Metro map" look it shares with margincode.dev and Margincode Cloud**,
+  light and dark, and loads its fonts from its own address instead of Google's.
+
 ## 0.0.16 (2026-12-26)
 
 The line from a board now brings the project with it, so you clone nothing yourself, and the `av` you just

@@ -314,7 +314,7 @@ enum Cmd {
         #[arg(long)]
         correct: bool,
     },
-    /// List the records held for a person (default repo: the current task's): the write screen
+    /// List the records held for a person (default repo: the current task's, else this folder's): the write screen
     /// found them aimed at other agents, or a dream judged them suspect, so none is shown one
     /// until it is released. Also lists suspect verdicts that held nothing (past a run's cap, or
     /// on a record a person released before).
@@ -538,7 +538,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: HookCmd,
     },
-    /// Full-text search over the repo's records (default repo: the current task's).
+    /// Full-text search over the repo's records (default repo: the current task's, else this folder's).
     Search {
         query: String,
         #[arg(long)]
@@ -546,7 +546,7 @@ enum Cmd {
         #[arg(long, default_value_t = 10)]
         limit: usize,
     },
-    /// Main's history, newest first (default repo: the current task's); --path: only the
+    /// Main's history, newest first (default repo: the current task's, else this folder's); --path: only the
     /// commits that changed that path.
     Log {
         #[arg(long)]
@@ -594,7 +594,8 @@ enum Cmd {
         no_held: bool,
     },
     /// Why a line of main is the way it is: the merge that last changed it, its task and goal,
-    /// and the task's decisions, dead ends and notes. `path:line`.
+    /// and the task's decisions, dead ends and notes, then the notes about that file. `path:line`,
+    /// or `path` for the notes alone.
     Why {
         target: String,
         #[arg(long)]
@@ -1211,7 +1212,7 @@ enum ConventionCmd {
         #[arg(long)]
         repo: Option<String>,
     },
-    /// Every convention of the repo (default repo: the current task's).
+    /// Every convention of the repo (default repo: the current task's, else this folder's).
     List {
         #[arg(long)]
         repo: Option<String>,
@@ -2117,7 +2118,7 @@ impl<W> Tally<W> {
 fn memory_repo(client: &Client) -> Result<String> {
     local::known_repo(client, &cwd()?)?
         .map(|(_, repo)| repo)
-        .ok_or(CliError::NoTask)
+        .ok_or(CliError::NoProject)
 }
 
 /// How a held record was written and what outside content its writer had read, for the person
@@ -2150,6 +2151,98 @@ fn resolve_task(cli: &Cli) -> Result<(String, String)> {
         (None, Some(f)) => Ok((f.task, cli.session.clone().unwrap_or(f.session))),
         (None, None) => Err(CliError::NoTask),
     }
+}
+
+/// The merge that last changed the line, and its records; returns their ids.
+fn print_line_history(client: &Client, repo: &str, path: &str, line: &str) -> Result<Vec<String>> {
+    let r = client.get(
+        &format!("/v1/repos/{repo}/why"),
+        &[("path", path), ("line", line)],
+    )?;
+    println!("{path}:{line}  {}", s(&r["line_text"]));
+    println!(
+        "last changed in {} {}",
+        s(&r["commit"]).chars().take(12).collect::<String>(),
+        s(&r["commit_description"])
+    );
+    let of_task = r["task"].is_object();
+    if of_task {
+        println!("task {}: {}", s(&r["task"]["slug"]), s(&r["task"]["goal"]));
+    } else {
+        println!("(not from an av task: imported history)");
+    }
+    let mut shown = vec![];
+    for rec in r["records"].as_array().into_iter().flatten() {
+        let from = if of_task { "" } else { " from git history" };
+        println!(
+            "- {} {}{from}: {}{}{}{}",
+            s(&rec["id"]),
+            margincode_core::standing::kind_from_json(rec),
+            s(&rec["summary"]),
+            margincode_core::standing::outside_mark_from_json(rec),
+            margincode_core::standing::verdict_mark_from_json(rec),
+            margincode_core::superseded_mark_from_json(rec),
+        );
+        shown.push(s(&rec["id"]).to_owned());
+    }
+    Ok(shown)
+}
+
+/// The notes anchored to `path`, but for those in `shown`.
+fn print_notes_about(client: &Client, repo: &str, path: &str, shown: &[String]) -> Result<()> {
+    let r = client.get(
+        &format!("/v1/repos/{}/records/at", urlencode(repo)),
+        &[("path", path)],
+    )?;
+    let notes: Vec<&Value> = r["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| !shown.iter().any(|id| n["id"] == id.as_str()))
+        .collect();
+    if notes.is_empty() {
+        if shown.is_empty() {
+            println!("no notes about {path} yet");
+        }
+        return Ok(());
+    }
+    println!("notes about {path}:");
+    for n in notes {
+        let origin = n["origin"].as_str().map(|o| format!(" ({o})"));
+        let marks: String = [
+            ("outside", " (after outside content)"),
+            ("disputed", " (disputed)"),
+            ("changed", " (the code changed since)"),
+            ("stale", " (the code it names is gone)"),
+        ]
+        .into_iter()
+        .filter(|(key, _)| n[key] == true)
+        .map(|(_, mark)| mark)
+        .collect();
+        let overruled: String = n["overruled_by"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|rule| format!(" (overruled by {})", s(rule)))
+            .collect();
+        println!(
+            "- {} {}{}: {}{marks}{overruled}",
+            s(&n["id"]),
+            margincode_core::standing::kind_from_json(n),
+            origin.unwrap_or_default(),
+            s(&n["summary"]),
+        );
+    }
+    let more: u64 = r["left_out"]
+        .as_object()
+        .into_iter()
+        .flat_map(|kinds| kinds.values())
+        .filter_map(Value::as_u64)
+        .sum();
+    if more > 0 {
+        println!("and {more} more: `av search WORDS`");
+    }
+    Ok(())
 }
 
 /// The generation a write to `task` is made under: `--generation`, else the `.av-task` of this
@@ -2471,7 +2564,15 @@ fn person(cli: &Cli) -> &str {
     }
 }
 
+/// `--repo`, else the task's, else the project of this folder.
 fn repo_for(cli: &Cli, client: &Client, repo: &Option<String>) -> Result<String> {
+    match task_repo(cli, client, repo) {
+        Err(CliError::NoTask) => memory_repo(client),
+        r => r,
+    }
+}
+
+fn task_repo(cli: &Cli, client: &Client, repo: &Option<String>) -> Result<String> {
     if let Some(r) = repo {
         return Ok(r.clone());
     }
@@ -2480,14 +2581,14 @@ fn repo_for(cli: &Cli, client: &Client, repo: &Option<String>) -> Result<String>
     Ok(s(&r["task"]["repo"]).to_owned())
 }
 
-/// The repo `av show`, `log`, `why` and `search` read: as [`repo_for`], else outside a task
-/// `AV_REPO` (set by `av dream` for its agent, so the reads it names carry no `--repo`).
+/// The repo `av show`, `log`, `why` and `search` read: as [`repo_for`], but outside a task `AV_REPO`
+/// comes before the folder (set by `av dream` for its agent, so the reads it names carry no `--repo`).
 fn read_repo(cli: &Cli, client: &Client, repo: &Option<String>) -> Result<String> {
-    match repo_for(cli, client, repo) {
-        Err(CliError::NoTask) => std::env::var("AV_REPO")
-            .ok()
-            .filter(|r| !r.trim().is_empty())
-            .ok_or(CliError::NoTask),
+    match task_repo(cli, client, repo) {
+        Err(CliError::NoTask) => match std::env::var("AV_REPO") {
+            Ok(r) if !r.trim().is_empty() => Ok(r),
+            _ => memory_repo(client),
+        },
         r => r,
     }
 }
@@ -2639,10 +2740,7 @@ fn print_rule_notes(r: &Value) {
 
 fn constitution(cli: &Cli, client: &Client, cmd: &ConstitutionCmd) -> Result<()> {
     let base = |repo: &str| format!("/v1/repos/{}/constitution", urlencode(repo));
-    let repo_of = |repo: &Option<String>| match repo_for(cli, client, repo) {
-        Err(CliError::NoTask) => memory_repo(client),
-        r => r,
-    };
+    let repo_of = |repo: &Option<String>| repo_for(cli, client, repo);
     let amended = |r: &Value| {
         let a = &r["amendment"];
         let done = match s(&a["action"]) {
@@ -3021,10 +3119,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
         Cmd::Repo {
             cmd: RepoCmd::Seed { name, mine },
         } => {
-            let repo = match repo_for(&cli, &client, name) {
-                Err(CliError::NoTask) => memory_repo(&client)?,
-                r => r?,
-            };
+            let repo = repo_for(&cli, &client, name)?;
             if let Some(line) = local::seed_memory(&client, &repo, true, *mine)? {
                 println!("{line}");
             }
@@ -3387,10 +3482,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
             print_held(&r);
         }
         Cmd::Held { repo } => {
-            let repo = match repo_for(&cli, &client, repo) {
-                Err(CliError::NoTask) => memory_repo(&client)?,
-                r => r?,
-            };
+            let repo = repo_for(&cli, &client, repo)?;
             let r = client.get(&format!("/v1/repos/{}/held", urlencode(&repo)), &[])?;
             let held = r["held"].as_array().cloned().unwrap_or_default();
             let suspected = r["suspected"].as_array().cloned().unwrap_or_default();
@@ -3469,10 +3561,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
             sub: Some(ContextCmd::Stats { repo, tasks, json }),
             ..
         } => {
-            let repo = repo_for(&cli, &client, repo).map_err(|e| match e {
-                CliError::NoTask => CliError::Local("context stats needs --repo <name>".into()),
-                e => e,
-            })?;
+            let repo = repo_for(&cli, &client, repo)?;
             let query: &[(&str, &str)] = if *tasks { &[("tasks", "1")] } else { &[] };
             let r = client.get(
                 &format!("/v1/repos/{}/context/outcomes", urlencode(&repo)),
@@ -3488,10 +3577,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
             sub: Some(ContextCmd::Backfill { repo, limit }),
             ..
         } => {
-            let repo = repo_for(&cli, &client, repo).map_err(|e| match e {
-                CliError::NoTask => CliError::Local("context backfill needs --repo <name>".into()),
-                e => e,
-            })?;
+            let repo = repo_for(&cli, &client, repo)?;
             let limit = limit.map(|l| l.to_string());
             let path = match &limit {
                 Some(l) => format!("/v1/repos/{}/context/backfill?limit={l}", urlencode(&repo)),
@@ -3585,7 +3671,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
                 "/v1/repos/{repo}/conventions/{id}?by={}",
                 urlencode(person(&cli))
             ))?;
-            println!("convention conv:{id} removed");
+            println!("convention conv:{id} removed from {repo}");
         }
         Cmd::Convention {
             cmd: ConventionCmd::List { repo },
@@ -3748,17 +3834,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
                     "name the file to read: av import FILE (`av export` wrote it)".into(),
                 )
             })?;
-            let repo = match repo_for(&cli, &client, repo) {
-                Err(CliError::NoTask) => memory_repo(&client).map_err(|e| match e {
-                    CliError::NoTask => CliError::Local(
-                        "the daemon does not have this folder's project: run `av init` here \
-                         first, or name one with --repo"
-                            .into(),
-                    ),
-                    e => e,
-                })?,
-                r => r?,
-            };
+            let repo = repo_for(&cli, &client, repo)?;
             import_file::run(
                 &client,
                 import_file::Run {
@@ -3783,7 +3859,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
         } => {
             let cwd = std::env::current_dir().map_err(|e| CliError::Local(e.to_string()))?;
             let roots = claude_mem::roots(&cwd);
-            let repo = match repo_for(&cli, &client, repo) {
+            let repo = match task_repo(&cli, &client, repo) {
                 Err(CliError::NoTask) => match local::known_repo(&client, &roots[0]) {
                     Ok(Some((_, repo))) => repo,
                     Ok(None) if !dry_run => {
@@ -4252,10 +4328,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
             }
         },
         Cmd::Search { query, repo, limit } => {
-            let repo = match read_repo(&cli, &client, repo) {
-                Err(CliError::NoTask) => memory_repo(&client)?,
-                r => r?,
-            };
+            let repo = read_repo(&cli, &client, repo)?;
             let limit = limit.to_string();
             let r = client.get(
                 &format!("/v1/repos/{repo}/search"),
@@ -4556,13 +4629,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
             no_held,
         } => {
             let no_held = *no_held;
-            let repo = match repo_for(&cli, &client, repo) {
-                Err(CliError::NoTask) => memory_repo(&client).map_err(|e| match e {
-                    CliError::NoTask => CliError::Local("export needs --repo <name>".into()),
-                    e => e,
-                })?,
-                r => r?,
-            };
+            let repo = repo_for(&cli, &client, repo)?;
             export(&client, &repo, output.as_deref(), no_held).map_err(|e| match e {
                 CliError::Api {
                     status: 422,
@@ -4578,46 +4645,16 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
         }
         Cmd::Why { target, repo } => {
             let repo = read_repo(&cli, &client, repo)?;
-            let (path, line) = target
-                .rsplit_once(':')
-                .filter(|(_, l)| l.parse::<usize>().is_ok())
-                .ok_or_else(|| CliError::Local(format!("expected path:line, got {target:?}")))?;
-            let r = client.get(
-                &format!("/v1/repos/{repo}/why"),
-                &[("path", path), ("line", line)],
-            )?;
-            println!("{path}:{line}  {}", s(&r["line_text"]));
-            println!(
-                "last changed in {} {}",
-                s(&r["commit"]).chars().take(12).collect::<String>(),
-                s(&r["commit_description"])
-            );
-            if r["task"].is_object() {
-                println!("task {}: {}", s(&r["task"]["slug"]), s(&r["task"]["goal"]));
-                for rec in r["records"].as_array().into_iter().flatten() {
-                    println!(
-                        "- {} {}: {}{}{}{}",
-                        s(&rec["id"]),
-                        margincode_core::standing::kind_from_json(rec),
-                        s(&rec["summary"]),
-                        margincode_core::standing::outside_mark_from_json(rec),
-                        margincode_core::standing::verdict_mark_from_json(rec),
-                        margincode_core::superseded_mark_from_json(rec),
-                    );
-                }
-            } else {
-                println!("(not from an av task: imported history)");
-                for rec in r["records"].as_array().into_iter().flatten() {
-                    println!(
-                        "- {} {} from git history: {}{}{}",
-                        s(&rec["id"]),
-                        s(&rec["kind"]),
-                        s(&rec["summary"]),
-                        margincode_core::standing::verdict_mark_from_json(rec),
-                        margincode_core::superseded_mark_from_json(rec),
-                    );
-                }
-            }
+            let (path, line) = match target.rsplit_once(':') {
+                Some((path, line)) if line.parse::<usize>().is_ok() => (path, Some(line)),
+                _ => (target.as_str(), None),
+            };
+            let path = &in_checkout(path);
+            let shown = match line {
+                Some(line) => print_line_history(&client, &repo, path, line)?,
+                None => vec![],
+            };
+            print_notes_about(&client, &repo, path, &shown)?;
         }
         Cmd::Show { path, at, repo } => {
             let repo = read_repo(&cli, &client, repo)?;
@@ -5088,10 +5125,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
             conflicts,
             cmd,
         }) => {
-            let repo = repo_for(&cli, &client, repo).map_err(|e| match e {
-                CliError::NoTask => CliError::Local("dream needs --repo <name>".into()),
-                e => e,
-            })?;
+            let repo = repo_for(&cli, &client, repo)?;
             dream::check_command(cmd)?;
             dream::check_budget(cmd, *budget_usd)?;
             let also_read = dream::also_read_dirs(also_read)?;
@@ -5153,10 +5187,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
                 record,
                 json,
             } => {
-                let repo = repo_for(&cli, &client, repo).map_err(|e| match e {
-                    CliError::NoTask => CliError::Local("verdict list needs --repo <name>".into()),
-                    e => e,
-                })?;
+                let repo = repo_for(&cli, &client, repo)?;
                 let mut q = vec![];
                 if let Some(st) = state {
                     q.push(("state", st.as_str()));

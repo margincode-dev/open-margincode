@@ -43,30 +43,40 @@ starts where Claude stopped.
 
 ## Quick start
 
-**In Claude Code** (recommended):
+In your repository:
 
 ```bash
-claude plugin marketplace add margincode-dev/open-margincode
-claude plugin install margincode@margincode
+npx margincode@latest install                              # Claude Code
+npx margincode@latest install --for codex --for cursor     # or the agents you use
 ```
 
-On Claude Code 2.1.275 or later that is one line:
-`claude plugin install margincode --marketplace margincode-dev/open-margincode`.
+Then restart your agent and ask it: *what do you remember about this project?* Day one is not empty: the
+memory starts with notes from your `CLAUDE.md`, `AGENTS.md`, Cursor rules and git history. To look yourself:
+`av search retry`, or the dashboard at `http://localhost:7420/ui`.
 
-Then tell Claude: *"set up Margincode for this repo"*. It installs `av`, starts the daemon and
-checks that everything works.
+Free, open source, no account, no Docker. **What it puts on your machine:** three programs in
+`~/.local/bin`, a daemon on `127.0.0.1:7420` with its own Postgres (data in `~/.margincode`), and av's entries
+in each agent's settings. `av uninstall` takes those entries out again, and
+[the rest is a few deletes](docs/install.md#uninstall).
 
-**In Hermes Agent** (1.1 or later), then tell it the same:
+<details>
+<summary><b>As a Claude Code or Hermes Agent plugin</b></summary>
 
 ```bash
-hermes plugins install margincode-dev/open-margincode/integrations/hermes --enable
+claude plugin install margincode --marketplace margincode-dev/open-margincode   # Claude Code 2.1.275 or later
+hermes plugins install margincode-dev/open-margincode/integrations/hermes --enable   # Hermes Agent 1.1 or later
 ```
 
-**Anywhere else** (Linux, macOS, Windows through WSL), pick one:
+Before Claude Code 2.1.275: `claude plugin marketplace add margincode-dev/open-margincode`, then
+`claude plugin install margincode@margincode`. Then tell the agent: *"set up Margincode for this repo"*.
+
+</details>
+
+<details>
+<summary><b>Without Node: shell script, Homebrew, Cargo, Docker</b></summary>
 
 ```bash
-curl -fsSL https://open.margincode.dev/install.sh | sh     # one line, no Node or Rust needed
-npx margincode@latest install                              # Node: installs and runs av init
+curl -fsSL https://open.margincode.dev/install.sh | sh     # no Node or Rust needed
 brew tap margincode-dev/open-margincode https://github.com/margincode-dev/open-margincode && brew install margincode
 cargo binstall --git https://github.com/margincode-dev/open-margincode margincode-cli margincode-daemon
 cargo install --git https://github.com/margincode-dev/open-margincode margincode-cli margincode-daemon  # from source
@@ -77,22 +87,27 @@ Then, in your repository:
 
 ```bash
 av init                                        # starts the daemon, connects Claude Code
-av init --for codex --for gemini --for cursor  # connect more agents (also grok, antigravity, opencode)
+av init --for codex --for gemini --for cursor  # more agents (also grok, antigravity, opencode)
 ```
 
-Restart your agent. That's it: free, open source, no account, no Docker. The daemon brings its
-own Postgres and runs on your machine.
+</details>
 
-**Windows** (PowerShell) gets the CLI; the daemon runs in WSL, Docker Desktop or Margincode Cloud:
+<details>
+<summary><b>Windows</b></summary>
+
+The daemon runs in WSL (use the commands above there), Docker Desktop or Margincode Cloud. The `av` program
+alone, in PowerShell:
 
 ```powershell
 irm https://open.margincode.dev/install.ps1 | iex     # or: scoop bucket add margincode https://github.com/margincode-dev/open-margincode; scoop install margincode/margincode
 ```
 
-Versions, install folder, Windows and uninstalling are in [docs/install.md](docs/install.md).
+</details>
 
-**Try it with no model and no API key**, once `av` is installed. Each takes a few seconds and stays
-out of your own repositories:
+Versions, install folder and uninstalling are in [docs/install.md](docs/install.md).
+
+**See it work with no model and no API key**, once `av` is installed. Each takes a few seconds in a daemon of
+its own and cleans up after itself:
 
 ```bash
 git clone --depth 1 https://github.com/margincode-dev/open-margincode && cd open-margincode
@@ -109,9 +124,6 @@ examples/wrong-note/run.sh   # a wrong note is corrected for the next agent
    deterministic: no model call, no extra spend.
 3. **Memory stays right as it grows.** Agents correct a wrong note with `av record --supersedes`,
    and an optional *dream* pass gives old records a second look.
-
-Day one is not empty: `av init` seeds the memory from your `CLAUDE.md`, `AGENTS.md`, Cursor rules
-and git history.
 
 ## What you get
 

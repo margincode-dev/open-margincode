@@ -4,7 +4,6 @@
 # No model runs here: the script plays each agent by naming it on its `av` calls.
 set -euo pipefail
 
-export AV_URL=${AV_URL:-http://127.0.0.1:7420}
 work=$(mktemp -d "${TMPDIR:-/tmp}/av-wrong-note.XXXXXX")
 repo=wrong-note-$(date +%Y%m%d-%H%M%S)
 
@@ -26,12 +25,15 @@ start() {
   cd "$ws"
 }
 
-started=""
-if ! curl -fsS -o /dev/null "$AV_URL/healthz" 2>/dev/null; then
-  # No daemon answers: start one whose data and workspaces live in the temp directory.
-  export AV_HOME=$work/home AV_WS_ROOT=$work/ws
+if [[ -z ${AV_URL:-} ]]; then
+  # A daemon of its own, so that nothing of this stays in yours.
+  port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  export AV_URL=http://127.0.0.1:$port AV_HOME=$work/home AV_PG_DIR=$work/home/pg AV_WS_ROOT=$work/ws
+  unset AV_DATABASE_URL AV_STORE_ROOT AV_WS_HOST_ROOT AV_TOKEN AV_QDRANT_URL AV_EMBED_PROVIDER AV_EMBED_URL
+  # run as root, the daemon's Postgres is another user's, who has to come in
+  chmod 755 "$work" && mkdir -m 755 "$AV_HOME"
+  trap 'cd /; av down >/dev/null || true; rm -rf "$work"' EXIT
   run av up
-  started=1
 fi
 
 step "A tiny repo: backoff(attempt) is capped at 30 seconds"
@@ -99,14 +101,8 @@ run av search "upper bound"
 run av search "capped"
 run av --agent gemini expand "$wrong"
 
-step "Done: repo $repo on $AV_URL"
-if [[ -n $started ]]; then
-  echo "The daemon this script started keeps running (dashboard: $AV_URL/ui). To remove everything:"
-  echo "  AV_HOME=$AV_HOME av down && rm -rf $work"
+if [[ -n ${AV_HOME:-} && $AV_HOME == "$work/home" ]]; then
+  step "Done. The daemon and the files this made are removed again."
 else
-  echo "To remove the fixture: rm -rf $work"
-  echo "The repo $repo stays on your daemon (av has no command to remove a repo). Codex's and"
-  echo "Gemini's tasks are still open; end them, and \`av gc\` removes the workspaces an hour later:"
-  echo "  av --agent codex --task $codex_task abandon"
-  echo "  av --agent gemini --task $gemini_task abandon"
+  step "Done: repo $repo stays on $AV_URL; its files are in $work"
 fi

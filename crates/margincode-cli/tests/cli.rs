@@ -1959,13 +1959,13 @@ fn repo_add_of_a_path_the_daemon_cannot_see_says_where_it_looks() {
 }
 
 #[test]
-fn missing_task_gives_actionable_error() {
+fn a_folder_with_no_project_gives_an_actionable_error() {
     let d = start_daemon();
     let scratch = TempDir::new().unwrap();
     let o = av(&d, scratch.path(), &["context"]);
     assert!(!o.status.success());
     assert!(
-        err(&o).contains("no task") && err(&o).contains("av task start"),
+        err(&o).contains("no project") && err(&o).contains("`av init`"),
         "{}",
         err(&o)
     );
@@ -2939,7 +2939,7 @@ fn init_against_a_daemon_on_another_host_needs_no_repo_here() {
     git(scratch.path(), &clone);
     let found = ok(init_as(&d.url, &same, &env, &init));
     assert!(found.contains("repo demo already added"), "{found}");
-    assert!(found.contains("av task start --repo demo"), "{found}");
+    assert!(found.contains("\nNext: restart your agent"), "{found}");
 
     let named = ok(init_as(
         &d.url,
@@ -3712,7 +3712,7 @@ fn outside_a_task_and_an_added_repo_record_and_the_hooks_change_nothing() {
         &["record", "--kind", "note", "--summary", "x"],
     );
     assert!(!o.status.success());
-    assert!(err(&o).contains("no task"), "{}", err(&o));
+    assert!(err(&o).contains("no project"), "{}", err(&o));
     let start =
         serde_json::json!({"session_id": "cc-1", "source": "startup", "cwd": elsewhere.path()})
             .to_string();
@@ -5963,13 +5963,12 @@ fn init_adds_the_repo_and_wires_claude_code() {
         next.starts_with("restart your agent in this folder and ask it: what do you remember"),
         "{first}"
     );
-    assert!(next.contains("`av record`"), "{first}");
-    assert!(next.contains("Tasks are optional"), "{first}");
+    assert!(next.contains("`av why PATH`"), "{first}");
     assert!(
         !next.contains("\nMemory: "),
         "the next step comes last: {first}"
     );
-    assert!(next.contains("av task start --repo demo"), "{first}");
+    assert!(next.contains("`av task start --help`"), "{first}");
     let calls = std::fs::read_to_string(&log).unwrap();
     assert!(
         calls.contains(&format!(
@@ -15488,6 +15487,48 @@ fn av_wrap_bounds_its_wait_once_on_a_silent_daemon_and_names_it() {
 }
 
 #[test]
+fn why_in_a_projects_folder_needs_no_task_and_names_the_notes_about_the_file() {
+    let (d, _scratch) = memory_only();
+    ok(av(
+        &d,
+        &d.src,
+        &[
+            "record",
+            "--kind",
+            "attempt",
+            "--summary",
+            "a cached greeting went stale",
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+    let line = ok(av(&d, &d.src, &["why", "app/greeter.py:1"]));
+    assert!(line.contains("last changed in"), "{line}");
+    assert!(
+        line.contains("attempt: a cached greeting went stale"),
+        "{line}"
+    );
+    let file = ok(av(&d, &d.src.join("app"), &["why", "greeter.py"]));
+    assert!(file.starts_with("notes about app/greeter.py:"), "{file}");
+    assert!(!file.contains("last changed in"), "{file}");
+    std::fs::write(d.src.join("bare.py"), "x = 1\n").unwrap();
+    let none = ok(av(&d, &d.src, &["why", "bare.py"]));
+    assert_eq!(none, "no notes about bare.py yet\n");
+
+    for args in [&["log"][..], &["health"], &["show", "app/greeter.py"]] {
+        ok(av(&d, &d.src, args));
+    }
+    let nowhere = TempDir::new().unwrap();
+    let o = av(&d, nowhere.path(), &["why", "app/greeter.py"]);
+    assert!(!o.status.success());
+    assert!(
+        err(&o).contains("run `av init` there") && !err(&o).contains("task"),
+        "{}",
+        err(&o)
+    );
+}
+
+#[test]
 fn search_and_why_mark_disputed_and_overruled_records() {
     let (d, ws, scratch) = started();
     let home = TempDir::new().unwrap();
@@ -16272,10 +16313,7 @@ fn init_seeds_memory_from_rule_files_and_context_outside_a_task_shows_it() {
         .lines()
         .find(|l| l.starts_with("Memory: "))
         .unwrap_or_else(|| panic!("{first}"));
-    assert!(
-        line.contains("1 draft note from CLAUDE.md (a dream checks them)"),
-        "{line}"
-    );
+    assert!(line.contains("1 draft note from CLAUDE.md"), "{line}");
     assert!(line.contains("from git commit messages"), "{line}");
     // git notes are not drafts and dreams skip them: the line must not say they are checked
     assert!(!line.contains("commit messages (a dream"), "{line}");

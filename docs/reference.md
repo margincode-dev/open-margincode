@@ -603,7 +603,10 @@ builds carry it inside the binary (feature `bundled-postgres`), source builds do
 start. It syncs each write to the disk (`fsync` on), so a power cut loses no record that was
 answered as stored. When that Postgres dies (killed for memory, a full disk) the daemon starts it
 again within a few seconds; when it cannot, after about 20 s of trying, the daemon ends with an
-error in `daemon.log`, and `av up` starts both. Postgres refuses to run as root. Semantic search is off unless you also set `AV_QDRANT_URL`
+error in `daemon.log`, and `av up` starts both. Postgres refuses to run as root, so a daemon that
+runs as root (a container, a cloud notebook) runs it as the user `postgres`, else `nobody`. That user cannot enter `/root`: when
+others cannot enter `AV_HOME`, or another user can change it or a folder above it, the data is in a folder of its own under `/var/lib/margincode` instead of `$AV_HOME/pg`. A `pg` folder that another user can change is refused, not taken over. Without a `postgres` user, other programs that run as `nobody` can read the notes and the database's password: add that user (`useradd --system postgres`) before the first start if you run such programs. To keep the
+notes when the container goes, put `AV_PG_DIR` on a volume, in a folder that other users can enter. Semantic search is off unless you also set `AV_QDRANT_URL`
 and an embedder (below); packs then rank by structure and Postgres full-text: code by the goal's
 words, and other tasks' records that share any one of the goal's words come in as well as those
 anchored near the task (not marked degraded).
@@ -623,7 +626,7 @@ anchored near the task (not marked degraded).
 | `AV_RECORD_SECRET_CHECK` | `refuse` | `off`: store key-shaped text in records as it comes ([Keys in records](#keys-in-records)). Any other value than `refuse` or `off` stops the daemon at start. |
 | `AV_TASK_RECORDS_MAX` | `200` | a task with this many records (of every kind, held ones too) has every further one held for a person, `many records from one task` ([Records held for a person](#records-held-for-a-person)); `0`: no cap. Not a whole number: the daemon stops at start. |
 | `AV_DATABASE_URL` | (none) | use this Postgres instead of the daemon's own |
-| `AV_PG_DIR` | `$AV_HOME/pg` | data, password and binaries of the daemon's own Postgres |
+| `AV_PG_DIR` | `$AV_HOME/pg`; as root see above | data, password and binaries of the daemon's own Postgres |
 | `AV_PG_INSTALL_DIR` | (none) | an existing PostgreSQL 16 installation (the directory holding `bin/`, e.g. `/usr/lib/postgresql/16`) instead of the bundled or downloaded one |
 | `AV_DAEMON_BIN` | next to `av`, else `PATH` | the `margincode-daemon` that `av up` starts |
 
@@ -2564,7 +2567,9 @@ Mined records rank below what agents wrote (`MINED_FACTOR` 0.5 in packs; after a
 `records/at`, so the Claude Code `PreToolUse` hook shows them last), and they say where they come
 from wherever they are printed: `- rec:… note (git 1a2b3c4): <subject>`. They reach agents through
 their anchors (the hook on opening a file, a pack once the task changes that file) and through
-semantic search when it is on, or the goal's words in Postgres full-text when it is off. `av why path:line` on imported history prints the mined record of
+semantic search when it is on, or the goal's words in Postgres full-text when it is off. `av why PATH:LINE`
+names the commit (and the task) that last changed the line with its records, then the other notes about the file;
+`av why PATH` gives only the notes. In a project's folder neither needs a task. On imported history it prints the mined record of
 the commit it blames. A blame of imported history does not go back commit by commit: it stops at
 the newest imported commit that changed the file and gives it every line, so that record is the
 file's latest commit, not necessarily the commit that wrote that line.

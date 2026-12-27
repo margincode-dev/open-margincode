@@ -143,7 +143,7 @@ impl Config {
             database_url: get("AV_DATABASE_URL"),
             pg_dir: get("AV_PG_DIR")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| av_home.join("pg")),
+                .unwrap_or_else(|| crate::embedded_pg::default_dir(&av_home)),
             pg_install_dir: get("AV_PG_INSTALL_DIR").map(PathBuf::from),
             store_root: PathBuf::from(get("AV_STORE_ROOT").unwrap_or_else(|| "./store".into())),
             ws_host_root: get("AV_WS_HOST_ROOT")

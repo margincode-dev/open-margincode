@@ -162,6 +162,7 @@ av uninstall        # takes our entries out of your agents' settings and the PAT
 av down             # stops the background program
 rm ~/.local/bin/{margincode,av,margincode-daemon}
 rm -rf ~/.margincode ~/ws     # deletes the memory and the task folders, for good
+rm -rf /var/lib/margincode    # only if you ran av as root: its database is here
 ```
 
 Look in `~/ws` first if an agent has unfinished work there. The `.bak` copies stay, and a few empty folders.

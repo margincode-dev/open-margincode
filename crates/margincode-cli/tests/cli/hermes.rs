@@ -379,7 +379,7 @@ fn hermes_tools_record_search_and_open_a_record() {
         &[json!({"tool": "av_record", "args": {"records": one}})],
     );
     let error = answers[0]["error"].as_str().unwrap();
-    assert!(error.contains("no task here"), "{error}");
+    assert!(error.contains("run `av init` there once"), "{error}");
 }
 
 #[test]

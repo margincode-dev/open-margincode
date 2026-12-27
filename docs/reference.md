@@ -167,7 +167,7 @@ Codex or OpenCode), signed in to your own plan or key, and each member points `a
 organisation's hosted cell with a token of their own. The login and the calls to the model never
 reach its hosts. Margincode Cloud hosts the memory the agents share, a board for the team and
 review before anything merges. For unattended work it also runs hosted agents through OpenCode, on
-a pay-per-use model key of your own; the nightly review of the memory runs there, on a key and
+a pay-per-use model key of your own; the review of the memory runs there, on a key and
 never on a login.
 
 ## How this was built

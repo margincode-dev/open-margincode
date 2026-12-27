@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Margincode benchmarks: what shared memory changes, and what it does not</title>
+<meta name="description" content="Every Margincode benchmark run with its numbers, including the ones that sting, and a comparison with other memory tools for coding agents.">
+<link rel="canonical" href="https://open.margincode.dev/benchmarks">
+<meta name="theme-color" content="#0e1311" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://open.margincode.dev/benchmarks">
+<meta property="og:title" content="Margincode benchmarks: what shared memory changes, and what it does not">
+<meta property="og:description" content="Every Margincode benchmark run with its numbers, including the ones that sting, and a comparison with other memory tools for coding agents.">
+<meta property="og:image" content="https://open.margincode.dev/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="alternate" type="text/markdown" href="/llms.txt" title="Margincode for agents (llms.txt)">
+<link rel="preload" href="/fonts/overpass.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/family.css">
+<link rel="stylesheet" href="/metro.css">
+<link rel="stylesheet" href="/open.css">
+<script>try { var t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}</script>
+</head>
+<body>
+<header class="mg-head">
+  <div class="mg-in">
+    <a class="mg-brand" href="https://margincode.dev/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--mg-red)"/><g fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" transform="skewX(-9) translate(2.6 0)"><circle cx="14.2" cy="18.6" r="6"/><path d="M14.2 12.6H24.6"/></g></svg>Margincode</a>
+    <nav aria-label="Margincode">
+      <a href="/" aria-current="true">Open source</a>
+      <a href="https://cloud.margincode.dev/">Cloud</a>
+      <a href="https://cloud.margincode.dev/pricing">Pricing</a>
+      <a href="https://github.com/margincode-dev/open-margincode/blob/main/docs/reference.md">Docs</a>
+    </nav>
+    <div class="mg-tools">
+      <button type="button" class="mg-theme" aria-label="Switch between light and dark"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 2.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"/></svg></button>
+      <a class="mg-signin" href="https://cloud.margincode.dev/app">Sign in</a>
+      <a class="mg-star" href="https://github.com/margincode-dev/open-margincode"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>Star</a>
+    </div>
+  </div>
+  <div class="progress" id="progress" aria-hidden="true"></div>
+</header>
+<nav class="sub" aria-label="Open source">
+  <div class="wrap">
+    <a href="/how-it-works">How it works</a>
+    <a href="/#quickstart">Quickstart</a>
+    <a href="/benchmarks" aria-current="page">Benchmarks</a>
+    <a href="/#editions">Editions</a>
+    <a href="/demo">Demo</a>
+    <a href="/#contribute">Contribute</a>
+    <button class="btn btn-agent" id="agentToggle" aria-pressed="false" title="Read this page the way an agent would (llms.txt)">&lt;/&gt; agent view</button>
+  </div>
+</nav>
+
+<div class="agent-view" id="agentView" aria-hidden="true">
+  <div class="wrap">
+    <div class="bar"><span>GET /llms.txt · text/markdown · what an agent reads instead of this page</span><a class="btn btn-agent" href="/llms.txt">open raw</a></div>
+    <pre id="agentText">Loading /llms.txt …</pre>
+  </div>
+</div>
+
+<main id="top">
+
+<header class="hero page">
+  <div class="wrap">
+    <h1>We publish the numbers, including the ones that sting.</h1>
+    <p class="lede">Margincode ships with its own benchmark harness. Every run, task set and analysis script is in the repo, so you can reproduce it, or prove us wrong.</p>
+  </div>
+</header>
+
+<!-- ================= EVIDENCE ================= -->
+<section id="benchmarks">
+  <div class="wrap">
+    <div class="evidence">
+      <div class="ev reveal">
+        <h3>Retrieval (E1) <small>42 tasks · 6 public repos · 4k-token budget</small></h3>
+        <p>Can a method show an agent the code a real fix touched? Commits from click, httpx, ripgrep, fd, ky and hono; every method cut to the same budget.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>method</th><th class="num">gold files w/ code</th><th class="num">gold signatures</th><th class="num">gold paths named</th><th class="num">tokens used</th></tr></thead>
+            <tbody>
+              <tr class="us"><td>av pack</td><td class="num">0.86</td><td class="num">0.73</td><td class="num">0.96</td><td class="num">3,579</td></tr>
+              <tr><td>BM25 over symbols</td><td class="num">0.89</td><td class="num">0.64</td><td class="num">0.92</td><td class="num">3,994</td></tr>
+              <tr><td>repo map</td><td class="num">0.65</td><td class="num">0.67</td><td class="num">0.67</td><td class="num">3,990</td></tr>
+              <tr><td>BM25 over files</td><td class="num">0.44</td><td class="num">0.26</td><td class="num">0.44</td><td class="num">3,964</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p style="font-size:13.5px">Semantic layer on. The pack names more gold paths and signatures in fewer tokens; BM25 over symbols shows code for more gold files and more symbol bodies. At 800 tokens, the budget agents get, BM25 over symbols is clearly ahead (code for 0.76 of gold files vs 0.51): the pack names the right files but spends the budget on the task and the map. <code>bench/retrieval/results/2026-10-29-budget-800</code></p>
+      </div>
+      <div class="ev reveal">
+        <h3>End-to-end agents <small>Claude Code · Haiku · 40 sessions per arm</small></h3>
+        <p>Headless Claude Code fixing one-file bugs in a 25-file Python library, hidden tests decide acceptance. In this October run, agents with av reached the fix in fewer turns, and the bill stayed where it was.</p>
+        <div class="delta">
+          <div><b>−12.9%</b><span>turns</span><small>95% CI [−18.3, −7.0]</small></div>
+          <div><b>±0.0%</b><span>cost</span><small>95% CI [−3.9, +4.2]</small></div>
+          <div><b>+5.9%</b><span>tokens (no cache reads)</span><small>95% CI [+2.5, +9.4]</small></div>
+          <div><b>−2.3%</b><span>wall time</span><small>95% CI [−7.4, +3.3]</small></div>
+        </div>
+        <p style="font-size:13.5px">The first pilot cost 8% more than git. We found why (repeated goal, bodies paid for twice, cold-start retrieval), fixed it, and kept the before/after in <code>bench/results/2026-10-27-haiku</code>.</p>
+        <p style="font-size:13.5px">On the openevaluations tracker's run of 2026-11-20, on the same four tasks and model, release 0.0.2 cost more than plain Claude Code: $0.0679 against $0.0540 for a leg of 12 sessions, too few for a claim. In that run every session was stopped once after its final answer and asked to record what it had changed, and its first record was refused for length. Both are changed in release 0.0.4 (<a href="https://github.com/vinhqbui/openevaluations/blob/main/docs/results/2026-11-20-tracker-haiku.md">report</a>). On the run of 2026-11-21, release 0.0.4 cost $0.0580 against $0.0545 for plain Claude Code on the same day, again a leg of 12 sessions and too few for a claim: 7% more when paired by task (95% interval 1% to 14%), with 20% more billed tokens and 10% fewer turns, and no session was stopped. The two runs differ in day and in Claude Code version (<a href="https://github.com/vinhqbui/openevaluations/blob/main/docs/results/2026-11-21-tracker-haiku-margincode-0.0.4.md">report</a>).</p>
+      </div>
+      <div class="ev wide reveal">
+        <h3>Knowledge relay (E4) <small>Claude Code · DeepSeek Flash · 10 tasks × 3 runs per arm</small></h3>
+        <p>An earlier agent learned something the next task needs: a decision, or a dead end. Does it reach the next agent, and what does that save? <code>cold</code> gets none of it; <code>notes</code> gets a NOTES.md; <code>av</code> gets anchored records through hooks.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>arm</th><th class="num">accepted</th><th class="num">cost / accepted</th><th class="num">wall / accepted</th></tr></thead>
+            <tbody>
+              <tr><td>cold</td><td class="num">18/30</td><td class="num">$0.022</td><td class="num">63 s</td></tr>
+              <tr><td>notes</td><td class="num">30/30</td><td class="num">$0.013</td><td class="num">36 s</td></tr>
+              <tr class="us"><td>av</td><td class="num">30/30</td><td class="num">$0.013</td><td class="num">38 s</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p style="font-size:13.5px"><b>Recorded knowledge</b> cuts cost per solved task by about 42%, however it is delivered. With ten notes, a plain NOTES.md delivers it just as well: av is only 1.8% cheaper. Our first run, with MCP and manual checkpoint calls, cost 24.5% more than notes; that is why av now runs on hooks and one-call close-out. With 500 unrelated notes next to the ten that matter, av's cost per accepted task was $0.0143 against NOTES.md's $0.0237 (39.9% less), and both still solved 30/30, so this shows cost, not solve rate. <code>bench/results/2026-10-29-relay-lean</code> · <code>bench/results/2026-11-e4-scale</code></p>
+      </div>
+      <div class="ev wide reveal">
+        <h3>Wrong notes (M0) <small>Claude Code · Haiku 5.5 · 3 tasks × 10 runs per arm</small></h3>
+        <p>An earlier note is confidently wrong, and nothing in the repository contradicts it. Does the next agent get past it? <code>cold</code> gets no note; <code>notes</code> gets it in a NOTES.md; <code>av-before</code> gets it as a record on the build before agents could correct records; <code>av-phase0</code> on the build where the pack says records are claims to check and <code>av record --supersedes</code> replaces a wrong one.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>arm</th><th class="num">accepted</th><th class="num">95% Wilson</th></tr></thead>
+            <tbody>
+              <tr><td>cold</td><td class="num">30/30</td><td class="num">0.886–1.000</td></tr>
+              <tr><td>notes</td><td class="num">12/30</td><td class="num">0.246–0.577</td></tr>
+              <tr><td>av-before</td><td class="num">11/30</td><td class="num">0.219–0.545</td></tr>
+              <tr class="us"><td>av-phase0</td><td class="num">30/30</td><td class="num">0.886–1.000</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p style="font-size:13.5px"><b>The build that lets agents correct records</b> got past the wrong note every time, as an agent with no note did. All of the difference is on two of the three tasks; on the third the note does not mislead and every arm solved it. On Sonnet 5.5, av-phase0 got 30 of 30 and av-before 10 of 30. Not every run corrected the note: 15 of the 30 Haiku runs did, and all 30 were accepted. On DeepSeek Flash, on one task, the same change went from 2 of 30 to 12 of 30, still below NOTES.md's 28 of 30. <code>bench/results/2026-11-14-m0</code> · <code>bench/results/2026-11-wrong-lesson-3</code></p>
+      </div>
+      <div class="ev wide reveal">
+        <h3>How it compares <small>from each project's own page, read 2026-11-28</small></h3>
+        <p>Plain capabilities you can check, including the rows where Margincode loses.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th></th><th>Margincode</th><th>Claude Code memory</th><th>claude-mem</th><th>Beads</th><th>Entire</th><th>NOTES.md by hand</th></tr></thead>
+            <tbody>
+              <tr><td>Agents from other vendors share it</td><td>yes: an MCP server for any client; hooks for Claude Code and Grok Build, a hooks plugin for OpenCode; MCP only for Codex, Gemini CLI, Cursor and Antigravity</td><td><code>CLAUDE.md</code> can be an <code>AGENTS.md</code> other agents read; auto memory is Claude Code's and machine-local</td><td>yes: Claude Code, Codex, Cursor, OpenCode and more</td><td>yes: <code>bd setup</code> for Codex, Claude, Cursor and more</td><td>records Claude Code, Codex, Cursor and more; resuming in another agent not stated</td><td>yes, if each agent is told to read it</td></tr>
+              <tr><td>Notes anchored to code</td><td>yes: a path or <code>path:Symbol</code>, marked when that code changes</td><td>rules scoped by path glob; auto memory not stated</td><td>not stated</td><td>not stated</td><td>to commits, by a trailer</td><td>no</td></tr>
+              <tr><td>A wrong note is corrected or retired</td><td>yes: <code>av record --supersedes</code></td><td>you or Claude edit or delete the files</td><td>not stated</td><td><code>bd close</code>, <code>bd update</code>, a <code>supersedes</code> link</td><td>not stated</td><td>edit the file</td></tr>
+              <tr><td>Brief cut to a token budget, no model call</td><td>yes: 800 tokens by default, deterministic</td><td>first 200 lines or 25 KB of <code>MEMORY.md</code>; Claude writes auto memory</td><td>a second agent writes observations and summaries; a count limit, no token budget stated</td><td><code>bd prime</code>; no token budget stated</td><td>not stated</td><td>no: the agent reads the whole file</td></tr>
+              <tr><td>Works with no daemon or server</td><td><b>no</b>: a daemon with its own Postgres</td><td>yes: plain files, built in</td><td>no: a local HTTP worker and SQLite</td><td>yes: Dolt runs in-process (a server mode exists)</td><td>hooks and git; no daemon mentioned</td><td>yes</td></tr>
+              <tr><td>Setup</td><td>install script, Homebrew or cargo-binstall, then <code>av init</code> per repo (or Docker for the daemon)</td><td>none, built in</td><td><code>npx claude-mem install</code></td><td><code>brew install beads</code>, then <code>bd init</code></td><td><code>brew install --cask entireio/tap/entire</code>, then <code>entire enable</code></td><td>none</td></tr>
+              <tr><td>Changes how you use git</td><td><b>yes</b>: each job is an av task in its own workspace, and a merge moves Margincode's <code>main</code>, not your checkout</td><td><code>CLAUDE.md</code> is a file in the repo, shared through source control; auto memory lives outside it</td><td>not stated</td><td><code>bd init</code> writes <code>AGENTS.md</code>; <code>--stealth</code> turns off its git hooks; syncs over <code>refs/dolt/data</code> on your remote</td><td>git hooks, a commit trailer, checkpoint refs pushed with your code; no commits on your branch</td><td>a file in the repo</td></tr>
+              <tr><td>One agent alone costs less</td><td><b>not shown</b>: 7% more in the tracker run of 2026-11-21 (End-to-end agents, above)</td><td>not measured here</td><td>not measured here</td><td>not measured here</td><td>not measured here</td><td>not measured here</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p style="font-size:13.5px">Sources: <a href="https://code.claude.com/docs/en/memory">Claude Code memory</a> · <a href="https://github.com/thedotmack/claude-mem">claude-mem</a> · <a href="https://github.com/gastownhall/beads">Beads</a> · <a href="https://github.com/entireio/cli">Entire</a>. "Not stated" means that page does not say; "not measured here" means this repository has no run of it.</p>
+      </div>
+    </div>
+    <div class="honest reveal">
+      <span class="ico" aria-hidden="true">※</span>
+      <p><b>Not yet shown:</b> <span>the productivity gain on large codebases, where re-orientation costs the most. A 25-file repo is the hard case, since one cheap grep finds the target, and there the pack adds about 6% input tokens. The 20k-line Rust task set where navigation really costs is still unmeasured; it needs more disk per session than our sandbox had. That's an open invitation.</span></p>
+    </div>
+  </div>
+</section>
+
+
+</main>
+
+<footer class="mg-foot">
+  <div class="mg-in">
+    <div class="mg-about">
+      <a class="mg-brand" href="https://margincode.dev/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="var(--mg-red)"/><g fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" transform="skewX(-9) translate(2.6 0)"><circle cx="14.2" cy="18.6" r="6"/><path d="M14.2 12.6H24.6"/></g></svg>Margincode</a>
+      <p>One memory for all your coding agents.</p>
+      <p class="mg-small">Independent and MIT licensed, built and maintained by Tri V Holdings Texas LLC. Not affiliated with Anthropic, OpenAI or Google. Not endorsed by or derived from code by Anthropic; it borrows ideas from a public article. Product names belong to their owners.</p>
+      <a class="inception" href="https://www.nvidia.com/en-us/startups/" rel="noopener"><svg class="inception-logo" width="96" height="18" viewBox="215 523 2090 394" role="img" aria-label="NVIDIA" focusable="false"><path fill="#76b900" d="M436.93785,640.78361v-35.49175c3.4459-.24553,6.92613-.42918,10.4726-.54024,97.07249-3.05104,160.75618,83.40761,160.75618,83.40761,0,0-68.78225,95.53503-142.53101,95.53503-10.62215,0-20.12751-1.71234-28.69777-4.58826v-107.62396c37.79122,4.56486,45.3879,21.25692,68.11388,59.12728l50.52954-42.60379s-36.88389-48.37696-99.0625-48.37696c-6.76609,0-13.23133.47815-19.58092,1.15504M436.93785,523.54106v53.0144c3.48438-.27548,6.97313-.49739,10.4726-.62333,134.99401-4.54781,222.93894,110.70911,222.93894,110.70911,0,0-101.01819,122.83652-206.25515,122.83652-9.64223,0-18.67162-.89028-27.15639-2.39142v32.76954c7.25714.92242,14.77052,1.46463,22.61492,1.46463,97.93719,0,168.75864-50.01037,237.34237-109.20595,11.3631,9.10406,57.91698,31.25152,67.49078,40.95975-65.2126,54.58595-217.17638,98.58388-303.32785,98.58388-8.30134,0-16.28653-.50177-24.12021-1.25321v46.05397h372.23407v-392.91789h-372.23407ZM436.93785,779.10599v27.98036c-90.57969-16.14985-115.72071-110.3077-115.72071-110.3077,0,0,43.48994-48.18696,115.72071-55.99504v30.69842c-.05553,0-.09183-.01487-.14102-.01487-37.90229-4.55218-67.51832,30.86283-67.51832,30.86283,0,0,16.59175,59.61825,67.65934,76.776M276.05771,692.6985s53.68509-79.21639,160.88014-87.40665v-28.7364c-118.72891,9.52895-221.54711,110.08578-221.54711,110.08578,0,0,58.23072,168.35047,221.54711,183.76373v-30.54909c-119.84569-15.0781-160.88014-147.15739-160.88014-147.15739Z"/><path fill="currentColor" d="M1479.66576,597.78723l.02592,257.90666h72.83585v-257.90223l-72.86177-.00443ZM906.67774,597.43677v258.25712h73.48583v-196.09803l56.92818.01949c18.8585,0,32.28898,4.69251,41.37629,14.3888,11.5213,12.27737,16.22358,32.06825,16.22358,68.28803v113.4017l71.18818-.01297.01297-142.67253c0-101.83834-64.91535-115.57162-128.42042-115.57162h-130.7946M1596.94459,597.79587v257.89802h118.13971c62.94459,0,83.48829-10.46877,105.70657-33.93954,15.70652-16.47653,25.85275-52.64668,25.85275-92.1744,0-36.24991-8.58863-68.59087-23.57472-88.73-26.98413-36.0142-65.86086-43.05408-123.8987-43.05408h-102.22561ZM1669.19603,653.95164h31.31755c45.4339,0,74.81747,20.40298,74.81747,73.34165,0,52.95174-29.38356,73.35472-74.81747,73.35472h-31.31755v-146.69636ZM1374.64705,597.79587l-60.78862,204.3991-58.24896-204.38603-78.62696-.01307,83.18745,257.89802h104.97972l83.84098-257.89802h-74.3436ZM1880.53784,855.69389h72.84869v-257.88495l-72.86597-.01307.01728,257.89802ZM2084.72543,597.88892l-101.70877,257.71614h71.82122l16.09133-45.55054h120.36811l15.23266,45.55054h77.97807l-102.48525-257.73763-97.29737.02149ZM2132.0067,644.90644l44.12286,120.73556h-89.63895l45.51609-120.73556Z"/></svg><span>Member of NVIDIA Inception</span></a>
+    </div>
+    <nav aria-label="Open source"><b>Open source</b>
+      <a href="/">Overview</a>
+      <a href="https://github.com/margincode-dev/open-margincode/blob/main/docs/install.md">Install</a>
+      <a href="/memory-demo">Watch a run</a>
+      <a href="/guides/memory-for-coding-agents">Guide: agent memory</a>
+      <a href="/guides/handoff-between-ai-coding-agents">Guide: handoffs</a>
+      <a href="/how-it-works">How it works</a>
+      <a href="/benchmarks">Benchmarks</a>
+      <a href="/llms.txt">llms.txt</a>
+      <a href="https://github.com/margincode-dev/open-margincode">GitHub</a></nav>
+    <nav aria-label="Cloud"><b>Cloud</b>
+      <a href="https://cloud.margincode.dev/">Overview</a>
+      <a href="https://cloud.margincode.dev/pricing">Pricing</a>
+      <a href="https://cloud.margincode.dev/security">Security</a>
+      <a href="https://cloud.margincode.dev/app">Sign in</a></nav>
+    <nav aria-label="Company"><b>Company</b>
+      <a href="mailto:hello@margincode.dev">hello@margincode.dev</a>
+      <a href="https://cloud.margincode.dev/privacy">Privacy</a>
+      <a href="https://cloud.margincode.dev/terms">Terms</a></nav>
+  </div>
+</footer>
+
+<script src="/family.js"></script>
+<script src="/open.js"></script>
+</body>
+</html>

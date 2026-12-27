@@ -4,6 +4,8 @@
 
 - **The website has the menu, footer and "Metro map" look it shares with margincode.dev and Margincode Cloud**,
   light and dark, and loads its fonts from its own address instead of Google's.
+- **The website's first page is about half as long**, and starts with the promise and the install line. How the brief
+  is built and how many agents share one repo moved to `/how-it-works`, the benchmarks to `/benchmarks`.
 
 ## 0.0.16 (2026-12-26)
 

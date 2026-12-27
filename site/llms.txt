@@ -106,6 +106,8 @@ Open problems:
 
 ## Optional
 
+- How it works, the brief and many agents on one repo: https://open.margincode.dev/how-it-works
+- Every benchmark, and a comparison with other tools: https://open.margincode.dev/benchmarks
 - Guide, handing a task between agents: https://open.margincode.dev/guides/handoff-between-ai-coding-agents
 - Guide, persistent memory for coding agents over MCP: https://open.margincode.dev/guides/memory-for-coding-agents
 - Replay of a real run (handoff, claim, context pack, review, merge), raw JSON: https://open.margincode.dev/demo-replay.json

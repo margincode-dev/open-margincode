@@ -663,13 +663,14 @@ fn attended() -> bool {
     !agent_named() && std::env::var("CLAUDE_CODE_SESSION_ATTENDED").map_or(true, |v| v != "0")
 }
 
-/// When this computer last said that a tool's key was refused (`{"codex": <unix seconds>}`).
-fn key_told_file() -> PathBuf {
-    crate::local::av_home().join("key-told.json")
+/// When this computer last asked whether a tool's key is refused (`{"codex": <unix seconds>}`).
+fn key_asked_file() -> PathBuf {
+    crate::local::av_home().join("key-asked.json")
 }
 
 /// The hooks sign in by themselves, so a session gets its notes while the tool's own av tools are
-/// refused and nothing it learns is kept. Says so to the person and the agent, once a day a tool.
+/// refused and nothing it learns is kept. Says so to the person and the agent. Asked once a day a
+/// tool, whatever the answer was.
 fn refused_key(client: &Client, input: &Value, dir: &Path) -> Option<(String, String)> {
     const DAY_SECS: u64 = 86_400;
     let starts = !matches!(input["source"].as_str(), Some("resume" | "compact"));
@@ -678,12 +679,12 @@ fn refused_key(client: &Client, input: &Value, dir: &Path) -> Option<(String, St
     }
     let tool = starting_tool(input)?;
     let now = now_ms() / 1000;
-    let mut told = std::fs::read_to_string(key_told_file())
+    let mut asked = std::fs::read_to_string(key_asked_file())
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
-    if told[&tool]
+    if asked[&tool]
         .as_u64()
         .is_some_and(|at| now.saturating_sub(at) < DAY_SECS)
     {
@@ -691,9 +692,10 @@ fn refused_key(client: &Client, input: &Value, dir: &Path) -> Option<(String, St
     }
     let left = client.budget_left().unwrap_or_default();
     let quick = client.with_budget(left.min(Duration::from_secs(LOOK_SECS)));
-    let (name, repair) = crate::doctor::refused_key(&quick, &tool, dir)?;
-    told[&tool] = json!(now);
-    write_whole(&key_told_file(), &told.to_string());
+    let answer = crate::doctor::key_refused(&quick, &tool, dir)?;
+    asked[&tool] = json!(now);
+    write_whole(&key_asked_file(), &asked.to_string());
+    let (name, repair) = answer?;
     let person = format!(
         "Margincode: {name}'s key was refused, so its av tools save nothing it learns. Repair: \
          `{repair}`, then start {name} again."

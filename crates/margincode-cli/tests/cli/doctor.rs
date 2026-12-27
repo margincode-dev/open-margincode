@@ -318,6 +318,38 @@ fn a_session_says_once_a_day_that_the_tools_key_was_refused() {
     assert!(!said("c-4", &[]).contains("refused"), "once a day");
 }
 
+/// Another key that works is asked about once a day, not at every start.
+#[test]
+fn a_key_that_was_taken_is_not_asked_about_again_that_day() {
+    let (d, home, _dir, repo) = connected();
+    wire(&d, home.path(), &repo, "cursor");
+    let said = |conversation: &str| {
+        let start = serde_json::json!({"cursor_version": "2.1", "conversation_id": conversation,
+            "hook_event_name": "sessionStart", "workspace_roots": [repo]});
+        let said = out(&signed_hook(
+            home.path(),
+            &repo,
+            &[],
+            "session-start",
+            start,
+        ));
+        assert!(said.contains("Memory"), "{said}");
+        said
+    };
+    let file = home.path().join(".cursor/mcp.json");
+    let wired = std::fs::read_to_string(&file).unwrap();
+    // HTTP drops the space at the end: another key to av, the same one to the daemon
+    let spaced = wired.replace(FAKE_LOGIN_TOKEN, &format!("{FAKE_LOGIN_TOKEN} "));
+    std::fs::write(&file, spaced).unwrap();
+    assert!(!said("c-1").contains("refused"));
+
+    // with a refused key in its place, a new question would be heard
+    std::fs::write(&file, wired.replace(FAKE_LOGIN_TOKEN, "an-older-key")).unwrap();
+    assert!(!said("c-2").contains("refused"), "asked twice in a day");
+    std::fs::remove_file(home.path().join("av/key-asked.json")).unwrap();
+    assert!(said("c-3").contains("refused"));
+}
+
 #[test]
 fn claude_code_shows_its_person_the_refused_key() {
     let (d, home, _dir, repo) = connected();

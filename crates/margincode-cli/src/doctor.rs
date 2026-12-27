@@ -183,9 +183,14 @@ fn connect(target: &Target, agent: Agent) -> String {
 }
 
 /// For a starting session whose own hooks got their notes from `client`: `tool` (a name of
-/// `hook::last_notes`), when the av tools in its config are refused there, and the repair. It reads
-/// one file, asks the daemon only about a key that is not `client`'s, and starts no process.
-pub fn refused_key(client: &Client, tool: &str, dir: &Path) -> Option<(&'static str, String)> {
+/// `hook::last_notes`) and the repair, when the av tools in its config are refused there;
+/// `Some(None)` when their key was taken, `None` when nothing was asked or answered. It reads one
+/// file, asks the daemon only about a key that is not `client`'s, and starts no process.
+pub fn key_refused(
+    client: &Client,
+    tool: &str,
+    dir: &Path,
+) -> Option<Option<(&'static str, String)>> {
     let agent = match tool {
         "claude-code" => Agent::Claude,
         _ => Agent::from_str(tool, false).ok()?,
@@ -214,9 +219,10 @@ pub fn refused_key(client: &Client, tool: &str, dir: &Path) -> Option<(&'static 
     if key.as_deref() == client.token() || client.token().is_none() {
         return None;
     }
-    let answer = client.with_token(key).get("/v1/repos", &[]);
-    if !matches!(answer, Err(CliError::Api { status: 401, .. })) {
-        return None;
+    match client.with_token(key).get("/v1/repos", &[]) {
+        Err(CliError::Api { status: 401, .. }) => {}
+        Ok(_) => return Some(None),
+        Err(_) => return None,
     }
     let target = Target {
         url: client.base().to_owned(),
@@ -224,7 +230,7 @@ pub fn refused_key(client: &Client, tool: &str, dir: &Path) -> Option<(&'static 
         stored: login::stored(client.base()),
         not_connected: Vec::new(),
     };
-    Some((agent.name(), connect(&target, agent)))
+    Some(Some((agent.name(), connect(&target, agent))))
 }
 
 /// Whether Claude Code has an `av` server for the project in `root` alone, which it uses instead of

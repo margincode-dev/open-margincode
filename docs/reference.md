@@ -711,20 +711,20 @@ checks the agents, except for the address and key.
 is sent.
 
 **A session tells you when a tool's key is refused.** The hooks use the key of your login, while the
-tool's own `av` tools use the one in its config, so a session can start with its notes and still save
-nothing. When a session starts with its notes and the tool's key is another one, the hook asks the
-daemon once with that key (`GET /v1/repos`, at most 3 seconds and never past the hook's own limit).
-Only a `401` counts. It then prints one line, at most once a day for each tool, which Claude Code
-shows to you and the other tools give to the agent:
+tool's own `av` tools use the one in its config, so a session can start with its notes and still
+save nothing. When a session starts with its notes and the tool's key is another one, the hook asks
+the daemon with that key, once a day for each tool (`GET /v1/repos`, at most 3 seconds and never
+past the hook's own limit). Only a `401` counts. It then prints one line, which Claude Code shows to
+you and the other tools give to the agent:
 
 ```text
 Margincode: Claude Code's key was refused, so its av tools save nothing it learns. Repair: `av login https://daemon.example.com --for claude`, then start Claude Code again.
 ```
 
-With the same key nothing is asked. Nothing is said when the other key works, nor in a session that `av watch` or
-`claude -p` started, nor when the project has its own `av` server in `.mcp.json`. The time it last said
-so is in `$AV_HOME/key-told.json`. It cannot tell you that a tool's hooks are missing, since they are
-what would say it: `av doctor` does.
+With the same key nothing is asked. Nothing is said when the other key works, nor in a session that
+`av watch` or `claude -p` started, nor when the project has its own `av` server in `.mcp.json`. When
+it last asked is in `$AV_HOME/key-asked.json`. It cannot tell you that a tool's hooks are missing,
+since they are what would say it: `av doctor` does.
 
 ### Signing in to a shared daemon (`av login`)
 

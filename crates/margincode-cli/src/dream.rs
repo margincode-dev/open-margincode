@@ -447,6 +447,19 @@ fn local(e: impl std::fmt::Display) -> CliError {
     CliError::Local(e.to_string())
 }
 
+/// The run's own folder under `dreams_dir`. av creates this folder, writes `bundle.json`,
+/// `DREAM.md` and `items/` into it, removes the output file from it and starts the agent in it, so
+/// a `../..` or absolute id from a hostile daemon would do all of that outside `dreams_dir`. The
+/// daemon always names a dream with a UUID (`dreams.id` is `uuid`), so refuse anything else.
+fn run_dir(dreams_dir: &Path, id: &str) -> Result<PathBuf> {
+    if uuid::Uuid::parse_str(id).is_err() {
+        return Err(local(format!(
+            "the server named the dream {id:?}, which is not a valid id"
+        )));
+    }
+    Ok(dreams_dir.join(id))
+}
+
 fn write(path: &Path, text: &str) -> Result<()> {
     std::fs::write(path, text).map_err(|e| local(format!("{}: {e}", path.display())))
 }
@@ -864,11 +877,12 @@ pub fn run(client: &Client, d: &Dream) -> Result<bool> {
         );
         return Ok(true);
     };
+    // reject a bad dream id before anything is created on disk
+    let dir = run_dir(&d.dreams_dir, id)?;
     let fail = |e: CliError| {
         let _ = client.post(&format!("/v1/dreams/{id}/finish"), &json!({"failed": true}));
         e
     };
-    let dir = d.dreams_dir.join(id);
     std::fs::create_dir_all(&dir).map_err(|e| fail(local(format!("{}: {e}", dir.display()))))?;
     let pretty = serde_json::to_string_pretty(&started).map_err(local)?;
     write(&dir.join("bundle.json"), &pretty).map_err(fail)?;
@@ -1262,6 +1276,22 @@ pub fn verdict_text(r: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_dream_id_must_be_a_uuid() {
+        use super::run_dir;
+        use std::path::Path;
+        let base = Path::new("/tmp/dreams");
+        let good = "11111111-2222-3333-4444-555555555555";
+        assert_eq!(run_dir(base, good).unwrap(), base.join(good));
+        // a hostile daemon tries to run the agent outside dreams_dir
+        for bad in ["../../evil", "..\\evil", "/etc", "C:\\x", "not-a-uuid", ""] {
+            assert!(
+                run_dir(base, bad).is_err(),
+                "dream id {bad:?} must be refused"
+            );
+        }
+    }
+
     /// `INSTRUCTIONS` is compiled in from outside `crates/`, so the image build must copy the
     /// file (deploy/Dockerfile) and must not ignore it (.dockerignore drops `**/*.md`).
     #[test]

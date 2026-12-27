@@ -43,6 +43,17 @@ impl Runner<'_> {
     }
 
     pub fn materialize(&self, change: &str) -> Result<PathBuf> {
+        // `change` comes from the daemon and is joined onto the work directory, which is then
+        // deleted whole; a non-hex id (`..`, a separator, a drive letter) would delete a parent.
+        if change.is_empty() {
+            return Err(CliError::Local(format!(
+                "repo {} has no main yet; nothing to check",
+                self.repo
+            )));
+        }
+        if !crate::local::is_change_id(change) {
+            return Err(CliError::Local(format!("refusing change id {change:?}")));
+        }
         let dir = self.work_dir.join(&change[..change.len().min(12)]);
         if dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(|e| CliError::Local(e.to_string()))?;
@@ -52,7 +63,9 @@ impl Runner<'_> {
             .get(&format!("/v1/repos/{}/tree", self.repo), &[("at", change)])?;
         for f in tree["files"].as_array().into_iter().flatten() {
             let path = f.as_str().unwrap_or_default();
-            if path.split('/').any(|seg| seg == ".." || seg.is_empty()) {
+            // every component must be a plain name: `split('/')` alone let a Windows `\` or a
+            // drive letter write outside `dir`.
+            if !crate::local::is_plain_relpath(path) {
                 return Err(CliError::Local(format!("refusing path {path:?}")));
             }
             let bytes = self.client.get_bytes(

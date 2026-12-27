@@ -26,7 +26,7 @@ use crate::error::ApiResult;
 use crate::history::{Mined, ensure_holding_task, mine};
 use crate::import_notes::{MAX_ANCHORS, MAX_BODY};
 
-pub const AUTHOR: &str = "rules";
+pub use margincode_core::rulefile::AUTHOR;
 pub const TITLE: &str = "Rule files";
 pub const SLUG: &str = "rule-files";
 pub const GOAL: &str = "Sections of the repository's agent rule files (CLAUDE.md, AGENTS.md, \

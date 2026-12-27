@@ -532,6 +532,11 @@ pub trait IntentStore: Send + Sync {
     /// agents' records first, then drafts and what was mined from git history, so a bulk import
     /// never pushes them out.
     async fn recent_records(&self, repo: &str, limit: usize) -> Result<Vec<Record>>;
+    /// What a project's import brought: its newest `limit` commits' notes, then as many of
+    /// its rule files', superseded ones left out. For a project whose agents wrote little yet.
+    async fn imported_records(&self, _repo: &str, _limit: usize) -> Result<Vec<Record>> {
+        Ok(vec![])
+    }
     /// What became of the task of each of `ids` (`standing::standing` turns it into a record's
     /// origin), in one query. A record it does not answer for has no known origin and is ranked
     /// and shown as before; the default answers for none.

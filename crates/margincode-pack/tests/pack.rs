@@ -4702,6 +4702,72 @@ async fn mined_seeded_drafted_and_failed_records_do_not_take_the_lead_of_a_sessi
     );
 }
 
+/// Commits' notes and a rule file's, as an import leaves them; oldest first.
+async fn imported(fx: &Fx, notes: &[(&str, &str, &str)]) {
+    let git = fx.store.create_task(new_task("Git history")).await.unwrap();
+    for (author, summary, body) in notes {
+        let mut r = record(git.id, RecordKind::Note, summary, body, vec![]);
+        r.author_agent = (*author).into();
+        r.draft = *author == "rules";
+        fx.store.add_record(r).await.unwrap();
+    }
+}
+
+const GIT: &str = history::MINED_AUTHOR;
+
+#[tokio::test]
+async fn the_first_brief_of_a_project_leads_with_what_was_undone_and_why() {
+    let fx = fixture().await;
+    let memory = week_old_memory(&fx, 0).await;
+    let undone = "Revert \"Parse config as YAML\"";
+    let mut notes = vec![
+        (GIT, undone, "This reverts commit 1234567."),
+        (GIT, "Revert \"Cache per process\"", ""),
+        (GIT, "Reapply \"Cache per process\"", ""),
+        (
+            GIT,
+            "Retry the export twice",
+            "It adds a loop.\n\nThe bucket failed on\nthe first call each night. Two is enough.",
+        ),
+        (
+            "rules",
+            "Money (CLAUDE.md)",
+            "- Amounts are cents,\n  never floats.\n\nMore.",
+        ),
+    ];
+    notes.extend([(GIT, "Add a button to the page", "It is blue."); 40]);
+    imported(&fx, &notes).await;
+
+    let md = session_start(&fx, &memory, 800, "first").await;
+    let shown = history_lines(&md);
+    assert!(shown[0].contains(undone), "{md}");
+    assert!(
+        shown[1].ends_with(
+            "Retry the export twice. Why: The bucket failed on the first call each night."
+        ),
+        "{md}"
+    );
+    assert!(
+        shown[2].ends_with("(draft, unchecked): Amounts are cents, never floats."),
+        "{md}"
+    );
+    assert!(!md.contains("Revert \"Cache"), "it came back: {md}");
+    assert!(!md.contains("## Map") && !md.contains("repo map"), "{md}");
+
+    // what an agent wrote goes first, and with some of it the import leads no more
+    let own = |s| record(memory.id, RecordKind::Decision, s, "", vec![]);
+    fx.store.add_record(own("own 1")).await.unwrap();
+    let md = session_start(&fx, &memory, 800, "second").await;
+    let shown = history_lines(&md);
+    assert!(shown[0].contains("own 1"), "{md}");
+    assert!(shown[1].contains(undone), "{md}");
+    for s in ["own 2", "own 3", "own 4"] {
+        fx.store.add_record(own(s)).await.unwrap();
+    }
+    let md = session_start(&fx, &memory, 800, "third").await;
+    assert!(!md.contains(". Why: "), "{md}");
+}
+
 #[tokio::test]
 async fn a_session_start_that_leaves_records_out_says_how_to_search_them() {
     let fx = fixture().await;

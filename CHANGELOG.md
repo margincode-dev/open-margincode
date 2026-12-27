@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The first session's brief says why, not what `git log` says.** Until your agents have written notes
+  of their own, it leads with commits that undid an earlier one, commits whose message gives a reason
+  (with that sentence), and two notes from your rule files. The list of top folders is gone from it.
+  `av init` now keeps `Revert "…"` commits too; for a project you have already, `av repo mine` adds them.
+
 ## 0.0.16 (2026-12-26)
 
 The line from a board now brings the project with it, so you clone nothing yourself, and the `av` you just

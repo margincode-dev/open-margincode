@@ -786,6 +786,12 @@ pub(crate) async fn gather(
     lead_goal_matches(query.as_deref(), &mut parts);
     if own_checkout && focus.is_none() {
         lead_newest(&mut parts);
+        if budget >= score::NOTHING_KNOWN_MIN_BUDGET {
+            // else half of them end in the footer, behind the task's and the code's shares
+            for i in &mut parts.gathered.items {
+                i.required |= i.reason == "day-one";
+            }
+        }
     }
     leave_out_weak_records(query.as_deref(), &mut parts);
     // a failed search is no answer: something may be known
@@ -1440,8 +1446,24 @@ async fn gather_structural(
     } else {
         vec![]
     };
+    let written = recent
+        .iter()
+        .filter(|r| !r.draft && !history::is_mined(&r.author_agent))
+        .count();
+    let imported = if own_checkout && focus.is_none() && written <= score::NEWEST_LEADS {
+        d.store.imported_records(repo, score::DAY_ONE_SCAN).await?
+    } else {
+        vec![]
+    };
+    let day_one = crate::day_one::leads(&imported);
+    let imported = imported.into_iter().filter(|r| day_one.contains_key(&r.id));
     let mut records: BTreeMap<String, Record> = BTreeMap::new();
-    for r in own.into_iter().chain(anchored).chain(recent) {
+    for r in own
+        .into_iter()
+        .chain(anchored)
+        .chain(recent)
+        .chain(imported)
+    {
         // the task's own questions and their answers are shown under Questions
         if r.superseded_by.is_none() && r.kind != RecordKind::Question && !answers.contains(&r.id) {
             records.entry(r.id.to_string()).or_insert(r);
@@ -1527,8 +1549,17 @@ async fn gather_structural(
                 id.clone(),
                 RecordFacts::of(rec, task, reader, changed, origin, draft, true),
             );
-            items.push(
-                rec_item(
+            let lead = day_one.get(&rec.id).filter(|_| !gone);
+            items.push(match lead {
+                Some(lead) => {
+                    let first = texts[Tier::Summary as usize].lines().next();
+                    let line = first.unwrap_or_default().trim_end_matches('.');
+                    let line = format!("{line}{}", one_line(&lead.says));
+                    let score = score::DAY_ONE_SCORE - 0.01 * lead.rank as f32;
+                    let texts = [line.clone(), line.clone(), line];
+                    rec_item(rec, id, Section::History, score, texts).because("day-one")
+                }
+                None => rec_item(
                     rec,
                     id,
                     Section::History,
@@ -1536,7 +1567,7 @@ async fn gather_structural(
                     texts,
                 )
                 .because(reason),
-            );
+            });
         }
     }
 
@@ -1717,6 +1748,8 @@ async fn gather_structural(
         );
     }
     match &files {
+        // an agent in its own checkout sees its top folders by itself
+        Ok(_) if own_checkout && focus.is_none() => {}
         Ok(files) => items.extend(repo_tree_item(files, &skeleton_paths)),
         Err(e) => degraded.push(format!("repo layout unavailable: {e}")),
     }

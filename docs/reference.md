@@ -2298,7 +2298,12 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   takes), superseded ones left out and hidden or disputed ones as in a task's pack. The 3 newest
   an agent or a person wrote come first, whatever their kind (not mined notes, imports, rule-file
   notes or drafts, nor a disputed record or one of abandoned or reverted work), and when the list
-  of what did not fit is cut, its last line names `av search`. `--focus` steers the pack like a
+  of what did not fit is cut, its last line names `av search`. While agents and people have written
+  no more than 3, up to 6 lines from the import follow those, in this order: at most 2 commits that
+  undid another one (not when it came back), commits whose message says why, with that sentence
+  (4 commits at most, the newest of the last 200 notes from git; the sentence is found by words
+  such as `because` or `instead of`, in English only), and 2 notes from the rule files. The list of
+  the project's top folders is not in this pack: the agent stands in them. `--focus` steers the pack like a
   task's. `--fresh` starts a new session, `--session`/`AV_SESSION` or not.
 - `av expand <id>` shows a `rec:` or `sym:` id the memory pack or the `pre-read` hook named.
 - `av search` searches the repo's records for every word of the query. When no record has them
@@ -2515,9 +2520,10 @@ av repo mine myrepo --limit 2000                       # later, or for a repo im
 
 The daemon walks every ancestor of main in its own jj store (merged branches too), newest commit
 first, and keeps a commit when it has one parent, its subject is not housekeeping (merges,
-reverts, bumps, `chore`/`docs`/`ci`/`style`, formatting, typos, `wip`), its message minus trailers
+bumps, `chore`/`docs`/`ci`/`style`, formatting, typos, `wip`), its message minus trailers
 (`Co-Authored-By`, `Signed-off-by`, …) and links is at least 20 characters, and it touched at
-most 25 files (more is a sweep: a rename, a reformat). Each becomes one `note` by the agent `git`:
+most 25 files (more is a sweep: a rename, a reformat). A commit that undoes another (`Revert "…"`)
+is kept: it is a dead end somebody walked. Each becomes one `note` by the agent `git`:
 the subject is its summary, the rest of the message its body (with `Mined from git commit
 <sha>`), the commit its `change_id`, and the files the commit touched its anchors. They belong to
 one task per repo, `<repo>/git-history`, owned by `git` and merged from the start (it has no

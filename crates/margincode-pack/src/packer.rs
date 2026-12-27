@@ -316,7 +316,7 @@ impl Packer {
                     },
                     n,
                     req.budget_tokens,
-                    req.map && task.pack_mode == PackMode::Full,
+                    req.map && task.pack_mode == PackMode::Full && !session_start,
                     not_shown.as_deref().filter(|_| left_out),
                     session_start,
                 )

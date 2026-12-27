@@ -28,9 +28,10 @@ start() {
 if [[ -z ${AV_URL:-} ]]; then
   # A daemon of its own, so that nothing of this stays in yours.
   port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-  export AV_URL=http://127.0.0.1:$port AV_HOME=$work/home AV_WS_ROOT=$work/ws
-  unset AV_DATABASE_URL AV_PG_DIR AV_STORE_ROOT AV_TOKEN
-  chmod 755 "$work" # run as root, the daemon's Postgres is another user's
+  export AV_URL=http://127.0.0.1:$port AV_HOME=$work/home AV_PG_DIR=$work/home/pg AV_WS_ROOT=$work/ws
+  unset AV_DATABASE_URL AV_STORE_ROOT AV_TOKEN AV_QDRANT_URL AV_EMBED_PROVIDER AV_EMBED_URL
+  # run as root, the daemon's Postgres is another user's, who has to come in
+  chmod 755 "$work" && mkdir -m 755 "$AV_HOME"
   trap 'cd /; av down >/dev/null || true; rm -rf "$work"' EXIT
   run av up
 fi

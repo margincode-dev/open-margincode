@@ -3671,7 +3671,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
                 "/v1/repos/{repo}/conventions/{id}?by={}",
                 urlencode(person(&cli))
             ))?;
-            println!("convention conv:{id} removed");
+            println!("convention conv:{id} removed from {repo}");
         }
         Cmd::Convention {
             cmd: ConventionCmd::List { repo },

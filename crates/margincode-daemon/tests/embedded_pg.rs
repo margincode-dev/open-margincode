@@ -32,6 +32,43 @@ pub fn home() -> tempfile::TempDir {
     home
 }
 
+/// `sudo av up` with another user's `AV_HOME` must not take their data away from them.
+#[cfg(unix)]
+#[tokio::test]
+async fn as_root_a_folder_of_another_user_is_refused_and_stays_theirs() {
+    use std::os::unix::fs::{MetadataExt, chown};
+    if !margincode_testutil::is_root() {
+        return;
+    }
+    let home = home();
+    let (pg, data) = (home.path().join("pg"), home.path().join("pg/data"));
+    std::fs::create_dir_all(&data).unwrap();
+    for theirs in [&data, &pg] {
+        chown(theirs, Some(12345), Some(12345)).unwrap();
+        let refused = EmbeddedPg::start(&pg, Some(home.path().join("none"))).await;
+        let error = refused.err().expect("refused").to_string();
+        assert!(error.contains("belongs to user 12345"), "{error}");
+        assert_eq!(theirs.metadata().unwrap().uid(), 12345);
+    }
+}
+
+/// As root, what root runs stays root's: the server's user gets the data alone.
+#[cfg(unix)]
+#[tokio::test]
+async fn as_root_the_servers_user_owns_only_the_data() {
+    use std::os::unix::fs::MetadataExt;
+    let Some(install) = install_dir().filter(|_| margincode_testutil::is_root()) else {
+        return;
+    };
+    let home = home();
+    let dir = home.path().join("pg");
+    let pg = EmbeddedPg::start(&dir, Some(install.into())).await.unwrap();
+    let owner = |path: &str| dir.join(path).metadata().unwrap().uid();
+    assert_eq!((owner(""), owner("password")), (0, 0));
+    assert_ne!(owner("data"), 0);
+    pg.stop().await.unwrap();
+}
+
 /// Kills the server whose data is under `dir`, as the kernel does when memory runs out.
 pub fn kill(dir: &std::path::Path) {
     let pid_file = std::fs::read_to_string(dir.join("data/postmaster.pid")).unwrap();

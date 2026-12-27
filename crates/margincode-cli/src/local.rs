@@ -823,7 +823,7 @@ pub fn print_next(client: &Client, url: &str, repo: Option<&str>) {
         println!(
             "\nNext: restart your agent in this folder and ask it: what do you remember about this project?\n\
              See it yourself: `av why PATH` (the notes about a file), `av search WORDS`, or {dashboard}\n\
-             Several agents at once, each in a copy of its own: `av task start --help`"
+             Several agents at once, each in its own copy of the project: `av task start --help`"
         );
         return;
     }

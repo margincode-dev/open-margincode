@@ -605,7 +605,7 @@ answered as stored. When that Postgres dies (killed for memory, a full disk) the
 again within a few seconds; when it cannot, after about 20 s of trying, the daemon ends with an
 error in `daemon.log`, and `av up` starts both. Postgres refuses to run as root, so a daemon that
 runs as root (a container, a cloud notebook) runs it as the user `postgres`, else `nobody`. That user cannot enter `/root`: when
-others cannot enter `AV_HOME`, the data is in a folder of its own under `/var/lib/margincode` instead of `$AV_HOME/pg`. To keep the
+others cannot enter `AV_HOME`, the data is in a folder of its own under `/var/lib/margincode` instead of `$AV_HOME/pg`. A data folder that another user made is refused, not taken over. To keep the
 notes when the container goes, put `AV_PG_DIR` on a volume, in a folder that other users can enter. Semantic search is off unless you also set `AV_QDRANT_URL`
 and an embedder (below); packs then rank by structure and Postgres full-text: code by the goal's
 words, and other tasks' records that share any one of the goal's words come in as well as those
@@ -2567,7 +2567,9 @@ Mined records rank below what agents wrote (`MINED_FACTOR` 0.5 in packs; after a
 `records/at`, so the Claude Code `PreToolUse` hook shows them last), and they say where they come
 from wherever they are printed: `- rec:… note (git 1a2b3c4): <subject>`. They reach agents through
 their anchors (the hook on opening a file, a pack once the task changes that file) and through
-semantic search when it is on, or the goal's words in Postgres full-text when it is off. `av why path:line` on imported history prints the mined record of
+semantic search when it is on, or the goal's words in Postgres full-text when it is off. `av why PATH:LINE`
+names the commit (and the task) that last changed the line with its records, then the other notes about the file;
+`av why PATH` gives only the notes. In a project's folder neither needs a task. On imported history it prints the mined record of
 the commit it blames. A blame of imported history does not go back commit by commit: it stops at
 the newest imported commit that changed the file and gives it every line, so that record is the
 file's latest commit, not necessarily the commit that wrote that line.

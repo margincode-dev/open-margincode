@@ -30,22 +30,20 @@ impl EmbeddedPg {
     /// stopped first, so call this only after this process owns the daemon's listen address.
     pub async fn start(dir: &Path, install_dir: Option<PathBuf>) -> Result<EmbeddedPg> {
         std::fs::create_dir_all(dir).map_err(|e| failed("create", dir, e))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            // it holds the server's password; a mounted disk may refuse, and the daemon still runs
-            if let Err(e) = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)) {
-                tracing::warn!(dir = %dir.display(), error = %e, "cannot close it to other users");
-            }
-            // a strict umask would keep the server's user out of its own folder
-            if dir.parent() == Some(Path::new(ROOT_DIR)) {
-                std::fs::set_permissions(ROOT_DIR, std::fs::Permissions::from_mode(0o755))
-                    .map_err(|e| failed("open the way to", dir, e))?;
-            }
-        }
         let user = server_user();
         if let Some(user) = user {
-            user.own(dir).map_err(|e| failed("give away", dir, e))?;
+            user.prepare(dir)?;
+        } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // it holds the server's password; a mounted disk may refuse, and the daemon still runs
+                if let Err(e) =
+                    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+                {
+                    tracing::warn!(dir = %dir.display(), error = %e, "cannot close it to other users");
+                }
+            }
         }
         let mut settings = Settings::new();
         settings.data_dir = dir.join("data");
@@ -79,8 +77,10 @@ impl EmbeddedPg {
         if let Ok(saved) = std::fs::read_to_string(&settings.password_file) {
             settings.password = saved.trim().to_owned();
         }
-        if user.is_some() {
+        if let Some(user) = user {
             settings.port = free_port().map_err(|e| failed("find a port for", dir, e))?;
+            user.share_password(&settings.password_file, &settings.password)
+                .map_err(|e| failed("write the password in", dir, e))?;
         }
         let mut pg = PostgreSQL::new(settings);
         if let Err(e) = pg.setup().await {
@@ -88,7 +88,7 @@ impl EmbeddedPg {
             let aside = !given_install && set_libstdcxx_aside(&pg.settings().installation_dir);
             match user {
                 // `setup` installs as root, and only its initdb is refused
-                Some(user) if installed => init_as(&pg, user, dir)
+                Some(user) if installed => init_as(&pg, user, dir, given_install)
                     .await
                     .map_err(|e| failed("set up", dir, e))?,
                 _ if !aside => return Err(failed("set up", dir, e)),
@@ -205,14 +205,40 @@ async fn stop_server(pg: &PostgreSQL, user: Option<User>) -> std::result::Result
 }
 
 /// What `PostgreSQL::setup` does after installing, as `user`.
-async fn init_as(pg: &PostgreSQL, user: User, dir: &Path) -> std::result::Result<(), String> {
-    // root wrote the password file and the binaries, under a umask that may keep others out
-    user.own_all(dir).map_err(|e| e.to_string())?;
+async fn init_as(
+    pg: &PostgreSQL,
+    user: User,
+    dir: &Path,
+    given_install: bool,
+) -> std::result::Result<(), String> {
+    #[cfg(unix)]
+    if !given_install {
+        open_to_read(&dir.join("install")).map_err(|e| e.to_string())?;
+    }
     let mut init = user.command(pg, "initdb");
     init.args(["--username=postgres", "--auth=password", "--encoding=UTF8"])
         .arg("--pwfile")
         .arg(&pg.settings().password_file);
     run(init, pg).await
+}
+
+/// `chmod -R a+rX`: root unpacked the binaries, under a umask that may keep others out.
+#[cfg(unix)]
+fn open_to_read(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = path.symlink_metadata()?;
+    if meta.is_symlink() {
+        return Ok(());
+    }
+    let mode = meta.permissions().mode();
+    let run = if mode & 0o100 != 0 { 0o111 } else { 0 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o444 | run))?;
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            open_to_read(&entry?.path())?;
+        }
+    }
+    Ok(())
 }
 
 async fn run(
@@ -254,18 +280,54 @@ impl User {
         c
     }
 
-    fn own(self, path: &Path) -> std::io::Result<()> {
-        std::os::unix::fs::lchown(path, Some(self.uid), Some(self.gid))
-    }
-
-    fn own_all(self, path: &Path) -> std::io::Result<()> {
-        self.own(path)?;
-        if path.symlink_metadata()?.is_dir() {
-            for entry in std::fs::read_dir(path)? {
-                self.own_all(&entry?.path())?;
+    /// Gives the server's user `data` in `dir` and nothing else: root runs the programs beside it,
+    /// so only root may change those. Refuses a directory that another user's daemon made.
+    fn prepare(self, dir: &Path) -> Result<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
+        let data = dir.join("data");
+        for (path, owner) in [(dir, 0), (&data, self.uid)] {
+            if let Ok(meta) = path.symlink_metadata()
+                && meta.uid() != owner
+            {
+                return Err(AvError::Store(format!(
+                    "embedded postgres: {} belongs to user {}, and this daemon runs as root: run av \
+                     as that user, or set AV_PG_DIR to another folder",
+                    path.display(),
+                    meta.uid()
+                )));
             }
         }
-        Ok(())
+        let open = || {
+            // a strict umask would keep the server's user out
+            let way_in = std::fs::Permissions::from_mode(0o755);
+            if dir.parent() == Some(Path::new(ROOT_DIR)) {
+                std::fs::set_permissions(ROOT_DIR, way_in.clone())?;
+            }
+            std::fs::set_permissions(dir, way_in)?;
+            if !data.exists() {
+                std::fs::create_dir(&data)?;
+                std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700))?;
+                chown(&data, Some(self.uid), Some(self.gid))?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        open().map_err(|e| failed("prepare", dir, e))
+    }
+
+    /// Writes the password file on first use; the server's user can read it and not change it.
+    fn share_password(self, file: &Path, password: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, chown};
+        if !file.exists() {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(file)?
+                .write_all(password.as_bytes())?;
+        }
+        chown(file, Some(0), Some(self.gid))?;
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o640))
     }
 }
 
@@ -276,11 +338,11 @@ impl User {
         tokio::process::Command::new(pg.settings().installation_dir.join("bin").join(program))
     }
 
-    fn own(self, _: &Path) -> std::io::Result<()> {
+    fn prepare(self, _: &Path) -> Result<()> {
         Ok(())
     }
 
-    fn own_all(self, _: &Path) -> std::io::Result<()> {
+    fn share_password(self, _: &Path, _: &str) -> std::io::Result<()> {
         Ok(())
     }
 }
@@ -312,14 +374,19 @@ fn free_port() -> std::io::Result<u16> {
 }
 
 /// The server's directory when `AV_PG_DIR` names none: `pg` in `av_home`. For root it is one of its
-/// own under `ROOT_DIR` when others cannot enter `av_home`, as in `/root`: another user runs it.
+/// own under `ROOT_DIR` when others cannot enter `av_home`, as in `/root`: another user runs it. A
+/// directory that holds data already stays the one, whatever the permissions are by now.
 pub(crate) fn default_dir(av_home: &Path) -> PathBuf {
     let dir = av_home.join("pg");
-    if server_user().is_none() || others_can_enter(av_home) {
+    if server_user().is_none() || dir.join("data").exists() {
         return dir;
     }
-    let name = av_home.to_string_lossy().replace('/', "-");
-    Path::new(ROOT_DIR).join(name.trim_start_matches('-'))
+    let name = av_home.to_string_lossy().replace('/', "+");
+    let own = Path::new(ROOT_DIR).join(name.trim_start_matches('+'));
+    if !own.join("data").exists() && others_can_enter(av_home) {
+        return dir;
+    }
+    own
 }
 
 /// Whether every existing folder from the root down to `path` lets any user through.
@@ -428,8 +495,16 @@ fn running_as_root() -> bool {
     false
 }
 
+/// The last `n` lines of `path`; never through a link, which the server's user could put there.
 fn tail(path: &Path, n: usize) -> String {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let text = open
+        .open(path)
+        .and_then(std::io::read_to_string)
+        .unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
@@ -489,8 +564,6 @@ mod tests {
     async fn only_the_owner_can_enter_a_new_or_an_existing_directory() {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
-        // as root the server's user has to come in
-        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let old = home.path().join("old");
         std::fs::create_dir(&old).unwrap();
         std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -498,7 +571,17 @@ mod tests {
             let no_postgres = home.path().join("none");
             assert!(EmbeddedPg::start(&dir, Some(no_postgres)).await.is_err());
             let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o700, "{}", dir.display());
+            // root's is open, and the password in it is not
+            let closed = if server_user().is_some() {
+                0o755
+            } else {
+                0o700
+            };
+            assert_eq!(mode & 0o777, closed, "{}", dir.display());
+            if server_user().is_some() {
+                let password = std::fs::metadata(dir.join("password")).unwrap();
+                assert_eq!(password.permissions().mode() & 0o777, 0o640);
+            }
         }
     }
 
@@ -537,6 +620,9 @@ mod tests {
         mode(0o755).unwrap();
         assert!(others_can_enter(&home));
         assert_eq!(default_dir(&home), home.join("pg"));
+        std::fs::create_dir_all(home.join("pg/data")).unwrap();
+        mode(0o700).unwrap();
+        assert_eq!(default_dir(&home), home.join("pg"), "the data stays found");
     }
 
     #[test]

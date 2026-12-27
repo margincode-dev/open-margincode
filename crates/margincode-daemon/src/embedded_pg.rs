@@ -30,10 +30,8 @@ impl EmbeddedPg {
     /// stopped first, so call this only after this process owns the daemon's listen address.
     pub async fn start(dir: &Path, install_dir: Option<PathBuf>) -> Result<EmbeddedPg> {
         std::fs::create_dir_all(dir).map_err(|e| failed("create", dir, e))?;
-        let user = server_user();
-        if let Some(user) = user {
-            user.prepare(dir)?;
-        } else {
+        let user = server_user().map(|user| user.prepare(dir)).transpose()?;
+        if user.is_none() {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -281,21 +279,18 @@ impl User {
     }
 
     /// Gives the server's user `data` in `dir` and nothing else: root runs the programs beside it,
-    /// so only root may change those. Refuses a directory that another user's daemon made.
-    fn prepare(self, dir: &Path) -> Result<()> {
+    /// so only root may change those. Data that is there already keeps its owner, who is then the
+    /// server's user. Refuses a directory that another user's daemon made.
+    fn prepare(self, dir: &Path) -> Result<User> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
-        let data = dir.join("data");
-        for (path, owner) in [(dir, 0), (&data, self.uid)] {
-            if let Ok(meta) = path.symlink_metadata()
-                && meta.uid() != owner
-            {
-                return Err(AvError::Store(format!(
-                    "embedded postgres: {} belongs to user {}, and this daemon runs as root: run av \
-                     as that user, or set AV_PG_DIR to another folder",
-                    path.display(),
-                    meta.uid()
-                )));
-            }
+        let failed = |e| failed("prepare", dir, e);
+        let owner = dir.metadata().map_err(failed)?.uid();
+        if owner != 0 {
+            return Err(AvError::Store(format!(
+                "embedded postgres: {} belongs to user {owner}, and this daemon runs as root: run \
+                 av as that user, or set AV_PG_DIR to another folder",
+                dir.display()
+            )));
         }
         let open = || {
             // a strict umask would keep the server's user out
@@ -304,14 +299,20 @@ impl User {
                 std::fs::set_permissions(ROOT_DIR, way_in.clone())?;
             }
             std::fs::set_permissions(dir, way_in)?;
-            if !data.exists() {
-                std::fs::create_dir(&data)?;
-                std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700))?;
-                chown(&data, Some(self.uid), Some(self.gid))?;
+            let data = dir.join("data");
+            std::fs::create_dir_all(&data)?;
+            let made = data.metadata()?;
+            if made.uid() != 0 {
+                return Ok(User {
+                    uid: made.uid(),
+                    gid: made.gid(),
+                });
             }
-            Ok::<_, std::io::Error>(())
+            std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700))?;
+            chown(&data, Some(self.uid), Some(self.gid))?;
+            Ok(self)
         };
-        open().map_err(|e| failed("prepare", dir, e))
+        open().map_err(failed)
     }
 
     /// Writes the password file on first use; the server's user can read it and not change it.
@@ -338,8 +339,8 @@ impl User {
         tokio::process::Command::new(pg.settings().installation_dir.join("bin").join(program))
     }
 
-    fn prepare(self, _: &Path) -> Result<()> {
-        Ok(())
+    fn prepare(self, _: &Path) -> Result<User> {
+        Ok(self)
     }
 
     fn share_password(self, _: &Path, _: &str) -> std::io::Result<()> {
@@ -378,15 +379,22 @@ fn free_port() -> std::io::Result<u16> {
 /// directory that holds data already stays the one, whatever the permissions are by now.
 pub(crate) fn default_dir(av_home: &Path) -> PathBuf {
     let dir = av_home.join("pg");
-    if server_user().is_none() || dir.join("data").exists() {
+    if server_user().is_none() || dir.join("data/PG_VERSION").exists() {
         return dir;
     }
-    let name = av_home.to_string_lossy().replace('/', "+");
-    let own = Path::new(ROOT_DIR).join(name.trim_start_matches('+'));
-    if !own.join("data").exists() && others_can_enter(av_home) {
+    let own = Path::new(ROOT_DIR).join(one_name(av_home));
+    if !own.join("data/PG_VERSION").exists() && others_can_enter(av_home) {
         return dir;
     }
     own
+}
+
+/// `path` as the name of one folder; two paths never get the same.
+fn one_name(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    path.trim_start_matches('/')
+        .replace('%', "%25")
+        .replace('/', "%2F")
 }
 
 /// Whether every existing folder from the root down to `path` lets any user through.
@@ -586,6 +594,23 @@ mod tests {
     }
 
     #[test]
+    fn two_homes_never_share_a_folder() {
+        let names = ["/a/b", "/a-b", "/a+b", "/a%2Fb"].map(|home| one_name(Path::new(home)));
+        assert_eq!(names, ["a%2Fb", "a-b", "a+b", "a%252Fb"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_log_is_not_read_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (log, link) = (dir.path().join("log"), dir.path().join("link"));
+        std::fs::write(&log, "one\ntwo\n").unwrap();
+        std::os::unix::fs::symlink(&log, &link).unwrap();
+        assert!(tail(&log, 1).contains("two"));
+        assert!(!tail(&link, 1).contains("two"));
+    }
+
+    #[test]
     fn the_database_keeps_its_name() {
         assert_eq!(DATABASE, "scholion", "existing installs would open empty");
     }
@@ -621,6 +646,7 @@ mod tests {
         assert!(others_can_enter(&home));
         assert_eq!(default_dir(&home), home.join("pg"));
         std::fs::create_dir_all(home.join("pg/data")).unwrap();
+        std::fs::write(home.join("pg/data/PG_VERSION"), "16").unwrap();
         mode(0o700).unwrap();
         assert_eq!(default_dir(&home), home.join("pg"), "the data stays found");
     }

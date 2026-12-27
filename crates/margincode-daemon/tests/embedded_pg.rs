@@ -41,31 +41,34 @@ async fn as_root_a_folder_of_another_user_is_refused_and_stays_theirs() {
         return;
     }
     let home = home();
-    let (pg, data) = (home.path().join("pg"), home.path().join("pg/data"));
-    std::fs::create_dir_all(&data).unwrap();
-    for theirs in [&data, &pg] {
-        chown(theirs, Some(12345), Some(12345)).unwrap();
-        let refused = EmbeddedPg::start(&pg, Some(home.path().join("none"))).await;
-        let error = refused.err().expect("refused").to_string();
-        assert!(error.contains("belongs to user 12345"), "{error}");
-        assert_eq!(theirs.metadata().unwrap().uid(), 12345);
-    }
+    let pg = home.path().join("pg");
+    std::fs::create_dir_all(pg.join("data")).unwrap();
+    chown(&pg, Some(12345), Some(12345)).unwrap();
+    let mode = pg.metadata().unwrap().mode();
+    let refused = EmbeddedPg::start(&pg, Some(home.path().join("none"))).await;
+    let error = refused.err().expect("refused").to_string();
+    assert!(error.contains("belongs to user 12345"), "{error}");
+    let after = pg.metadata().unwrap();
+    assert_eq!((after.uid(), after.mode()), (12345, mode));
 }
 
 /// As root, what root runs stays root's: the server's user gets the data alone.
 #[cfg(unix)]
 #[tokio::test]
 async fn as_root_the_servers_user_owns_only_the_data() {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, chown};
     let Some(install) = install_dir().filter(|_| margincode_testutil::is_root()) else {
         return;
     };
     let home = home();
     let dir = home.path().join("pg");
+    // data made by another server user (`nobody`, before `postgres` was installed) stays theirs
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    chown(dir.join("data"), Some(65534), Some(65534)).unwrap();
     let pg = EmbeddedPg::start(&dir, Some(install.into())).await.unwrap();
     let owner = |path: &str| dir.join(path).metadata().unwrap().uid();
     assert_eq!((owner(""), owner("password")), (0, 0));
-    assert_ne!(owner("data"), 0);
+    assert_eq!((owner("data"), owner("data/PG_VERSION")), (65534, 65534));
     pg.stop().await.unwrap();
 }
 

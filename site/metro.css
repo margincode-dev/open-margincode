@@ -1,0 +1,54 @@
+/* The "Metro map" look of every page here, light and dark: colours, type, and the line each section is on. */
+@font-face { font-family: "JetBrains Mono"; font-weight: 400 700; font-display: swap; src: url(/fonts/jetbrains-mono.woff2) format("woff2"); }
+:root {
+  color-scheme: dark;
+  --bg: #0e1311; --bg-2: #141a17; --panel: #171e1a; --panel-2: #1e2722; --line: #38433c; --line-2: #55625a;
+  --text: #f1f4f0; --muted: #b4beb8; --faint: #95a19a; --code-bg: #0a0e0c;
+  --rubric: #ff7a66; --rubric-soft: rgba(255, 122, 102, .13);
+  --decision: #7fb0ff; --attempt: #ff7a66; --note: #f0b429; --handoff: #35c7a3; --intent: #bda2f0; --ok: #35c7a3;
+  --claude: #ff8a66; --codex: #7fb0ff; --gemini: #bda2f0; --human: #b4beb8;
+  --l1: #f0633a; --l2: #1fae8d; --l3: #4b8cf5; --l4: #f0b429; --l5: #a884e6;
+  --radius: 4px;
+  --sans: Overpass, system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --bg: #f3f4f1; --bg-2: #e9ebe7; --panel: #fff; --panel-2: #f3f4f1; --line: #c9cec7; --line-2: #8f9992;
+    --text: #0f1512; --muted: #4c5651; --faint: #5c6761; --code-bg: #f9faf8;
+    --rubric: #c62015; --rubric-soft: rgba(198, 32, 21, .08);
+    --decision: #1556b8; --attempt: #c62015; --note: #855c00; --handoff: #06705a; --intent: #6c43a0; --ok: #06705a;
+    --claude: #b03a17; --codex: #1556b8; --gemini: #6c43a0; --human: #4c5651;
+    --l1: #d8481f; --l2: #07876b; --l3: #1556b8; --l4: #e8a200; --l5: #7a4fb0;
+  }
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f4f1; --bg-2: #e9ebe7; --panel: #fff; --panel-2: #f3f4f1; --line: #c9cec7; --line-2: #8f9992;
+  --text: #0f1512; --muted: #4c5651; --faint: #5c6761; --code-bg: #f9faf8;
+  --rubric: #c62015; --rubric-soft: rgba(198, 32, 21, .08);
+  --decision: #1556b8; --attempt: #c62015; --note: #855c00; --handoff: #06705a; --intent: #6c43a0; --ok: #06705a;
+  --claude: #b03a17; --codex: #1556b8; --gemini: #6c43a0; --human: #4c5651;
+  --l1: #d8481f; --l2: #07876b; --l3: #1556b8; --l4: #e8a200; --l5: #7a4fb0;
+}
+html { scroll-padding-top: 116px; }
+body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); }
+h1, h2 { font-weight: 700; letter-spacing: -.045em; text-wrap: balance; }
+h1 em, h2 em { font-style: normal; }
+.inception { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; min-height: 44px; margin-top: 8px; color: var(--mg-soft); }
+.inception:hover { color: var(--mg-ink); }
+.inception-logo { height: 18px; width: auto; aspect-ratio: 2090 / 394; flex: none; }
+
+/* The links of the first page itself, under the shared menu. */
+.sub { position: relative; z-index: 16; background: var(--bg); border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.sub .wrap { display: flex; align-items: center; gap: 22px; min-height: 50px; }
+@media (max-width: 820px) { .sub .wrap { width: max-content; min-width: 100%; } }
+.sub a { color: var(--muted); text-decoration: none; font-size: 15px; line-height: 48px; white-space: nowrap; }
+.sub a:hover { color: var(--text); }
+.sub .btn { flex: none; margin-left: auto; }
+
+/* Each section is a station: its line comes in from the left edge of the page. */
+.sec-label { position: relative; display: flex; align-items: center; gap: 14px; font: 600 17px/1.2 var(--sans); color: var(--text); }
+.sec-label::before { content: ""; box-sizing: border-box; width: 26px; height: 26px; flex: none; border: 5px solid var(--text); border-radius: 50%; background: var(--bg); z-index: 1; }
+.sec-label::after { content: ""; position: absolute; top: 50%; right: calc(100% - 8px); width: 100vw; height: 12px; margin-top: -6px; background: var(--stop, var(--l1)); }

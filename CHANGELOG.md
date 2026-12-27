@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The website has the menu, footer and "Metro map" look it shares with margincode.dev and Margincode Cloud**,
+  light and dark, and loads its fonts from its own address instead of Google's.
 - **The first session's brief says why, not what `git log` says.** Until your agents have written notes
   of their own, it leads with commits that undid an earlier one, commits whose message gives a reason
   (with that sentence), and two notes from your rule files. The list of top folders is gone from it.

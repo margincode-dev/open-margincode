@@ -35,9 +35,8 @@ CLI's end-to-end flow, also run `scripts/smoke.sh`.
 
 - Run as a non-root user if you can. As root, the tests need `AV_TEST_DATABASE_URL` or a
   PostgreSQL installed in the container (`margincode-testutil` runs it as `postgres` or
-  `nobody`). The two `embedded_pg` tests start lite mode's Postgres, which refuses root: as root
-  they skip with a `SKIPPED embedded_pg` line, so a green run as root does not prove lite mode
-  starts. They also skip unless `AV_TEST_PG_INSTALL_DIR` names an installation.
+  `nobody`, as the daemon does). The tests that start lite mode's Postgres skip with a
+  `SKIPPED embedded_pg` line unless `AV_TEST_PG_INSTALL_DIR` names an installation.
 - To run it on an av task, mount the repo's directory under the workspace root
   (`<ws_root>/<repo>`) and set the working directory to the task's workspace inside it
   (`<repo>/<slug>`). av's lean-build config is `<ws_root>/<repo>/.cargo/config.toml`, and cargo

@@ -14,9 +14,13 @@ const DATABASE: &str = "scholion";
 /// Same major as compose and CI; a data directory only opens with the major that created it.
 const MAJOR: &str = "^16";
 
+/// Where a root daemon keeps its server when others cannot enter `AV_HOME`.
+const ROOT_DIR: &str = "/var/lib/margincode";
+
 pub struct EmbeddedPg {
     pg: PostgreSQL,
     url: String,
+    user: Option<User>,
 }
 
 impl EmbeddedPg {
@@ -33,6 +37,15 @@ impl EmbeddedPg {
             if let Err(e) = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)) {
                 tracing::warn!(dir = %dir.display(), error = %e, "cannot close it to other users");
             }
+            // a strict umask would keep the server's user out of its own folder
+            if dir.parent() == Some(Path::new(ROOT_DIR)) {
+                std::fs::set_permissions(ROOT_DIR, std::fs::Permissions::from_mode(0o755))
+                    .map_err(|e| failed("open the way to", dir, e))?;
+            }
+        }
+        let user = server_user();
+        if let Some(user) = user {
+            user.own(dir).map_err(|e| failed("give away", dir, e))?;
         }
         let mut settings = Settings::new();
         settings.data_dir = dir.join("data");
@@ -66,10 +79,20 @@ impl EmbeddedPg {
         if let Ok(saved) = std::fs::read_to_string(&settings.password_file) {
             settings.password = saved.trim().to_owned();
         }
+        if user.is_some() {
+            settings.port = free_port().map_err(|e| failed("find a port for", dir, e))?;
+        }
         let mut pg = PostgreSQL::new(settings);
         if let Err(e) = pg.setup().await {
-            if given_install || !set_libstdcxx_aside(&pg.settings().installation_dir) {
-                return Err(failed("set up", dir, e));
+            let installed = pg.settings().installation_dir.join("bin/initdb").exists();
+            let aside = !given_install && set_libstdcxx_aside(&pg.settings().installation_dir);
+            match user {
+                // `setup` installs as root, and only its initdb is refused
+                Some(user) if installed => init_as(&pg, user, dir)
+                    .await
+                    .map_err(|e| failed("set up", dir, e))?,
+                _ if !aside => return Err(failed("set up", dir, e)),
+                _ => {}
             }
             pg.setup().await.map_err(|e| failed("set up", dir, e))?;
         }
@@ -79,10 +102,10 @@ impl EmbeddedPg {
             // runs; if it does not, Postgres itself removes the stale file on start.
             reap(&pg);
             if !forget_reused_pid(&pg) {
-                let _ = pg.stop().await;
+                let _ = stop_server(&pg, user).await;
             }
         }
-        start_server(&mut pg)
+        start_server(&mut pg, user)
             .await
             .map_err(|e| failed("start", dir, e))?;
         if !pg
@@ -95,7 +118,7 @@ impl EmbeddedPg {
                 .map_err(|e| failed("create the database in", dir, e))?;
         }
         let url = pg.settings().url(DATABASE);
-        Ok(EmbeddedPg { pg, url })
+        Ok(EmbeddedPg { pg, url, user })
     }
 
     /// Watches the server until `stopping` and starts it again when it dies (killed for memory, a
@@ -120,7 +143,7 @@ impl EmbeddedPg {
             }
             tracing::error!("lite mode: the embedded postgres is gone; starting it again");
             reap(&self.pg);
-            match start_server(&mut self.pg).await {
+            match start_server(&mut self.pg, self.user).await {
                 Ok(()) => tracing::info!("lite mode: the embedded postgres is back"),
                 // a query still running in the dead server holds its memory, and no new one starts
                 Err(e) if failures < 10 => {
@@ -146,19 +169,171 @@ impl EmbeddedPg {
     }
 
     pub async fn stop(self) -> Result<()> {
-        self.pg
-            .stop()
+        stop_server(&self.pg, self.user)
             .await
             .map_err(|e| AvError::Store(format!("stop embedded postgres: {e}")))
     }
 }
 
 /// Starts the server; the error ends with its log's last lines.
-async fn start_server(pg: &mut PostgreSQL) -> std::result::Result<(), String> {
+async fn start_server(pg: &mut PostgreSQL, user: Option<User>) -> std::result::Result<(), String> {
     let log = pg.settings().data_dir.join("start.log");
-    pg.start()
+    let started = match user {
+        None => pg.start().await.map_err(|e| e.to_string()),
+        Some(user) => {
+            let mut options = format!("-F -p {}", pg.settings().port);
+            for (key, value) in &pg.settings().configuration {
+                options += &format!(" -c {key}={value}");
+            }
+            let mut start = user.command(pg, "pg_ctl");
+            start.args(["start", "-w", "-o", &options, "-l"]).arg(&log);
+            run(start, pg).await
+        }
+    };
+    started.map_err(|e| format!("{e}; {}:\n{}", log.display(), tail(&log, 10)))
+}
+
+async fn stop_server(pg: &PostgreSQL, user: Option<User>) -> std::result::Result<(), String> {
+    match user {
+        None => pg.stop().await.map_err(|e| e.to_string()),
+        Some(user) => {
+            let mut stop = user.command(pg, "pg_ctl");
+            stop.args(["stop", "-w", "-m", "fast"]);
+            run(stop, pg).await
+        }
+    }
+}
+
+/// What `PostgreSQL::setup` does after installing, as `user`.
+async fn init_as(pg: &PostgreSQL, user: User, dir: &Path) -> std::result::Result<(), String> {
+    // root wrote the password file and the binaries, under a umask that may keep others out
+    user.own_all(dir).map_err(|e| e.to_string())?;
+    let mut init = user.command(pg, "initdb");
+    init.args(["--username=postgres", "--auth=password", "--encoding=UTF8"])
+        .arg("--pwfile")
+        .arg(&pg.settings().password_file);
+    run(init, pg).await
+}
+
+async fn run(
+    mut command: tokio::process::Command,
+    pg: &PostgreSQL,
+) -> std::result::Result<(), String> {
+    let limit = pg.settings().timeout.unwrap_or(Duration::MAX);
+    let out = tokio::time::timeout(limit, command.kill_on_drop(true).output())
         .await
-        .map_err(|e| format!("{e}; {}:\n{}", log.display(), tail(&log, 10)))
+        .map_err(|_| format!("no answer in {limit:?}"))?
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    ))
+}
+
+/// The user a root daemon runs Postgres as, which refuses to run as root itself.
+#[derive(Clone, Copy)]
+struct User {
+    uid: u32,
+    gid: u32,
+}
+
+#[cfg(unix)]
+impl User {
+    /// `program` of the installation, on the server's data.
+    fn command(self, pg: &PostgreSQL, program: &str) -> tokio::process::Command {
+        let data = &pg.settings().data_dir;
+        let mut c =
+            tokio::process::Command::new(pg.settings().installation_dir.join("bin").join(program));
+        c.uid(self.uid).gid(self.gid).arg("-D").arg(data);
+        // root's own folder may be closed to it
+        c.current_dir(data.parent().unwrap_or(data));
+        c
+    }
+
+    fn own(self, path: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::lchown(path, Some(self.uid), Some(self.gid))
+    }
+
+    fn own_all(self, path: &Path) -> std::io::Result<()> {
+        self.own(path)?;
+        if path.symlink_metadata()?.is_dir() {
+            for entry in std::fs::read_dir(path)? {
+                self.own_all(&entry?.path())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(unix))]
+impl User {
+    fn command(self, pg: &PostgreSQL, program: &str) -> tokio::process::Command {
+        let _ = (self.uid, self.gid);
+        tokio::process::Command::new(pg.settings().installation_dir.join("bin").join(program))
+    }
+
+    fn own(self, _: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn own_all(self, _: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `None` unless this process is root and the system has a `postgres` or `nobody` user.
+fn server_user() -> Option<User> {
+    if !running_as_root() {
+        return None;
+    }
+    user_in(&std::fs::read_to_string("/etc/passwd").ok()?)
+}
+
+fn user_in(passwd: &str) -> Option<User> {
+    let named = |name: &str| {
+        let line = passwd.lines().find(|l| l.split(':').next() == Some(name))?;
+        let mut ids = line.split(':').skip(2).map(str::parse);
+        match (ids.next()?, ids.next()?) {
+            (Ok(uid), Ok(gid)) if uid != 0 => Some(User { uid, gid }),
+            _ => None,
+        }
+    };
+    named("postgres").or_else(|| named("nobody"))
+}
+
+fn free_port() -> std::io::Result<u16> {
+    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port())
+}
+
+/// The server's directory when `AV_PG_DIR` names none: `pg` in `av_home`. For root it is one of its
+/// own under `ROOT_DIR` when others cannot enter `av_home`, as in `/root`: another user runs it.
+pub(crate) fn default_dir(av_home: &Path) -> PathBuf {
+    let dir = av_home.join("pg");
+    if server_user().is_none() || others_can_enter(av_home) {
+        return dir;
+    }
+    let name = av_home.to_string_lossy().replace('/', "-");
+    Path::new(ROOT_DIR).join(name.trim_start_matches('-'))
+}
+
+/// Whether every existing folder from the root down to `path` lets any user through.
+#[cfg(unix)]
+fn others_can_enter(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.ancestors()
+        .filter_map(|p| p.metadata().ok())
+        .all(|m| m.permissions().mode() & 0o001 != 0)
+}
+
+#[cfg(not(unix))]
+fn others_can_enter(_: &Path) -> bool {
+    true
 }
 
 fn pid_file(pg: &PostgreSQL) -> PathBuf {
@@ -223,13 +398,15 @@ fn forget_reused_pid(_: &PostgreSQL) -> bool {
 fn reap(_: &PostgreSQL) {}
 
 fn failed(what: &str, dir: &Path, e: impl std::fmt::Display) -> AvError {
-    AvError::Store(failure(what, dir, e, running_as_root()))
+    let no_user = running_as_root() && server_user().is_none();
+    AvError::Store(failure(what, dir, e, no_user))
 }
 
-/// Says root only to root: anyone else would be sent after the wrong cause.
-fn failure(what: &str, dir: &Path, e: impl std::fmt::Display, root: bool) -> String {
-    let root_hint = if root {
-        "Postgres refuses to run as root; "
+/// Says root only to a root that has nobody to run it: anyone else would be sent after the wrong
+/// cause.
+fn failure(what: &str, dir: &Path, e: impl std::fmt::Display, no_user: bool) -> String {
+    let root_hint = if no_user {
+        "Postgres refuses to run as root, and there is no user `postgres` or `nobody` to run it; "
     } else {
         ""
     };
@@ -312,6 +489,8 @@ mod tests {
     async fn only_the_owner_can_enter_a_new_or_an_existing_directory() {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
+        // as root the server's user has to come in
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let old = home.path().join("old");
         std::fs::create_dir(&old).unwrap();
         std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -326,6 +505,38 @@ mod tests {
     #[test]
     fn the_database_keeps_its_name() {
         assert_eq!(DATABASE, "scholion", "existing installs would open empty");
+    }
+
+    #[test]
+    fn root_runs_the_server_as_postgres_or_nobody() {
+        let ids = |passwd: &str| user_in(passwd).map(|u| (u.uid, u.gid));
+        let nobody = "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65533::/:/bin/false\n";
+        assert_eq!(ids(nobody), Some((65534, 65533)));
+        let both = format!("{nobody}postgres:x:105:106::/var/lib/postgresql:/bin/sh\n");
+        assert_eq!(ids(&both), Some((105, 106)));
+        assert_eq!(ids("root:x:0:0:root:/root:/bin/sh\n"), None);
+        assert_eq!(ids("nobody:x:0:0::/:/bin/false\n"), None, "root again");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_folder_above_the_home_keeps_others_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let top = tempfile::tempdir().unwrap();
+        let home = top.path().join("me/.margincode");
+        std::fs::create_dir_all(&home).unwrap();
+        let mode = |m| std::fs::set_permissions(top.path(), std::fs::Permissions::from_mode(m));
+        mode(0o700).unwrap();
+        assert!(!others_can_enter(&home));
+        let moved = default_dir(&home);
+        assert_eq!(
+            moved.starts_with(ROOT_DIR),
+            server_user().is_some(),
+            "{moved:?}"
+        );
+        mode(0o755).unwrap();
+        assert!(others_can_enter(&home));
+        assert_eq!(default_dir(&home), home.join("pg"));
     }
 
     #[test]

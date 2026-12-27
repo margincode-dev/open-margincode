@@ -3,7 +3,6 @@
 # No model runs here: the script plays each agent by naming it on its `av` calls.
 set -euo pipefail
 
-export AV_URL=${AV_URL:-http://127.0.0.1:7420}
 work=$(mktemp -d "${TMPDIR:-/tmp}/av-relay.XXXXXX")
 repo=relay-$(date +%Y%m%d-%H%M%S)
 
@@ -18,12 +17,14 @@ run() {
   "$@"
 }
 
-started=""
-if ! curl -fsS -o /dev/null "$AV_URL/healthz" 2>/dev/null; then
-  # No daemon answers: start one whose data and workspaces live in the temp directory.
-  export AV_HOME=$work/home AV_WS_ROOT=$work/ws
+if [[ -z ${AV_URL:-} ]]; then
+  # A daemon of its own, so that nothing of this stays in yours.
+  port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  export AV_URL=http://127.0.0.1:$port AV_HOME=$work/home AV_WS_ROOT=$work/ws
+  unset AV_DATABASE_URL AV_PG_DIR AV_STORE_ROOT AV_TOKEN
+  chmod 755 "$work" # run as root, the daemon's Postgres is another user's
+  trap 'cd /; av down >/dev/null || true; rm -rf "$work"' EXIT
   run av up
-  started=1
 fi
 
 step "A tiny repo: slugify drops every word that has punctuation in it"
@@ -108,12 +109,8 @@ run av --agent codex submit
 run av --agent gemini review --verdict approve "$task"
 run av --agent codex merge
 
-step "Done: repo $repo on $AV_URL"
-if [[ -n $started ]]; then
-  echo "The daemon this script started keeps running (dashboard: $AV_URL/ui). To remove everything:"
-  echo "  AV_HOME=$AV_HOME av down && rm -rf $work"
+if [[ -n ${AV_HOME:-} && $AV_HOME == "$work/home" ]]; then
+  step "Done. The daemon and the files this made are removed again."
 else
-  echo "To remove the fixture: rm -rf $work"
-  echo "The repo $repo stays on your daemon (av has no command to remove a repo)."
-  echo "Its merged task's workspace goes with \`av gc\` an hour after the merge (AV_WS_RETAIN_SECS)."
+  step "Done: repo $repo stays on $AV_URL; its files are in $work"
 fi

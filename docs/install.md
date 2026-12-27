@@ -181,7 +181,7 @@ Docker image, pull the new one and make the container again; the data is in the 
      margincode@margincode`, then `claude plugin marketplace remove margincode`.
 4. Optional, and it cannot be undone: delete the data. That is the records and repositories in
    `~/.margincode` (`AV_HOME`; an older install may use `~/.scholion`), the task workspaces in
-   `~/ws` (`AV_WS_ROOT`), and, for Docker, the volume `margincode` (`docker volume rm margincode`)
+   `~/ws` (`AV_WS_ROOT`), the database in `/var/lib/margincode` if you ran `av` as root, and, for Docker, the volume `margincode` (`docker volume rm margincode`)
    or the Compose volumes (`docker compose -f deploy/docker-compose.yml down -v`). `av init` also
    left `*.bak` copies beside each config it changed; `av uninstall` names them and keeps them.
    The ones beside the Antigravity and OpenCode configs can hold the av token itself, so delete

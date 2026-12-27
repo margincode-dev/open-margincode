@@ -422,7 +422,7 @@ async fn lite_modes_postgres_is_started_again_when_it_dies() {
         return;
     };
     adopt_orphans();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::embedded_pg::home();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel();
@@ -450,7 +450,7 @@ async fn the_daemon_ends_with_an_error_when_its_postgres_cannot_be_started_again
         return;
     };
     adopt_orphans();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::embedded_pg::home();
     let link = dir.path().join("install");
     std::os::unix::fs::symlink(&install, &link).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

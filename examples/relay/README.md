@@ -16,12 +16,10 @@ No model runs and nothing costs money: the script plays each agent by naming it 
 examples/relay/run.sh
 ```
 
-It needs `av` on your PATH ([the install script](../../README.md#quick-start)), `git`, `python3` and
-`curl`. It uses the daemon at `AV_URL` (default `http://127.0.0.1:7420`) when one answers there;
-otherwise it runs `av up` to start one whose data and workspaces live in a new temp directory. It
-makes its own repo in that temp directory, registers it under a new name (`relay-<date>-<time>`)
-and never touches your repositories. It takes a few seconds; the last lines say how to remove what
-it made.
+It needs `av` on your PATH ([the install script](../../README.md#quick-start)), `git` and `python3`. It starts a
+daemon of its own in a new temp directory, makes a tiny repo there, and removes both at the end, so
+your own daemon and repositories are not touched. It takes a few seconds. With `AV_URL` set it uses
+that daemon instead, and its repo (`relay-<date>-<time>`) stays there.
 
 ## What Codex gets
 

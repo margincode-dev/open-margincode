@@ -1,8 +1,7 @@
 //! Lite mode: the daemon's own Postgres when `AV_DATABASE_URL` is unset.
 //!
 //! Skips, with a line on stderr, unless `AV_TEST_PG_INSTALL_DIR` names a PostgreSQL installation
-//! (the directory holding `bin/`, e.g. `/usr/lib/postgresql/16`), so it never downloads, and when
-//! the tests run as root, which Postgres refuses.
+//! (the directory holding `bin/`, e.g. `/usr/lib/postgresql/16`), so it never downloads.
 
 use margincode_daemon::EmbeddedPg;
 use sqlx::{Connection, PgConnection};
@@ -11,17 +10,26 @@ use sqlx::{Connection, PgConnection};
 /// the test harness keeps a passing test's output, and a skip must be seen.
 pub fn install_dir() -> Option<std::ffi::OsString> {
     let dir = std::env::var_os("AV_TEST_PG_INSTALL_DIR").filter(|v| !v.is_empty() && v != "none");
-    let why = match dir {
-        Some(dir) if !margincode_testutil::is_root() => return Some(dir),
-        Some(_) => "the tests run as root, and Postgres refuses to",
-        None => "AV_TEST_PG_INSTALL_DIR is unset, empty or `none`",
-    };
-    use std::io::Write;
-    let _ = writeln!(
-        std::io::stderr(),
-        "SKIPPED embedded_pg: {why}; lite mode's Postgres was NOT started"
-    );
-    None
+    if dir.is_none() {
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "SKIPPED embedded_pg: AV_TEST_PG_INSTALL_DIR is unset, empty or `none`; lite mode's \
+             Postgres was NOT started"
+        );
+    }
+    dir
+}
+
+/// A temporary directory that the server's user can enter when the tests run as root.
+pub fn home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    home
 }
 
 /// Kills the server whose data is under `dir`, as the kernel does when memory runs out.
@@ -39,7 +47,7 @@ async fn embedded_postgres_keeps_its_data_and_password_across_restarts() {
     let Some(install) = install_dir() else {
         return;
     };
-    let home = tempfile::tempdir().unwrap();
+    let home = home();
     let dir = home.path().join("pg");
 
     let pg = EmbeddedPg::start(&dir, Some(install.clone().into()))
@@ -74,7 +82,7 @@ async fn embedded_postgres_starts_after_a_crash_left_its_pid_file() {
     let Some(install) = install_dir() else {
         return;
     };
-    let home = tempfile::tempdir().unwrap();
+    let home = home();
     let dir = home.path().join("pg");
     let pg = EmbeddedPg::start(&dir, Some(install.clone().into()))
         .await
@@ -102,7 +110,7 @@ async fn embedded_postgres_leaves_the_program_alone_that_has_its_old_number() {
     let Some(install) = install_dir() else {
         return;
     };
-    let home = tempfile::tempdir().unwrap();
+    let home = home();
     let dir = home.path().join("pg");
     let pg = EmbeddedPg::start(&dir, Some(install.clone().into()))
         .await
@@ -133,7 +141,7 @@ async fn embedded_postgres_syncs_what_it_answers_as_stored_to_the_disk() {
     let Some(install) = install_dir() else {
         return;
     };
-    let home = tempfile::tempdir().unwrap();
+    let home = home();
     let pg = EmbeddedPg::start(&home.path().join("pg"), Some(install.into()))
         .await
         .unwrap();

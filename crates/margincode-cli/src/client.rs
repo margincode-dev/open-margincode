@@ -19,6 +19,7 @@ pub enum CliError {
         body: Value,
     },
     NoTask,
+    NoProject,
     Local(String),
 }
 
@@ -35,6 +36,10 @@ impl fmt::Display for CliError {
             CliError::NoTask => write!(
                 f,
                 "no task here: run `av task start --repo R --title T --goal G`, or pass --task <id> / set AV_TASK"
+            ),
+            CliError::NoProject => write!(
+                f,
+                "av has no project for this folder: go to your project's folder and run `av init` there once (a command that takes --repo can name a project instead)"
             ),
             CliError::Local(m) => write!(f, "{m}"),
         }

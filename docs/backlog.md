@@ -7,6 +7,16 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-27: stopping lite mode's Postgres hung for a minute on a busy machine
+
+- **Where.** `cargo test -p margincode-daemon --test it lite_modes_postgres_is_started_again_when_it_dies`, with
+  `AV_TEST_PG_INSTALL_DIR` set, on 4 processors beside other tests.
+- **Seen.** `pg_ctl stop --mode fast` still waited after 36 s in one of 24 runs under load; another run, as root,
+  failed with "stop embedded postgres: no answer in 60s". Ten runs without other load passed in 4 s each.
+- **Ruled out.** Running as root: the 36 s one was an ordinary user's, through `postgresql_embedded`'s own `stop`.
+- **Guess.** The stop comes within a second of the restart after `kill -9`, while the server still recovers.
+- **Status.** Open. A person would see `av down` take a minute, once, right after a crash.
+
 ## 2026-12-25: three small things of a first day on 29 real projects
 
 - **Where.** `av send`, `av repo mine` and a first checkout, tried on 25 public repositories and 4

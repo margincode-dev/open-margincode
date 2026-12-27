@@ -818,20 +818,21 @@ pub fn print_next(client: &Client, url: &str, repo: Option<&str>) {
             .ok()
             .and_then(|dir| known_repo(client, &dir).ok().flatten())
             .is_some_and(|(_, known)| Some(known.as_str()) == repo);
-    let next = if memory_here {
-        "Next: restart your agent in this folder and ask it: what do you remember about this project?\n\
-         It answers from this repo's memory, and `av record` adds to it. Tasks are optional, for \
-         work in a workspace of its own (or let the agent call the `start_task` tool):"
-    } else {
-        "Next: start a task and work in its workspace (or let the agent call the `start_task` tool):"
-    };
+    let dashboard = dashboard(url);
+    if memory_here {
+        println!(
+            "\nNext: restart your agent in this folder and ask it: what do you remember about this project?\n\
+             See it yourself: `av why PATH` (the notes about a file), `av search WORDS`, or {dashboard}\n\
+             Several agents at once, each in a copy of its own: `av task start --help`"
+        );
+        return;
+    }
     println!(
-        "\n{next}\n  \
+        "\nNext: start a task and work in its workspace (or let the agent call the `start_task` tool):\n  \
          av task start --repo {} --title \"Add retry\" --goal \"retry failed calls with backoff\"{checkout}\n  \
          cd {dir} && claude   (or codex, grok, gemini, cursor-agent, agy, opencode)\n\
-         Dashboard: {}",
+         Dashboard: {dashboard}",
         repo.unwrap_or("NAME"),
-        dashboard(url)
     );
 }
 
@@ -1916,7 +1917,7 @@ fn seed_report(r: &Value, rules: bool) -> String {
             files.join(", ")
         };
         let mut part = format!(
-            "{notes} draft note{} from {from} (a dream checks them)",
+            "{notes} draft note{} from {from}",
             if notes == 1 { "" } else { "s" }
         );
         for (n, what) in [

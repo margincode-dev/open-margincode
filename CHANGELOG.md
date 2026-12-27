@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **`av init` works as root**, as in a container or a cloud notebook. It stopped with "initdb: cannot be run as
+  root". The daemon's Postgres now runs as the user `postgres` or `nobody`; when that user cannot enter your
+  home folder, the database is in `/var/lib/margincode`.
+- **`av why` answers in your project's folder, and shows what agents noted.** It asked for a task before. After the
+  commit that last changed a line it lists the notes about that file, and `av why PATH` lists only those.
+  `av log`, `show`, `diff`, `health` and the other commands that take `--repo` also use the folder's project now, and in
+  a folder without one `av` says to run `av init` instead of `av task start`.
+- **`av init` ends with what to do next**, in three lines.
+- **The two examples clean up after themselves.** They run in a daemon of their own; before, each run left a project in
+  yours that nothing could remove.
 - **The website has the menu, footer and "Metro map" look it shares with margincode.dev and Margincode Cloud**,
   light and dark, and loads its fonts from its own address instead of Google's.
 - **The first session's brief says why, not what `git log` says.** Until your agents have written notes

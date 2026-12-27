@@ -86,7 +86,11 @@ pub fn mined_commits(repo: &Path, args: &MineArgs, nul: bool) -> Result<Vec<Mine
         let [sha, parents, subject, body] = f[..] else {
             continue;
         };
-        // the same rules the import's cold start uses (`margincode_core::history`)
+        // the same rules the import's cold start uses (`margincode_core::history`), but a commit
+        // that undoes another says nothing of the code to find
+        if history::undoes(subject) {
+            continue;
+        }
         let Some(goal) =
             history::worth_mining(parents.split_whitespace().count(), subject, body, MAX_GOAL)
         else {

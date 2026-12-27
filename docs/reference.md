@@ -695,7 +695,7 @@ line a check, with the repair under each line marked `!!`:
 
 ```text
 av 0.0.16 in /home/ana/shop
-ok  project shop at https://daemon.example.com: 214 notes, signed in until 2027-03-05
+ok  project shop at https://daemon.example.com: 214 notes (200 from git history), signed in until 2027-03-05
 ok  Claude Code: last got notes 3 hours ago
 !!  Codex: its hooks look for av in /home/ana/.nvm/versions/node/v20.11.0/bin, where it no longer is, so they do nothing
     av login https://daemon.example.com --for codex
@@ -706,7 +706,8 @@ ok  Claude Code: last got notes 3 hours ago
 It checks that the daemon answers, takes the key and has this folder's project; then, for each
 agent `av init` can wire, that its hooks and its `av` MCP server are in its config, that the hooks
 can still find `av`, and that the server's address and key are the ones this folder uses. `--`
-is not a fault: an agent that is on this computer and not connected, or one that no session has
+is not a fault: an agent that is on this computer and not connected, Claude Code's hooks written
+by `av init` on a computer without Claude Code (no `claude` command and no `~/.claude.json`), or one that no session has
 started with notes yet (Codex runs new hooks only once you trust them, in `/hooks`). It changes
 nothing, never prints a key, and exits `1` when a line is marked `!!`. With no daemon it still
 checks the agents, except for the address and key.
@@ -714,6 +715,22 @@ checks the agents, except for the address and key.
 "Last got notes" is what this computer saw: each session start that got them writes the time to
 `$AV_HOME/last-notes.json`, by agent and daemon address (no project, path or session), and nothing
 is sent.
+
+**A session tells you when a tool's key is refused.** The hooks use the key of your login, while the
+tool's own `av` tools use the one in its config, so a session can start with its notes and still
+save nothing. When a session starts with its notes and the tool's key is another one, the hook asks
+the daemon with that key, once a day for each tool (`GET /v1/repos`, at most 3 seconds and never
+past the hook's own limit). Only a `401` counts. It then prints one line, which Claude Code shows to
+you and the other tools give to the agent:
+
+```text
+Margincode: Claude Code's key was refused, so its av tools save nothing it learns. Repair: `av login https://daemon.example.com --for claude`, then start Claude Code again.
+```
+
+With the same key nothing is asked. Nothing is said when the other key works, nor in a session that
+`av watch` or `claude -p` started, nor when the project has its own `av` server in `.mcp.json`. When
+it last asked is in `$AV_HOME/key-asked.json`. It cannot tell you that a tool's hooks are missing,
+since they are what would say it: `av doctor` does.
 
 ### Signing in to a shared daemon (`av login`)
 
@@ -2304,7 +2321,12 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   takes), superseded ones left out and hidden or disputed ones as in a task's pack. The 3 newest
   an agent or a person wrote come first, whatever their kind (not mined notes, imports, rule-file
   notes or drafts, nor a disputed record or one of abandoned or reverted work), and when the list
-  of what did not fit is cut, its last line names `av search`. `--focus` steers the pack like a
+  of what did not fit is cut, its last line names `av search`. While agents and people have written
+  no more than 3, up to 6 lines from the import follow those, in this order: at most 2 commits that
+  undid another one (not when it came back), commits whose message says why, with that sentence
+  (4 commits at most, the newest of the last 200 notes from git; the sentence is found by words
+  such as `because` or `instead of`, in English only), and 2 notes from the rule files. The list of
+  the project's top folders is not in this pack: the agent stands in them. `--focus` steers the pack like a
   task's. `--fresh` starts a new session, `--session`/`AV_SESSION` or not.
 - `av expand <id>` shows a `rec:` or `sym:` id the memory pack or the `pre-read` hook named.
 - `av search` searches the repo's records for every word of the query. When no record has them
@@ -2364,7 +2386,9 @@ Routes: `POST /v1/repos/{name}/records` (the body of `POST /v1/tasks/{id}/record
 required, kinds `decision`, `attempt`, `note`; the guard is asked whether the caller may act as
 that agent; the answer is the record plus `task`), `GET /v1/repos/{name}/context` (the query of a
 task's context route), `GET /v1/repos/{name}/records` (`{"task", "records"}`: the memory task's
-id, or null before it has one, and how many records it holds; it makes no task),
+id, or null before it has one, and how many records it holds; it makes no task; `notes` is how
+many decisions, dead ends and notes of every task are not held, removed or superseded, and
+`from_git` how many of those came from the git history),
 `GET /v1/repos/{name}/records/at?path=…&session=…` and `GET
 /v1/repos/{name}/items/{id}?session=…` (as a task's `items` route). An unknown repo is 404. When
 the daemon does not answer, `av record`, `av context` and `av expand` say so (the hooks stay
@@ -2521,9 +2545,10 @@ av repo mine myrepo --limit 2000                       # later, or for a repo im
 
 The daemon walks every ancestor of main in its own jj store (merged branches too), newest commit
 first, and keeps a commit when it has one parent, its subject is not housekeeping (merges,
-reverts, bumps, `chore`/`docs`/`ci`/`style`, formatting, typos, `wip`), its message minus trailers
+bumps, `chore`/`docs`/`ci`/`style`, formatting, typos, `wip`), its message minus trailers
 (`Co-Authored-By`, `Signed-off-by`, …) and links is at least 20 characters, and it touched at
-most 25 files (more is a sweep: a rename, a reformat). Each becomes one `note` by the agent `git`:
+most 25 files (more is a sweep: a rename, a reformat). A commit that undoes another (`Revert "…"`)
+is kept: it is a dead end somebody walked. Each becomes one `note` by the agent `git`:
 the subject is its summary, the rest of the message its body (with `Mined from git commit
 <sha>`), the commit its `change_id`, and the files the commit touched its anchors. They belong to
 one task per repo, `<repo>/git-history`, owned by `git` and merged from the start (it has no

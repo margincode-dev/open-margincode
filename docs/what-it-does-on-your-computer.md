@@ -75,7 +75,9 @@ your containers. That is how it warns your agent about leftovers. The list stays
 in to. We found that while writing this page and fixed it.
 
 **What it remembers for itself.** `~/.margincode/last-notes.json` says which agent last got its notes, from which
-address and when, so that `av doctor` can tell you when an agent gets none. It is never sent.
+address and when, so that `av doctor` can tell you when an agent gets none. It is never sent. When an agent's own
+av tools use another key than your login, a starting session asks the server that key is for, once a day, whether it
+still takes the key, so that it can tell you when it does not; `~/.margincode/key-asked.json` keeps when it last asked.
 
 ## If you connect to Margincode Cloud
 

@@ -1,5 +1,8 @@
 //! Which files are agent rule files: what `av init`'s seed reads and `av check-rules` checks.
 
+/// Who writes the notes the seed makes of rule files; no agent should use the name.
+pub const AUTHOR: &str = "rules";
+
 const ROOT_FILES: [&str; 6] = [
     "CLAUDE.md",
     "AGENTS.md",

@@ -11,6 +11,7 @@ mod dream;
 mod edited;
 mod footprint;
 mod handed;
+mod help;
 mod hook;
 mod import_file;
 mod local;
@@ -51,7 +52,7 @@ use taskfile::{Claim, TaskFile};
 #[command(
     name = "margincode",
     version,
-    about = "Margincode: context-first version control for coding agents"
+    about = "Margincode: one memory for all your coding agents"
 )]
 struct Cli {
     /// Daemon address. Without it (or AV_URL): the address `av login` bound to this repository,
@@ -5359,7 +5360,7 @@ fn check_rules(path: &std::path::Path, json: bool, exit_zero: bool) -> Result<()
 }
 
 fn main() -> ExitCode {
-    let matches = <Cli as clap::CommandFactory>::command().get_matches();
+    let matches = help::grouped(<Cli as clap::CommandFactory>::command()).get_matches();
     let url_given = matches.value_source("url") != Some(clap::parser::ValueSource::DefaultValue);
     let cli =
         <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());

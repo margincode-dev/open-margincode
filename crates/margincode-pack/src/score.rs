@@ -56,6 +56,11 @@ pub const GOAL_LEAD_SCORE: f32 = 1.0 + SEED_BONUS;
 /// not in the pack. So this many of the newest records lead it, at `GOAL_LEAD_SCORE` before
 /// their `record_factor`. See `assemble::lead_newest`.
 pub const NEWEST_LEADS: usize = 3;
+/// While a project has no more records of agents than these, all of which lead, what its import
+/// brought comes right after them (`day_one::leads`), below any lead and above the rest.
+pub const DAY_ONE_SCORE: f32 = 1.0;
+/// How many commits' notes, newest first, the day-one leads are chosen from.
+pub const DAY_ONE_SCAN: usize = 200;
 /// Another task's record that is anchored away from the task's code, or on nothing, stays in
 /// History only when it shares a word with the goal (`relevance::word_matches`) or is
 /// one of this many such records most similar to it. The rest are left out of the pack, not

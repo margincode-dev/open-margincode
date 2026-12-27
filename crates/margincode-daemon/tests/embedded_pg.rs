@@ -60,6 +60,15 @@ async fn as_root_a_folder_of_another_user_is_refused_and_stays_theirs() {
     let error = refused.err().expect("refused").to_string();
     assert!(error.contains("belongs to user 12345"), "{error}");
     assert!(!roots.join("data").exists());
+
+    // a folder of root's in a folder of theirs, which they could swap for another
+    let inside = home.path().join("theirs/pg");
+    std::fs::create_dir_all(&inside).unwrap();
+    chown(inside.parent().unwrap(), Some(12345), Some(12345)).unwrap();
+    let refused = EmbeddedPg::start(&inside, Some(home.path().join("none"))).await;
+    let error = refused.err().expect("refused").to_string();
+    assert!(error.contains("theirs belongs to user 12345"), "{error}");
+    assert!(!inside.join("data").exists());
 }
 
 /// As root, what root runs stays root's: the server's user gets the data alone.
@@ -79,6 +88,15 @@ async fn as_root_the_servers_user_owns_only_the_data() {
     let owner = |path: &str| dir.join(path).metadata().unwrap().uid();
     assert_eq!((owner(""), owner("password")), (0, 0));
     assert_eq!((owner("data"), owner("data/PG_VERSION")), (65534, 65534));
+    // cargo set this for the test, as a shell sets a key for root
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    #[cfg(target_os = "linux")]
+    {
+        let pid = std::fs::read_to_string(dir.join("data/postmaster.pid")).unwrap();
+        let env = format!("/proc/{}/environ", pid.lines().next().unwrap().trim());
+        let env = String::from_utf8_lossy(&std::fs::read(env).unwrap()).into_owned();
+        assert!(!env.contains("CARGO"), "{env:?}");
+    }
     pg.stop().await.unwrap();
 }
 

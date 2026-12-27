@@ -605,7 +605,7 @@ answered as stored. When that Postgres dies (killed for memory, a full disk) the
 again within a few seconds; when it cannot, after about 20 s of trying, the daemon ends with an
 error in `daemon.log`, and `av up` starts both. Postgres refuses to run as root, so a daemon that
 runs as root (a container, a cloud notebook) runs it as the user `postgres`, else `nobody`. That user cannot enter `/root`: when
-others cannot enter `AV_HOME`, the data is in a folder of its own under `/var/lib/margincode` instead of `$AV_HOME/pg`. A `pg` folder that belongs to another user is refused, not taken over. To keep the
+others cannot enter `AV_HOME`, or another user can change it or a folder above it, the data is in a folder of its own under `/var/lib/margincode` instead of `$AV_HOME/pg`. A `pg` folder that another user can change is refused, not taken over. Without a `postgres` user, other programs that run as `nobody` can read the notes and the database's password: add that user (`useradd --system postgres`) before the first start if you run such programs. To keep the
 notes when the container goes, put `AV_PG_DIR` on a volume, in a folder that other users can enter. Semantic search is off unless you also set `AV_QDRANT_URL`
 and an embedder (below); packs then rank by structure and Postgres full-text: code by the goal's
 words, and other tasks' records that share any one of the goal's words come in as well as those

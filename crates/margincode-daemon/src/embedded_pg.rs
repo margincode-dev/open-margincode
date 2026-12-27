@@ -29,6 +29,16 @@ impl EmbeddedPg {
     /// instead of the bundled or downloaded one. A server left running by a crashed daemon is
     /// stopped first, so call this only after this process owns the daemon's listen address.
     pub async fn start(dir: &Path, install_dir: Option<PathBuf>) -> Result<EmbeddedPg> {
+        #[cfg(unix)]
+        if server_user().is_some()
+            && let Some(why) = changeable(dir)
+        {
+            return Err(AvError::Store(format!(
+                "embedded postgres: {why}, and this daemon runs as root: run av as the user that \
+                 {} is for, or set AV_PG_DIR to a folder that only root can change",
+                dir.display()
+            )));
+        }
         std::fs::create_dir_all(dir).map_err(|e| failed("create", dir, e))?;
         let user = server_user().map(|user| user.prepare(dir)).transpose()?;
         if user.is_none() {
@@ -273,6 +283,11 @@ impl User {
         let mut c =
             tokio::process::Command::new(pg.settings().installation_dir.join("bin").join(program));
         c.uid(self.uid).gid(self.gid).arg("-D").arg(data);
+        // root's may hold keys, and that user's other processes can read this one's
+        c.env_clear().envs(std::env::vars_os().filter(|(name, _)| {
+            let name = name.to_string_lossy();
+            matches!(&*name, "PATH" | "LANG" | "TZ" | "LD_LIBRARY_PATH") || name.starts_with("LC_")
+        }));
         // root's own folder may be closed to it
         c.current_dir(data.parent().unwrap_or(data));
         c
@@ -280,23 +295,9 @@ impl User {
 
     /// Gives the server's user `data` in `dir` and nothing else: root runs the programs beside it,
     /// so only root may change those. Data that is there already keeps its owner, who is then the
-    /// server's user. Refuses a directory that another user's daemon made.
+    /// server's user.
     fn prepare(self, dir: &Path) -> Result<User> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
-        let failed = |e| failed("prepare", dir, e);
-        // the owner of a link counts too: another user's would lead root to a folder of root's
-        let owners = [dir.symlink_metadata(), dir.metadata()];
-        for owner in owners {
-            let owner = owner.map_err(failed)?.uid();
-            if owner == 0 {
-                continue;
-            }
-            return Err(AvError::Store(format!(
-                "embedded postgres: {} belongs to user {owner}, and this daemon runs as root: run \
-                 av as that user, or set AV_PG_DIR to another folder",
-                dir.display()
-            )));
-        }
         let open = || {
             // a strict umask would keep the server's user out
             let way_in = std::fs::Permissions::from_mode(0o755);
@@ -315,9 +316,9 @@ impl User {
             }
             std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700))?;
             chown(&data, Some(self.uid), Some(self.gid))?;
-            Ok(self)
+            Ok::<_, std::io::Error>(self)
         };
-        open().map_err(failed)
+        open().map_err(|e| failed("prepare", dir, e))
     }
 
     /// Writes the password file on first use; the server's user can read it and not change it.
@@ -380,15 +381,16 @@ fn free_port() -> std::io::Result<u16> {
 }
 
 /// The server's directory when `AV_PG_DIR` names none: `pg` in `av_home`. For root it is one of its
-/// own under `ROOT_DIR` when others cannot enter `av_home`, as in `/root`: another user runs it. A
-/// directory that holds data already stays the one, whatever the permissions are by now.
+/// own under `ROOT_DIR` when others cannot enter `av_home`, as in `/root`: another user runs it; or
+/// when another user can change `av_home`. A directory that holds data already stays the one,
+/// whatever the permissions are by now.
 pub(crate) fn default_dir(av_home: &Path) -> PathBuf {
     let dir = av_home.join("pg");
     if server_user().is_none() || dir.join("data/PG_VERSION").exists() {
         return dir;
     }
     let own = Path::new(ROOT_DIR).join(one_name(av_home));
-    if !own.join("data/PG_VERSION").exists() && others_can_enter(av_home) {
+    if !own.join("data/PG_VERSION").exists() && root_can_use(av_home) {
         return dir;
     }
     own
@@ -403,6 +405,47 @@ fn one_name(path: &Path) -> String {
     path.trim_start_matches('/')
         .replace('%', "%25")
         .replace('/', "%2F")
+}
+
+#[cfg(unix)]
+fn root_can_use(path: &Path) -> bool {
+    others_can_enter(path) && changeable(path).is_none()
+}
+
+#[cfg(not(unix))]
+fn root_can_use(_: &Path) -> bool {
+    true
+}
+
+/// Why a user other than root could put another folder in the place of `path`, whose programs root
+/// runs: the folder or link on the way to it that is theirs, or that they can write in.
+#[cfg(unix)]
+fn changeable(path: &Path) -> Option<String> {
+    changeable_through(path, 0)
+}
+
+#[cfg(unix)]
+fn changeable_through(path: &Path, links: u8) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    if links > 40 {
+        return Some(format!("{} is a loop of links", path.display()));
+    }
+    path.ancestors().find_map(|at| {
+        let meta = at.symlink_metadata().ok()?;
+        if meta.uid() != 0 {
+            return Some(format!("{} belongs to user {}", at.display(), meta.uid()));
+        }
+        if meta.is_symlink() {
+            let to = at.parent()?.join(std::fs::read_link(at).ok()?);
+            return changeable_through(&to, links + 1);
+        }
+        let mode = meta.mode();
+        // in a sticky folder such as /tmp nobody can replace what is root's
+        let writable = mode & 0o002 != 0 || (mode & 0o020 != 0 && meta.gid() != 0);
+        (writable && mode & 0o1000 == 0)
+            .then(|| format!("other users can write in {}", at.display()))
+    })
 }
 
 /// Whether every existing folder from the root down to `path` lets any user through.
@@ -659,6 +702,39 @@ mod tests {
         std::fs::write(home.join("pg/data/PG_VERSION"), "16").unwrap();
         mode(0o700).unwrap();
         assert_eq!(default_dir(&home), home.join("pg"), "the data stays found");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_keeps_out_of_a_home_that_another_user_can_change() {
+        use std::os::unix::fs::{PermissionsExt, chown, symlink};
+        if server_user().is_none() {
+            return;
+        }
+        let top = tempfile::tempdir().unwrap();
+        let mode = |p: &Path, m| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        mode(top.path(), 0o755);
+        let alice = top.path().join("alice");
+        let home = alice.join("av");
+        std::fs::create_dir_all(&home).unwrap();
+        mode(&alice, 0o755);
+        mode(&home, 0o755);
+        assert_eq!(default_dir(&home), home.join("pg"));
+
+        // the home is root's, and the folder above it is not
+        chown(&alice, Some(12345), Some(12345)).unwrap();
+        assert!(default_dir(&home).starts_with(ROOT_DIR));
+        let link = top.path().join("link");
+        symlink(&home, &link).unwrap();
+        assert!(default_dir(&link).starts_with(ROOT_DIR));
+
+        chown(&alice, Some(0), Some(0)).unwrap();
+        mode(&alice, 0o777);
+        assert!(default_dir(&home).starts_with(ROOT_DIR));
+        mode(&alice, 0o1777);
+        assert_eq!(default_dir(&home), home.join("pg"));
     }
 
     #[test]

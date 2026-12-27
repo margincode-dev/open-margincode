@@ -8,6 +8,9 @@
   `av init` now keeps `Revert "…"` commits too; for a project you have already, `av repo mine` adds them.
 - **`av --help` starts with the memory commands.** The commands are in groups with one short line each;
   the task commands are under a heading of their own, marked optional. `av COMMAND --help` is unchanged.
+- **`av doctor` tells the truth right after `av init`.** It counts all the project's notes, also those
+  `av init` read from git and from rule files (it said `0 notes`), and a tool that is not on the computer
+  is no longer something to repair.
 
 ## 0.0.16 (2026-12-26)
 

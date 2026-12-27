@@ -689,7 +689,7 @@ line a check, with the repair under each line marked `!!`:
 
 ```text
 av 0.0.16 in /home/ana/shop
-ok  project shop at https://daemon.example.com: 214 notes, signed in until 2027-03-05
+ok  project shop at https://daemon.example.com: 214 notes (200 from git history), signed in until 2027-03-05
 ok  Claude Code: last got notes 3 hours ago
 !!  Codex: its hooks look for av in /home/ana/.nvm/versions/node/v20.11.0/bin, where it no longer is, so they do nothing
     av login https://daemon.example.com --for codex
@@ -700,7 +700,8 @@ ok  Claude Code: last got notes 3 hours ago
 It checks that the daemon answers, takes the key and has this folder's project; then, for each
 agent `av init` can wire, that its hooks and its `av` MCP server are in its config, that the hooks
 can still find `av`, and that the server's address and key are the ones this folder uses. `--`
-is not a fault: an agent that is on this computer and not connected, or one that no session has
+is not a fault: an agent that is on this computer and not connected, Claude Code's hooks written
+by `av init` on a computer without Claude Code (no `claude` command and no `~/.claude.json`), or one that no session has
 started with notes yet (Codex runs new hooks only once you trust them, in `/hooks`). It changes
 nothing, never prints a key, and exits `1` when a line is marked `!!`. With no daemon it still
 checks the agents, except for the address and key.
@@ -2363,7 +2364,9 @@ Routes: `POST /v1/repos/{name}/records` (the body of `POST /v1/tasks/{id}/record
 required, kinds `decision`, `attempt`, `note`; the guard is asked whether the caller may act as
 that agent; the answer is the record plus `task`), `GET /v1/repos/{name}/context` (the query of a
 task's context route), `GET /v1/repos/{name}/records` (`{"task", "records"}`: the memory task's
-id, or null before it has one, and how many records it holds; it makes no task),
+id, or null before it has one, and how many records it holds; it makes no task; `notes` is how
+many decisions, dead ends and notes of every task are not held, removed or superseded, and
+`from_git` how many of those came from the git history),
 `GET /v1/repos/{name}/records/at?path=…&session=…` and `GET
 /v1/repos/{name}/items/{id}?session=…` (as a task's `items` route). An unknown repo is 404. When
 the daemon does not answer, `av record`, `av context` and `av expand` say so (the hooks stay

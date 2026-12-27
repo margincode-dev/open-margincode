@@ -1174,7 +1174,7 @@ fn remember_memory_start(
 
 /// How many records the memory of `repo` holds (0 before it has any); `None` when the daemon
 /// does not answer.
-pub fn memory_records(client: &Client, repo: &str) -> Option<u64> {
+fn memory_records(client: &Client, repo: &str) -> Option<u64> {
     let route = format!("/v1/repos/{}/records", crate::urlencode(repo));
     client.get(&route, &[]).ok()?["records"].as_u64()
 }

@@ -10,7 +10,7 @@ use clap::ValueEnum;
 use crate::agents::{self, Agent, Undo};
 use crate::client::{CliError, Client, Result, VERSION};
 use crate::login::Target;
-use crate::{hook, local, taskfile};
+use crate::{hook, local, start, taskfile, urlencode};
 
 /// For all answers together: a workspace that was asleep takes some seconds to wake.
 const ANSWER: Duration = Duration::from_secs(30);
@@ -84,11 +84,7 @@ fn project(client: &Client, target: &Target, cwd: &Path) -> Check {
     };
     match found {
         Ok(Some(repo)) => {
-            let notes = match hook::memory_records(client, &repo) {
-                Some(1) => "1 note".to_owned(),
-                Some(n) => format!("{n} notes"),
-                None => "its notes could not be counted".to_owned(),
-            };
+            let notes = notes(client, &repo);
             let signed_in = target.stored.as_ref().map_or_else(String::new, |login| {
                 let until = login.expires_at.get(..10).unwrap_or("it is revoked");
                 format!(", signed in until {until}")
@@ -114,6 +110,24 @@ fn project(client: &Client, target: &Target, cwd: &Path) -> Check {
                 },
             ),
         },
+    }
+}
+
+/// How many notes the project has. A daemon before 0.0.17 tells only those written outside a task.
+fn notes(client: &Client, repo: &str) -> String {
+    let route = format!("/v1/repos/{}/records", urlencode(repo));
+    let Ok(said) = client.get(&route, &[]) else {
+        return "its notes could not be counted".into();
+    };
+    let count = said["notes"].as_u64().or_else(|| said["records"].as_u64());
+    let notes = match count {
+        Some(1) => "1 note".to_owned(),
+        Some(n) => format!("{n} notes"),
+        None => return "its notes could not be counted".into(),
+    };
+    match said["from_git"].as_u64() {
+        None | Some(0) => notes,
+        Some(n) => format!("{notes} ({n} from git history)"),
     }
 }
 
@@ -196,7 +210,11 @@ fn tool(agent: Agent, target: &Target, cwd: &Path, reached: bool) -> Option<(boo
             || local::checkout_root(cwd).is_some_and(|root| {
                 local::claude_plugin_enabled(&root.join(".claude/settings.json"))
             }));
-    let mut hooks = plugin || (agent == Agent::Grok && local::claude_settings_have_ours(&settings));
+    // Grok reads Claude Code's hooks, so they say nothing about whether Grok is here
+    let mut hooks = plugin
+        || (agent == Agent::Grok
+            && (config.parent().is_some_and(Path::is_dir) || start::find("grok").is_some())
+            && local::claude_settings_have_ours(&settings));
     let mut gone = None;
     for step in &steps {
         match &step.undo {
@@ -228,6 +246,21 @@ fn tool(agent: Agent, target: &Target, cwd: &Path, reached: bool) -> Option<(boo
         };
         let what = format!("{name}: on this computer, not connected");
         return here.then(|| (false, Check::Note(what, repair())));
+    }
+    // `av init` writes Claude Code's hooks whether it is here or not
+    if agent == Agent::Claude
+        && !plugin
+        && entry.is_none()
+        && !home.join(".claude.json").exists()
+        && start::find("claude").is_none()
+    {
+        return Some((
+            true,
+            Check::Note(
+                format!("{name}: not on this computer. Its hooks are ready for when it is"),
+                format!("Once it is installed: {}", repair()),
+            ),
+        ));
     }
     if !hooks && agent != Agent::Gemini {
         return broken("its hooks are missing, so it starts without the notes".into());

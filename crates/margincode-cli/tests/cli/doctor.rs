@@ -247,3 +247,45 @@ fn half_a_setup_a_tool_never_connected_and_a_config_it_cannot_read_are_told_apar
     );
     assert!(err(&o).contains("to repair"), "{}", err(&o));
 }
+
+/// Right after `av init`: the notes it made count, and a tool nobody has is no fault.
+#[test]
+fn a_new_project_counts_its_imported_notes_and_is_quiet_about_tools_that_are_not_here() {
+    let d = start_daemon_with(None);
+    let home = TempDir::new().unwrap();
+    let (_dir, repo) = git_repo_named("shop");
+    std::fs::write(
+        repo.join("CLAUDE.md"),
+        "# Shop\n\n## Prices\n\nPrices are kept in cents, never in floats.\n",
+    )
+    .unwrap();
+    git(&repo, &["add", "-A"]);
+    let why = "Keep prices in cents\n\nFloats lost a cent in one order of a hundred.";
+    git(&repo, &["commit", "-q", "-m", why]);
+    let env = [("AV_URL", d.url.as_str()), ("PATH", "/usr/bin:/bin")];
+    ok(av_signed(home.path(), &repo, &env, &["init"]));
+    assert!(home.path().join(".claude/settings.json").exists());
+
+    let said = ok(doctor_with(home.path(), &repo, &env[..1]));
+    let project = about(&said, "project shop");
+    assert!(
+        project.contains("2 notes (1 from git history)"),
+        "{project}"
+    );
+    assert!(!said.contains("Grok"), "nobody has it here: {said}");
+    let claude = about(&said, "Claude Code");
+    assert!(
+        claude.starts_with("--") && claude.contains("not on this computer"),
+        "{said}"
+    );
+
+    // once it is here, half a set-up is a fault again
+    std::fs::write(home.path().join(".claude.json"), "{}").unwrap();
+    std::fs::create_dir_all(home.path().join(".grok")).unwrap();
+    let o = doctor_with(home.path(), &repo, &env[..1]);
+    assert!(!o.status.success(), "{}", out(&o));
+    for tool in ["Claude Code", "Grok Build"] {
+        let line = about(&out(&o), tool);
+        assert!(line.starts_with("!!") && line.contains("tools"), "{line}");
+    }
+}

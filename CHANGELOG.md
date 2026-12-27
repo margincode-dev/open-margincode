@@ -6,6 +6,8 @@
   of their own, it leads with commits that undid an earlier one, commits whose message gives a reason
   (with that sentence), and two notes from your rule files. The list of top folders is gone from it.
   `av init` now keeps `Revert "…"` commits too; for a project you have already, `av repo mine` adds them.
+- **`av --help` starts with the memory commands.** The commands are in groups with one short line each;
+  the task commands are under a heading of their own, marked optional. `av COMMAND --help` is unchanged.
 
 ## 0.0.16 (2026-12-26)
 

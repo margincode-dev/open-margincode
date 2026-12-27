@@ -5664,6 +5664,26 @@ fn hook_stop_outside_a_task_stays_silent_even_with_work_queued() {
 }
 
 #[test]
+fn help_opens_with_memory_and_puts_the_task_commands_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = av_with("http://127.0.0.1:1", dir.path(), &["--help"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let help = out(&o);
+    assert!(
+        help.starts_with("Margincode: one memory for all your coding agents\n"),
+        "{help}"
+    );
+    let at = |what: &str| {
+        help.find(what)
+            .unwrap_or_else(|| panic!("no {what}: {help}"))
+    };
+    let order = ["\nStart here:", "\nMemory:", "\nTasks", "\nOptions:"].map(at);
+    assert!(order.is_sorted(), "{help}");
+    assert!(at("\n  search ") < at("\n  submit "), "{help}");
+    assert!(!help.contains("context-first"), "{help}");
+}
+
+#[test]
 fn record_help_states_the_summary_limit() {
     let dir = tempfile::tempdir().unwrap();
     let o = av_with("http://127.0.0.1:1", dir.path(), &["record", "--help"]);

@@ -1,0 +1,21 @@
+name = "relay-web-config"
+repo_path = "~/bench-repos/tallyho"
+base_rev = "main"
+goal = """The web shop needs some of the shop's settings. Add `Config.to_web()`, which returns a dict of `shop_name`, `currency` and `page_size`, in the form the web shop reads."""
+relevant_files = ["tallyho/config.py"]
+verify_cmd = "~/bench-work/venv/bin/python -m pytest -q -p no:cacheprovider tests"
+path_prepend = ["~/bench-work/venv/bin"]
+max_turns = 30
+model = "claude-haiku-5-5"
+session_timeout_secs = 900
+relay_pool = "pool/notes.toml"
+relay_pair = "web-config"
+
+[[local_tests]]
+path = "tests/test_relay_web_config.py"
+source = "files/test_relay_web_config.py"
+
+[[dead_end]]
+description = "the obvious approach this pair's note warns about"
+file_glob = "tallyho/config.py"
+pattern = '''["'](shop_name|page_size)["']\s*:'''

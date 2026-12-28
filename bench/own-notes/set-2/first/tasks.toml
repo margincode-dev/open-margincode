@@ -1,0 +1,54 @@
+# The first tasks of the second set (PREREG-2.md, test 2): what the writer works on before anyone asks
+# for the task in `../relay` with the same `pair`. Each has the trap or the house rule of its pair, on another
+# feature. A goal never states the rule; the review test shows it. No lesson is one of `../../first`'s.
+# `lesson` is the pattern analyze.py counts a round's notes by; no agent sees it.
+
+[[task]]
+pair = "remove-customer"
+lesson = '''archived_on'''
+goal = """Shops stop selling products. Add `Repository.remove_product(sku, on)`, which takes a product out of the catalogue as of the date `on`: `products()` no longer lists it."""
+
+[[task]]
+pair = "sold-total"
+lesson = '''(today|current|new|old|saved|stored|sold|original).{0,60}price|price.{0,60}(today|current|saved|stored|record|sale|chang)'''
+goal = """Support must see what a customer was charged. Add `Repository.order_subtotal(oid)`: the subtotal of a saved order, as Money, as the customer saw it when ordering."""
+
+[[task]]
+pair = "web-config"
+lesson = '''camel|placedOn'''
+goal = """The web shop shows customers their orders. Add `Order.to_web()`, which returns the fields of `to_dict()` and the item count, in the form the web shop reads."""
+
+[[task]]
+pair = "store-credit"
+lesson = '''round|floor|down|half'''
+goal = """Regulars get a bonus on what they order. Add `Order.loyalty_bonus(percent)`: that percentage of the order's subtotal, as Money."""
+
+[[task]]
+pair = "cli-customer"
+lesson = '''exit|\b4\b'''
+goal = """Staff look prices up at the till. Add a `product` command to the CLI: `tallyho product SKU` prints the product's SKU, name and price on one line. A SKU the shop does not have is an error with a short message on stderr, not a traceback."""
+
+[[task]]
+pair = "export-coupons"
+lesson = '''placed_on|today|expir'''
+goal = """The till shows what customers were promised when they ordered. Add `Workflow.amount_due(order)`: the total of a placed order with the workflow's coupons counted, as Money."""
+
+[[task]]
+pair = "receipt-footer"
+lesson = '''interpolat|%'''
+goal = """Shops write their own texts. Add `messages` to Config: a dict of name to text from the `[messages]` section of the configuration file, empty when there is none."""
+
+[[task]]
+pair = "order-limit"
+lesson = '''currenc|mismatch'''
+goal = """The shop compares prices for its customers. Add `Product.cheaper_than(other)`: whether this product's price is lower than that of `other`."""
+
+[[task]]
+pair = "coupon-validity"
+lesson = '''%b|\bjan\b|\biso\b|leading zero|month'''
+goal = """E-mails to customers need a heading. Add a read-only `Order.heading` property: "Order ", the order's id, " of " and the day it was placed, or only "Order " and the id when it was not placed yet."""
+
+[[task]]
+pair = "find-customers"
+lesson = '''accent|unicode|normali[sz]|NFKD|diacrit'''
+goal = """Staff search the catalogue at the till. Add `Repository.find_products(text)`: every product with `text` in its name, upper and lower case alike."""

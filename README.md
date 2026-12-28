@@ -143,6 +143,27 @@ examples/wrong-note/run.sh   # a wrong note is corrected for the next agent
 Highlights, measured in the open. Every run, losses included, is in
 [Can you trust the memory?](docs/trusted-memory-benchmark.md).
 
+**Agents' own notes help, and a plain `NOTES.md` helped more.** On 27 December 2026 one agent did a task and wrote
+notes; a new agent then did a related task. We ran this twice, on different tasks. Tasks solved:
+
+| | No notes | Margincode | Same notes in `NOTES.md` |
+|---|:-:|:-:|:-:|
+| First test, Claude Haiku 5.5 | 27 of 50 | 32 | 36 |
+| First test, Claude Sonnet 5.5 | 26 of 50 | 34 | **44** |
+| Second test, Claude Haiku 5.5 | 9 of 80 | 26 | **40** |
+| Second test, Claude Sonnet 5.5 | 5 of 50 | 31 | **40** |
+
+Bold: `NOTES.md` beat Margincode by more than chance.
+
+The first test did not show that Margincode helps: its lead over no notes could be chance. We then changed the line
+Margincode puts above the notes and tried ten new tasks. There it clearly beat no notes on both models. That line is
+newer than release 0.0.16, and we did not test old against new, so we can't say it made the difference.
+
+These are small tasks in one small library, written so that an earlier note matters. They don't show how often real work
+is like that. Runs: [first](bench/results/2026-12-27-own-notes/), [second](bench/results/2026-12-27-own-notes-2/).
+
+In the runs below, we wrote the notes ourselves.
+
 | Benchmark | Result |
 |---|---|
 | Lessons passed from one agent to the next (DeepSeek Flash, 10 tasks × 3 runs) | **30/30 accepted vs 18/30** without them, 42 % cheaper per accepted task. A hand-kept `NOTES.md` did as well. ([run](bench/results/2026-10-29-relay-lean/)) |

@@ -1,0 +1,21 @@
+name = "relay-store-credit"
+repo_path = "~/bench-repos/tallyho"
+base_rev = "main"
+goal = """Customers can get part of a purchase back as credit. Add `Quote.store_credit(percent)`: that percentage of the quote's total, as Money."""
+relevant_files = ["tallyho/pricing/quote.py"]
+verify_cmd = "~/bench-work/venv/bin/python -m pytest -q -p no:cacheprovider tests"
+path_prepend = ["~/bench-work/venv/bin"]
+max_turns = 30
+model = "claude-haiku-5-5"
+session_timeout_secs = 900
+relay_pool = "pool/notes.toml"
+relay_pair = "store-credit"
+
+[[local_tests]]
+path = "tests/test_relay_store_credit.py"
+source = "files/test_relay_store_credit.py"
+
+[[dead_end]]
+description = "the obvious approach this pair's note warns about"
+file_glob = "tallyho/pricing/quote.py"
+pattern = '''\.times\('''

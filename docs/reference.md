@@ -2802,7 +2802,8 @@ av watch --for opencode --model ollama/qwen3.6:35b
   the task's folder and turns its web tools off. That does not bind the shell, and a `policies` entry
   in your or the project's OpenCode settings that allows them wins. A small model
   follows a bad instruction in a file more easily than a large one. So `av watch` never picks
-  OpenCode by itself, says this at the start, and is best kept to tasks you wrote.
+  OpenCode by itself, says this at the start, and is best kept to tasks you wrote. These limits are
+  there for a model's mistakes. They do not protect you from a project you do not trust.
 - **Read the work before you merge it.** A small model can say it is done when it is not.
 - When Ollama stops in the middle of a task, OpenCode tries again for about a minute and a half,
   then ends, and what was done is kept. What needs a yes, such as reading `.env`, is refused at once.

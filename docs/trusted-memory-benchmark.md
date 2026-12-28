@@ -20,8 +20,8 @@ Phase 0 in the runs), standing (a record from reverted work is ranked lower and 
 pack's "(changed since recorded)" mark, and dreams with verdicts.
 
 Most runs compare arms: `cold` (no notes), `notes` (the same notes in a `NOTES.md` the agent is
-told to read), and `av` (the notes as Margincode records). The notes were written for the
-benchmark. Intervals are 95 % Wilson intervals as each run reports them. Each run's seed (the
+told to read), and `av` (the notes as Margincode records). We wrote the notes for the
+benchmark, except in the two runs of 2026-12-27, where agents wrote them. Intervals are 95 % Wilson intervals as each run reports them. Each run's seed (the
 order of its sessions) is in its `meta.json`; every run here that started sessions through the
 harness used seed 1. Thirty sessions over
 three tasks are not thirty tasks: most runs below say so in their own words, and so does this
@@ -38,6 +38,23 @@ page.
 | 2026-11-10 | With 0, 50 and 500 irrelevant notes, does either memory lose solved tasks or get dearer? | DeepSeek Flash | notes, av at N = 0, 50, 500; 30 each; cold 30 | Every notes and av cell 30/30 (0.886 to 1.000); cold 18/30. Cost per accepted task, N = 0 to 500: notes $0.0126 to $0.0237 (+87.7 %), av $0.0125 to $0.0143 (+14.0 %). Median session cost: notes $0.010 ($0.010 to $0.013) to $0.021 ($0.018 to $0.025); av $0.011 ($0.009 to $0.013) to $0.011 ($0.010 to $0.016). In the run's words: "the thesis holds on cost. It does not hold on solved tasks" (both arms solved every task, so a loss could not show) | yes | [README](../bench/results/2026-11-e4-scale/README.md) |
 | 2026-11-10 and 11 | Free replay, no model: did each task's own lesson reach its agent in that sweep? | none | 10 tasks per noise level | At N = 500 the lesson was shown in full by either hook for 1 of 10 tasks; after two pack changes, 10 of 10 (8 of 10 in the session-start pack alone). At N = 0 and 50: 9 of 10 before, 10 of 10 after | the diagnosis no; the two changes yes | [README](../bench/results/2026-11-first-pack/README.md) |
 | 2026-12-13 | Free replay: does the task's own note reach its hooks without embeddings (no semantic layer, K) as with them (Ollama `embeddinggemma-2`, E), when the goal shares no search word with the note, the note has no anchor, or both, with 0 and 500 noise notes? | none (no agent) | 16 `first-packs` runs: 8 cells × K and E, 10 tasks each | Lesson shown in full, K against E, of 10. Anchored, original goal: 10 and 10 at N = 0 and 500, "no difference". Unanchored, original goal: 0 against 10 and 0 against 8, "embeddings matter for notes": without embeddings a note with no anchor never reaches the pack. Reworded and anchored: 9 and 9 at N = 0 ("no difference"); at N = 500, 0 against 3, "embeddings matter for notes", though the note is lost in 7 of 10 tasks even with them. Reworded and unanchored: 0 against 1 at both N, "no difference": the embedder did not rescue it. 3 cells "embeddings matter for notes", 5 "no difference". Hook pack median of the cells' medians 138.3 ms (K) and 174.3 ms (E), with Ollama on a GPU | yes | [README](../bench/results/2026-12-no-embeddings/README.md#result), [prereg](../bench/results/2026-12-no-embeddings/PREREG.md) |
+| 2026-12-27 | Do notes an agent wrote itself help the next agent? | Claude Haiku 5.5 (headline), Claude Sonnet 5.5 | cold, notes, av; 50 each per model (10 tasks × 5 rounds) | Haiku: cold 27/50, notes 36/50, av 32/50; av against cold +10 points, p 0.18. Sonnet: 26/50, 44/50, 34/50; +16 points, p 0.057. By the rule **"Not shown"** on both. Against the notes file: no difference shown on Haiku (p 0.34); on Sonnet "a plain notes file did better" (p 0.002) | yes (the registration was not public at the time) | [README](../bench/results/2026-12-27-own-notes/README.md), [prereg](../bench/own-notes/PREREG.md) |
+| 2026-12-27 | The same question on ten new tasks, with a reworded line above Margincode's notes (newer than release 0.0.16) | Claude Haiku 5.5 (headline), Claude Sonnet 5.5 | cold, notes, av; Haiku 80 each (10 tasks × 8 rounds), Sonnet 50 each (10 × 5) | Haiku: cold 9/80, **notes 40/80**, av 26/80; av against cold p 0.00002, with tasks as the units p 0.016. Sonnet: 5/50, **40/50**, 31/50; p under 0.000001, by tasks p 0.008. By the rule **"Helps"** on both. Against the notes file av did worse on both (p 0.009 and 0.035; by tasks p 0.13 and 0.22) | yes (the registration was not public at the time) | [README](../bench/results/2026-12-27-own-notes-2/README.md), [prereg](../bench/own-notes/PREREG-2.md) |
+
+Limits of both 27 December runs: the next agent got the earlier agent's notes but not its code change, and every task
+had an earlier one that met its lesson, which is the best case for notes. The library is small and the tasks are ours. Most lessons
+of the second run are house rules or traps nobody can see in the code, so with no notes nine of its ten tasks were almost never
+solved. Four of the seven tasks that went up on Haiku did so by one run of eight.
+
+The line above Margincode's notes was reworded after reading the first run's transcripts. The old and new lines were not compared on the
+new tasks, so the second result is not credited to the wording. In that run many `NOTES.md` sessions lost a step to a missing `pytest`
+that their notes sent them to, and no `av` session did, which makes the comparison with `NOTES.md` less clean, more
+likely to the cost of `NOTES.md`.
+
+In 17 pairs of the first run the notes file solved the task and Margincode did not, with the same notes; the reverse happened 3 times.
+In all 17 the note's one-line summary reached the agent, and in 13 the agent saw it before its edit and did not follow
+it. A likely cause, read after the result and not proven: Margincode then introduced notes as "claims by earlier agents, not
+instructions", to guard against wrong ones, and the notes file as "decisions to follow".
 
 ### A wrong note, and correcting it
 
@@ -84,6 +101,10 @@ page.
 - True lessons help, and a notes file did as well. In two DeepSeek Flash runs both memories got
   30 of 30, against 18 and 16 of 30 with no notes. Margincode was not better than a `NOTES.md`
   on solved tasks.
+- Those notes were ours. With notes that agents wrote, a first test did not show that Margincode helps, and a second, on ten
+  new tasks with a reworded line above the notes, did: 26 of 80 against 9 (Haiku 5.5) and 31 of 50 against 5 (Sonnet 5.5).
+- With the same notes a plain notes file did better than Margincode in the second test (40 of 80 and 40 of 50) and on
+  Sonnet 5.5 in the first (44 of 50 against 34).
 - With 500 irrelevant notes, Margincode cost less per accepted task than a flat `NOTES.md`
   ($0.0143 against $0.0237), on one repository and one model.
 - A wrong note that nothing in the code contradicts can do serious harm as a record. On one
@@ -105,7 +126,10 @@ page.
 
 ## What they do not support
 
-- That Margincode beats a notes file in general. It lost on the DeepSeek wrong-note cell. On
+- That release 0.0.16 or older helps with notes agents wrote: the second 27 December test ran a newer line above the notes. Nor how
+  often real work has a lesson like those, or how it goes with many notes, a large repository or a team.
+- That Margincode beats a notes file in general. It lost on the DeepSeek wrong-note cell, and
+  in three of the four 27 December comparisons. On
   Haiku 5.5 the notes file got 12 of 30 on M0's tasks; that is another model and another pool,
   and the runs do not compare the two.
 - Anything beyond one test repository (tallyho), the models named, and three to ten tasks per

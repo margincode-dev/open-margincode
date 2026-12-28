@@ -1,0 +1,54 @@
+# The first tasks: what the writer works on before anyone asks for the task in `../../tasks-relay`
+# with the same `pair`. Each has the trap or the house rule of its pair, on another feature, so what
+# the writer learns has to carry over. A goal never states the rule; the review test shows it.
+# `lesson` is the pattern analyze.py counts a round's notes by; no agent sees it.
+
+[[task]]
+pair = "quote-split"
+lesson = '''allocate'''
+goal = """Customers want to pay an order in monthly instalments. Add `Order.instalments(months)`, returning what each month costs before tax, as a list of Money that together make the order's subtotal. Raise ValidationError when months is less than 1."""
+
+[[task]]
+pair = "store-count"
+lesson = '''list_page|page.?size|first page|\b100\b'''
+goal = """Add `last_id(store, collection)` to `tallyho/store/scan.py` and export it from `tallyho.store`: it returns the highest record id a collection holds, or None for an empty one."""
+
+[[task]]
+pair = "line-taxes"
+lesson = '''remainder|round|allocate|leftover|cent'''
+goal = """Packing slips must show what the discounts took off each order line. Add `line_discounts` to Quote: a list of (sku, amount off) pairs, one per order line in order, sharing out everything the discounts took off the subtotal, filled in by quote_order."""
+
+[[task]]
+pair = "coupon-remove"
+lesson = '''upper|case|strip|normali[sz]'''
+goal = """Marketing wants to rename coupons. Add `CouponBook.rename(old, new)`: the coupon is then found under the new code and no longer under the old one. Renaming a code the book does not know does nothing."""
+
+[[task]]
+pair = "money-plain"
+lesson = '''exponent|minor unit|JPY|KWD|decimal places|decimals'''
+goal = """Accountants want negative amounts in brackets. Add `Money.format_accounting()`, returning the amount as text without the currency code, in brackets when it is negative: "12.34" for 12.34 USD and "(12.34)" for -12.34 USD."""
+
+[[task]]
+pair = "customer-region"
+lesson = '''echo|leak|(not|never|without|n't).{0,40}(value|input|name)'''
+goal = """Some customer names in the store are really phone numbers or codes. Make Customer reject a name that is empty or has a digit in it, with a ValidationError (field "name")."""
+
+[[task]]
+pair = "refund-event"
+lesson = '''minor'''
+goal = """The invoicing service needs to know what to bill. When an order is placed, `Workflow.place` must also publish an `order.invoiced` event with the order's id and its total."""
+
+[[task]]
+pair = "product-slug"
+lesson = '''sku'''
+goal = """The web shop stores one picture per product. Add a read-only `Product.image_name` property: the file name of the product's picture, made from what identifies the product, in lower case with dashes and ending in ".jpg"."""
+
+[[task]]
+pair = "ledger-refund"
+lesson = '''memo|revers|swap'''
+goal = """A sale booked by mistake must be taken back out of the books. Add `Ledger.record_void(on, order_id, quote)`, which books the void of a sale that was booked with record_sale."""
+
+[[task]]
+pair = "order-ids"
+lesson = '''pad|sequen|six.digit|c0+1'''
+goal = """Add `Repository.next_customer_id()`, which returns the id to give a new customer."""

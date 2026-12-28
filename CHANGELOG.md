@@ -10,6 +10,8 @@
   `av log`, `show`, `diff`, `health` and the other commands that take `--repo` also use the folder's project now, and in
   a folder without one `av` says to run `av init` instead of `av task start`.
 - **`av init` ends with what to do next**, in three lines.
+- **The README shows our two newest memory tests, with a plain `NOTES.md` beside us.** Agents wrote the notes. The first test did
+  not show that Margincode helps; the second did, and `NOTES.md` did better. The rules, scripts and results are in `bench/`.
 - **The two examples clean up after themselves.** They run in a daemon of their own; before, each run left a project in
   yours that nothing could remove.
 - **Agents are told to follow a note, not only to doubt it.** The line above other agents' notes said "Claims

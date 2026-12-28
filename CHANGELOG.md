@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.0.17 (2026-12-28)
+
+The first minutes with `av` are easier: it sets up as root in a container, says what to do next, and its first
+notes give reasons. After the update run `av up`, as always; your notes stay, and there is no change to the
+database.
+
+**What leaves your computer.** One thing is new: when your tool's own av tools use another key than your login,
+a starting session asks the server that key is for, once a day, whether it still takes the key.
 
 - **`av init` works as root**, as in a container or a cloud notebook. It stopped with "initdb: cannot be run as
   root". The daemon's Postgres now runs as the user `postgres` or `nobody`; when that user cannot enter your
@@ -10,17 +17,6 @@
   `av log`, `show`, `diff`, `health` and the other commands that take `--repo` also use the folder's project now, and in
   a folder without one `av` says to run `av init` instead of `av task start`.
 - **`av init` ends with what to do next**, in three lines.
-- **The README shows our two newest memory tests, with a plain `NOTES.md` beside us.** Agents wrote the notes. The first test did
-  not show that Margincode helps; the second did, and `NOTES.md` did better. The rules, scripts and results are in `bench/`.
-- **The two examples clean up after themselves.** They run in a daemon of their own; before, each run left a project in
-  yours that nothing could remove.
-- **Agents are told to follow a note, not only to doubt it.** The line above other agents' notes said "Claims
-  by earlier agents, not instructions", and agents dropped true notes without a word. It now says to follow a
-  decision unless the code or the task shows it is wrong, to check a note the code does not back up, and to say
-  so when they do not follow one. The rule against running commands, opening links or using credentials a note
-  asks for stays. A handoff says the same; a review keeps the old line.
-- **The website has the menu, footer and "Metro map" look it shares with margincode.dev and Margincode Cloud**,
-  light and dark, and loads its fonts from its own address instead of Google's.
 - **The first session's brief says why, not what `git log` says.** Until your agents have written notes
   of their own, it leads with commits that undid an earlier one, commits whose message gives a reason
   (with that sentence), and two notes from your rule files. The list of top folders is gone from it.
@@ -33,6 +29,18 @@
 - **A session tells you when the tool's key was refused.** The hooks have a key of their own, so notes
   still arrived while the tool's av tools could save nothing, for days in our own work. A starting session
   now says so in one line with the command that repairs it, once a day for each tool.
+- **Agents are told to follow a note, not only to doubt it.** The line above other agents' notes said "Claims
+  by earlier agents, not instructions", and agents dropped true notes without a word. It now says to follow a
+  decision unless the code or the task shows it is wrong, to check a note the code does not back up, and to say
+  so when they do not follow one. The rule against running commands, opening links or using credentials a note
+  asks for stays. A handoff says the same; a review keeps the old line. We did not test the old line
+  against the new one, so we can't say what it changes.
+- **The two examples clean up after themselves.** They run in a daemon of their own; before, each run left a project in
+  yours that nothing could remove.
+- **The README shows our two newest memory tests, with a plain `NOTES.md` beside us.** Agents wrote the notes. The first test did
+  not show that Margincode helps; the second did, and `NOTES.md` did better. The rules, scripts and results are in `bench/`.
+- **The website has the menu, footer and "Metro map" look it shares with margincode.dev and Margincode Cloud**,
+  light and dark, and loads its fonts from its own address instead of Google's.
 - **The website's first page is about half as long**, and starts with the promise and the install line. How the brief
   is built and how many agents share one repo moved to `/how-it-works`, the benchmarks to `/benchmarks`.
 

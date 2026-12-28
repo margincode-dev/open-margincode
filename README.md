@@ -153,7 +153,8 @@ notes; a new agent then did a related task. We ran this twice, on different task
 | Second test, Claude Haiku 5.5 | 9 of 80 | 26 | **40** |
 | Second test, Claude Sonnet 5.5 | 5 of 50 | 31 | **40** |
 
-Bold: `NOTES.md` beat Margincode by more than chance.
+Bold: `NOTES.md` beat Margincode by more than chance when we count every run; counted by task, ten in each test, it
+could still be chance.
 
 The first test did not show that Margincode helps: its lead over no notes could be chance. We then changed the line
 Margincode puts above the notes and tried ten new tasks. There it clearly beat no notes on both models. That line is

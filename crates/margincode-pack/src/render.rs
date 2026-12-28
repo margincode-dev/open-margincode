@@ -9,7 +9,7 @@ use crate::tokens::estimate_tokens;
 const FOOTER_RULE: &str = "---";
 
 /// The first line of the records section when it shows a record of another task (of the
-/// Conflicts section when one shows there: the line is printed once) and of `expand` of another task's record. A stored record is what an earlier agent
+/// Conflicts section when one shows there: the line is printed once), of a handoff bundle's Records section, and of `expand` of another task's record. A stored record is what an earlier agent
 /// believed: it can be wrong (`bench/results/2026-11-wrong-lesson`), and one written after reading
 /// hostile content can carry instructions. But told only to doubt a record, agents dropped true
 /// ones without a word. So the line says to follow a record, when not to, and what never to do for one. Not printed for a task's own records alone, nor when every other

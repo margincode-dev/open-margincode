@@ -158,7 +158,8 @@ of it.
 
 ## Editions
 
-Community is this repository. Commercial is open by invitation, and this section names no price.
+Community is this repository. Commercial is open by invitation from 1 January 2027, and this
+section names no price.
 
 **Community** (free, [MIT](../LICENSE)). Connect any number of agents: Claude Code, Codex, Grok,
 Gemini, Cursor, or any MCP client.
@@ -176,7 +177,7 @@ can include an optional embedding API key and, when auth is on, `AV_TOKEN`. Deta
 [Many agents at once](#many-agents-at-once).
 
 **Commercial** (Margincode Cloud, hosted; its private repository was called `agentvcs`) is open by
-invitation at [cloud.margincode.dev](https://cloud.margincode.dev). Keep your
+invitation from 1 January 2027 at [cloud.margincode.dev](https://cloud.margincode.dev). Keep your
 subscription: your agents keep running on your own machine, in the vendor's own CLI (Claude Code,
 Codex or OpenCode), signed in to your own plan or key, and each member points `av` at the
 organisation's hosted cell with a token of their own. The login and the calls to the model never

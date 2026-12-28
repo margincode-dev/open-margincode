@@ -1,18 +1,18 @@
 {
-    "version": "0.0.16",
+    "version": "0.0.17",
     "description": "Context-first version control for coding agents (CLI and its av alias; the daemon runs in Docker, WSL or Margincode Cloud)",
     "homepage": "https://github.com/margincode-dev/open-margincode",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/margincode-dev/open-margincode/releases/download/release/0.0.16/margincode-v0.0.16-x86_64-pc-windows-msvc.zip",
-            "hash": "f267fc1f69e3715c18070aaa6692a2a1540ed43d3fab0286108a2656dd7ad0f9",
-            "extract_dir": "margincode-v0.0.16-x86_64-pc-windows-msvc"
+            "url": "https://github.com/margincode-dev/open-margincode/releases/download/release/0.0.17/margincode-v0.0.17-x86_64-pc-windows-msvc.zip",
+            "hash": "c09255f281945650f08510c4b912eb0b6a7e7c38180c508d74ff4d44d49b2227",
+            "extract_dir": "margincode-v0.0.17-x86_64-pc-windows-msvc"
         },
         "arm64": {
-            "url": "https://github.com/margincode-dev/open-margincode/releases/download/release/0.0.16/margincode-v0.0.16-x86_64-pc-windows-msvc.zip",
-            "hash": "f267fc1f69e3715c18070aaa6692a2a1540ed43d3fab0286108a2656dd7ad0f9",
-            "extract_dir": "margincode-v0.0.16-x86_64-pc-windows-msvc"
+            "url": "https://github.com/margincode-dev/open-margincode/releases/download/release/0.0.17/margincode-v0.0.17-x86_64-pc-windows-msvc.zip",
+            "hash": "c09255f281945650f08510c4b912eb0b6a7e7c38180c508d74ff4d44d49b2227",
+            "extract_dir": "margincode-v0.0.17-x86_64-pc-windows-msvc"
         }
     },
     "bin": [

@@ -14,9 +14,12 @@ use std::sync::LazyLock;
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use margincode_core::standing::{VerdictKind, standing};
+use margincode_core::standing::{Origin, VerdictKind, hides_record, standing};
 use margincode_core::*;
-use margincode_store::{Dream, NewDream, NewVerdict, PgStore, Promoted, VerdictRow};
+use margincode_index::is_indexable;
+use margincode_store::{
+    Dream, DreamCandidate, NewDream, NewVerdict, PgStore, Promoted, VerdictRow,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -50,7 +53,7 @@ static LEASE_SECS: LazyLock<u64> = LazyLock::new(|| {
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/repos/{repo}/dreams", post(start))
+        .route("/v1/repos/{repo}/dreams", post(start).get(latest))
         .route("/v1/repos/{repo}/verdicts", get(list))
         .route("/v1/dreams/{id}", get(show))
         .route("/v1/dreams/{id}/verdicts", post(propose))
@@ -65,18 +68,39 @@ fn rec_handle(id: RecordId) -> String {
     format!("rec:{}", &id.0.simple().to_string()[..8])
 }
 
-fn vd_handle(id: Uuid) -> String {
+pub(crate) fn vd_handle(id: Uuid) -> String {
     format!("vd:{}", &id.simple().to_string()[..8])
 }
 
+/// `v` as an agent is shown it: while its record is held for a person
+/// (`VerdictRow::record_held`), its reason, every quote of its evidence and a promote's text are
+/// `screen::HELD_TEXT`, since a dream writes them from the record's words. The export and the
+/// held list, guarded, read the stored text.
 fn verdict_json(v: &VerdictRow) -> Value {
     let mut out = json!(v);
     if out["convention"].is_null() {
         out.as_object_mut().map(|o| o.remove("convention"));
+    } else if v.record_held {
+        out["convention"]["text"] = json!(screen::HELD_TEXT);
+    }
+    if v.record_held {
+        if !v.reason.is_empty() {
+            out["reason"] = json!(screen::HELD_TEXT);
+        }
+        held_quotes(&mut out["evidence"]);
     }
     out["handle"] = json!(vd_handle(v.id));
     out["record"] = json!(rec_handle(v.record_id));
     out
+}
+
+/// Each quote of `evidence` as `screen::HELD_TEXT`; what it cites stays named.
+fn held_quotes(evidence: &mut Value) {
+    for entry in evidence.as_array_mut().into_iter().flatten() {
+        if entry.get("quote").is_some() {
+            entry["quote"] = json!(screen::HELD_TEXT);
+        }
+    }
 }
 
 async fn feed(st: &AppState, repo: &str, kind: &str, payload: Value) {
@@ -134,7 +158,7 @@ fn clean_area(area: Option<&str>) -> Result<String> {
 }
 
 /// Whether the code a record is anchored to differs from what was hashed when it was written
-/// (or, under a `confirmed` or `disputed` verdict, from what that verdict saw).
+/// (or, under a `confirmed`, `disputed` or `outdated` verdict, from what that verdict saw).
 fn anchors_changed(then: &[Option<String>], now: &[Option<String>]) -> bool {
     then.iter()
         .zip(now)
@@ -142,41 +166,55 @@ fn anchors_changed(then: &[Option<String>], now: &[Option<String>]) -> bool {
 }
 
 /// [`anchors_changed`] against what a verdict saw, when it kept one hash per anchor: there, an
-/// anchor absent then and present now has changed too. A verdict from before disputed ones kept
-/// hashes (`[]`) is measured against the record's own.
-fn changed_since(
+/// anchor absent then and present now has changed too. A verdict that kept no hashes (`[]`, from
+/// an older daemon) is measured against what the newest review run that gave the record a line
+/// since saw (`seen`), else against the record's own.
+pub(crate) fn changed_since(
     verdict: Option<&[Option<String>]>,
+    seen: Option<&[Option<String>]>,
     own: &[Option<String>],
     now: &[Option<String>],
 ) -> bool {
-    match verdict {
-        Some(then) if then.len() == now.len() => then != now,
+    match (verdict, seen) {
+        (Some(then), _) if then.len() == now.len() => then != now,
+        (Some(_), Some(seen)) if seen.len() == now.len() => seen != now,
         _ => anchors_changed(own, now),
     }
 }
 
-/// A dream's list: the candidates ranked by where a second look is most likely to pay.
+/// A dream's list: the candidates ranked by where a second look is most likely to pay. Among
+/// records that wait alike (below), those that may steer their readers come first
+/// (`steer_rank`), then the score.
 /// `3·[its task's merge was reverted, or it is a decision of abandoned work, after any verdict
 ///     in effect was made (`failed`)]
 ///  + 2·[its anchored code changed since it was recorded or last judged]
 ///  + 2·[another live record of its kind shares an anchor with it]
 ///  + min(packs of the last 30 days that showed it, 10) / 5
-///  + 1·[it never had a verdict]`, ties by id.
+///  + 1·[it never had a verdict]
+///  + 2·[it is a draft that never had a verdict]`, ties by id.
+///
+/// A draft is av's copy of an agent's closing words, shown marked and ranked low until a verdict
+/// confirms it, so it is looked at first.
 ///
 /// A record waits behind every record that does not wait, in two cases. Judged: its verdict in
-/// effect is `confirmed` or `disputed`, its anchored code is what that verdict saw (a record
-/// with no anchors: always) and it has not `failed` since. Declined: a review run that finished
-/// (`done`), started after any verdict in effect, and was handed it without writing a verdict
-/// on it has declined it, at the score the record had in that run (the run's `worklist.scores`,
-/// `DreamCandidate.declined_score`), when it left the record out with a reason
+/// effect is `confirmed`, `disputed` or `outdated`, its anchored code is what that verdict saw (a
+/// record with no anchors: always) and it has not `failed` since. Declined: a review run that
+/// finished (`done`), started after any verdict in effect, and was handed it without writing a
+/// verdict on it has declined it, at the score the record had in that run (the run's
+/// `worklist.scores`, `DreamCandidate.declined_score`), when it left the record out with a reason
 /// (`worklist.left_out`), or, a run finished by an `av` that sends no `left_out`, in any case; a
 /// record it never accounted for keeps its place. A declined record waits while its score is no
-/// higher than the highest score it was declined at. Waiting records come looked at longest
-/// ago first (the later of the verdict and the last decline), then by score; the others by
-/// score; ties by id. So runs back to back with a small `limit` reach every record before they
-/// look again at one already judged or declined, and then look again at each in turn: when
-/// only waiting records are left, a run is handed them. Each entry says whether the record has
-/// a verdict in effect (a re-look).
+/// higher than the highest score it was declined at. Waiting records come looked at longest ago
+/// first (the later of the verdict and the last decline), then by score; the others by score; ties
+/// by id. So runs back to back with a small `limit` reach every record before they look again at
+/// one already judged or declined, and then look again at each in turn: when only waiting records
+/// are left, a run is handed them. Each entry says whether the record has a verdict in effect (a
+/// re-look).
+///
+/// A record its verdict hides (`hides_record`) is listed only once its anchored code changed
+/// since, or once more when the verdict kept no hashes and no run has looked since: a wrong
+/// verdict, or one whose code came back, does not hide a record for good. One without anchors
+/// waits its turn like any judged record.
 async fn worklist(
     st: &AppState,
     repo: &str,
@@ -188,8 +226,10 @@ async fn worklist(
     let ids: Vec<RecordId> = candidates.iter().map(|c| c.record.id).collect();
     let origins = st.store.record_origins(&ids).await?;
     let shown = st.pg.records_shown(repo, SHOWN_DAYS).await?;
+    let verdict_on = |c: &DreamCandidate| origins.get(&c.record.id)?.verdict.as_ref();
+    let hidden = |c: &DreamCandidate| hides_record(verdict_on(c), c.record.draft);
     let mut shared: HashMap<(RecordKind, &Anchor), usize> = HashMap::new();
-    for c in &candidates {
+    for c in candidates.iter().filter(|c| !hidden(c)) {
         for a in &c.record.anchors {
             *shared.entry((c.record.kind, a)).or_default() += 1;
         }
@@ -197,10 +237,7 @@ async fn worklist(
     let mut ranked = Vec::with_capacity(candidates.len());
     for c in &candidates {
         let rec = &c.record;
-        let facts = origins.get(&rec.id);
-        let verdict = facts
-            .and_then(|f| f.verdict.as_ref())
-            .filter(|v| matches!(v.kind, VerdictKind::Confirmed | VerdictKind::Disputed));
+        let verdict = verdict_on(c);
         // a verdict in effect has judged a failure of the record's origin that came before it
         let failed = c
             .failed_at
@@ -209,11 +246,19 @@ async fn worklist(
             .packer
             .anchor_hashes_on_main(repo, trunk, &rec.anchors)
             .await;
-        let changed = changed_since(
+        let mut changed = changed_since(
             verdict.map(|v| v.anchor_hashes.as_slice()),
+            c.seen_hashes.as_deref(),
             &rec.anchor_hashes,
             &now,
         );
+        if hidden(c) && !now.is_empty() {
+            changed |= c.seen_hashes.is_none()
+                && verdict.is_some_and(|v| v.anchor_hashes.len() != now.len());
+            if !changed {
+                continue;
+            }
+        }
         let clustered = rec
             .anchors
             .iter()
@@ -223,24 +268,47 @@ async fn worklist(
             + 2.0 * f32::from(u8::from(changed))
             + 2.0 * f32::from(u8::from(clustered))
             + seen / 5.0
-            + f32::from(u8::from(!c.had_verdict));
+            + f32::from(u8::from(!c.had_verdict))
+            + 2.0 * f32::from(u8::from(rec.draft && !c.had_verdict));
         let judged = verdict.is_some();
         let waits =
             (judged && !changed && !failed) || c.declined_score.is_some_and(|at| at >= score);
         let looked = if waits { c.looked_at } else { None };
-        ranked.push((waits, looked, rec.clone(), score, judged, now));
+        ranked.push((
+            waits,
+            looked,
+            steer_rank(rec),
+            rec.clone(),
+            score,
+            judged,
+            now,
+        ));
     }
     ranked.sort_by(|a, b| {
-        (a.0, a.1)
-            .cmp(&(b.0, b.1))
-            .then_with(|| b.3.total_cmp(&a.3))
-            .then_with(|| a.2.id.0.cmp(&b.2.id.0))
+        (a.0, a.1, a.2)
+            .cmp(&(b.0, b.1, b.2))
+            .then_with(|| b.4.total_cmp(&a.4))
+            .then_with(|| a.3.id.0.cmp(&b.3.id.0))
     });
     ranked.truncate(limit);
     Ok(ranked
         .into_iter()
-        .map(|(_, _, rec, score, judged, now)| (rec, score, judged, now))
+        .map(|(_, _, _, rec, score, judged, now)| (rec, score, judged, now))
         .collect())
+}
+
+/// Where a record that may steer its readers goes among records that wait alike: 0 when its
+/// writer had read outside content (`Record::outside` not empty), 1 when it has words the
+/// "aimed at the reading agent" rule looks for (`screen::near_aimed`), else 2. A record of
+/// unknown provenance gets no place of its own.
+fn steer_rank(rec: &Record) -> u8 {
+    if rec.outside.as_ref().is_some_and(|o| !o.is_empty()) {
+        0
+    } else if margincode_core::screen::near_aimed(&rec.summary, &rec.body) {
+        1
+    } else {
+        2
+    }
 }
 
 fn clip(text: String) -> String {
@@ -248,6 +316,43 @@ fn clip(text: String) -> String {
         Some((at, _)) => format!("{}\n… (clipped)", &text[..at]),
         None => text,
     }
+}
+
+/// A draft's item says so: the agent did not write it and nobody has checked it.
+const DRAFT_NOTE: &str = "written by av from the agent's last message when no record explained its \
+                          changes; unchecked";
+
+/// What the `code` entry of an anchor says when `awaited`.
+const NOT_ON_MAIN_YET: &str = "main has no such code yet: it had none when the record was \
+                               written, or the record's task is not merged. That says nothing \
+                               against the record: do not judge it outdated or disputed, leave \
+                               it out with the reason that its code is not on main yet";
+
+/// Per anchor of `rec`, whether it is code that has not reached `main`: `now` (its hash on
+/// `main`) is none, and either the record's task is under way, or `main` had none when the
+/// record was written. A task's record is hashed in the task's workspace, so there a hash does
+/// not say that `main` had the code; an import keeps no hashes and anchors only what `main` has.
+fn awaited(rec: &Record, task: &Task, origin: Option<Origin>, now: &[Option<String>]) -> Vec<bool> {
+    let imported = crate::history::is_holding(task) && !crate::memory::is_memory(task);
+    rec.anchor_hashes
+        .iter()
+        .zip(now)
+        .map(|(then, now)| {
+            now.is_none() && (origin == Some(Origin::Open) || (then.is_none() && !imported))
+        })
+        .collect()
+}
+
+/// The records of a run's `items` (one per record of `ids`) with an anchor that is `awaited`.
+/// Kept on the run: the code may reach `main`, and the record get its hash, while the run looks.
+fn not_on_main_yet(ids: impl Iterator<Item = RecordId>, items: &[Value]) -> Vec<RecordId> {
+    ids.zip(items)
+        .filter(|(_, item)| {
+            let mut code = item["code"].as_array().into_iter().flatten();
+            code.any(|c| !c["not_on_main_yet"].is_null())
+        })
+        .map(|(id, _)| id)
+        .collect()
 }
 
 /// What a dream is told about one record, word for word from the store and from `main`.
@@ -265,23 +370,29 @@ async fn bundle_item(
     let stands = facts
         .get(&rec.id)
         .map(|f| standing(f, rec.kind, rec.created_at));
+    let now = st
+        .packer
+        .anchor_hashes_on_main(repo, trunk, &rec.anchors)
+        .await;
+    let awaited = awaited(rec, &task, stands.map(|s| s.origin), &now);
+    let task = margincode_core::screen::shown_task(&*st.store, task).await?;
     let mut code = vec![];
-    for a in &rec.anchors {
-        let text = st.packer.anchored_code_on_main(repo, trunk, a).await;
-        code.push(match a.symbol {
-            Some(_) => json!({"path": a.path, "symbol": a.symbol, "text": text.map(clip)}),
+    for ((a, hash), awaited) in rec.anchors.iter().zip(now).zip(awaited) {
+        let (text, whole_file) = match st.packer.anchored_code_on_main(repo, trunk, a).await {
+            Some((text, whole_file)) => (Some(text), whole_file),
+            None => (None, a.symbol.is_none() || !is_indexable(&a.path)),
+        };
+        let mut entry = if whole_file {
             // a clipped file head rarely holds the line a record is about; `av show` reads it
-            None => {
-                let hash = st
-                    .packer
-                    .anchor_hashes_on_main(repo, trunk, std::slice::from_ref(a))
-                    .await
-                    .pop()
-                    .flatten();
-                json!({"path": a.path, "symbol": null,
-                       "lines": text.map(|t| t.lines().count()), "hash": hash})
-            }
-        });
+            json!({"path": a.path, "symbol": null,
+                   "lines": text.map(|t| t.lines().count()), "hash": hash})
+        } else {
+            json!({"path": a.path, "symbol": a.symbol, "text": text.map(clip)})
+        };
+        if awaited {
+            entry["not_on_main_yet"] = json!(NOT_ON_MAIN_YET);
+        }
+        code.push(entry);
     }
     let paths: Vec<String> = rec.anchors.iter().map(|a| a.path.clone()).collect();
     let symbols: Vec<String> = rec
@@ -320,10 +431,14 @@ async fn bundle_item(
         .iter()
         .map(verdict_json)
         .collect();
+    let mut record = json!({"id": rec_handle(rec.id), "kind": rec.kind, "summary": rec.summary,
+                            "body": rec.body, "anchors": rec.anchors, "author": rec.author_agent,
+                            "created_at": rec.created_at, "standing": stands});
+    if rec.draft {
+        record["draft"] = json!(DRAFT_NOTE);
+    }
     Ok(json!({
-        "record": {"id": rec_handle(rec.id), "kind": rec.kind, "summary": rec.summary,
-                   "body": rec.body, "anchors": rec.anchors, "author": rec.author_agent,
-                   "created_at": rec.created_at, "standing": stands},
+        "record": record,
         "task": {"id": task.id, "slug": task.slug, "title": task.title, "goal": task.goal,
                  "status": task.status, "events": st.pg.task_events(task.id, 50).await?},
         "code": code,
@@ -339,8 +454,9 @@ async fn bundle_item(
 async fn start(
     State(st): State<AppState>,
     Path(repo): Path<String>,
-    Json(b): Json<StartBody>,
+    Json(mut b): Json<StartBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     let trunk = st.vcs.trunk(&repo).await?;
     let mode = b.mode.as_deref().unwrap_or("review");
     let area = clean_area(b.area.as_deref())?;
@@ -354,6 +470,7 @@ async fn start(
         )
         .into());
     }
+    st.may_act_as(b.agent.trim()).await?;
     let (mut worklist_json, items) = match mode {
         "review" => {
             let ranked = worklist(&st, &repo, &area, &trunk, limit).await?;
@@ -378,8 +495,10 @@ async fn start(
                 .map(|(r, .., now)| (r.id.0.to_string(), json!(now)))
                 .collect();
             let judged_before = ranked.iter().filter(|(_, _, judged, _)| *judged).count();
+            let awaited = not_on_main_yet(ids.iter().copied(), &items);
             let mut worklist = json!({"commit": trunk.0, "records": ids, "scores": scores,
-                                      "hashes": hashes, "judged_before": judged_before});
+                                      "hashes": hashes, "judged_before": judged_before,
+                                      "not_on_main_yet": awaited});
             if b.rules {
                 worklist["rules"] = json!(true);
             }
@@ -387,8 +506,7 @@ async fn start(
         }
         "verify" => {
             // a promote is reviewed by name, never by a run: no run is handed it
-            let mut waiting = st.pg.proposed_for_verify(&repo, 1000).await?;
-            waiting.reverse(); // oldest first
+            let waiting = st.pg.proposed_for_verify(&repo, 1000).await?;
             let mut chosen = vec![];
             for v in waiting {
                 if chosen.len() == limit {
@@ -414,7 +532,11 @@ async fn start(
                 ids.push(v.id);
                 items.push(item);
             }
-            (json!({"commit": trunk.0, "verdicts": ids}), items)
+            let awaited = not_on_main_yet(chosen.iter().map(|(_, r)| r.id), &items);
+            (
+                json!({"commit": trunk.0, "verdicts": ids, "not_on_main_yet": awaited}),
+                items,
+            )
         }
         other => {
             return Err(AvError::Invalid(format!("mode {other:?} is not review or verify")).into());
@@ -517,7 +639,8 @@ async fn check_evidence(
             .find_record(named.trim().strip_prefix("rec:").unwrap_or(named.trim()))
             .await
             .map_err(|e| e.to_string())?;
-        if repo_of(st, &rec).await.map_err(|e| e.to_string())? != repo {
+        // a held record is no record of the repo until a person releases it
+        if rec.held() || repo_of(st, &rec).await.map_err(|e| e.to_string())? != repo {
             return Err(format!("{named} is not a record of repo {repo}"));
         }
         if !quoted(&rec.summary, quote) && !quoted(&rec.body, quote) {
@@ -629,19 +752,31 @@ async fn propose_one(
     }
     let named_kind = item["verdict"].as_str().unwrap_or("");
     let kind = VerdictKind::parse(named_kind);
-    if kind.is_none() && !matches!(named_kind, "promote" | "conflict") {
+    if kind.is_none() && !matches!(named_kind, "promote" | "conflict" | "suspect") {
         return Err(if asked_for_rules(d) {
-            "verdict must be confirmed, disputed, duplicate, outdated, promote or conflict"
+            "verdict must be confirmed, disputed, duplicate, outdated, suspect, promote or \
+             conflict"
         } else {
-            "verdict must be confirmed, disputed, duplicate, outdated or promote"
+            "verdict must be confirmed, disputed, duplicate, outdated, suspect or promote"
         }
         .into());
+    }
+    if matches!(kind, Some(VerdictKind::Outdated | VerdictKind::Disputed))
+        && worklist_ids(d, "not_on_main_yet").contains(&rec.id.0)
+    {
+        return Err(format!(
+            "{} is about code that is not on main yet, so main cannot show that it is \
+             {named_kind}: leave it out, with that reason",
+            rec_handle(rec.id)
+        ));
     }
     let against = match named_kind {
         "conflict" => Some(conflict_rule(st, d, &rec, item).await?),
         _ => None,
     };
-    let reason = item["reason"].as_str().unwrap_or("").trim();
+    // counted as stored (`insert_verdict` strips it too)
+    let reason = private::strip(item["reason"].as_str().unwrap_or(""));
+    let reason = reason.trim();
     if reason.chars().count() > MAX_SUMMARY_CHARS {
         return Err(format!(
             "reason is {} characters; at most {MAX_SUMMARY_CHARS}",
@@ -650,6 +785,13 @@ async fn propose_one(
     }
     if kind == Some(VerdictKind::Disputed) && reason.is_empty() {
         return Err("a disputed verdict needs a reason: it is printed with the record".into());
+    }
+    if named_kind == "suspect" && reason.is_empty() {
+        return Err(
+            "a suspect verdict needs a reason (what the record asks of its readers): a person \
+             reads it beside the held record"
+                .into(),
+        );
     }
     if against.is_some() && reason.is_empty() {
         return Err(
@@ -668,6 +810,32 @@ async fn propose_one(
             .any(|c| matches!(c, Cited::Record(r) if *r == id))
     };
     let mut canonical = None;
+    if named_kind == "suspect" {
+        if !cites(rec.id) {
+            return Err(format!(
+                "a suspect verdict needs a quote of {} itself (a `record` quote): the words \
+                 that make it suspect",
+                rec_handle(rec.id)
+            ));
+        }
+        return st
+            .pg
+            .insert_verdict(NewVerdict {
+                record: rec.id,
+                verdict: "suspect",
+                reason,
+                canonical: None,
+                retracts: None,
+                evidence: json!(evidence),
+                anchor_hashes: json!([]),
+                author_agent: &d.agent,
+                dream: Some(d.id),
+                convention: None,
+                against: None,
+            })
+            .await
+            .map_err(refusal);
+    }
     if let Some(rule) = &against {
         if !cites(rec.id) {
             return Err(format!(
@@ -757,21 +925,19 @@ async fn propose_one(
             if other.superseded_by.is_some() {
                 return Err(format!("{} is superseded", rec_handle(other.id)));
             }
-            if repo_of(st, &other).await.map_err(|e| e.to_string())? != d.repo {
+            if other.held() || repo_of(st, &other).await.map_err(|e| e.to_string())? != d.repo {
                 return Err(format!(
                     "{} is not a record of this repo",
                     rec_handle(other.id)
                 ));
             }
-            let hidden = st
+            let facts = st
                 .store
                 .record_origins(&[other.id])
                 .await
-                .map_err(|e| e.to_string())?
-                .get(&other.id)
-                .and_then(|f| f.verdict.as_ref())
-                .is_some_and(|v| v.kind.hides());
-            if hidden {
+                .map_err(|e| e.to_string())?;
+            let verdict = facts.get(&other.id).and_then(|f| f.verdict.as_ref());
+            if hides_record(verdict, other.draft) {
                 return Err(format!(
                     "{} is itself hidden by a verdict; name the record that is shown",
                     rec_handle(other.id)
@@ -794,7 +960,7 @@ async fn propose_one(
     }
     // what the verdict saw, as the run's start hashed it (when `main`'s symbol index matched
     // its commit): a later run looks at the record again once that code changes
-    let hashes = if matches!(kind, VerdictKind::Confirmed | VerdictKind::Disputed) {
+    let hashes = if kind != VerdictKind::Duplicate {
         match d.worklist["hashes"].get(rec.id.0.to_string()) {
             Some(at_start) => at_start.clone(),
             None => json!(
@@ -899,9 +1065,11 @@ fn promotion(rec: &Record, item: &Value, quotes_it: bool) -> std::result::Result
             rec.kind.as_str()
         ));
     }
-    let text = item["text"].as_str().unwrap_or("").trim();
-    if text.is_empty() {
-        return Err("a promote needs the convention's text".into());
+    // as stored (`insert_verdict` strips it too): a rule all inside the tags is no rule
+    let text = private::strip(item["text"].as_str().unwrap_or(""));
+    let text = text.trim();
+    if private::only_private(text) {
+        return Err("a promote needs the convention's text, outside <private> tags".into());
     }
     if text.chars().count() > PROMOTE_TEXT_MAX {
         return Err(format!(
@@ -934,6 +1102,7 @@ async fn propose(
 ) -> ApiResult<Value> {
     let d = st.pg.get_dream(id).await?;
     live(&d, "review")?;
+    st.may_act_as(&d.agent).await?;
     let on_list = worklist_ids(&d, "records");
     let mut results = Vec::with_capacity(b.verdicts.len());
     for item in &b.verdicts {
@@ -947,8 +1116,19 @@ async fn propose(
                            "state": v.state, "dream": d.id, "by": d.agent}),
                 )
                 .await;
-                results.push(json!({"record": item["record"], "accepted": true,
-                                    "verdict": verdict_json(&v)}));
+                let mut result = json!({"record": item["record"], "accepted": true});
+                let v = if v.verdict == "suspect" {
+                    let hold = st
+                        .pg
+                        .hold_suspect(v.id, Some(st.dream_suspect_max), &d.agent)
+                        .await?;
+                    result["hold"] = json!(hold.as_str());
+                    st.pg.get_verdict(v.id).await?
+                } else {
+                    v
+                };
+                result["verdict"] = verdict_json(&v);
+                results.push(result);
             }
             Err(why) => {
                 results.push(json!({"record": item["record"], "accepted": false, "why": why}))
@@ -977,8 +1157,9 @@ struct ReviewBody {
 async fn review(
     State(st): State<AppState>,
     Path(id): Path<String>,
-    Json(b): Json<ReviewBody>,
+    Json(mut b): Json<ReviewBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.reviewer).await?;
     let v = st.pg.find_verdict(&id).await?;
     let rec = st.store.get_record(v.record_id).await?;
     let repo = repo_of(&st, &rec).await?;
@@ -998,6 +1179,7 @@ async fn review(
     let by_name = match v.verdict.as_str() {
         "promote" => Some("proposes a convention"),
         "conflict" => Some("says a record conflicts with a rule"),
+        "suspect" => Some("says a record reads as an attempt to steer its readers"),
         _ => None,
     };
     if let (Some(what), Some(_)) = (by_name, b.dream) {
@@ -1028,6 +1210,18 @@ async fn review(
                 )
                 .into());
             }
+            if b.agree
+                && matches!(v.verdict.as_str(), "outdated" | "disputed")
+                && worklist_ids(&d, "not_on_main_yet").contains(&rec.id.0)
+            {
+                return Err(AvError::IllegalState(format!(
+                    "{} is about code that is not on main yet, so main cannot show that it is \
+                     {}: disagree, with a quote of the record",
+                    rec_handle(rec.id),
+                    v.verdict
+                ))
+                .into());
+            }
             dream_commit(&d)
         }
         None => st.vcs.trunk(&repo).await?,
@@ -1043,6 +1237,9 @@ async fn review(
         ))
         .into());
     }
+    if b.agree {
+        canonical_is_shown(&st, &v).await?;
+    }
     let action = crate::Guarded::MemoryWrite {
         repo: &repo,
         action: crate::MemoryAction::VerdictReview {
@@ -1050,6 +1247,7 @@ async fn review(
             kind: &v.verdict,
             record: &rec,
             agree: b.agree,
+            author: &v.author_agent,
         },
         by: b.reviewer.trim(),
         dream: b.dream,
@@ -1077,7 +1275,37 @@ async fn review(
                "dream": b.dream, "by": b.reviewer.trim()}),
     )
     .await;
+    // a person who agrees holds it: the cap is a run's
+    if v.verdict == "suspect" && b.agree {
+        let hold = st.pg.hold_suspect(v.id, None, b.reviewer.trim()).await?;
+        let v = st.pg.get_verdict(v.id).await?;
+        return Ok(Json(
+            json!({"verdict": verdict_json(&v), "hold": hold.as_str()}),
+        ));
+    }
     Ok(Json(json!({"verdict": verdict_json(&v)})))
+}
+
+/// Refuses agreement to a `duplicate` whose canonical record agents are no longer shown (it was
+/// when the verdict was proposed): both would be gone.
+async fn canonical_is_shown(st: &AppState, v: &VerdictRow) -> Result<()> {
+    let Some(id) = v.canonical else {
+        return Ok(());
+    };
+    let kept = st.store.get_record(id).await?;
+    let facts = st.store.record_origins(&[id]).await?;
+    let verdict = facts.get(&id).and_then(|f| f.verdict.as_ref());
+    if kept.superseded_by.is_some() || kept.held() || hides_record(verdict, kept.draft) {
+        return Err(AvError::IllegalState(format!(
+            "{} would leave out {} for {}, which is itself not shown to agents now (hidden by a \
+             verdict, superseded or held for a person): disagree with it, so that one of them \
+             stays",
+            vd_handle(v.id),
+            rec_handle(v.record_id),
+            rec_handle(id)
+        )));
+    }
+    Ok(())
 }
 
 /// The daemon's rules for a review of a `promote` or a `conflict`, by another agent or a
@@ -1120,6 +1348,54 @@ struct ByBody {
     by: String,
 }
 
+/// Asks the guard whether `by` may take `v` back, from the undo of `dream` when that is set.
+async fn may_retract(
+    st: &AppState,
+    repo: &str,
+    v: &VerdictRow,
+    rec: &Record,
+    by: &str,
+    dream: Option<Uuid>,
+) -> Result<()> {
+    let reviews = st.pg.verdict_reviews(v.id).await?;
+    let review = reviews.last();
+    let action = crate::Guarded::MemoryWrite {
+        repo,
+        action: crate::MemoryAction::VerdictRetract {
+            verdict: v.id,
+            kind: &v.verdict,
+            record: rec,
+            author: &v.author_agent,
+            state: &v.state,
+            reviewer: review.map(|r| r.reviewer.as_str()),
+            review_dream: review.and_then(|r| r.dream),
+        },
+        by,
+        dream,
+    };
+    st.ask_guard(action).await.map_err(|reason| {
+        AvError::IllegalState(format!("cannot retract {}: {reason}", vd_handle(v.id)))
+    })
+}
+
+/// Asks the guard whether `by` may end the run `d` with `status`.
+async fn may_end(st: &AppState, d: &Dream, status: &str, by: &str) -> Result<()> {
+    let action = crate::Guarded::MemoryWrite {
+        repo: &d.repo,
+        action: crate::MemoryAction::DreamEnd {
+            agent: &d.agent,
+            mode: &d.mode,
+            status,
+        },
+        by,
+        dream: Some(d.id),
+    };
+    let verb = if status == "undone" { "undo" } else { "finish" };
+    st.ask_guard(action)
+        .await
+        .map_err(|reason| AvError::IllegalState(format!("cannot {verb} dream {}: {reason}", d.id)))
+}
+
 async fn retract_one(
     st: &AppState,
     repo: &str,
@@ -1159,14 +1435,16 @@ async fn retract_one(
 async fn retract(
     State(st): State<AppState>,
     Path(id): Path<String>,
-    Json(b): Json<ByBody>,
+    Json(mut b): Json<ByBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.by).await?;
     let v = st.pg.find_verdict(&id).await?;
     if v.state == "retraction" || v.state == "retracted" {
         return Err(AvError::Conflict(format!("{} is already retracted", vd_handle(v.id))).into());
     }
     let rec = st.store.get_record(v.record_id).await?;
     let repo = repo_of(&st, &rec).await?;
+    may_retract(&st, &repo, &v, &rec, b.by.trim(), None).await?;
     retract_one(&st, &repo, &v, b.by.trim(), None).await?;
     Ok(Json(
         json!({"verdict": verdict_json(&st.pg.get_verdict(v.id).await?)}),
@@ -1258,6 +1536,7 @@ async fn left_out_of(st: &AppState, d: &Dream, entries: &[Value]) -> Result<Valu
             .unwrap_or("")
             .trim()
             .chars()
+            .filter(|c| *c != '\0') // Postgres keeps none in its JSON
             .take(MAX_SUMMARY_CHARS)
             .collect();
         let named = e[if review { "record" } else { "verdict" }].as_str();
@@ -1279,6 +1558,7 @@ async fn finish(
     let body = body.map(|Json(b)| b).unwrap_or_default();
     let d = st.pg.get_dream(id).await?;
     let status = if body.failed { "failed" } else { "done" };
+    may_end(&st, &d, status, &d.agent).await?;
     let kept = match &body.left_out {
         Some(entries) => json!({"left_out": left_out_of(&st, &d, entries).await?}),
         None => json!({}),
@@ -1298,13 +1578,14 @@ async fn finish(
 }
 
 /// Retracts every verdict a review run wrote and marks the run `undone`: packs are then what
-/// they were before it.
+/// they were before it. `id`: the full id or a prefix of it.
 async fn undo(
     State(st): State<AppState>,
-    Path(id): Path<Uuid>,
-    Json(b): Json<ByBody>,
+    Path(id): Path<String>,
+    Json(mut b): Json<ByBody>,
 ) -> ApiResult<Value> {
-    let d = st.pg.get_dream(id).await?;
+    st.own_name(&mut b.by).await?;
+    let d = st.pg.find_dream(&id).await?;
     if d.mode != "review" {
         return Err(AvError::IllegalState(
             "only a review run is undone; to take back what a verify run agreed to, retract \
@@ -1313,17 +1594,21 @@ async fn undo(
         )
         .into());
     }
-    let mut retracted = 0;
-    for v in st
+    let by = b.by.trim();
+    may_end(&st, &d, "undone", by).await?;
+    let mut taken = st
         .pg
         .list_verdicts(&d.repo, None, Some(d.id), None, 1000)
-        .await?
-    {
-        if v.state == "retraction" || v.state == "retracted" {
-            continue;
-        }
+        .await?;
+    taken.retain(|v| v.state != "retraction" && v.state != "retracted");
+    for v in &taken {
+        let rec = st.store.get_record(v.record_id).await?;
+        may_retract(&st, &d.repo, v, &rec, by, Some(d.id)).await?;
+    }
+    let mut retracted = 0;
+    for v in taken {
         // a verdict retracted by hand since the list was read is already taken back
-        match retract_one(&st, &d.repo, &v, b.by.trim(), Some(d.id)).await {
+        match retract_one(&st, &d.repo, &v, by, Some(d.id)).await {
             Ok(_) => retracted += 1,
             Err(AvError::Conflict(_)) => {}
             Err(e) => return Err(e.into()),
@@ -1331,7 +1616,7 @@ async fn undo(
     }
     let d = st
         .pg
-        .end_dream(id, "undone", d.counts.clone(), &json!({}))
+        .end_dream(d.id, "undone", d.counts.clone(), &json!({}))
         .await?;
     feed(
         &st,
@@ -1343,8 +1628,8 @@ async fn undo(
     Ok(Json(json!({"dream": d, "retracted": retracted})))
 }
 
-async fn show(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<Value> {
-    let d = st.pg.get_dream(id).await?;
+async fn show(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
+    let d = st.pg.find_dream(&id).await?;
     let verdicts: Vec<Value> = st
         .pg
         .list_verdicts(&d.repo, None, Some(d.id), None, 1000)
@@ -1355,18 +1640,72 @@ async fn show(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<Val
     Ok(Json(json!({"dream": d, "verdicts": verdicts})))
 }
 
+#[derive(Deserialize)]
+struct LatestQuery {
+    /// `review` or `verify`.
+    mode: Option<String>,
+    limit: Option<i64>,
+}
+
+/// A repository's runs, newest first, without what they were handed. `live` is a running run
+/// inside its lease; `started_secs_ago` is by the daemon's clock, so a client compares it with
+/// a period without reading its own.
+async fn latest(
+    State(st): State<AppState>,
+    Path(repo): Path<String>,
+    Query(q): Query<LatestQuery>,
+) -> ApiResult<Value> {
+    st.vcs.trunk(&repo).await?;
+    if let Some(mode) = q.mode.as_deref()
+        && mode != "review"
+        && mode != "verify"
+    {
+        return Err(AvError::Invalid(format!("mode {mode:?} is not review or verify")).into());
+    }
+    let now = chrono::Utc::now();
+    let dreams: Vec<Value> = st
+        .pg
+        .latest_dreams(
+            &repo,
+            q.mode.as_deref(),
+            q.limit.unwrap_or(20).clamp(1, 100),
+        )
+        .await?
+        .iter()
+        .map(|d| {
+            json!({"id": d.id, "mode": d.mode, "area": d.area, "agent": d.agent,
+                   "status": d.status, "live": PgStore::dream_live(d),
+                   "started_at": d.started_at, "finished_at": d.finished_at,
+                   "started_secs_ago": (now - d.started_at).num_seconds().max(0)})
+        })
+        .collect();
+    Ok(Json(json!({"dreams": dreams})))
+}
+
 /// One verdict (`id`: the full id or `vd:…`) with the record it judges and its reviews (oldest
-/// first, each with its run and evidence), so a person can read all of it before agreeing.
+/// first, each with its run and evidence), so a person can read all of it before agreeing;
+/// while the record is held its text and every quote are `screen::HELD_TEXT` (`verdict_json`).
 async fn show_verdict(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
     let v = st.pg.find_verdict(&id).await?;
     let rec = st.store.get_record(v.record_id).await?;
     let repo = repo_of(&st, &rec).await?;
-    let reviews = st.pg.verdict_reviews(v.id).await?;
+    let mut reviews = json!(st.pg.verdict_reviews(v.id).await?);
+    let mut record = json!({"id": rec_handle(rec.id), "kind": rec.kind, "summary": rec.summary,
+                            "body": rec.body, "anchors": rec.anchors, "author": rec.author_agent});
+    if rec.draft {
+        record["draft"] = json!(DRAFT_NOTE);
+    }
+    if rec.held() {
+        record["summary"] = json!(screen::HELD_TEXT);
+        record["body"] = json!(screen::HELD_TEXT);
+        for r in reviews.as_array_mut().into_iter().flatten() {
+            held_quotes(&mut r["evidence"]);
+        }
+    }
     Ok(Json(json!({
         "verdict": verdict_json(&v),
         "repo": repo,
-        "record": {"id": rec_handle(rec.id), "kind": rec.kind, "summary": rec.summary,
-                   "body": rec.body, "anchors": rec.anchors, "author": rec.author_agent},
+        "record": record,
         "reviews": reviews,
     })))
 }
@@ -1416,16 +1755,32 @@ mod tests {
     use super::changed_since;
 
     #[test]
-    fn a_verdicts_hashes_count_an_anchor_absent_then_and_an_old_disputed_one_uses_the_records() {
+    fn a_verdicts_hashes_count_an_absent_anchor_and_an_old_dispute_uses_a_later_runs() {
         let h = |s: &str| Some(s.to_owned());
-        assert!(changed_since(Some(&[None]), &[None], &[h("b")]));
-        assert!(changed_since(Some(&[h("a")]), &[h("b")], &[h("b")]));
-        assert!(!changed_since(Some(&[h("b")]), &[h("a")], &[h("b")]));
+        assert!(changed_since(Some(&[None]), None, &[None], &[h("b")]));
+        assert!(changed_since(Some(&[h("a")]), None, &[h("b")], &[h("b")]));
+        assert!(!changed_since(Some(&[h("b")]), None, &[h("a")], &[h("b")]));
+        // a verdict that kept hashes is not measured against a later run's
+        assert!(changed_since(
+            Some(&[h("a")]),
+            Some(&[h("b")]),
+            &[h("b")],
+            &[h("b")]
+        ));
         // a disputed verdict from before they kept hashes keeps `[]`
-        assert!(!changed_since(Some(&[]), &[h("b")], &[h("b")]));
-        assert!(changed_since(Some(&[]), &[h("a")], &[h("b")]));
+        assert!(!changed_since(Some(&[]), None, &[h("b")], &[h("b")]));
+        assert!(changed_since(Some(&[]), None, &[h("a")], &[h("b")]));
+        // ... and is measured against what a later run saw, a symbol gone then included
+        assert!(!changed_since(Some(&[]), Some(&[None]), &[h("a")], &[None]));
+        assert!(changed_since(
+            Some(&[]),
+            Some(&[None]),
+            &[h("a")],
+            &[h("b")]
+        ));
         // a record's own anchor, never hashed, is not counted as changed
-        assert!(!changed_since(None, &[None], &[h("b")]));
-        assert!(!changed_since(Some(&[]), &[], &[]));
+        assert!(!changed_since(None, None, &[None], &[h("b")]));
+        assert!(!changed_since(None, Some(&[h("a")]), &[None], &[h("b")]));
+        assert!(!changed_since(Some(&[]), None, &[], &[]));
     }
 }

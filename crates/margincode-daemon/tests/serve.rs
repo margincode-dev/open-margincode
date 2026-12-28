@@ -1,7 +1,7 @@
 //! `serve_with` / `run_with`: the daemon's start-up as a library call, so a binary built on
 //! Margincode starts like `margincode-daemon` and adds its own routes and migrations.
 
-use crate::common::{HANG, eventually};
+use crate::common::{HANG, call, eventually, git};
 
 use axum::Router;
 use axum::extract::State;
@@ -14,8 +14,12 @@ use tokio::net::TcpListener;
 static EXT: sqlx::migrate::Migrator = sqlx::migrate!("./tests/ext_migrations");
 
 fn config(db: &TestDb, dir: &std::path::Path, token: Option<&str>) -> Config {
+    config_at(Some(db.url.clone()), dir, token)
+}
+
+fn config_at(database_url: Option<String>, dir: &std::path::Path, token: Option<&str>) -> Config {
     Config {
-        database_url: Some(db.url.clone()),
+        database_url,
         pg_dir: dir.join("pg"),
         pg_install_dir: None,
         store_root: dir.join("store"),
@@ -115,6 +119,69 @@ async fn serve_with_serves_core_and_extension_routes_and_runs_extension_migratio
     served.unwrap();
 }
 
+/// What `rehash_newly_read` does is in `tests/follow.rs`; here, that a start does it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_puts_a_functions_own_hash_on_a_note_from_before_its_language_was_read() {
+    let db = TestDb::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("a.js"), "function a() {}\nfunction b() {}\n").unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    git(&src, &["add", "-A"]);
+    git(&src, &["commit", "-qm", "init"]);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let hash = "SELECT content_hash FROM anchors WHERE symbol IS NOT NULL";
+    let file = "SELECT content_hash FROM anchors WHERE symbol IS NULL";
+    let (own, owned) = tokio::sync::oneshot::channel::<String>();
+
+    let server = serve_with(
+        config(&db, dir.path(), None),
+        listener,
+        |state: AppState| async move {
+            let app = margincode_daemon::router(state.clone());
+            let repo = serde_json::json!({"name": "demo", "git_source": src});
+            let (status, r) = call(&app, "POST", "/v1/repos", Some(repo)).await;
+            assert_eq!(status, 200, "{r}");
+            let note = serde_json::json!({"kind": "note", "summary": "b is empty", "agent": "x",
+                "anchors": [{"path": "a.js"}, {"path": "a.js", "symbol": "b"}]});
+            let (status, r) = call(&app, "POST", "/v1/repos/demo/records", Some(note)).await;
+            assert_eq!(status, 200, "{r}");
+            let pool = state.pool();
+            let now: String = sqlx::query_scalar(hash).fetch_one(pool).await?;
+            own.send(now).unwrap();
+            for old in [
+                "DELETE FROM symbols",
+                "DELETE FROM index_files",
+                &format!("UPDATE anchors SET content_hash = ({file})"),
+            ] {
+                sqlx::query(old).execute(pool).await?;
+            }
+            Ok::<_, BoxError>((state, Router::new()))
+        },
+        async move {
+            let _ = stopped.await;
+        },
+    );
+    let client = async {
+        wait_up(addr).await;
+        assert_eq!(get_raw(addr, "/healthz", None).await.0, 200);
+        let pool = sqlx::PgPool::connect(&db.url).await.unwrap();
+        let read =
+            async |sql: &str| -> String { sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap() };
+        let own = owned.await.unwrap();
+        assert_ne!(read(file).await, own);
+        assert_eq!(read(hash).await, own);
+        stop.send(()).unwrap();
+    };
+    let (served, ()) = tokio::time::timeout(HANG, async { tokio::join!(server, client) })
+        .await
+        .expect("daemon stops on the shutdown future");
+    served.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_error_from_customize_stops_start_up_before_serving() {
     let db = TestDb::new().await;
@@ -178,4 +245,229 @@ async fn customize_can_watch_for_the_daemons_shutdown() {
         .await
         .expect("daemon stops on the shutdown future");
     served.unwrap();
+}
+
+/// The vector index is made from Postgres, and a backup leaves it out: one that comes up empty is
+/// filled again without anyone asking.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_daemon_that_starts_on_an_empty_vector_index_fills_it() {
+    use margincode_core::{IntentStore, NewTask, RecordKind, SemanticKind};
+    use margincode_semantic::{Embedder, MemoryIndex, ScriptedEmbedder, VectorIndex};
+    use std::sync::Arc;
+
+    let db = TestDb::new().await;
+    let store = margincode_store::PgStore::connect(&db.url).await.unwrap();
+    let task = NewTask {
+        repo: "demo".into(),
+        title: "Prices".into(),
+        goal: "g".into(),
+        owner_agent: "a".into(),
+    };
+    let task = store.create_task(task).await.unwrap();
+    let note = margincode_core::NewRecord {
+        task_id: task.id,
+        kind: RecordKind::Note,
+        summary: "prices are in cents".into(),
+        body: String::new(),
+        change_id: None,
+        supersedes: None,
+        author_agent: "a".into(),
+        anchors: vec![],
+        draft: false,
+        source: None,
+        outside: None,
+    };
+    store.add_record(note).await.unwrap();
+    store.clear_outbox(None).await.unwrap(); // it was embedded, before the index was lost
+
+    let (embedder, memory) = (ScriptedEmbedder::new(8), MemoryIndex::new());
+    let asked = embedder
+        .embed(&["prices are in cents".into()])
+        .await
+        .unwrap()
+        .remove(0);
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let vectors = memory.clone();
+    let server = serve_with(
+        config(&db, dir.path(), None),
+        listener,
+        move |state: AppState| async move {
+            let state = state.with_index_backend(Arc::new(embedder), Arc::new(vectors));
+            Ok::<_, BoxError>((state, Router::new()))
+        },
+        async move {
+            let _ = stopped.await;
+        },
+    );
+    let client = async move {
+        eventually("the old note to be in the index", async || {
+            let hits = memory.search(SemanticKind::Record, "demo", &asked, 5).await;
+            hits.is_ok_and(|hits| hits.len() == 1)
+        })
+        .await;
+        stop.send(()).unwrap();
+    };
+    let (served, ()) = tokio::time::timeout(HANG, async { tokio::join!(server, client) })
+        .await
+        .expect("daemon stops on the shutdown future");
+    served.unwrap();
+}
+
+#[test]
+fn daemon_version_and_help_exit_without_opening_db_or_port() {
+    let run = |args: &[&str]| {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_margincode-daemon"))
+            .args(args)
+            .env("AV_DATABASE_URL", "postgres://127.0.0.1:1/nope")
+            .env("AV_LISTEN", "not-a-valid-listen-addr")
+            .env("AV_ASK_LEVEL", "invalid-level")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let started = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if started.elapsed() > std::time::Duration::from_secs(5) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("margincode-daemon {args:?} hung instead of exiting");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        child.wait_with_output().unwrap()
+    };
+
+    for flag in ["--version", "-V"] {
+        let out = run(&[flag]);
+        assert!(
+            out.status.success(),
+            "{flag} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            stdout.trim(),
+            format!("margincode-daemon {}", env!("CARGO_PKG_VERSION")),
+            "{flag}: {stdout}"
+        );
+    }
+
+    for flag in ["--help", "-h"] {
+        let out = run(&[flag]);
+        assert!(
+            out.status.success(),
+            "{flag} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("--version"), "{flag}: {stdout}");
+    }
+
+    let bad = run(&["--unknown-flag"]);
+    assert!(!bad.status.success(), "unexpected flag should fail");
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(stderr.contains("--version"), "{stderr}");
+}
+
+/// Lite mode in `dir`, on the Postgres installed in `install`, with a table of its own.
+fn lite(
+    dir: &std::path::Path,
+    install: std::path::PathBuf,
+    listener: TcpListener,
+    stopped: tokio::sync::oneshot::Receiver<()>,
+) -> impl Future<Output = Result<(), BoxError>> {
+    let mut cfg = config_at(None, dir, None);
+    cfg.pg_install_dir = Some(install);
+    serve_with(
+        cfg,
+        listener,
+        |state: AppState| async move {
+            sqlx::query("CREATE TABLE kept (n int)")
+                .execute(state.pool())
+                .await?;
+            Ok::<_, BoxError>((state, Router::new().route("/keep", get(keep))))
+        },
+        async move {
+            let _ = stopped.await;
+        },
+    )
+}
+
+async fn keep(State(st): State<AppState>) -> Result<String, axum::http::StatusCode> {
+    sqlx::query_scalar::<_, i64>(
+        "WITH added AS (INSERT INTO kept VALUES (1) RETURNING n)
+         SELECT (SELECT count(*) FROM kept) + (SELECT count(*) FROM added)",
+    )
+    .fetch_one(st.pool())
+    .await
+    .map(|n| n.to_string())
+    .map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+/// What `docker run` does without an init process: the server, once its starter has ended, is a
+/// child of this process, which has to reap it.
+#[cfg(target_os = "linux")]
+fn adopt_orphans() {
+    // SAFETY: PR_SET_CHILD_SUBREAPER reads only its integer argument
+    assert_eq!(0, unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) });
+}
+#[cfg(not(target_os = "linux"))]
+fn adopt_orphans() {}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lite_modes_postgres_is_started_again_when_it_dies() {
+    let Some(install) = crate::embedded_pg::install_dir() else {
+        return;
+    };
+    adopt_orphans();
+    let dir = crate::embedded_pg::home();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = lite(dir.path(), install.into(), listener, stopped);
+    let client = async {
+        assert_eq!(get_raw(addr, "/keep", None).await, (200, "1".into()));
+        crate::embedded_pg::kill(&dir.path().join("pg"));
+        let died = std::time::Instant::now();
+        eventually("a second row", async || {
+            get_raw(addr, "/keep", None).await == (200, "2".into())
+        })
+        .await;
+        assert!(died.elapsed().as_secs() < 15, "{:?}", died.elapsed());
+        stop.send(()).unwrap();
+    };
+    let (served, ()) = tokio::time::timeout(HANG, async { tokio::join!(server, client) })
+        .await
+        .expect("the daemon stops on the shutdown future");
+    served.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_daemon_ends_with_an_error_when_its_postgres_cannot_be_started_again() {
+    let Some(install) = crate::embedded_pg::install_dir() else {
+        return;
+    };
+    adopt_orphans();
+    let dir = crate::embedded_pg::home();
+    let link = dir.path().join("install");
+    std::os::unix::fs::symlink(&install, &link).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (_stop, stopped) = tokio::sync::oneshot::channel();
+    let server = lite(dir.path(), link.clone(), listener, stopped);
+    let client = async {
+        assert_eq!(get_raw(addr, "/keep", None).await, (200, "1".into()));
+        std::fs::remove_file(&link).unwrap();
+        crate::embedded_pg::kill(&dir.path().join("pg"));
+        std::future::pending::<()>().await
+    };
+    let err = tokio::time::timeout(HANG, async {
+        tokio::select! { served = server => served, () = client => unreachable!() }
+    })
+    .await
+    .expect("the daemon ends")
+    .unwrap_err();
+    assert!(err.to_string().contains("start again"), "{err}");
 }

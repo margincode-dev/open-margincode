@@ -51,6 +51,25 @@ pub const GOAL_LEADS: usize = 2;
 /// about 1.42 and may sort below an unchanged record anchored on a seed symbol (1.58 to 2.0 for
 /// a note, decision or attempt just written). See `assemble::lead_goal_matches`.
 pub const GOAL_LEAD_SCORE: f32 = 1.0 + SEED_BONUS;
+/// A session with no task and no focus has nothing to match records against, and the kind weighs
+/// more than the age: from about 20 decisions and dead ends on, a note written a moment ago was
+/// not in the pack. So this many of the newest records lead it, at `GOAL_LEAD_SCORE` before
+/// their `record_factor`. See `assemble::lead_newest`.
+pub const NEWEST_LEADS: usize = 3;
+/// While a project has no more records of agents than these, all of which lead, what its import
+/// brought comes right after them (`day_one::leads`), below any lead and above the rest.
+pub const DAY_ONE_SCORE: f32 = 1.0;
+/// How many commits' notes, newest first, the day-one leads are chosen from.
+pub const DAY_ONE_SCAN: usize = 200;
+/// Another task's record that is anchored away from the task's code, or on nothing, stays in
+/// History only when it shares a word with the goal (`relevance::word_matches`) or is
+/// one of this many such records most similar to it. The rest are left out of the pack, not
+/// ranked down: an agent uses little of the memory it is handed, and a weak record costs a
+/// line in the footer at least. See `assemble::leave_out_weak_records`.
+pub const FAR_RECORD_HITS: usize = SEMANTIC_LIMIT;
+/// A pack of fewer tokens has no `Nothing known here` line: it is a look at code, and the line
+/// cost it a symbol (`margincode-bench`'s retrieval gate at 300 and 450 tokens).
+pub const NOTHING_KNOWN_MIN_BUDGET: u32 = 600;
 pub const SEMANTIC_TIMEOUT: Duration = Duration::from_millis(150);
 /// Hop distance assigned to anything not connected to the seeds.
 pub const FAR_HOPS: u8 = 3;
@@ -118,6 +137,11 @@ pub const CHANGED_FACTOR: f32 = 0.7;
 /// Records mined from git history (`margincode_core::history::MINED_AUTHOR`) rank below what agents wrote: a
 /// commit message says what changed more than why, and on import all are brand new, so recency would put them first.
 pub const MINED_FACTOR: f32 = 0.5;
+/// On top of `MINED_FACTOR`, for a commit's note whose files are all gone.
+pub const GONE_FACTOR: f32 = 0.5;
+/// A draft no verdict confirmed (`Record::draft`) ranks as a mined record does: it is the agent's
+/// closing words copied by av, which nobody checked.
+pub const DRAFT_FACTOR: f32 = 0.5;
 /// Another task's intent restates that task's goal, which is often worded like ours, so
 /// semantic search ranks it high; it is rarely what an agent needs, so it ranks lower.
 pub const FOREIGN_INTENT_FACTOR: f32 = 0.4;
@@ -134,6 +158,14 @@ pub fn is_test_path(path: &str) -> bool {
             ".test.tsx",
             ".spec.ts",
             ".spec.tsx",
+            ".test.js",
+            ".test.jsx",
+            ".test.mjs",
+            ".test.cjs",
+            ".spec.js",
+            ".spec.jsx",
+            ".spec.mjs",
+            ".spec.cjs",
         ]
         .iter()
         .any(|suffix| file.ends_with(suffix))
@@ -314,6 +346,7 @@ mod tests {
             "pkg/test_util.py",
             "src/a_test.rs",
             "web/app.test.ts",
+            "web/app.spec.jsx",
             "web/__tests__/a.ts",
         ] {
             assert!(is_test_path(p), "{p}");

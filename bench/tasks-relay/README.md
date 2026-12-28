@@ -36,9 +36,9 @@ The first run (2026-10-28, without `cold`) solved every task in every arm: `base
 The tasks use DeepSeek's Anthropic-compatible API (`deepseek-flash`) to keep a full run under
 about $4. Claude Code cannot price it, so `--price-per-mtok` gives the prices
 (`input,cache_write,cache_read,output`, dollars per million tokens; DeepSeek bills cache writes as
-plain input) and `--max-budget-usd` is not passed. `--session-cap-usd` then only sets what the
-budget check reserves for the next session (`max_turns` = 30 is the real limit), so set it near a
-pilot session's cost. Check the real spend against
+plain input) and `--max-budget-usd` is not passed (unless `--hard-cap-usd`, see
+[`../README.md`](../README.md)). `--session-cap-usd` then only sets what the budget check reserves
+for the next session (`max_turns` = 30 is the real limit), so set it near a pilot session's cost. Check the real spend against
 `GET https://api.deepseek.com/user/balance` before and after.
 
 ```bash

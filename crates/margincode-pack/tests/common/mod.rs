@@ -200,6 +200,9 @@ pub fn record(
         supersedes: None,
         author_agent: "claude".into(),
         anchors,
+        draft: false,
+        source: None,
+        outside: None,
     }
 }
 
@@ -220,6 +223,8 @@ pub fn req(task: &Task, budget: u32, session: &str) -> PackRequest {
         code: CodeDetail::Full,
         map: true,
         max_code: None,
+        remote_checkout: false,
+        own_checkout: false,
     }
 }
 

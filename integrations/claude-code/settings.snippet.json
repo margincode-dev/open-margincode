@@ -1,7 +1,18 @@
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "__AV_HOOKS__/session-start.sh" }] }
+      {
+        "hooks": [
+          { "type": "command", "command": "__AV_HOOKS__/session-start.sh" },
+          {
+            "type": "command",
+            "command": "__AV_HOOKS__/idle.sh",
+            "timeout": 3060,
+            "async": true,
+            "asyncRewake": true
+          }
+        ]
+      }
     ],
     "PreToolUse": [
       {
@@ -13,10 +24,31 @@
       {
         "matcher": "Edit|Write|MultiEdit",
         "hooks": [{ "type": "command", "command": "__AV_HOOKS__/post-edit.sh" }]
+      },
+      {
+        "matcher": "^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$",
+        "hooks": [{ "type": "command", "command": "__AV_HOOKS__/outside.sh" }]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$",
+        "hooks": [{ "type": "command", "command": "__AV_HOOKS__/outside.sh" }]
       }
     ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "__AV_HOOKS__/stop.sh" }] }
+      {
+        "hooks": [
+          { "type": "command", "command": "__AV_HOOKS__/stop.sh" },
+          {
+            "type": "command",
+            "command": "__AV_HOOKS__/idle.sh",
+            "timeout": 3060,
+            "async": true,
+            "asyncRewake": true
+          }
+        ]
+      }
     ]
   }
 }

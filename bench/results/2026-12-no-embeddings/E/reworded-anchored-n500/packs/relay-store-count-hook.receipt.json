@@ -1,0 +1,175 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-14T00:05:04.844769+00:00",
+  "head_change": "bb210c8338530974d6daa9858f974255dc87beea",
+  "id": "rcp:087ac403",
+  "items": [
+    {
+      "id": "task:relay-store-count",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 91
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "rec:0b8b7351",
+      "reason": "goal-lead",
+      "score": 2.0313189029693604,
+      "source": null,
+      "tier": "summary",
+      "tokens": 53
+    },
+    {
+      "id": "rec:b61ea02f",
+      "reason": "goal-lead",
+      "score": 2.030017852783203,
+      "source": null,
+      "tier": "summary",
+      "tokens": 47
+    },
+    {
+      "id": "rec:8f926dfb",
+      "reason": "semantic",
+      "score": 0.6613976955413818,
+      "source": null,
+      "tier": "handle",
+      "tokens": 30
+    },
+    {
+      "id": "rec:18ac33e3",
+      "reason": "semantic",
+      "score": 0.6605620980262756,
+      "source": null,
+      "tier": "handle",
+      "tokens": 29
+    },
+    {
+      "id": "sym:9898",
+      "reason": "lexical",
+      "score": 0.7704545259475708,
+      "source": [
+        "tallyho/store/base.py",
+        39,
+        41
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:9905",
+      "reason": "lexical",
+      "score": 0.770024836063385,
+      "source": [
+        "tallyho/store/jsonfile.py",
+        47,
+        54
+      ],
+      "tier": "handle",
+      "tokens": 23
+    },
+    {
+      "id": "sym:9899",
+      "reason": "lexical",
+      "score": 0.7568038702011108,
+      "source": [
+        "tallyho/store/jsonfile.py",
+        14,
+        72
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:9893",
+      "reason": "lexical",
+      "score": 0.7504920959472656,
+      "source": [
+        "tallyho/store/base.py",
+        17,
+        41
+      ],
+      "tier": "full",
+      "tokens": 26
+    },
+    {
+      "id": "sym:9909",
+      "reason": "semantic",
+      "score": 0.5625,
+      "source": [
+        "tallyho/store/memory.py",
+        12,
+        46
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:9916",
+      "reason": "semantic",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/store/scan.py",
+        23,
+        24
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:9911",
+      "reason": "semantic",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/store/memory.py",
+        18,
+        26
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:9915",
+      "reason": "lexical",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/store/scan.py",
+        10,
+        20
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:9858",
+      "reason": "lexical",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/pricing/discounts.py",
+        22,
+        23
+      ],
+      "tier": "handle",
+      "tokens": 22
+    }
+  ],
+  "omitted": [
+    "- rec:271f77a6 attempt, open: Tried calling `RecordStore.put` twice to force a refresh; the second c…",
+    "- rec:01ea0aa7 attempt, open: Wrapping `RecordStore` in a bare try/except with a retry loop hid the…",
+    "- rec:16b6d8b3 attempt, open: Caching what `MemoryStore.list_page` returns in a module-level dict br…",
+    "- rec:9e03723e attempt, open: Wrapping `RecordStore.delete` in a bare try/except with a retry loop h…",
+    "- rec:37b3e3e3 attempt, open: Wrapping `count_records` in a bare try/except with a retry loop hid th…"
+  ],
+  "packer_version": 18,
+  "session": "72f4513c-4541-45f1-94c7-991588ccad05",
+  "task_id": "df734336-1573-42dd-9a08-a2c95e1438f1",
+  "tokens": 707
+}

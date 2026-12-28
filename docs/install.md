@@ -4,13 +4,115 @@ The one-line installer in the [README](../README.md) is the shortest route. Thes
 channels, all built from the same release assets
 (`margincode-v<version>-<target>.tar.gz`, with `margincode`, `av` and `margincode-daemon`).
 
-The Linux binaries are built on Ubuntu 24.04 and need glibc 2.39 or newer. On an older system
-(Ubuntu 22.04 has 2.35) they install and then stop with ``version `GLIBC_2.39' not found``;
-build from source there (`cargo build --release -p margincode-cli -p margincode-daemon`).
+The one-line install works on Ubuntu 22.04, Debian 12, Amazon Linux 2023 and newer. The binaries
+themselves need only glibc 2.28 (Debian 11, RHEL 8), but the daemon's own Postgres needs glibc 2.34
+and GCC 12's `libstdc++`: on Debian 11 or RHEL 8 and 9, use [Docker](#docker) or give the daemon
+another server with `AV_DATABASE_URL`. Releases up to 0.0.12 need glibc 2.39 (Ubuntu 24.04): elsewhere
+they install and then stop with ``version `GLIBC_2.39' not found``. Where the binaries do not run at
+all (Alpine, say), use Docker or build from source
+(`cargo build --release -p margincode-cli -p margincode-daemon`).
+
+It installs into `~/.local/bin`, as `npx margincode@latest install` does. When that is not on `PATH`, it adds a line to the start-up file of
+zsh or bash, so that a new terminal, and an agent started from it, finds `av`;
+`MARGINCODE_NO_MODIFY_PATH=1` leaves the file alone.
+
+macOS has builds for Apple silicon and, from 0.0.13, Intel
+(`x86_64-apple-darwin`); every route below picks the right one. The binaries are not signed or
+notarized: `curl`, npm, Homebrew and cargo-binstall do not mark a download as quarantined, so
+Gatekeeper lets them run. An archive downloaded with a browser is quarantined; run
+`xattr -d com.apple.quarantine margincode av margincode-daemon` after unpacking it.
+
+## Windows
+
+Windows gets the CLI (`margincode.exe` and `av.exe`); `margincode-daemon` has no Windows build.
+In PowerShell (5.1 or 7):
+
+```powershell
+irm https://open.margincode.dev/install.ps1 | iex
+```
+
+`scripts/install.ps1` downloads the newest release's zip and its `.sha256` from GitHub Releases,
+checks the SHA-256 (nothing is installed on a mismatch), copies the two programs into
+`%LOCALAPPDATA%\margincode\bin` and puts that folder first in your user `PATH`, so that an older `av`
+elsewhere does not run instead (it names one that it finds). `MARGINCODE_VERSION`
+picks a release tag, `MARGINCODE_INSTALL_DIR` another folder, and `MARGINCODE_NO_MODIFY_PATH=1`
+leaves `PATH` alone. Windows on Arm installs the x64 build, which runs emulated.
+
+With Scoop, from this repository's `bucket/margincode.json` (updated for each release like the
+Homebrew formula):
+
+```powershell
+scoop bucket add margincode https://github.com/margincode-dev/open-margincode
+scoop install margincode/margincode
+```
+
+`npx margincode@latest install` works on Windows too, and installs the same two programs.
+
+Then point `av` at a daemon. One of:
+
+- **Margincode Cloud:** `av login https://ADDRESS`, with the address in your invitation, then
+  `av send` in your repository.
+- **Docker Desktop:** the [Docker](#docker) command below, then `av init` in your repository; see
+  "Native av.exe on Windows" in the [reference](reference.md) for the mounts a Windows checkout
+  needs.
+- **WSL:** it has a copy of `av` of its own, which this does not touch. Run everything in Linux instead: `curl -fsSL https://open.margincode.dev/install.sh | sh`
+  inside your WSL distribution (for 0.0.12 and older, Ubuntu 24.04 or newer), then `av init` there.
+
+## npm (`npx margincode@latest install`)
+
+```bash
+cd your-repo && npx margincode@latest install            # Claude Code
+npx margincode@latest install --for cursor --for codex   # other agents (passed to av init)
+```
+
+The npm package `margincode` (`npm/` in this repository, published by the release workflow) does
+what the install script does, without piping a script into `sh`. It needs Node 18.17 or newer and
+`tar`, and has no dependencies and no install script. On Windows it runs Windows' own
+`%SystemRoot%\System32\tar.exe` (Windows 10 and later), so it works from Git Bash too, whose GNU
+`tar` cannot read a zip or a `C:\` path.
+
+Keep `@latest`: npx runs an executable named `margincode` that it finds first (in a
+`node_modules/.bin`, or npm's global bin, such as `~/.local/bin` with `prefix=~/.local`), which
+after an install can be Margincode's own CLI rather than this package.
+
+- It downloads the release archive and its `.sha256` from this repository's GitHub releases, and
+  nothing else: no GitHub API call, no telemetry. The release is `release/<package version>`, so a
+  given package version always installs the same binaries; `--version TAG` or
+  `MARGINCODE_VERSION` picks another.
+- It checks the archive's SHA-256 before unpacking it; on a mismatch nothing is installed.
+- It copies `margincode`, `av` and `margincode-daemon` (the same binaries the script installs)
+  into `~/.local/bin`, or `--dir PATH`, or `MARGINCODE_INSTALL_DIR`, and says when that directory
+  is not on `PATH`.
+- Then, when the current directory is inside a git repository, it runs the installed `av init`
+  there, with each `--for AGENT` given; `--no-init` skips that. Outside a repository it prints
+  the next step.
+- Windows gets the CLI only (`margincode.exe`, `av.exe` into
+  `%LOCALAPPDATA%\margincode\bin`; Windows on Arm the x64 build, emulated) and no `av init`: run
+  the daemon in Docker or WSL, set `AV_URL`, then run `av init`. Intel macOS gets its build from
+  0.0.13. Other platforms get the build-from-source line.
+- `MARGINCODE_RELEASE_BASE` replaces the download address; it exists for the package's own tests
+  (`node --test` in `npm/`), not for installs.
+
+The release workflow stages the package at the tag's version when the tag is `release/X.Y.Z`
+(the release the package downloads), and skips with a notice otherwise. It stages with npm
+trusted publishing (OIDC), with no token and with npm provenance: the package's settings on
+npmjs.com name this repository and the workflow `release.yml` as its Trusted Publisher, which
+allows staged publishing only. So the workflow runs `npm stage publish` (npm 11.15.0 or later,
+Node 22.14 or later, both checked first) and the version is **not live** until a maintainer
+approves it with 2FA, on the package's page on npmjs.com (the "Staged Packages" tab) or with
+`npm stage approve <stage-id>` (`npm stage list margincode` lists the staged versions); the
+workflow never approves. Without the Trusted Publisher setting the stage step fails; the GitHub
+release stands either way. A version already staged cannot be staged again: the step then says
+so and fails, and the staged one waits for approval. A release that is already published is not
+rebuilt over: run the workflow by hand (`gh workflow run release.yml -f tag=release/X.Y.Z -f
+npm_only=true`) to stage only the npm package for it, with no build and no upload; `-f
+replace_assets=true` rebuilds and replaces its files on purpose (new SHA-256 sums, so the
+Homebrew formula must be updated). Without either, a tag push or run for a published release
+fails before uploading anything.
 
 ## Homebrew
 
-macOS on Apple silicon, and Linux (x86_64 and arm64):
+macOS (Apple silicon; Intel from 0.0.13), and Linux (x86_64 and arm64):
 
 ```bash
 brew tap margincode-dev/open-margincode https://github.com/margincode-dev/open-margincode
@@ -19,7 +121,8 @@ brew install margincode
 
 The tap is this repository: Homebrew reads `Formula/margincode.rb` from it. The formula pins the
 version and the SHA-256 of each archive, so it is updated by hand for every release (the sums are
-in the release's `.sha256` files). There is no Intel macOS build.
+in the release's `.sha256` files). `bucket/margincode.json`, the Scoop manifest, is updated the
+same way.
 
 ## cargo-binstall
 
@@ -46,7 +149,13 @@ to start. Publish the port wider only with a token.
 The image holds `margincode-daemon`, `margincode` and `av`. With no `AV_DATABASE_URL` the daemon runs
 its own Postgres under `/data/pg` (lite mode); keep `/data` on a volume. The dashboard is at
 `http://localhost:7420/ui`. To use Compose with a separate Postgres and Qdrant, see
-`deploy/docker-compose.yml`. Tags: the release version (e.g. `0.0.6`) and `latest`.
+`deploy/docker-compose.yml`. Tags: the release version (e.g. `0.0.17`) and `latest`.
+
+## Update
+
+Install the new version the way you installed the old one, then run `av up`: a daemon that `av up`
+or `av init` started goes on running the old version until then, and `av up` replaces it. For the
+Docker image, pull the new one and make the container again; the data is in the volume.
 
 ## Uninstall
 
@@ -59,15 +168,20 @@ its own Postgres under `/data/pg` (lite mode); keep `/data` on a volume. The das
 2. `av down` stops a daemon `av up` (or `av init`) started. For the Docker image:
    `docker rm -f margincode`; for Compose: `docker compose -f deploy/docker-compose.yml down`.
 3. Remove the binaries the way they were installed:
-   - the install script: delete `margincode`, `av` and `margincode-daemon` from
-     `~/.local/bin` (or `MARGINCODE_INSTALL_DIR`);
+   - the install script or `npx margincode@latest install`: delete `margincode`, `av` and
+     `margincode-daemon` from `~/.local/bin` (or `MARGINCODE_INSTALL_DIR`, or the `--dir` given),
+     and, if you did not run `av uninstall`, the line under `# margincode` that the installer put
+     in your shell's start-up file;
+   - Windows, `install.ps1` or npm: delete `%LOCALAPPDATA%\margincode\bin` (or
+     `MARGINCODE_INSTALL_DIR`) and take it out of your user `PATH`;
+   - Scoop: `scoop uninstall margincode`, then `scoop bucket rm margincode`;
    - Homebrew: `brew uninstall margincode`, then `brew untap margincode-dev/open-margincode`;
    - cargo-binstall: `cargo uninstall margincode-cli margincode-daemon`;
-   - the Claude Code plugin: `claude plugin uninstall margincode@margincode`, then
-     `claude plugin marketplace remove margincode`.
+   - the Claude Code plugin (its hooks go with it): `claude plugin uninstall
+     margincode@margincode`, then `claude plugin marketplace remove margincode`.
 4. Optional, and it cannot be undone: delete the data. That is the records and repositories in
    `~/.margincode` (`AV_HOME`; an older install may use `~/.scholion`), the task workspaces in
-   `~/ws` (`AV_WS_ROOT`), and, for Docker, the volume `margincode` (`docker volume rm margincode`)
+   `~/ws` (`AV_WS_ROOT`), the database in `/var/lib/margincode` if you ran `av` as root, and, for Docker, the volume `margincode` (`docker volume rm margincode`)
    or the Compose volumes (`docker compose -f deploy/docker-compose.yml down -v`). `av init` also
    left `*.bak` copies beside each config it changed; `av uninstall` names them and keeps them.
    The ones beside the Antigravity and OpenCode configs can hold the av token itself, so delete

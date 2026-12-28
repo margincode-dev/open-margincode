@@ -16,8 +16,8 @@ use crate::{ReceiptItem, Tier};
 pub fn indexable(path: &str) -> bool {
     matches!(
         path.rsplit_once('.').map(|(_, e)| e),
-        Some("py" | "ts" | "tsx" | "rs")
-    )
+        Some("py" | "ts" | "tsx" | "rs" | "js" | "jsx" | "mjs" | "cjs")
+    ) && !path.ends_with(".min.js")
 }
 
 pub fn is_test_path(path: &str) -> bool {
@@ -39,6 +39,14 @@ pub fn is_test_path(path: &str) -> bool {
             ".test.tsx",
             ".spec.ts",
             ".spec.tsx",
+            ".test.js",
+            ".test.jsx",
+            ".test.mjs",
+            ".test.cjs",
+            ".spec.js",
+            ".spec.jsx",
+            ".spec.mjs",
+            ".spec.cjs",
         ]
         .iter()
         .any(|s| file.ends_with(s))
@@ -232,7 +240,10 @@ mod tests {
         assert!(!counted(PathChange::Deleted, "app/old.py"));
         assert!(!counted(PathChange::Modified, "tests/test_util.py"));
         assert!(!counted(PathChange::Modified, "docs/reference.md"));
-        assert!(!counted(PathChange::Modified, "web/app.js"));
+        assert!(counted(PathChange::Modified, "web/app.js"));
+        assert!(!counted(PathChange::Modified, "web/app.test.jsx"));
+        assert!(!counted(PathChange::Modified, "web/app.min.js"));
+        assert!(!counted(PathChange::Modified, "main.go"));
     }
 
     #[test]

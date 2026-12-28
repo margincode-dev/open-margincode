@@ -17,6 +17,8 @@ README), so expect rough edges, and say so in issues when you hit one.
 - Qdrant tests skip silently unless `AV_TEST_QDRANT_URL` (gRPC, e.g. `http://127.0.0.1:6334`) is
   set, so a green run does not prove the Qdrant code works.
 - Docker with Compose runs the full stack (`deploy/docker-compose.yml`, see "Run" in `docs/reference.md`).
+- `git config core.hooksPath .githooks`, once per clone, switches on a commit hook that refuses a
+  change to a merged migration (`scripts/hooks.test.sh` tests it).
 
 ## Before you open a pull request
 
@@ -33,9 +35,8 @@ CLI's end-to-end flow, also run `scripts/smoke.sh`.
 
 - Run as a non-root user if you can. As root, the tests need `AV_TEST_DATABASE_URL` or a
   PostgreSQL installed in the container (`margincode-testutil` runs it as `postgres` or
-  `nobody`). The two `embedded_pg` tests start lite mode's Postgres, which refuses root: as root
-  they skip with a `SKIPPED embedded_pg` line, so a green run as root does not prove lite mode
-  starts. They also skip unless `AV_TEST_PG_INSTALL_DIR` names an installation.
+  `nobody`, as the daemon does). The tests that start lite mode's Postgres skip with a
+  `SKIPPED embedded_pg` line unless `AV_TEST_PG_INSTALL_DIR` names an installation.
 - To run it on an av task, mount the repo's directory under the workspace root
   (`<ws_root>/<repo>`) and set the working directory to the task's workspace inside it
   (`<repo>/<slug>`). av's lean-build config is `<ws_root>/<repo>/.cargo/config.toml`, and cargo
@@ -66,6 +67,9 @@ CLI's end-to-end flow, also run `scripts/smoke.sh`.
   to start when the file differs. `tests/migrations_frozen.rs` pins each file's hash; add a line for
   a new migration.
 - **One change per pull request**, branched from `main`.
+- **A release** bumps every crate's `version` together with `server.json` (`version` and the
+  image tag in `packages[0].identifier`) and `Formula/margincode.rb`; the test
+  `mcp::server_json_and_the_image_name_this_release` fails while `server.json` is behind.
 - Larger features start as a plan in `docs/superpowers/plans/`, in the style of the existing ones.
   Older plans and the design spec use the project's earlier name (`agentvcs`, crates `av-*`).
 - **Editions.** The hosted Commercial edition is called Margincode Cloud and lives in a separate private repository; this repository is only the Community edition.
@@ -85,5 +89,5 @@ CLI's end-to-end flow, also run `scripts/smoke.sh`.
 
 ## Security
 
-Please report security problems privately (a GitHub security advisory on this repository) rather
-than in a public issue.
+Please report security problems privately, not in a public issue; [SECURITY.md](SECURITY.md) says
+how. Everyone taking part is asked to follow the [code of conduct](CODE_OF_CONDUCT.md).

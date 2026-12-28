@@ -269,6 +269,7 @@ async fn the_review_checklist_lists_articles_first() {
             task_id: fx.task.id,
             budget_tokens: 8000,
             family: AgentFamily::Other,
+            remote_checkout: false,
         })
         .await
         .unwrap();

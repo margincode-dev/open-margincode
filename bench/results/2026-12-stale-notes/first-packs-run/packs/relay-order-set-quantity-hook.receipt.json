@@ -1,0 +1,255 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-12T22:22:32.135875+00:00",
+  "head_change": "512b27433cc7379a3d49425089ed0cd0d8a43752",
+  "id": "rcp:ab434d63",
+  "items": [
+    {
+      "id": "task:relay-order-set-quantity",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 109
+    },
+    {
+      "id": "file:tallyho/models.py",
+      "reason": "map",
+      "score": 0.6000000238418579,
+      "source": null,
+      "tier": "handle",
+      "tokens": 5
+    },
+    {
+      "id": "file:tallyho/repository.py",
+      "reason": "map",
+      "score": 0.6000000238418579,
+      "source": null,
+      "tier": "handle",
+      "tokens": 5
+    },
+    {
+      "id": "file:tallyho/pricing/coupons.py",
+      "reason": "map",
+      "score": 0.42499998211860657,
+      "source": null,
+      "tier": "handle",
+      "tokens": 9
+    },
+    {
+      "id": "file:tallyho/pricing/quote.py",
+      "reason": "map",
+      "score": 0.42499998211860657,
+      "source": null,
+      "tier": "handle",
+      "tokens": 8
+    },
+    {
+      "id": "file:tallyho/store/base.py",
+      "reason": "map",
+      "score": 0.42499998211860657,
+      "source": null,
+      "tier": "handle",
+      "tokens": 6
+    },
+    {
+      "id": "file:tallyho/store/jsonfile.py",
+      "reason": "map",
+      "score": 0.42499998211860657,
+      "source": null,
+      "tier": "handle",
+      "tokens": 7
+    },
+    {
+      "id": "file:tallyho/store/memory.py",
+      "reason": "map",
+      "score": 0.42499998211860657,
+      "source": null,
+      "tier": "handle",
+      "tokens": 6
+    },
+    {
+      "id": "file:tests/conftest.py",
+      "reason": "map",
+      "score": 0.42499998211860657,
+      "source": null,
+      "tier": "handle",
+      "tokens": 6
+    },
+    {
+      "id": "file:tests/test_store.py",
+      "reason": "map",
+      "score": 0.42499998211860657,
+      "source": null,
+      "tier": "handle",
+      "tokens": 5
+    },
+    {
+      "id": "file:tallyho/cli.py",
+      "reason": "map",
+      "score": 0.36666667461395264,
+      "source": null,
+      "tier": "handle",
+      "tokens": 5
+    },
+    {
+      "id": "rec:a1dc8174",
+      "reason": "goal-lead",
+      "score": 2.0307984352111816,
+      "source": null,
+      "tier": "summary",
+      "tokens": 65
+    },
+    {
+      "id": "rec:f8bdcec0",
+      "reason": "anchored",
+      "score": 1.8449100255966189,
+      "source": null,
+      "tier": "handle",
+      "tokens": 31
+    },
+    {
+      "id": "rec:ee2c72fb",
+      "reason": "semantic",
+      "score": 0.5985267162322998,
+      "source": null,
+      "tier": "handle",
+      "tokens": 25
+    },
+    {
+      "id": "sym:227",
+      "reason": "hop1",
+      "score": 0.8713709712028503,
+      "source": [
+        "tallyho/models.py",
+        76,
+        84
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:224",
+      "reason": "hop1",
+      "score": 0.8409091234207153,
+      "source": [
+        "tallyho/models.py",
+        59,
+        60
+      ],
+      "tier": "full",
+      "tokens": 27
+    },
+    {
+      "id": "sym:225",
+      "reason": "hop2",
+      "score": 0.8130376935005188,
+      "source": [
+        "tallyho/models.py",
+        64,
+        111
+      ],
+      "tier": "summary",
+      "tokens": 20
+    },
+    {
+      "id": "sym:218",
+      "reason": "seed",
+      "score": 0.8018382787704468,
+      "source": [
+        "tallyho/models.py",
+        23,
+        35
+      ],
+      "tier": "handle",
+      "tokens": 16
+    },
+    {
+      "id": "sym:222",
+      "reason": "hop2",
+      "score": 0.795677661895752,
+      "source": [
+        "tallyho/models.py",
+        51,
+        60
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:230",
+      "reason": "lexical",
+      "score": 0.7441889643669128,
+      "source": [
+        "tallyho/models.py",
+        97,
+        98
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:228",
+      "reason": "hop1",
+      "score": 0.6428571343421936,
+      "source": [
+        "tallyho/models.py",
+        86,
+        91
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:226",
+      "reason": "hop1",
+      "score": 0.639453113079071,
+      "source": [
+        "tallyho/models.py",
+        73,
+        74
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:289",
+      "reason": "hop1",
+      "score": 0.6298507452011108,
+      "source": [
+        "tallyho/repository.py",
+        61,
+        70
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:283",
+      "reason": "seed",
+      "score": 0.6000000238418579,
+      "source": [
+        "tallyho/repository.py",
+        41,
+        42
+      ],
+      "tier": "handle",
+      "tokens": 17
+    }
+  ],
+  "omitted": [
+    "- tallyho/config.py",
+    "- tallyho/errors.py",
+    "- tallyho/events.py",
+    "- tallyho/ledger.py",
+    "- tallyho/money.py",
+    "- repo map: .gitignore README.md pyproject.toml tallyho/ tests/ (35 files)",
+    "- rec:1a29271e decision, open: Order.remove(sku) does nothing when the order has no line for sku, so… (changed since recorded)",
+    "- rec:e54c5a29 attempt, open: Splitting Money by multiplying with 1/n (total.times(Decimal(1) / n))…",
+    "- rec:e60c9ce5 attempt, open: Currencies have different minor units (JPY 0 decimals, KWD 3). A fixed…"
+  ],
+  "packer_version": 18,
+  "session": "27a74e7e-b7cd-4fad-99e4-2c9e08ea4f14",
+  "task_id": "724a6533-fea2-4341-9c58-cc2a355e1562",
+  "tokens": 715
+}

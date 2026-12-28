@@ -1,4 +1,4 @@
-use margincode_core::{Anchor, SymbolId};
+use margincode_core::{Anchor, ChangeId, SymbolId};
 use margincode_index::{AnchorResolution, CodeIndex, PgIndex, ScopeView};
 use margincode_store::PgStore;
 use margincode_testutil::TestDb;
@@ -532,4 +532,134 @@ async fn a_name_more_symbols_share_than_the_fanout_cap_links_to_none() {
         .unwrap();
     let near = idx.neighbors(&main, &[caller], 1).await.unwrap();
     assert_eq!(near.len(), 4, "load twice and save twice: {near:?}");
+}
+
+async fn links(pool: &PgPool, repo: &str) -> Vec<(String, String, f32)> {
+    sqlx::query_as(
+        "SELECT s.path || ':' || s.qname, d.path || ':' || d.qname, r.weight FROM symbol_refs r
+         JOIN symbols s ON s.id = r.src JOIN symbols d ON d.id = r.dst
+         WHERE s.repo = $1 ORDER BY 1, 2",
+    )
+    .bind(repo)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// `run` is defined in several files and calls itself in one, `long` mentions `late` past the
+/// part of its text that is kept.
+#[tokio::test]
+async fn links_do_not_depend_on_the_batches_or_edits_they_were_made_in() {
+    let (_db, idx, pool) = setup().await;
+    let long = |last: &str| {
+        let body = "    x = 1\n".repeat(300);
+        f("long.py", &format!("def long():\n{body}    {last}()\n"))
+    };
+    let before = vec![
+        f("a.py", "def run():\n    run()\n    help()\n"),
+        f("b.py", "def run():\n    pass\n\n\ndef go():\n    run()\n"),
+        f("c.py", "def help():\n    go()\n    run()\n"),
+        long("early"),
+        f(
+            "d.py",
+            "def early():\n    pass\n\n\ndef late():\n    pass\n",
+        ),
+    ];
+    let edits = vec![
+        f("a.py", "# moved\ndef run():\n    run()\n    help()\n"),
+        f("b.py", "def go():\n    run()\n\n\ndef early():\n    go()\n"),
+        long("late"),
+    ];
+    let mut after = edits.clone();
+    after.push(before[4].clone());
+    for (cap, idx) in [(None, idx.clone()), (Some(1), idx.with_max_fanout(Some(1)))] {
+        let repo = |what: &str| format!("{what}-{cap:?}");
+        let fresh = async |name: String, files: &[(String, Vec<u8>)]| {
+            idx.index_paths(&name, "main", files.to_vec())
+                .await
+                .unwrap();
+            links(&pool, &name).await
+        };
+        let (old, new) = (
+            fresh(repo("old"), &before).await,
+            fresh(repo("new"), &after).await,
+        );
+        assert!(old.iter().any(|l| l.1 == "d.py:early"), "{old:?}");
+        assert!(new.iter().any(|l| l.1 == "d.py:late"), "{new:?}");
+
+        let (each, end) = (repo("each"), repo("end"));
+        for file in &before {
+            let file = vec![file.clone()];
+            idx.index_paths(&each, "main", file.clone()).await.unwrap();
+            idx.index_paths_unlinked(&end, "main", None, true, file)
+                .await
+                .unwrap();
+        }
+        assert_eq!(links(&pool, &end).await, vec![]);
+        idx.link_scope(&end, "main").await.unwrap();
+        for name in [&each, &end] {
+            assert_eq!(links(&pool, name).await, old, "{name}");
+            for file in &edits {
+                idx.index_paths(name, "main", vec![file.clone()])
+                    .await
+                    .unwrap();
+            }
+            idx.remove_paths(name, "main", &["c.py".into()])
+                .await
+                .unwrap();
+            assert_eq!(links(&pool, name).await, new, "{name}, edited");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_edit_while_a_scope_is_linked_leaves_the_right_links() {
+    let (_db, idx, pool) = setup().await;
+    let callers: String = (0..300)
+        .map(|i| format!("def c{i}():\n    hub()\n\n\n"))
+        .collect();
+    let hub = |path: &str| f(path, "def hub():\n    return 1\n");
+    idx.index_paths("demo", "main", vec![f("callers.py", &callers), hub("a.py")])
+        .await
+        .unwrap();
+    for round in 0..20 {
+        let other = f("other.py", &format!("def other():\n    return {round}\n"));
+        idx.index_paths_unlinked("demo", "main", None, true, vec![other])
+            .await
+            .unwrap();
+        let edit = async {
+            if round % 2 == 0 {
+                idx.index_paths("demo", "main", vec![hub("b.py")])
+                    .await
+                    .unwrap();
+            } else {
+                idx.remove_paths("demo", "main", &["b.py".into()])
+                    .await
+                    .unwrap();
+            }
+        };
+        let (linked, ()) = tokio::join!(idx.link_scope("demo", "main"), edit);
+        linked.unwrap();
+        let (hubs, weight) = if round % 2 == 0 { (2, 0.5) } else { (1, 1.0) };
+        let links = links(&pool, "demo").await;
+        assert_eq!(links.len(), 300 * hubs, "round {round}");
+        assert!(links.iter().all(|l| l.2 == weight), "round {round}");
+    }
+}
+
+/// So a reindex that finds nothing to do links nothing, and a merge does not wait for it.
+#[tokio::test]
+async fn only_a_changed_file_makes_the_recorded_change_unknown() {
+    let (_db, idx, _) = setup().await;
+    let at = ChangeId("one".into());
+    let index = async |src: &str| {
+        idx.index_paths("demo", "main", vec![f("a.py", src)])
+            .await
+            .unwrap();
+        idx.scope_change("demo", "main").await.unwrap()
+    };
+    assert_eq!(index("def a():\n    pass\n").await, None);
+    idx.set_scope_change("demo", "main", &at).await.unwrap();
+    assert_eq!(index("def a():\n    pass\n").await, Some(at));
+    assert_eq!(index("def b():\n    pass\n").await, None);
 }

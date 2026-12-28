@@ -247,6 +247,28 @@ async fn rebase_writes_markers_then_a_fix_merges() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_conflicted_head_reads_as_its_workspace_holds_it() {
+    let e = env().await;
+    let h1 = e
+        .task("t1", &[("a.py", "one = 1\ntwo = 22\nthree = 3\n")])
+        .await;
+    e.task("t2", &[("a.py", "one = 1\ntwo = 222\nthree = 3\n")])
+        .await;
+    merged(e.merge("t1", &h1).await);
+    let rebased = e.vcs.rebase_workspace("demo", "t2").await.unwrap();
+    assert_eq!(rebased.conflicts, vec!["a.py"]);
+
+    let read = e
+        .vcs
+        .read_file("demo", &rebased.head, "a.py")
+        .await
+        .unwrap();
+    let read = String::from_utf8(read).unwrap();
+    assert!(read.contains("\n<<<<<<< "), "{read}");
+    assert_eq!(read, e.read("t2", "a.py"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rebase_without_conflict_brings_in_main() {
     let e = env().await;
     let h1 = e.task("t1", &[("c.py", "c = 3\n")]).await;
@@ -637,4 +659,15 @@ async fn transports_that_run_a_command_are_refused_for_push_and_fetch() {
         let fetch = e.vcs.advance_trunk("demo", bad, "main").await.unwrap_err();
         assert!(matches!(fetch, AvError::Invalid(_)), "{bad:?}: {fetch:?}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trunk_branch_is_the_branch_the_import_took_its_trunk_from() {
+    let e = env().await;
+    assert_eq!(e.vcs.trunk_branch("demo").await.unwrap(), "main");
+    let src = fixture_git_repo();
+    git(src.path(), &["branch", "-m", "main", "trunk-line"]);
+    e.vcs.init_repo("other", src.path()).await.unwrap();
+    assert_eq!(e.vcs.trunk_branch("other").await.unwrap(), "trunk-line");
+    assert!(e.vcs.trunk_branch("nope").await.is_err());
 }

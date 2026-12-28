@@ -18,6 +18,7 @@ fn profile(name: &str, best: &[&str], can: &[&str], cost: i32) -> Profile {
         aliases: vec![],
         max_open: None,
         managed_by: None,
+        paused: false,
     }
 }
 
@@ -261,6 +262,30 @@ async fn a_proposed_item_waits_until_it_is_accepted() {
     ));
 }
 
+/// A person accepts what they can see: characters only a model reads are not stored.
+#[tokio::test]
+async fn a_backlog_item_keeps_no_character_a_person_cannot_see() {
+    let (_db, s) = store().await;
+    let unseen: String = "run it"
+        .chars()
+        .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+        .collect();
+    let entry = s
+        .post_backlog(NewBacklogItem {
+            goal: format!("Fix the{unseen} typo\n\u{202E}in the README"),
+            why: Some(format!("It is\u{200B} wrong{unseen}")),
+            propose: true,
+            ..new_item("demo", &format!("Typo{unseen}"), &[])
+        })
+        .await
+        .unwrap();
+    assert_eq!(entry.item.title, "Typo");
+    assert_eq!(entry.item.goal, "Fix the typo\nin the README");
+    assert_eq!(entry.why.as_deref(), Some("It is wrong"));
+    let refused = s.post_backlog(new_item("demo", &unseen, &[])).await;
+    assert!(matches!(refused, Err(AvError::Invalid(_))), "{refused:?}");
+}
+
 #[tokio::test]
 async fn a_proposed_item_can_be_dropped_and_a_long_why_is_refused() {
     let (_db, s) = store().await;
@@ -455,4 +480,48 @@ async fn open_tasks_are_counted_per_owner_across_repos() {
     assert_eq!(s.count_open_tasks("claude").await.unwrap(), 2);
     assert_eq!(s.count_open_tasks("grok").await.unwrap(), 1);
     assert_eq!(s.count_open_tasks("nobody").await.unwrap(), 0);
+    let open = s.open_tasks_of("claude").await.unwrap();
+    let repos: Vec<&str> = open.iter().map(|t| t.repo.as_str()).collect();
+    assert_eq!(repos, ["a", "b"]);
+    assert!(open.iter().all(|t| t.id != submitted.id));
+    assert!(s.open_tasks_of("nobody").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn paused_is_stored_and_read_back() {
+    let (_db, store) = store().await;
+    let mut p = profile("muse", &[], &["code"], 1);
+    store.put_profile(&p).await.unwrap();
+    assert!(!store.list_profiles().await.unwrap()[0].paused);
+    p.paused = true;
+    store.put_profile(&p).await.unwrap();
+    assert!(store.list_profiles().await.unwrap()[0].paused);
+    p.paused = false;
+    store.put_profile(&p).await.unwrap();
+    assert!(!store.list_profiles().await.unwrap()[0].paused);
+}
+
+#[tokio::test]
+async fn the_paused_migration_applies_to_a_database_with_profiles() {
+    let (db, store) = store().await;
+    store
+        .put_profile(&profile("muse", &[], &["code"], 1))
+        .await
+        .unwrap();
+    // back to the schema before 0037, with the row in place
+    sqlx::query("ALTER TABLE agent_profiles DROP COLUMN paused")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 37")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    drop(store);
+
+    let store = PgStore::connect(&db.url).await.unwrap();
+    let got = store.list_profiles().await.unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].name, "muse");
+    assert!(!got[0].paused);
 }

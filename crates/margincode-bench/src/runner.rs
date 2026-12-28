@@ -1,6 +1,7 @@
 //! One benchmark session in one arm: prepare the working directory, run the agent CLI (Claude Code, or Grok), verify.
 //! Nothing here touches the source repo except `git clone` from it and `git show`.
 
+use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -128,8 +129,11 @@ pub struct RunConfig {
     /// Also install the just-in-time hooks in the av arms: `PreToolUse` on reads and edits
     /// (`av hook pre-read`: other tasks' records about the file) and `Stop` (`av hook stop`).
     pub jit_hooks: bool,
-    /// Cost sessions from token usage at these prices, not Claude Code's `total_cost_usd`, and do not pass `--max-budget-usd` (it is in Claude prices).
+    /// Cost sessions from token usage at these prices, not Claude Code's `total_cost_usd`, and do not pass `--max-budget-usd` (it is in Claude prices) unless `hard_cap_usd` is set.
     pub prices: Option<crate::metrics::Prices>,
+    /// `run --hard-cap-usd`: every claude session gets `--max-budget-usd session_cap_usd`, prices
+    /// or not, and `orchestrate` launches no session that could take the worst-case cost above it.
+    pub hard_cap_usd: Option<f64>,
     /// Keep each session's clone after verify. Off: a valid session's clone is removed (the
     /// git arms' `ws`, the av arms' import copy) and an av task is abandoned, so the bench
     /// daemon reclaims its workspace; logs, events, `pack.md` and `outcome.json` stay. An
@@ -166,6 +170,11 @@ pub struct RunOutcome {
     /// cl100k tokens of `NOTES.md` (`notes`) or of the pack the av task starts with (`pack.md`), measured before the session; `None` in the other arms.
     #[serde(default)]
     pub memory_tokens: Option<u64>,
+    /// The git arms: every file whose content differs from `base_rev`'s tree after the session
+    /// ([`changed_files`]; `NOTES.md` included in `notes`). `None` in the av arms, and when it
+    /// could not be listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_files: Option<Vec<String>>,
 }
 
 impl RunOutcome {
@@ -247,6 +256,13 @@ pub fn scrubbed_copy(repo: &Path, rev: &str, dest: &Path) -> Result<()> {
     }
     git_ok(dest, &["remote", "remove", "origin"])?;
     git_ok(dest, &["reflog", "expire", "--expire=now", "--all"])?;
+    // a source cloned with `--shared` or `--reference` keeps its objects elsewhere, and so would
+    // the copy, later commits included: what `base` needs is copied in, and the link goes
+    let alternates = dest.join(".git/objects/info/alternates");
+    if alternates.exists() {
+        git_ok(dest, &["repack", "-a", "-d", "-q"])?;
+        std::fs::remove_file(&alternates).map_err(|e| format!("{}: {e}", alternates.display()))?;
+    }
     git_ok(dest, &["gc", "-q", "--prune=now"])?;
     Ok(())
 }
@@ -293,10 +309,11 @@ pub fn notes_md(notes: &[RelayNote]) -> String {
     );
     for n in notes {
         let at = match &n.symbol {
-            Some(sym) => format!("{}:{sym}", n.path),
-            None => n.path.clone(),
+            Some(sym) => format!(" ({}:{sym})", n.path),
+            None if n.path.is_empty() => String::new(),
+            None => format!(" ({})", n.path),
         };
-        md.push_str(&format!("\n## {} ({at})\n\n{}\n", n.kind, n.summary));
+        md.push_str(&format!("\n## {}{at}\n\n{}\n", n.kind, n.summary));
         if !n.body.trim().is_empty() {
             md.push_str(&format!("\n{}\n", n.body.trim()));
         }
@@ -352,26 +369,43 @@ fn seed_relay_records(
     } else {
         None
     };
+    let earlier: Vec<(String, i64)> = std::iter::once((task.clone(), generation))
+        .chain(reverted.clone())
+        .collect();
+    if let Some(rev) = &spec.relay_rev {
+        for (t, g) in &earlier {
+            checkpoint_tree(spec, daemon, t, *g, &spec.base_rev, rev)?;
+        }
+    }
     let mut seeded = Vec::with_capacity(spec.relay_notes.len());
     for n in &spec.relay_notes {
         let (t, g, agent) = match &reverted {
             Some((rt, rg)) if n.no_commit => (rt.as_str(), *rg, "agent-r"),
             _ => (task.as_str(), generation, "agent-a"),
         };
-        let mut anchor = json!({"path": n.path});
-        if let Some(sym) = &n.symbol {
-            anchor["symbol"] = json!(sym);
+        let mut anchors = vec![];
+        if !n.path.is_empty() {
+            let mut anchor = json!({"path": n.path});
+            if let Some(sym) = &n.symbol {
+                anchor["symbol"] = json!(sym);
+            }
+            anchors.push(anchor);
         }
         let rec = daemon.post(
             &format!("/v1/tasks/{t}/records"),
             json!({"kind": n.kind, "summary": n.summary, "body": n.body,
-                   "anchors": [anchor], "agent": agent}),
+                   "anchors": anchors, "agent": agent}),
             Some(g),
         )?;
         seeded.push((
             n.pair.clone(),
             rec["id"].as_str().unwrap_or_default().to_owned(),
         ));
+    }
+    if let Some(rev) = &spec.relay_rev {
+        for (t, g) in &earlier {
+            checkpoint_tree(spec, daemon, t, *g, rev, &spec.base_rev)?;
+        }
     }
     if let Some((t, g)) = &reverted {
         reverted_task(daemon, t, *g)?;
@@ -439,17 +473,71 @@ fn earlier_task(daemon: &Daemon, repo: &str, agent: &str, title: &str) -> Result
     Ok((task, started["task"]["generation"].as_i64().unwrap_or(1)))
 }
 
+fn workspace_of(daemon: &Daemon, task: &str) -> Result<PathBuf> {
+    let t = daemon.get(&format!("/v1/tasks/{task}"))?;
+    Ok(PathBuf::from(
+        t["task"]["workspace_path"]
+            .as_str()
+            .ok_or_else(|| format!("task {task} has no workspace path"))?,
+    ))
+}
+
+/// Turns an earlier task's workspace from the tree of `from` into that of `to` and checkpoints
+/// it, so the records written next hash their anchors at `to` (`relay_rev`).
+fn checkpoint_tree(
+    spec: &TaskSpec,
+    daemon: &Daemon,
+    task: &str,
+    generation: i64,
+    from: &str,
+    to: &str,
+) -> Result<()> {
+    write_tree_change(&spec.repo_path, from, to, &workspace_of(daemon, task)?)?;
+    daemon.post(
+        &format!("/v1/tasks/{task}/checkpoint"),
+        json!({}),
+        Some(generation),
+    )?;
+    Ok(())
+}
+
+/// Writes into `dir` what changes from the tree of `from` to that of `to` in `repo`, so a working
+/// copy of `from` becomes one of `to`.
+pub fn write_tree_change(repo: &Path, from: &str, to: &str, dir: &Path) -> Result<()> {
+    let (from, to) = (resolve_rev(repo, from)?, resolve_rev(repo, to)?);
+    let diff = git_in(
+        repo,
+        &["diff", "--name-status", "--no-renames", "-z", &from, &to],
+    )?;
+    let fields: Vec<String> = diff
+        .split(|b| *b == 0)
+        .filter(|f| !f.is_empty())
+        .map(|f| String::from_utf8_lossy(f).into_owned())
+        .collect();
+    for pair in fields.chunks(2) {
+        let [status, path] = pair else {
+            return Err(format!("git diff {from} {to}: odd output {pair:?}"));
+        };
+        let dest = dir.join(path);
+        if status == "D" {
+            std::fs::remove_file(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+            continue;
+        }
+        let bytes = git_in(repo, &["show", &format!("{to}:{path}")])?;
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::write(&dest, bytes).map_err(|e| format!("{}: {e}", dest.display()))?;
+    }
+    Ok(())
+}
+
 /// The file the reverted task adds and its revert removes again, so trunk's tree is the base's.
 pub const REVERTED_FILE: &str = "AV_BENCH_REVERTED.md";
 
 /// Takes the task through submit, validation, approval and merge, then reverts it, so its records' standing becomes `reverted` (the revert restores the base's tree).
 fn reverted_task(daemon: &Daemon, task: &str, generation: i64) -> Result<()> {
-    let t = daemon.get(&format!("/v1/tasks/{task}"))?;
-    let ws = PathBuf::from(
-        t["task"]["workspace_path"]
-            .as_str()
-            .ok_or("the reverted task has no workspace path")?,
-    );
+    let ws = workspace_of(daemon, task)?;
     std::fs::write(
         ws.join(REVERTED_FILE),
         "Work that was merged, then reverted.\n",
@@ -512,6 +600,82 @@ pub fn tree_matches(repo: &Path, rev: &str, dir: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The files of `dir` that differ from the tree of `rev` in `repo`: changed, removed, or new and
+/// not ignored by the `.gitignore` files in `dir`. Read through a scratch git directory
+/// (`scratch`, removed after) that borrows `repo`'s objects, never through the git directory in
+/// `dir`: the agent may have committed, rewritten or removed that one.
+pub fn changed_files(repo: &Path, rev: &str, dir: &Path, scratch: &Path) -> Result<Vec<String>> {
+    let listed = list_changes(repo, rev, dir, scratch);
+    if scratch.exists() {
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+    listed
+}
+
+fn list_changes(repo: &Path, rev: &str, dir: &Path, scratch: &Path) -> Result<Vec<String>> {
+    let common = git_in(
+        repo,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let objects = PathBuf::from(String::from_utf8_lossy(&common).trim()).join("objects");
+    let out = Command::new("git")
+        .args(["init", "-q", "--bare", "--template="])
+        .arg(scratch)
+        .output()
+        .map_err(|e| format!("git init: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git init: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let info = scratch.join("objects").join("info");
+    std::fs::create_dir_all(&info).map_err(|e| format!("{}: {e}", info.display()))?;
+    std::fs::write(info.join("alternates"), format!("{}\n", objects.display()))
+        .map_err(|e| format!("{}: {e}", info.display()))?;
+    let git = |args: &[&str]| -> Result<Vec<u8>> {
+        let out = Command::new("git")
+            .arg("--git-dir")
+            .arg(scratch)
+            .arg("--work-tree")
+            .arg(dir)
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.untrackedCache=false",
+                // the host's global ignore file must not hide what the agent added
+                "-c",
+                "core.excludesFile=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(out.stdout)
+    };
+    git(&["read-tree", "--end-of-options", rev])?;
+    let mut files = BTreeSet::new();
+    for listing in [
+        git(&["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z"])?,
+        git(&["ls-files", "--others", "--exclude-standard", "-z"])?,
+    ] {
+        files.extend(
+            listing
+                .split(|b| *b == 0)
+                .filter(|p| !p.is_empty())
+                .map(|p| String::from_utf8_lossy(p).into_owned()),
+        );
+    }
+    Ok(files.into_iter().collect())
 }
 
 pub struct Daemon {
@@ -687,14 +851,14 @@ fn start_av_task(
     })
 }
 
-/// With a semantic layer, waits until the repo's embeddings are in the vector index so the first pack can use semantic search; without one, refuses unless allowed.
-fn wait_for_index(daemon: &Daemon, repo: &str, cfg: &RunConfig) -> Result<()> {
+/// With a semantic layer, waits until the repo's embeddings are in the vector index so the first pack can use semantic search; without one, refuses unless allowed. Returns whether the daemon has one.
+fn wait_for_index(daemon: &Daemon, repo: &str, cfg: &RunConfig) -> Result<bool> {
     let start = Instant::now();
     loop {
         let s = daemon.get(&format!("/v1/repos/{repo}/outbox"))?;
         if s["semantic"] != true {
             if cfg.allow_no_semantic {
-                return Ok(());
+                return Ok(false);
             }
             return Err(
                 "the bench daemon has no semantic layer (embedder + Qdrant), so av packs would \
@@ -703,7 +867,7 @@ fn wait_for_index(daemon: &Daemon, repo: &str, cfg: &RunConfig) -> Result<()> {
             );
         }
         if s["pending"].as_i64() == Some(0) {
-            return Ok(());
+            return Ok(true);
         }
         if start.elapsed() >= Duration::from_secs(cfg.index_wait_secs) {
             return Err(format!(
@@ -857,6 +1021,7 @@ pub fn run_session(
         claude_killed: false,
         claude_exit: None,
         memory_tokens: None,
+        changed_files: None,
     };
 
     let (workspace, av_task, daemon) = if arm.uses_av() {
@@ -1030,6 +1195,17 @@ pub fn run_session(
         }
     }
 
+    if !arm.uses_av() {
+        // a failure here only loses the list: the session ran and its cost is recorded
+        let listed = resolve_rev(&spec.repo_path, &spec.base_rev).and_then(|base| {
+            changed_files(&spec.repo_path, &base, &workspace, &dir.join("changes.git"))
+        });
+        match listed {
+            Ok(files) => outcome.changed_files = Some(files),
+            Err(e) => eprintln!("warning: {}: changed files not listed: {e}", spec.name),
+        }
+    }
+
     // after the last checkpoint, so the hidden tests never enter av's history
     if !spec.hidden_tests.is_empty() {
         let fix = spec
@@ -1056,12 +1232,47 @@ pub fn run_session(
         }
         std::fs::copy(&src, &dest).map_err(|e| format!("{}: {e}", src.display()))?;
     }
-    let v = run_with_timeout(
-        shell(&spec.verify_cmd, &workspace, &dir.join("verify.log"))?,
-        Duration::from_secs(spec.verify_timeout_secs),
-    )?;
-    outcome.verify_exit = v.exit;
-    outcome.verify_timed_out = v.killed;
+    // replay's check: the parent's tests, as the agent cannot have changed them; a test it
+    // could not put back fails the check (an agent must not make its session not count)
+    let restored = match (spec.verify_untrusted, &outcome.changed_files) {
+        (false, _) => Ok(()),
+        (true, Some(files)) => resolve_rev(&spec.repo_path, &spec.base_rev).and_then(|base| {
+            crate::replay::restore_tests(
+                &spec.repo_path,
+                &base,
+                &workspace,
+                files,
+                &dir.join("restore.git"),
+            )
+        }),
+        (true, None) => Err("the changed files were not listed".into()),
+    };
+    if let Err(e) = restored {
+        eprintln!(
+            "warning: {}: the check fails: tests not put back: {e}",
+            spec.name
+        );
+        write_check_log(
+            &dir.join("verify.log"),
+            &format!("tests not put back: {e}\n"),
+        )?;
+    } else if spec.verify_untrusted {
+        match untrusted_verify(spec, &workspace, &dir, user) {
+            Ok(v) => {
+                outcome.verify_exit = v.exit;
+                outcome.verify_timed_out = v.killed;
+            }
+            Err(e) if e.starts_with(TAKE_BACK_FAILED) => return Err(e),
+            Err(e) => outcome = invalid(outcome, format!("the check could not run: {e}")),
+        }
+    } else {
+        let v = run_with_timeout(
+            shell(&spec.verify_cmd, &workspace, &dir.join("verify.log"))?,
+            Duration::from_secs(spec.verify_timeout_secs),
+        )?;
+        outcome.verify_exit = v.exit;
+        outcome.verify_timed_out = v.killed;
+    }
     write_json(
         &dir.join("outcome.json"),
         &serde_json::to_value(&outcome).expect("json"),
@@ -1070,6 +1281,110 @@ pub fn run_session(
         remove_work(&workspace, av_task.as_ref(), daemon.as_ref());
     }
     Ok(outcome)
+}
+
+/// The most of a check's output kept in `verify.log`; the rest is read and dropped.
+pub const CHECK_LOG_MAX: u64 = 1 << 20;
+
+const TAKE_BACK_FAILED: &str = "after the check, taking the working copy back failed";
+
+/// The variables the check keeps (and `LC_*`): it runs code the agent wrote, so nothing else of
+/// the harness's environment (a database URL, an SSH agent, a key) reaches it.
+pub const CHECK_ENV: [&str; 10] = [
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "TERM",
+    "TMPDIR",
+    "TZ",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+];
+
+fn check_keeps(name: &str) -> bool {
+    CHECK_ENV.contains(&name) || name.starts_with("LC_")
+}
+
+fn write_check_log(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write as _;
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).write(true).truncate(true);
+    isolate::open_private(o, path)?
+        .write_all(text.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `verify_cmd` when it runs what the agent wrote: only [`CHECK_ENV`] kept, the log
+/// capped at [`CHECK_LOG_MAX`], and with an agent user, as that user in the session's home, the
+/// working copy lent again and taken back after.
+fn untrusted_verify(
+    spec: &TaskSpec,
+    workspace: &Path,
+    dir: &Path,
+    user: Option<&AgentUser>,
+) -> Result<margincode_agentrun::process::Waited> {
+    use std::io::Read as _;
+    use std::os::unix::process::CommandExt;
+    let log = isolate::open_private(
+        {
+            let mut o = std::fs::OpenOptions::new();
+            o.create(true).write(true).truncate(true);
+            o
+        },
+        &dir.join("verify.log"),
+    )?;
+    let (reader, writer) = std::io::pipe().map_err(|e| format!("pipe: {e}"))?;
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c")
+        .arg(&spec.verify_cmd)
+        .current_dir(workspace)
+        .stdin(std::process::Stdio::null())
+        .stdout(writer.try_clone().map_err(|e| e.to_string())?)
+        .stderr(writer);
+    cmd.env_clear();
+    for (name, value) in std::env::vars_os() {
+        if check_keeps(&name.to_string_lossy()) {
+            cmd.env(name, value);
+        }
+    }
+    let mut lent = user.map(Lent::new);
+    if let (Some(user), Some(lent)) = (user, &mut lent) {
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join("tmp"))
+            .map_err(|e| format!("{}: {e}", home.display()))?;
+        lent.close.push(dir.to_path_buf());
+        lent.trees.extend([workspace.to_path_buf(), home.clone()]);
+        isolate::set_mode(dir, 0o711)?;
+        for tree in &lent.trees {
+            user.give(tree)?;
+        }
+        cmd.uid(user.uid)
+            .gid(user.gid)
+            .env("HOME", &home)
+            .env("TMPDIR", home.join("tmp"))
+            .env("USER", &user.name)
+            .env("LOGNAME", &user.name);
+        for var in HOME_ENV {
+            cmd.env_remove(var);
+        }
+    }
+    let (done, copied) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut log, mut reader) = (log, reader);
+        let _ = std::io::copy(&mut (&mut reader).take(CHECK_LOG_MAX), &mut log);
+        let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        let _ = done.send(());
+    });
+    let waited = run_with_timeout(cmd, Duration::from_secs(spec.verify_timeout_secs));
+    if let Some(lent) = &mut lent {
+        lent.take_back()
+            .map_err(|e| format!("{TAKE_BACK_FAILED}: {e}"))?;
+    }
+    // a process the check left in the background may hold the pipe open; the log stops here
+    let _ = copied.recv_timeout(Duration::from_secs(5));
+    waited
 }
 
 /// After the take-back: what the hooks wrote in the agent user's home is kept in the session
@@ -1255,7 +1570,7 @@ fn claude_command(
         .timeout(Duration::from_secs(spec.session_timeout_secs))
         .events_path(paths.events)
         .stderr_path(paths.stderr);
-    if cfg.prices.is_none() {
+    if cfg.prices.is_none() || cfg.hard_cap_usd.is_some() {
         cmd = cmd.max_budget_usd(Some(cfg.session_cap_usd));
     }
     bench_env(cmd, cfg, AGENT)
@@ -1303,7 +1618,7 @@ pub fn parse_grok(text: &str) -> ParsedSession {
     }
     let u = &v["usage"];
     s.result = Some(ResultEvent {
-        cost_usd: v["total_cost_usd"].as_f64().unwrap_or(0.0),
+        cost_usd: v["total_cost_usd"].as_f64(),
         num_turns: v["num_turns"].as_u64().map(|n| n as u32),
         is_error: v["is_error"].as_bool().unwrap_or(false),
         usage: Usage {
@@ -1385,6 +1700,33 @@ pub struct FirstPack {
     pub files_named: usize,
     #[serde(default)]
     pub files: usize,
+    /// Whether the daemon had a semantic layer (its outbox route says); `None` in results from
+    /// before it was recorded.
+    #[serde(default)]
+    pub semantic: Option<bool>,
+    /// How long the harness waited for the repo's embeddings before asking for the hook pack.
+    #[serde(default)]
+    pub index_wait_ms: Option<u64>,
+    /// The hook pack request, timed [`PACK_TIMINGS`] times: first the one this row is read from,
+    /// then the same query under fresh sessions, after the pre-read answers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pack_ms: Vec<f64>,
+    #[serde(default)]
+    pub pack_median_ms: Option<f64>,
+}
+
+/// How many times `first-packs` times each task's hook pack request.
+pub const PACK_TIMINGS: usize = 5;
+
+/// The middle value; the upper of the two middle ones for an even count. `None` when empty.
+pub fn median(values: &[f64]) -> Option<f64> {
+    let mut v = values.to_vec();
+    v.sort_by(f64::total_cmp);
+    v.get(v.len() / 2).copied()
+}
+
+fn ms_since(start: Instant) -> f64 {
+    (start.elapsed().as_secs_f64() * 100_000.0).round() / 100.0
 }
 
 impl FirstPack {
@@ -1468,8 +1810,9 @@ fn hook_query(cfg: &RunConfig, session: &str) -> Result<String> {
 }
 
 /// Sets a relay task up as `run` does for the `av` arm, then asks the daemon for what the hooks
-/// would print instead of starting an agent. Writes `pack.md` (at task start), `hook-pack.md`
-/// and `first-pack.json` under the run directory. Costs nothing.
+/// would print instead of starting an agent. Writes `pack.md` (at task start), `hook-pack.md`,
+/// `pre-read.md` (the pre-read answers) and `first-pack.json` under the run directory. Costs
+/// nothing.
 pub fn first_pack(spec: &TaskSpec, run_id: &str, cfg: &RunConfig) -> Result<FirstPack> {
     let pair = spec
         .relay_pair
@@ -1493,14 +1836,18 @@ pub fn first_pack(spec: &TaskSpec, run_id: &str, cfg: &RunConfig) -> Result<Firs
         .ok_or_else(|| format!("task {}: no record was seeded for {pair}", spec.name))?;
     let lesson = format!("rec:{}", &id[..8]);
     let at_start = standing(&daemon, &t.start_pack, &lesson, &dir.join("receipt.json"))?;
-    wait_for_index(&daemon, &t.repo, cfg)?;
+    let waited = Instant::now();
+    let semantic = wait_for_index(&daemon, &t.repo, cfg)?;
+    let index_wait_ms = waited.elapsed().as_millis() as u64;
 
     let session = uuid::Uuid::new_v4().to_string();
-    let pack = daemon.get(&format!(
-        "/v1/tasks/{}/context?{}",
-        t.id,
-        hook_query(cfg, &session)?
-    ))?;
+    let context = |session: &str| -> Result<(Value, f64)> {
+        let url = format!("/v1/tasks/{}/context?{}", t.id, hook_query(cfg, session)?);
+        let start = Instant::now();
+        let pack = daemon.get(&url)?;
+        Ok((pack, ms_since(start)))
+    };
+    let (pack, first_ms) = context(&session)?;
     std::fs::write(
         dir.join("hook-pack.md"),
         pack["markdown"].as_str().unwrap_or_default(),
@@ -1513,12 +1860,16 @@ pub fn first_pack(spec: &TaskSpec, run_id: &str, cfg: &RunConfig) -> Result<Firs
         .iter()
         .filter(|f| hook_md.contains(f.as_str()))
         .count();
-    let mut pre_read = vec![];
+    let (mut pre_read, mut pre_read_md) = (vec![], String::new());
     for path in &spec.relevant_files {
         let r = daemon.get(&format!(
             "/v1/tasks/{}/records/at?path={path}&session={session}",
             t.id
         ))?;
+        pre_read_md.push_str(&format!(
+            "# {path}\n\n{}\n",
+            r["markdown"].as_str().unwrap_or_default()
+        ));
         let ids: Vec<&str> = r["records"]
             .as_array()
             .map(|a| a.iter().filter_map(Value::as_str).collect())
@@ -1529,6 +1880,11 @@ pub fn first_pack(spec: &TaskSpec, run_id: &str, cfg: &RunConfig) -> Result<Firs
             lesson: ids.contains(&lesson.as_str()),
         });
     }
+    std::fs::write(dir.join("pre-read.md"), pre_read_md).map_err(|e| e.to_string())?;
+    let mut pack_ms = vec![first_ms];
+    while pack_ms.len() < PACK_TIMINGS {
+        pack_ms.push(context(&uuid::Uuid::new_v4().to_string())?.1);
+    }
     let out = FirstPack {
         task: spec.name.clone(),
         lesson,
@@ -1538,6 +1894,10 @@ pub fn first_pack(spec: &TaskSpec, run_id: &str, cfg: &RunConfig) -> Result<Firs
         pre_read,
         files_named,
         files: spec.relevant_files.len(),
+        semantic: Some(semantic),
+        index_wait_ms: Some(index_wait_ms),
+        pack_median_ms: median(&pack_ms),
+        pack_ms,
     };
     write_json(
         &dir.join("first-pack.json"),
@@ -1560,8 +1920,8 @@ pub fn first_packs_report(rows: &[FirstPack], noise: usize) -> String {
     let mut out = format!(
         "# First packs: is the task's own lesson in them?\n\nNoise notes: {noise}. Tasks: {}. \
          No agent ran.\n\n| task | records seeded | pack at task start | hook pack | records in \
-         hook pack | omitted | relevant files named | pre-read (file: lesson, records) |\n\
-         |---|---|---|---|---|---|---|---|\n",
+         hook pack | omitted | relevant files named | pre-read (file: lesson, records) | hook pack \
+         ms (median) |\n|---|---|---|---|---|---|---|---|---|\n",
         rows.len()
     );
     for r in rows {
@@ -1577,8 +1937,11 @@ pub fn first_packs_report(rows: &[FirstPack], noise: usize) -> String {
                 )
             })
             .collect();
+        let ms = r
+            .pack_median_ms
+            .map_or("-".to_owned(), |m| format!("{m:.1}"));
         out.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {}/{} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {}/{} | {} | {ms} |\n",
             r.task,
             r.seeded,
             r.at_start.place(),
@@ -1605,6 +1968,42 @@ pub fn first_packs_report(rows: &[FirstPack], noise: usize) -> String {
         rows.iter().map(|r| r.files).sum::<usize>(),
         n(&|r| !r.at_hook.degraded.is_empty()),
     ));
+    let semantic: BTreeSet<Option<bool>> = rows.iter().map(|r| r.semantic).collect();
+    out.push_str(&format!(
+        "\nSemantic layer: {}.",
+        match semantic.into_iter().collect::<Vec<_>>().as_slice() {
+            [Some(true)] => "on",
+            [Some(false)] => "off",
+            [None] | [] => "not recorded",
+            _ => "mixed",
+        }
+    ));
+    let medians: Vec<f64> = rows.iter().filter_map(|r| r.pack_median_ms).collect();
+    let timed = rows.iter().map(|r| r.pack_ms.len()).max().unwrap_or(0);
+    match (
+        median(&medians),
+        rows.iter()
+            .flat_map(|r| &r.pack_ms)
+            .copied()
+            .reduce(f64::max),
+    ) {
+        (Some(m), Some(max)) => out.push_str(&format!(
+            " Hook pack latency ({timed} timed requests per task): median {m:.1} ms of the \
+             tasks' medians ({} tasks), slowest request {max:.1} ms.",
+            medians.len()
+        )),
+        _ => out.push_str(" Hook pack latency: not recorded."),
+    }
+    let waits: Vec<f64> = rows
+        .iter()
+        .filter_map(|r| r.index_wait_ms.map(|w| w as f64))
+        .collect();
+    match (median(&waits), waits.iter().copied().reduce(f64::max)) {
+        (Some(m), Some(max)) => out.push_str(&format!(
+            " Waited for embeddings before the hook pack: median {m:.0} ms, longest {max:.0} ms.\n"
+        )),
+        _ => out.push_str(" Waited for embeddings before the hook pack: not recorded.\n"),
+    }
     out
 }
 
@@ -1638,7 +2037,7 @@ mod tests {
         );
         let r = s.result.as_ref().unwrap();
         assert_eq!(r.num_turns, Some(3));
-        assert!((r.cost_usd - 0.031).abs() < 1e-12);
+        assert!((r.cost_usd.unwrap() - 0.031).abs() < 1e-12);
         // 1115 is not added into any Usage field.
         let u = s.total_usage();
         assert_eq!(

@@ -1,0 +1,175 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-13T23:45:23.900678+00:00",
+  "head_change": "32a61ed77a70286451e8880741c56c54146a60c1",
+  "id": "rcp:6147f2cc",
+  "items": [
+    {
+      "id": "task:relay-money-plain",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 92
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "rec:e211785f",
+      "reason": "goal-lead",
+      "score": 2.032522439956665,
+      "source": null,
+      "tier": "summary",
+      "tokens": 75
+    },
+    {
+      "id": "rec:e0351f98",
+      "reason": "goal-lead",
+      "score": 2.0315449237823486,
+      "source": null,
+      "tier": "handle",
+      "tokens": 24
+    },
+    {
+      "id": "rec:43c82bcc",
+      "reason": "semantic",
+      "score": 0.6594613790512085,
+      "source": null,
+      "tier": "handle",
+      "tokens": 29
+    },
+    {
+      "id": "rec:f0fc92a1",
+      "reason": "semantic",
+      "score": 0.6525079011917114,
+      "source": null,
+      "tier": "handle",
+      "tokens": 28
+    },
+    {
+      "id": "sym:2376",
+      "reason": "lexical",
+      "score": 0.7875000238418579,
+      "source": [
+        "tallyho/money.py",
+        77,
+        80
+      ],
+      "tier": "full",
+      "tokens": 27
+    },
+    {
+      "id": "sym:2366",
+      "reason": "lexical",
+      "score": 0.7698102593421936,
+      "source": [
+        "tallyho/money.py",
+        29,
+        33
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:2378",
+      "reason": "lexical",
+      "score": 0.7668255567550659,
+      "source": [
+        "tallyho/money.py",
+        86,
+        91
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:2365",
+      "reason": "lexical",
+      "score": 0.7665110230445862,
+      "source": [
+        "tallyho/money.py",
+        22,
+        83
+      ],
+      "tier": "full",
+      "tokens": 22
+    },
+    {
+      "id": "sym:2401",
+      "reason": "semantic",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/pricing/tax.py",
+        29,
+        39
+      ],
+      "tier": "handle",
+      "tokens": 22
+    },
+    {
+      "id": "sym:2363",
+      "reason": "semantic",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/money.py",
+        11,
+        11
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:2380",
+      "reason": "lexical",
+      "score": 0.5454545617103577,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        23,
+        28
+      ],
+      "tier": "handle",
+      "tokens": 22
+    },
+    {
+      "id": "sym:2379",
+      "reason": "lexical",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        15,
+        37
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:2398",
+      "reason": "semantic",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/pricing/tax.py",
+        12,
+        26
+      ],
+      "tier": "handle",
+      "tokens": 21
+    }
+  ],
+  "omitted": [
+    "- rec:c8f09bc7 attempt, open: Adding type: ignore comments around `Money.of` to quiet the checker hi…",
+    "- rec:438ff177 attempt, open: Replacing the loop in `TaxTable.rate` with a comprehension made it sho…",
+    "- rec:5fc7e6ef attempt, open: Adding type: ignore comments around `Money.allocate` to quiet the chec…",
+    "- rec:9d033010 attempt, open: Splitting Money by multiplying with 1/n (total.times(Decimal(1) / n))…",
+    "- rec:508f7bec attempt, open: Adding type: ignore comments around `Money._check` to quiet the checke…"
+  ],
+  "packer_version": 18,
+  "session": "fc91eefe-e0c2-455a-8782-4a99c9dc5a19",
+  "task_id": "57f0d61f-c3cc-4fbd-a3e1-a81e82b7d52b",
+  "tokens": 693
+}

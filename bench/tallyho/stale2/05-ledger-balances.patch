@@ -1,0 +1,32 @@
+Ledger.balances shows each account on its normal side
+
+diff --git a/tallyho/ledger.py b/tallyho/ledger.py
+index 8367f3b..ee2ed6d 100644
+--- a/tallyho/ledger.py
++++ b/tallyho/ledger.py
+@@ -10,6 +10,9 @@ from .errors import ValidationError
+ from .money import Money
+ from .pricing import Quote
+ 
++#: Accounts whose balance is normally a credit, so ``Ledger.balances`` shows them credit minus debit.
++CREDIT_ACCOUNTS = frozenset({"revenue", "tax_payable"})
++
+ 
+ @dataclass(frozen=True)
+ class Entry:
+@@ -44,10 +47,13 @@ class Ledger:
+         )
+ 
+     def balances(self) -> dict[str, Money]:
++        """Each account's balance on its normal side: debit minus credit, except credit minus
++        debit for ``CREDIT_ACCOUNTS``. A shop that has sold has every balance positive."""
+         out: dict[str, int] = defaultdict(int)
+         for e in self.entries:
+-            out[e.account] += e.debit.minor - e.credit.minor
++            sign = -1 if e.account in CREDIT_ACCOUNTS else 1
++            out[e.account] += sign * (e.debit.minor - e.credit.minor)
+         return {k: Money(v, self.currency) for k, v in sorted(out.items())}
+ 
+     def trial_balance_ok(self) -> bool:
+-        return sum(m.minor for m in self.balances().values()) == 0
++        return sum(e.debit.minor - e.credit.minor for e in self.entries) == 0

@@ -1,0 +1,35 @@
+{
+  "name": "margincode",
+  "version": "0.0.17",
+  "description": "Shared memory for every coding agent (Claude Code, Codex, Gemini CLI, Cursor): one-line install of Margincode (av)",
+  "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "cursor",
+    "ai-agents",
+    "coding-agents",
+    "agent-memory",
+    "mcp",
+    "context",
+    "memory"
+  ],
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/margincode-dev/open-margincode.git",
+    "directory": "npm"
+  },
+  "homepage": "https://github.com/margincode-dev/open-margincode",
+  "bin": {
+    "margincode-install": "bin/margincode.js"
+  },
+  "files": [
+    "bin/",
+    "lib/"
+  ],
+  "engines": {
+    "node": ">=18.17"
+  }
+}

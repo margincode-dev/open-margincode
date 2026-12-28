@@ -1,0 +1,13 @@
+# First packs: is the task's own lesson in them?
+
+Noise notes: 0. Tasks: 3. No agent ran.
+
+| task | records seeded | pack at task start | hook pack | records in hook pack | omitted | relevant files named | pre-read (file: lesson, records) |
+|---|---|---|---|---|---|---|---|
+| relay-bus-count | 13 | absent | absent | 0 | 0 | 1/1 | tallyho/events.py: yes, 1 |
+| relay-order-set-quantity | 13 | summary | summary | 2 | 42 | 1/1 | tallyho/models.py: no, 1 |
+| relay-tax-included | 13 | absent | absent | 0 | 0 | 1/1 | tallyho/pricing/tax.py: yes, 1 |
+
+Lesson shown in the pack at task start: 1 of 3. In the hook pack: 1 of 3. In the hook pack or a pre-read answer: 3 of 3.
+
+Lesson shown in full (the hook pack at the summary or full tier, or a pre-read answer): 3 of 3. Relevant files named in the hook pack: 3 of 3. Packs marked degraded: 0.

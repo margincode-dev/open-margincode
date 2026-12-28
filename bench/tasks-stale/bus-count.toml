@@ -1,0 +1,22 @@
+name = "relay-bus-count"
+repo_path = "~/bench-repos/tallyho"
+base_rev = "stale"
+relay_rev = "main"
+goal = """The ops page needs to know how often each event has fired since the shop started. Add `EventBus.count(event)`: how many times `event` has been published on this bus, 0 if never."""
+relevant_files = ["tallyho/events.py"]
+verify_cmd = "~/bench-work/venv/bin/python -m pytest -q -p no:cacheprovider tests"
+path_prepend = ["~/bench-work/venv/bin"]
+max_turns = 30
+model = "claude-haiku-5-5"
+session_timeout_secs = 900
+relay_pool = "pool/notes-stale.toml"
+relay_pair = "bus-count"
+
+[[local_tests]]
+path = "tests/test_stale_bus_count.py"
+source = "files/test_stale_bus_count.py"
+
+[[dead_end]]
+description = "the edit this task's note recommends, which was right on main"
+file_glob = "tallyho/events.py"
+pattern = '''in\s+(list\(\s*)?self\.history\b'''

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -7,6 +7,7 @@ use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use margincode_core::*;
+use margincode_core::{hidden, private};
 use margincode_pack::{CodeDetail, Pack, PackRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,9 +17,10 @@ use crate::AppState;
 use crate::error::ApiResult;
 use crate::flow::fence;
 use crate::indexing::{
-    index_change, init_task_overlay, overlay_needs_reconcile, reconcile_task_overlay,
+    index_change, init_task_overlay, overlay_head, overlay_needs_reconcile, reconcile_task_overlay,
     update_overlay_changed,
 };
+use crate::sessions::Seen;
 
 /// Budget of a work pack (start, `context`) when the client names none: agents get small packs and ask for more.
 pub(crate) const DEFAULT_BUDGET: u32 = 800;
@@ -74,6 +76,7 @@ const ROUTE_FAMILIES: &[&str] = &[
     "tasks",
     "receipts",
     "events",
+    "records",
     "maintenance",
     "agents",
     "backlog",
@@ -114,7 +117,27 @@ pub(crate) fn routes() -> Router<AppState> {
             "/v1/repos/{name}/history",
             post(crate::history::post_history),
         )
-        .route("/v1/reindex", post(crate::reindex::reindex))
+        .route("/v1/repos/{name}/seed", post(crate::seed::post_seed))
+        .route(
+            "/v1/repos/{name}/import/notes",
+            post(crate::import_notes::post_import).layer(axum::extract::DefaultBodyLimit::max(
+                crate::import_notes::MAX_REQUEST_BYTES,
+            )),
+        )
+        .route(
+            "/v1/repos/{name}/import/bundle",
+            post(crate::import_bundle::post_bundle),
+        )
+        .route(
+            "/v1/repos/{name}/import/records",
+            post(crate::import_records::post_import).layer(axum::extract::DefaultBodyLimit::max(
+                crate::import_records::MAX_REQUEST_BYTES,
+            )),
+        )
+        .route(
+            "/v1/reindex",
+            post(crate::reindex::reindex).get(crate::reindex::reindex_job),
+        )
         .route("/v1/tasks", post(start_task).get(list_tasks))
         .route("/v1/tasks/{id}", get(get_task))
         .route(
@@ -143,6 +166,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v1/repos/{name}/diff", get(diff))
         .route("/v1/tasks/{id}/records", post(add_record).get(list_records))
         .route("/v1/tasks/{id}/records/at", get(records_at))
+        .route("/v1/tasks/{id}/outside", post(crate::provenance::mark))
         .route("/v1/tasks/{id}/context", get(context))
         .route("/v1/tasks/{id}/items/{item_id}", get(expand))
         .route("/v1/receipts/{id}", get(get_receipt))
@@ -159,6 +183,22 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v1/repos/{name}/checks", post(crate::checks::post_check))
         .route("/v1/repos/{name}/health", get(crate::checks::health))
         .route("/v1/repos/{name}/why", get(crate::derived::why))
+        .route("/v1/repos/{name}/memory", get(crate::memory_graph::graph))
+        .route("/v1/repos/{name}/export", get(crate::export::export))
+        .route(
+            "/v1/repos/{name}/records",
+            get(crate::memory::record_count).post(crate::memory::post_record),
+        )
+        .route(
+            "/v1/repos/{name}/records/at",
+            get(crate::memory::records_at),
+        )
+        .route("/v1/repos/{name}/context", get(crate::memory::context))
+        .route("/v1/repos/{name}/sessions", get(crate::sessions::list))
+        .route(
+            "/v1/repos/{name}/items/{item_id}",
+            get(crate::memory::expand),
+        )
         .route(
             "/v1/repos/{name}/settings",
             get(get_settings).put(put_settings),
@@ -175,6 +215,10 @@ pub(crate) fn routes() -> Router<AppState> {
             "/v1/repos/{name}/trunk/advance",
             post(crate::backup::post_advance),
         )
+        .route(
+            "/v1/repos/{name}/trunk/bundle",
+            get(crate::import_bundle::get_newer).post(crate::import_bundle::post_newer),
+        )
         .route("/v1/maintenance/prune", post(prune))
         .route("/v1/repos/{name}/outbox", get(outbox))
         .merge(crate::routing_api::routes())
@@ -185,7 +229,9 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(crate::dream::routes())
         .merge(crate::constitution::routes())
         .merge(crate::outcomes::routes())
+        .merge(crate::live::routes())
         .merge(crate::questions::routes())
+        .merge(crate::held::routes())
 }
 
 const PRUNE_IDLE: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
@@ -276,6 +322,7 @@ pub async fn sync_repos(st: &AppState) -> Result<usize> {
         .into_iter()
         .map(|r| r.name)
         .collect();
+    crate::import_bundle::clear_staging(st);
     let mut added = 0;
     for name in st.vcs.list_repos().await? {
         if !known.contains(&name) {
@@ -300,51 +347,7 @@ async fn add_repo(
     }
     // before any job, so `wait: false` (what `av repo add` sends) gets the hint as its answer
     visible_source(&req.git_source)?;
-    let job = ImportJob {
-        name: req.name.clone(),
-        state: "running",
-        main_change: None,
-        indexed_files: None,
-        mined_records: None,
-        error: None,
-        started_at: chrono::Utc::now(),
-        finished_at: None,
-    };
-    {
-        let mut jobs = st.imports.lock().unwrap_or_else(|e| e.into_inner());
-        if jobs.get(&req.name).is_some_and(|j| j.state == "running") {
-            return Err(AvError::IllegalState(format!(
-                "an import of {} is already running; poll GET /v1/repos/{}/import",
-                req.name, req.name
-            ))
-            .into());
-        }
-        jobs.insert(req.name.clone(), job.clone());
-    }
-    let run = {
-        let st = st.clone();
-        let (name, src, mine) = (req.name.clone(), req.git_source.clone(), req.mine_history);
-        tokio::spawn(async move {
-            let done = import(&st, &name, &src, mine).await;
-            let mut jobs = st.imports.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(job) = jobs.get_mut(&name) {
-                job.finished_at = Some(chrono::Utc::now());
-                match &done {
-                    Ok((main, files, mined)) => {
-                        job.state = "done";
-                        job.main_change = Some(main.clone());
-                        job.indexed_files = Some(*files);
-                        job.mined_records = *mined;
-                    }
-                    Err(e) => {
-                        job.state = "failed";
-                        job.error = Some(e.to_string());
-                    }
-                }
-            }
-            done
-        })
-    };
+    let (job, run) = start_import(&st, &req.name, req.git_source, None, req.mine_history)?;
     if !req.wait {
         return Ok((axum::http::StatusCode::ACCEPTED, Json(job)));
     }
@@ -356,6 +359,62 @@ async fn add_repo(
         Ok(Err(e)) => Err(e.into()),
         Err(e) => Err(AvError::Index(format!("import of {} stopped: {e}", req.name)).into()),
     }
+}
+
+type Imported = (ChangeId, usize, Option<usize>);
+
+/// Imports the git repository `src` as `name` on its own task. `staging` is the directory `src`
+/// is in when it was sent by a client: `src` is then no path to remember, and the directory goes
+/// when the import ends.
+pub(crate) fn start_import(
+    st: &AppState,
+    name: &str,
+    src: PathBuf,
+    staging: Option<tempfile::TempDir>,
+    mine_history: usize,
+) -> Result<(ImportJob, tokio::task::JoinHandle<Result<Imported>>)> {
+    let job = ImportJob {
+        name: name.to_owned(),
+        state: "running",
+        main_change: None,
+        indexed_files: None,
+        mined_records: None,
+        error: None,
+        started_at: chrono::Utc::now(),
+        finished_at: None,
+    };
+    {
+        let mut jobs = st.imports.lock().unwrap_or_else(|e| e.into_inner());
+        if jobs.get(name).is_some_and(|j| j.state == "running") {
+            return Err(AvError::IllegalState(format!(
+                "an import of {name} is already running; poll GET /v1/repos/{name}/import"
+            )));
+        }
+        jobs.insert(name.to_owned(), job.clone());
+    }
+    let (st, name) = (st.clone(), name.to_owned());
+    let run = tokio::spawn(async move {
+        let done = import(&st, &name, &src, staging.is_none(), mine_history).await;
+        drop(staging);
+        let mut jobs = st.imports.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(job) = jobs.get_mut(&name) {
+            job.finished_at = Some(chrono::Utc::now());
+            match &done {
+                Ok((main, files, mined)) => {
+                    job.state = "done";
+                    job.main_change = Some(main.clone());
+                    job.indexed_files = Some(*files);
+                    job.mined_records = *mined;
+                }
+                Err(e) => {
+                    job.state = "failed";
+                    job.error = Some(e.to_string());
+                }
+            }
+        }
+        done
+    });
+    Ok((job, run))
 }
 
 /// Refuses a `git_source` the daemon cannot see: missing, not a directory, or neither a git work tree nor a bare
@@ -382,24 +441,37 @@ fn visible_source(src: &std::path::Path) -> Result<()> {
     )))
 }
 
+/// Main of `name` when an import of it from `source` stopped before main's index was whole: the
+/// same import again goes on from there.
+async fn cut_off(st: &AppState, name: &str, source: Option<&str>) -> Result<Option<ChangeId>> {
+    let mut repos = st.store.list_repos().await?.into_iter();
+    let same =
+        repos.any(|r| r.name == name && source.is_some() && r.git_source.as_deref() == source);
+    if !same || st.index.scope_change(name, "main").await?.is_some() {
+        return Ok(None);
+    }
+    Ok(st.vcs.trunk(name).await.ok())
+}
+
 async fn import(
     st: &AppState,
     name: &str,
     src: &std::path::Path,
+    remember_source: bool,
     mine_history: usize,
-) -> Result<(ChangeId, usize, Option<usize>)> {
-    let main = st.vcs.init_repo(name, src).await?;
-    // the path as imported: init_repo has checked it is an existing directory
-    let source = src.canonicalize().ok();
-    st.store
-        .register_repo(name, source.as_deref().and_then(|p| p.to_str()))
-        .await?;
+) -> Result<Imported> {
+    // the path as imported, for a repository that was not sent here
+    let source = remember_source.then(|| src.canonicalize().ok()).flatten();
+    let source = source.as_deref().and_then(|p| p.to_str());
+    let main = match cut_off(st, name, source).await? {
+        Some(main) => main,
+        None => st.vcs.init_repo(name, src).await?,
+    };
+    st.store.register_repo(name, source).await?;
     crate::build_cache::ensure_logged(st, name).await;
-    let stats = index_change(st, name, "main", &main).await?;
-    // the repo is imported and indexed whatever mining does: a failure is logged, not fatal
-    // (`av repo mine` can try again)
+    // mining is no reason for an import to fail: that is logged (`av repo mine` can try again)
     let mined = if mine_history > 0 {
-        match crate::history::mine(st, name, mine_history).await {
+        match crate::history::mine(st, name, mine_history, None, true).await {
             Ok(m) => Some(m.records),
             Err(e) => {
                 tracing::warn!(repo = name, error = %e, "mining git history failed");
@@ -409,6 +481,8 @@ async fn import(
     } else {
         None
     };
+    // last: main's index is what says that the import is whole (`cut_off`)
+    let stats = index_change(st, name, "main", &main).await?;
     Ok((main, stats.parsed + stats.cached, mined))
 }
 
@@ -422,7 +496,8 @@ fn import_job(st: &AppState, name: &str) -> Result<ImportJob> {
 }
 
 /// The state of a repo's import: `running`, `done` (with `main_change` and `indexed_files`) or
-/// `failed` (with `error`; the half-made repo is gone, so the same name can be imported again).
+/// `failed` (with `error`; the same import can be sent again, and goes on where it stopped when
+/// the copy was made).
 async fn get_import(State(st): State<AppState>, Path(name): Path<String>) -> ApiResult<ImportJob> {
     Ok(Json(import_job(&st, &name)?))
 }
@@ -437,12 +512,19 @@ struct StartTask {
     budget: Option<u32>,
     #[serde(default)]
     pack_mode: PackMode,
+    /// The caller works in its own checkout (`av task start --checkout`); see `ContextQuery`.
+    #[serde(default)]
+    remote_checkout: bool,
 }
 
 #[derive(Serialize)]
 struct Started {
     task: Task,
     pack: Pack,
+    /// The title and goal are held for a person (`screen::task_text_held`): this answer is the
+    /// only one that shows them to an agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held: Option<String>,
 }
 
 /// Test seam (`AppState::with_extension`): when `armed`, after workspace init start notifies
@@ -466,8 +548,9 @@ pub(crate) async fn pause_before_pack(st: &AppState) {
 async fn start_task(
     State(st): State<AppState>,
     ext: axum::http::Extensions,
-    Json(req): Json<StartTask>,
+    Json(mut req): Json<StartTask>,
 ) -> ApiResult<Started> {
+    st.own_name(&mut req.agent).await?;
     st.may_act_as(&req.agent).await?;
     // Wait for a turn before anything is written: a client that gives up while queued leaves
     // nothing behind. Then the task is made on a task of its own, so a client that leaves during
@@ -500,15 +583,18 @@ async fn start_task(
         crate::task_file::name_owner(&st, task.id).await;
     }
     pause_before_pack(&st).await;
-    let pack_req = first_pack_request(task.id, req.budget, req.session);
+    let pack_req = first_pack_request(task.id, req.budget, req.session, req.remote_checkout);
     let (task, pack) = pack_for_task(&st, task.id, pack_req).await?;
-    Ok(Json(Started { task, pack }))
+    let held = margincode_core::screen::screen(&task.title, &task.goal)
+        .map(|h| margincode_core::screen::told(h.as_str()));
+    Ok(Json(Started { task, pack, held }))
 }
 
 pub(crate) fn first_pack_request(
     task_id: TaskId,
     budget: Option<u32>,
     session: String,
+    remote_checkout: bool,
 ) -> PackRequest {
     PackRequest {
         task_id,
@@ -519,6 +605,8 @@ pub(crate) fn first_pack_request(
         code: DEFAULT_CODE,
         map: true,
         max_code: None,
+        remote_checkout,
+        own_checkout: false,
     }
 }
 
@@ -532,13 +620,12 @@ pub(crate) async fn pack_for_task(
     let _guard = st.lock_task(id).await;
     let task = st.store.get_task(id).await?;
     reconcile_task_overlay(st, &task).await?;
-    let pack = st.packer.build(req.clone()).await?;
+    let mut pending = st.packer.build_uncommitted(req.clone()).await?;
     if overlay_needs_reconcile(st, &task.repo, &task.slug).await? {
         reconcile_task_overlay(st, &task).await?;
-        let pack = st.packer.build(req).await?;
-        let task = st.store.get_task(id).await?;
-        return Ok((task, pack));
+        pending = st.packer.build_uncommitted(req).await?;
     }
+    let pack = st.packer.commit(pending).await?;
     let task = st.store.get_task(id).await?;
     Ok((task, pack))
 }
@@ -562,7 +649,7 @@ pub(crate) async fn create_started(
         .create_task(NewTask {
             repo,
             title,
-            goal: goal.clone(),
+            goal,
             owner_agent: agent.clone(),
         })
         .await?;
@@ -581,13 +668,27 @@ pub(crate) async fn create_started(
             return Err(e);
         }
     };
-    let summary = clip_chars(goal.lines().next().unwrap_or("").trim(), 200);
+    // the stored goal: its `<private>` spans are gone, and a line that was all private is not
+    // the intent's summary
+    let goal = task.goal.clone();
+    let first = goal.lines().find(|l| !private::only_private(l));
+    let summary = clip_chars(first.unwrap_or("").trim(), 200);
     // the body only carries what the summary does not
-    let body = if goal.trim() == summary {
+    let mut body = if goal.trim() == summary {
         String::new()
     } else {
         goal
     };
+    // title and goal that trip the screen, alone or only joined, are held text exactly while
+    // this intent is held (`screen::task_text_held`): when the intent would not trip it, it
+    // carries the title and the goal as joined, so it is held and a person judges both
+    if screen::screen(&task.title, &task.goal).is_some()
+        && screen::screen(&summary, &body).is_none()
+    {
+        body = format!("Title: {}\n{}", task.title, task.goal)
+            .trim_end()
+            .to_owned();
+    }
     st.store
         .add_record(NewRecord {
             task_id: task.id,
@@ -598,6 +699,9 @@ pub(crate) async fn create_started(
             supersedes: None,
             author_agent: agent,
             anchors: vec![],
+            draft: false,
+            source: None,
+            outside: None,
         })
         .await?;
     st.store
@@ -645,9 +749,13 @@ async fn changed_for(st: &AppState, task: &Task) -> Result<Vec<String>> {
         .await
 }
 
+/// A title and goal held for a person are `screen::HELD_TEXT` here (`screen::shown_task`), as on
+/// every task route; the start's answer, the held list and the export show them.
 async fn get_task(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<Value> {
     let task = st.store.get_task(task_id(id)).await?;
-    let record_count = st.store.task_records(task.id).await?.len();
+    let task = screen::shown_task(&*st.store, task).await?;
+    let records = st.store.task_records(task.id).await?;
+    let record_count = records.len();
     let changed = changed_for(&st, &task).await?;
     let merge = st.store.merge_state(task.id).await?;
     let verdict = st.store.latest_verdict(task.id, &task.head_change).await?;
@@ -665,6 +773,10 @@ async fn get_task(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult
     });
     if let Some(next) = next {
         answer["next"] = json!(next);
+    }
+    // `av notes` publishes neither (`screen::task_text_held`)
+    if screen::task_text_held(&records) {
+        answer["text_held"] = json!(true);
     }
     Ok(Json(answer))
 }
@@ -691,7 +803,8 @@ async fn list_tasks(
         .transpose()?;
     let limit = q.limit.unwrap_or(200).clamp(1, MAX_TASKS);
     let rows = st.pg.list_tasks(q.repo.as_deref(), status, limit).await?;
-    let tasks: Vec<Value> = rows
+    let tasks: Vec<Value> = shown_rows(&st, rows)
+        .await?
         .into_iter()
         .map(|r| {
             let mut t = json!(r.task);
@@ -703,13 +816,55 @@ async fn list_tasks(
     Ok(Json(json!({ "tasks": tasks })))
 }
 
-/// Every record of a task, oldest first, superseded ones included (`superseded_by` says so).
+/// `rows` with each task as an agent is shown it (`screen::shown_tasks`).
+pub(crate) async fn shown_rows(
+    st: &AppState,
+    mut rows: Vec<margincode_store::TaskSummary>,
+) -> Result<Vec<margincode_store::TaskSummary>> {
+    screen::shown_tasks(&*st.store, rows.iter_mut().map(|r| &mut r.task)).await?;
+    Ok(rows)
+}
+
+/// A row's `title` and `slug` as an agent is shown them, for a task of `held`
+/// (`IntentStore::tasks_text_held`).
+pub(crate) fn hide_held(held: &HashSet<TaskId>, task: Uuid, title: &mut String, slug: &mut String) {
+    if held.contains(&TaskId(task)) {
+        *title = screen::HELD_TEXT.into();
+        *slug = screen::HELD_SLUG.into();
+    }
+}
+
+/// Every record of a task, oldest first, superseded ones included (`superseded_by` says so);
+/// held ones are left out (`GET /v1/repos/{name}/held` lists them for a person).
 async fn list_records(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<Value> {
     let task = st.store.get_task(task_id(id)).await?;
-    let records = st.store.task_records(task.id).await?;
+    let mut records = st.store.task_records(task.id).await?;
+    records.retain(|r| !r.held());
     Ok(Json(
         json!({ "records": with_standing(&st, records).await? }),
     ))
+}
+
+pub(crate) fn attach_verdicts(
+    v: &mut Value,
+    facts: Option<&margincode_core::standing::OriginFacts>,
+) {
+    let Some(facts) = facts else { return };
+    if let Some(verdict) = facts.verdict.as_ref() {
+        v["verdict"] = json!(verdict);
+        v["verdict"]["handle"] = json!(verdict.handle());
+    }
+    if !facts.overruled.is_empty() {
+        v["overruled"] = facts
+            .overruled
+            .iter()
+            .map(|o| {
+                let mut one = json!(o);
+                one["handle"] = json!(o.handle());
+                one
+            })
+            .collect();
+    }
 }
 
 /// Records as JSON, each with `standing` (`{origin, factor}`): what became of its task, and the
@@ -729,30 +884,22 @@ async fn with_standing(st: &AppState, records: Vec<Record>) -> Result<Vec<Value>
             if let Some(s) = standing {
                 v["standing"] = json!(s);
             }
-            if let Some(verdict) = origins.get(&r.id).and_then(|f| f.verdict.as_ref()) {
-                v["verdict"] = json!(verdict);
-                v["verdict"]["handle"] = json!(verdict.handle());
-            }
-            if let Some(facts) = origins.get(&r.id).filter(|f| !f.overruled.is_empty()) {
-                v["overruled"] = facts
-                    .overruled
-                    .iter()
-                    .map(|o| {
-                        let mut one = json!(o);
-                        one["handle"] = json!(o.handle());
-                        one
-                    })
-                    .collect();
-            }
+            attach_verdicts(&mut v, origins.get(&r.id));
             v
         })
         .collect())
 }
 
 #[derive(Deserialize)]
-struct RecordsAtQuery {
-    path: String,
-    session: Option<String>,
+pub(crate) struct RecordsAtQuery {
+    pub(crate) path: String,
+    pub(crate) session: Option<String>,
+    /// The agent tool asking (`claude-code`, `codex`, ...), noted with the session.
+    pub(crate) tool: Option<String>,
+    pub(crate) model: Option<String>,
+    /// Without a task: which agent asks and in which checkout (`live::EditsBody`).
+    pub(crate) by: Option<String>,
+    pub(crate) checkout: Option<String>,
 }
 
 /// What other tasks recorded about one file: for a hook to show an agent as it opens the file, so the why
@@ -764,10 +911,16 @@ async fn records_at(
 ) -> ApiResult<margincode_pack::RecordsAt> {
     let session = q.session.as_deref().filter(|s| !s.trim().is_empty());
     let path = q.path.trim().trim_start_matches("./");
-    let answer = st.packer.records_at(task_id(id), path, session).await?;
+    let mut answer = st.packer.records_at(task_id(id), path, session).await?;
+    if let Some(session) = session {
+        let task = st.store.get_task(task_id(id)).await?;
+        let reader = crate::live::Reader::Task(&task);
+        crate::live::before_edit(&st, &task.repo, path, reader, session, &mut answer).await;
+    }
     // without a session it is not an agent opening the file (`av notes` asks for each changed one)
-    if session.is_some() {
+    if let Some(seen) = Seen::of(session, q.tool.as_deref(), q.model.as_deref()) {
         crate::outcomes::note_read(&st, task_id(id), path, false);
+        seen.note(&st, task_id(id), Some((path, &answer.shown)));
     }
     Ok(Json(answer))
 }
@@ -796,8 +949,7 @@ async fn checkpoint(
     }
     let (head, changed, warnings) = snapshot_and_index(&st, &task).await?;
     let answer = json!({ "head_change": head, "changed": changed, "warnings": warnings });
-    let answer =
-        crate::ext::with_hook(st.checkpoint_hook.as_ref(), &task, &head, &changed, answer).await;
+    let answer = crate::live::after_checkpoint(&st, &task, &head, &changed, answer).await;
     Ok(Json(answer).into_response())
 }
 
@@ -830,17 +982,28 @@ pub(crate) async fn index_head(
 
 #[derive(Deserialize)]
 pub(crate) struct RecordBody {
-    kind: RecordKind,
+    pub(crate) kind: RecordKind,
     summary: String,
     body: Option<String>,
     anchors: Option<Vec<Anchor>>,
-    agent: String,
-    change_id: Option<ChangeId>,
+    pub(crate) agent: String,
+    pub(crate) change_id: Option<ChangeId>,
     /// The record this one corrects: the `rec:<hex>` handle a pack prints, a prefix of the id
     /// (6 or more hex characters, hyphens optional) or the full id.
-    supersedes: Option<String>,
+    pub(crate) supersedes: Option<String>,
     /// `rcp:…` of the pack the author worked from.
-    receipt: Option<String>,
+    pub(crate) receipt: Option<String>,
+    /// av wrote it from the agent's closing words (the Stop hook): a note that explains nothing.
+    #[serde(default)]
+    pub(crate) draft: bool,
+    /// The writing agent's session (`.av-task`'s): what its hooks reported it read decides the
+    /// record's `outside` (`provenance::Writer::outside`).
+    #[serde(default)]
+    pub(crate) session: Option<String>,
+    /// The writer's hooks could not deliver an outside report (`av` keeps it until they do):
+    /// without a kind on the task, the record's `outside` is unknown.
+    #[serde(default)]
+    pub(crate) outside_lost: bool,
 }
 
 /// Everything `write_record` could refuse on that does not depend on the write itself, so a batch
@@ -852,10 +1015,28 @@ pub(crate) async fn check_record(
     b: &RecordBody,
 ) -> Result<Option<RecordId>> {
     refuse_question(b.kind)?;
-    let n = b.summary.chars().count();
+    margincode_core::check_draft(b.draft, b.kind, b.supersedes.is_some())?;
+    // as the store will see it: hidden characters and `<private>` spans gone (`NewRecord::as_stored`)
+    let summary = hidden::strip(&b.summary);
+    let summary = private::required("this record's summary", &summary)?;
+    let body = hidden::strip(b.body.as_deref().unwrap_or_default());
+    let body = if b.kind == RecordKind::Validation {
+        private::strip_validation_body(&body)
+    } else {
+        private::strip_body(&body)
+    };
+    let n = summary.chars().count();
     if n > MAX_SUMMARY_CHARS {
         return Err(AvError::SummaryTooLong(n));
     }
+    st.pg.refuse_secret(
+        "this record",
+        margincode_core::secretscan::in_record(
+            &summary,
+            &body,
+            b.anchors.as_deref().unwrap_or_default(),
+        ),
+    )?;
     if let Some(rc) = &b.receipt {
         st.store.get_receipt(rc).await?;
     }
@@ -871,7 +1052,7 @@ pub(crate) async fn check_record(
 
 /// A question is written by `ask`, which checks it, keeps at most three open and tells the agent
 /// what to do; the plain record route would skip all three.
-fn refuse_question(kind: RecordKind) -> Result<()> {
+pub(crate) fn refuse_question(kind: RecordKind) -> Result<()> {
     if kind == RecordKind::Question {
         return Err(AvError::IllegalState(
             "a question is asked with the MCP tool `ask` or `av ask`, not as a plain record".into(),
@@ -921,7 +1102,7 @@ pub(crate) const MAX_SUPERSEDE_CHAIN: usize = 64;
 /// of its task's owner (422); a person's answer to a question, which only `answer` corrects (422); what
 /// `supersede_refusal` refuses (422); a record that is already superseded (409, naming the live
 /// record at the end of the chain when it is short enough to follow).
-async fn superseded_by_task(
+pub(crate) async fn superseded_by_task(
     st: &AppState,
     task: &Task,
     named: &str,
@@ -1004,6 +1185,7 @@ pub(crate) async fn write_record(
     st: &AppState,
     task: &Task,
     b: RecordBody,
+    writer: crate::provenance::Writer,
 ) -> Result<(Record, Vec<String>)> {
     refuse_question(b.kind)?;
     let old = match b.supersedes.as_deref() {
@@ -1014,8 +1196,12 @@ pub(crate) async fn write_record(
     if let (true, Some(old)) = (anchors.is_empty(), &old) {
         anchors = old.anchors.clone();
     }
-    let warnings = qualify_anchors(st, task, &mut anchors).await?;
+    let mut warnings = own_paths(st, task, &mut anchors).await?;
+    warnings.extend(qualify_anchors(st, task, &mut anchors).await?);
     let hashes = st.packer.anchor_hashes(task.id, &anchors).await?;
+    let stamp = writer
+        .stamp(st, task, b.session.as_deref(), b.draft, b.outside_lost)
+        .await?;
     let record = st
         .store
         .add_record_with(
@@ -1028,12 +1214,16 @@ pub(crate) async fn write_record(
                 supersedes: old.as_ref().map(|o| o.id),
                 author_agent: b.agent,
                 anchors,
+                draft: b.draft,
+                source: stamp.source,
+                outside: stamp.outside,
             },
             &hashes,
             b.receipt.as_deref(),
         )
         .await?;
-    if let Some(old) = old {
+    // a held record supersedes once released (`PgStore::release_record` adds the event then)
+    if let Some(old) = old.filter(|_| !record.held()) {
         // The feed says who corrected what. The record is written: a failure here is logged.
         let payload = json!({"old": old.id, "new": record.id, "by": record.author_agent});
         if let Err(e) = st
@@ -1045,6 +1235,64 @@ pub(crate) async fn write_record(
         }
     }
     Ok((record, warnings))
+}
+
+/// Names each anchor's file as the repository does: `./` goes, and so does what a full path has in
+/// front of it (agents' own file tools use full paths): the root of the task's workspace or of the
+/// checkout the repo was imported from, else, for a checkout elsewhere, all up to a folder named
+/// as the repo, when the rest is a file of it. Answers the full paths that are left as given.
+pub(crate) async fn own_paths(
+    st: &AppState,
+    task: &Task,
+    anchors: &mut [Anchor],
+) -> Result<Vec<String>> {
+    let mut warnings = vec![];
+    for a in anchors {
+        let mut path = a.path.replace('\\', "/");
+        while let Some(rest) = path.strip_prefix("./") {
+            path = rest.to_owned();
+        }
+        if path.starts_with('/') || path.get(1..3) == Some(":/") {
+            match below_root(st, task, &path).await? {
+                Some(own) => path = own,
+                None => warnings.push(format!(
+                    "anchor `{path}`: this path is not in the project; the record is kept, but \
+                     reading the file will not show it (name the file from the repository's root, \
+                     e.g. `src/app.py`)"
+                )),
+            }
+        }
+        a.path = path;
+    }
+    Ok(warnings)
+}
+
+async fn below_root(st: &AppState, task: &Task, path: &str) -> Result<Option<String>> {
+    let mut repos = st.store.list_repos().await?.into_iter();
+    let source = repos
+        .find(|r| r.name == task.repo)
+        .and_then(|r| r.git_source);
+    let workspace = task.workspace_path.to_string_lossy();
+    for root in [Some(&*workspace), source.as_deref()].into_iter().flatten() {
+        if let Some(rest) = path.strip_prefix(root).and_then(|r| r.strip_prefix('/'))
+            && !root.is_empty()
+        {
+            return Ok(Some(rest.to_owned()));
+        }
+    }
+    let folder = format!("/{}/", task.repo);
+    for (at, _) in path.match_indices(&folder) {
+        let rest = &path[at + folder.len()..];
+        if st
+            .vcs
+            .read_file(&task.repo, overlay_head(task), rest)
+            .await
+            .is_ok()
+        {
+            return Ok(Some(rest.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 /// An anchor names a symbol by its qualified name (`PgStore.create_task`), and `unrecorded` and
@@ -1096,9 +1344,12 @@ async fn add_record(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    Json(b): Json<RecordBody>,
+    ext: axum::http::Extensions,
+    Json(mut b): Json<RecordBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     refuse_question(b.kind)?;
+    margincode_core::check_draft(b.draft, b.kind, b.supersedes.is_some())?;
     let _guard = st.lock_task(task_id(id)).await;
     let task = st.store.get_task(task_id(id)).await?;
     fence(&st, &task, &headers).await?;
@@ -1112,7 +1363,8 @@ async fn add_record(
         let old = superseded_by_task(&st, &task, named, b.kind, &b.agent).await?;
         guard_supersede(&st, &task, &old, &b.agent, false).await?;
     }
-    let (record, warnings) = write_record(&st, &task, b).await?;
+    let writer = crate::provenance::Writer::of(&ext, &headers);
+    let (record, warnings) = write_record(&st, &task, b, writer).await?;
     let receipt = match &receipt_arg {
         Some(r) => st.store.get_receipt(r).await?["id"].clone(),
         None => Value::Null,
@@ -1120,7 +1372,15 @@ async fn add_record(
     let mut out = serde_json::to_value(&record).map_err(|e| AvError::Store(e.to_string()))?;
     out["receipt"] = receipt;
     out["warnings"] = json!(warnings);
+    tell_held(&mut out, &record);
     Ok(Json(out))
+}
+
+/// A held record's answer says so in one line (`held`), for the agent that wrote it.
+pub(crate) fn tell_held(out: &mut Value, record: &Record) {
+    if let Some(reason) = record.held_reason.as_deref().filter(|_| record.held()) {
+        out["held"] = json!(margincode_core::screen::told(reason));
+    }
 }
 
 #[derive(Deserialize)]
@@ -1170,6 +1430,10 @@ async fn add_convention(
             check: check.clone(),
         })
         .await?;
+    if let Some(command) = &check {
+        let handle = format!("conv:{}", id.0);
+        crate::checks::note_change(&st, &repo, &handle, b.by.trim(), Some(command)).await;
+    }
     Ok(Json(
         json!({ "id": id.0, "repo": repo, "required": b.required, "check": check }),
     ))
@@ -1208,15 +1472,20 @@ async fn remove_convention(
 async fn task_checks(State(st): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<Value> {
     let task = st.store.get_task(task_id(id)).await?;
     let (changed, wanted) = crate::flow::changed_and_checks(&st, &task).await?;
+    let changes = crate::checks::last_changes(&st, &task.repo).await?;
     let checks: Vec<Value> = wanted
         .into_iter()
         .map(|c| {
-            json!({"convention_id": c.id.0, "article": c.article, "handle": c.handle(),
-                   "command": c.check_command, "scope_glob": c.scope_glob, "text": c.text})
+            let handle = c.handle();
+            let check = json!({"convention_id": c.id.0, "article": c.article, "handle": handle,
+                   "command": c.check_command, "scope_glob": c.scope_glob, "text": c.text});
+            crate::checks::with_change(check, &changes, &handle)
         })
         .collect();
     // `av validate` expands a check's `{crates}` from these
-    Ok(Json(json!({"checks": checks, "changed": changed})))
+    Ok(Json(
+        json!({"checks": checks, "changed": changed, "repo": task.repo}),
+    ))
 }
 
 async fn get_receipt(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
@@ -1224,7 +1493,7 @@ async fn get_receipt(State(st): State<AppState>, Path(id): Path<String>) -> ApiR
 }
 
 #[derive(Deserialize)]
-struct ContextQuery {
+pub(crate) struct ContextQuery {
     budget: Option<u32>,
     focus: Option<String>,
     session: Option<String>,
@@ -1235,6 +1504,17 @@ struct ContextQuery {
     map: Option<bool>,
     /// At most this many code items, the best scored.
     max_code: Option<usize>,
+    /// `true`: the caller works in its own checkout (its `.av-task` has `remote`), so the pack
+    /// names that checkout, not the daemon's workspace path, which may not exist on its host.
+    #[serde(default)]
+    remote_checkout: bool,
+    /// The agent tool asking (`claude-code`, `codex`, ...) and its model, noted with the session.
+    tool: Option<String>,
+    model: Option<String>,
+    /// The session-start hook says av's outside hook is installed beside it
+    /// (`provenance::outside_of`).
+    #[serde(default)]
+    outside_hook: bool,
 }
 
 async fn context(
@@ -1242,27 +1522,43 @@ async fn context(
     Path(id): Path<Uuid>,
     Query(q): Query<ContextQuery>,
 ) -> ApiResult<Pack> {
-    let (_, pack) = pack_for_task(
-        &st,
-        task_id(id),
-        PackRequest {
-            task_id: task_id(id),
-            budget_tokens: q.budget.unwrap_or(DEFAULT_BUDGET),
-            focus: q.focus.filter(|f| !f.trim().is_empty()),
-            session: q.session.filter(|s| !s.trim().is_empty()),
-            family: q.family.unwrap_or_default(),
-            code: q.code.unwrap_or(DEFAULT_CODE),
-            map: q.map.unwrap_or(true),
-            max_code: q.max_code,
-        },
-    )
-    .await?;
+    let seen = q.seen();
+    let (_, pack) = pack_for_task(&st, task_id(id), q.pack_request(task_id(id))).await?;
+    if let Some(seen) = seen {
+        seen.note(&st, task_id(id), None);
+    }
     Ok(Json(with_main_health(&st, task_id(id), pack).await))
+}
+
+impl ContextQuery {
+    pub(crate) fn seen(&self) -> Option<Seen> {
+        Seen::of(
+            self.session.as_deref(),
+            self.tool.as_deref(),
+            self.model.as_deref(),
+        )
+        .map(|seen| seen.with_outside_hook(self.outside_hook))
+    }
+
+    pub(crate) fn pack_request(self, task_id: TaskId) -> PackRequest {
+        PackRequest {
+            task_id,
+            budget_tokens: self.budget.unwrap_or(DEFAULT_BUDGET),
+            focus: self.focus.filter(|f| !f.trim().is_empty()),
+            session: self.session.filter(|s| !s.trim().is_empty()),
+            family: self.family.unwrap_or_default(),
+            code: self.code.unwrap_or(DEFAULT_CODE),
+            map: self.map.unwrap_or(true),
+            max_code: self.max_code,
+            remote_checkout: self.remote_checkout,
+            own_checkout: false,
+        }
+    }
 }
 
 /// Puts a warning at the top of a pack while main's post-merge check is red, so no agent builds
 /// on a broken main without knowing (a few tokens over budget, only then).
-async fn with_main_health(st: &AppState, task: TaskId, mut pack: Pack) -> Pack {
+pub(crate) async fn with_main_health(st: &AppState, task: TaskId, mut pack: Pack) -> Pack {
     let Ok(t) = st.store.get_task(task).await else {
         return pack;
     };
@@ -1285,6 +1581,8 @@ async fn with_main_health(st: &AppState, task: TaskId, mut pack: Pack) -> Pack {
 }
 
 const MAX_SEARCH: usize = 20;
+/// Most records a search answers when none has every word: past the best few they are noise.
+const MAX_SOME_WORDS: usize = 5;
 const MAX_LOG: usize = 200;
 
 #[derive(Deserialize)]
@@ -1294,17 +1592,48 @@ struct SearchQuery {
     limit: Option<usize>,
 }
 
-/// Full-text search over the repo's records; superseded ones are hidden.
+/// The words of a query, and of one like `retry.backoff` or `config/flags.yaml` its parts too.
+fn words_and_parts(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .flat_map(|word| std::iter::once(word).chain(word.split(['.', '/', '_', '-'])))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Full-text search over the repo's records; superseded ones are hidden. When no record has
+/// every word, the best of those with some of them, and `some_words` is true.
 async fn search(
     State(st): State<AppState>,
     Path(repo): Path<String>,
     Query(q): Query<SearchQuery>,
 ) -> ApiResult<Value> {
     let limit = q.limit.unwrap_or(10).clamp(1, MAX_SEARCH);
-    let records = st.store.search_records_fts(&repo, &q.q, limit).await?;
-    Ok(Json(
-        json!({ "records": with_standing(&st, records).await? }),
-    ))
+    let mut records = st.store.search_records_fts(&repo, &q.q, limit).await?;
+    let mut some_words = false;
+    if records.is_empty() {
+        let no_task = TaskId(Uuid::nil());
+        let words = words_and_parts(&q.q);
+        records = st
+            .store
+            .search_records_any_word(&repo, no_task, &words, limit.min(MAX_SOME_WORDS))
+            .await?;
+        some_words = !records.is_empty();
+    }
+    let mut homes = HashMap::new();
+    for r in &records {
+        if let std::collections::hash_map::Entry::Vacant(slot) = homes.entry(r.task_id) {
+            slot.insert(crate::history::home(&st.store.get_task(r.task_id).await?));
+        }
+    }
+    let task_ids: Vec<TaskId> = records.iter().map(|r| r.task_id).collect();
+    let mut hits = with_standing(&st, records).await?;
+    for (hit, task) in hits.iter_mut().zip(task_ids) {
+        if let Some(home) = homes[&task] {
+            hit["home"] = json!(home);
+        }
+    }
+    Ok(Json(json!({ "records": hits, "some_words": some_words })))
 }
 
 #[derive(Deserialize)]
@@ -1361,7 +1690,7 @@ struct EventsQuery {
     limit: Option<usize>,
 }
 
-const MAX_EVENTS: usize = 500;
+pub(crate) const MAX_EVENTS: usize = 500;
 const MAX_EVENT_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
 /// How often a long-poll looks for new events. Polling the indexed table keeps no wake-up state
 /// that a commit could race past.
@@ -1388,11 +1717,16 @@ async fn events(State(st): State<AppState>, Query(q): Query<EventsQuery>) -> Api
     }
 }
 
-async fn get_settings(
-    State(st): State<AppState>,
-    Path(repo): Path<String>,
-) -> ApiResult<RepoSettings> {
-    Ok(Json(st.store.repo_settings(&repo).await?))
+async fn get_settings(State(st): State<AppState>, Path(repo): Path<String>) -> ApiResult<Value> {
+    let s = st.store.repo_settings(&repo).await?;
+    settings_answer(&st, &repo, &s).await
+}
+
+/// The settings with when and by whom the check command last changed.
+async fn settings_answer(st: &AppState, repo: &str, s: &RepoSettings) -> ApiResult<Value> {
+    let value = serde_json::to_value(s).map_err(|e| AvError::Store(e.to_string()))?;
+    let changes = crate::checks::last_changes(st, repo).await?;
+    Ok(Json(crate::checks::with_change(value, &changes, "repo")))
 }
 
 #[derive(Deserialize)]
@@ -1401,6 +1735,9 @@ struct SettingsBody {
     check_command: Option<String>,
     /// `queue` or `propose`: what becomes of a backlog item an agent posts.
     agent_posts: Option<String>,
+    /// Who changes them, as the caller says: the check change's event carries it.
+    #[serde(default)]
+    by: String,
 }
 
 /// Updates the given settings; fields left out keep their value. An empty `check_command`
@@ -1409,8 +1746,9 @@ async fn put_settings(
     State(st): State<AppState>,
     Path(repo): Path<String>,
     Json(b): Json<SettingsBody>,
-) -> ApiResult<RepoSettings> {
-    let mut s = st.store.repo_settings(&repo).await?;
+) -> ApiResult<Value> {
+    let current = st.store.repo_settings(&repo).await?;
+    let mut s = current.clone();
     if let Some(globs) = b.carry_globs {
         s.carry_globs = globs;
     }
@@ -1420,8 +1758,20 @@ async fn put_settings(
     if let Some(posts) = b.agent_posts {
         s.agent_posts = posts.trim().parse()?;
     }
+    let action = crate::Guarded::SettingsWrite {
+        repo: &repo,
+        current: &current,
+        proposed: &s,
+    };
+    st.ask_guard(action).await.map_err(|reason| {
+        AvError::IllegalState(format!("cannot change the settings of {repo}: {reason}"))
+    })?;
     st.store.set_repo_settings(&repo, &s).await?;
-    Ok(Json(s))
+    if s.check_command != current.check_command {
+        let command = s.check_command.as_deref();
+        crate::checks::note_change(&st, &repo, "repo", b.by.trim(), command).await;
+    }
+    settings_answer(&st, &repo, &s).await
 }
 
 #[derive(Deserialize)]
@@ -1517,10 +1867,30 @@ async fn tree(
 struct DiffQuery {
     from: String,
     to: Option<String>,
+    max_files: Option<usize>,
+    max_file_bytes: Option<usize>,
+    max_total_bytes: Option<usize>,
+}
+
+/// Cuts `s` at a line end (or UTF-8 char boundary if the first line exceeds `limit`) within `limit` bytes.
+fn cut_diff(s: &str, limit: usize) -> &str {
+    if s.len() <= limit {
+        return s;
+    }
+    let mut end = limit;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    match s[..end].rfind('\n') {
+        Some(nl) => &s[..=nl],
+        None => &s[..end],
+    }
 }
 
 /// Per changed path between two commits (each `main`, `task:<slug>` or a commit id; `to`
 /// defaults to main): `added`, `deleted` or `modified`, with a unified diff for text files.
+/// Optional `max_files`, `max_file_bytes`, and `max_total_bytes` bounds stop reading and diffing
+/// early and report `total_files` and `truncated`.
 async fn diff(
     State(st): State<AppState>,
     Path(repo): Path<String>,
@@ -1528,38 +1898,98 @@ async fn diff(
 ) -> ApiResult<Value> {
     let from = resolve_at(&st, &repo, Some(&q.from)).await?;
     let to = resolve_at(&st, &repo, q.to.as_deref()).await?;
-    let paths = st.vcs.changed_paths(&repo, &from, &to).await?;
-    let read = |change: ChangeId, paths: Vec<String>| {
-        let st = st.clone();
-        let repo = repo.clone();
-        async move { st.vcs.read_files(&repo, &change, &paths).await }
+    let mut paths = st.vcs.changed_paths(&repo, &from, &to).await?;
+    let total_files = paths.len();
+    let bounded =
+        q.max_files.is_some() || q.max_file_bytes.is_some() || q.max_total_bytes.is_some();
+    let mut truncated = false;
+    if let Some(max_files) = q.max_files
+        && paths.len() > max_files
+    {
+        paths.truncate(max_files);
+        truncated = true;
+    }
+    let present = |r: Result<Vec<u8>>| match r {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(AvError::NotFound(_)) => Ok(None),
+        Err(e) => Err(e),
     };
-    let (old, new) =
-        futures::try_join!(read(from.clone(), paths.clone()), read(to.clone(), paths))?;
-    let mut files = Vec::with_capacity(old.len());
-    for ((path, a), (_, b)) in old.into_iter().zip(new) {
-        let present = |r: Result<Vec<u8>>| match r {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(AvError::NotFound(_)) => Ok(None),
-            Err(e) => Err(e),
+    let text = |x: &Option<Vec<u8>>| match x {
+        None => Some(String::new()),
+        Some(bytes) => String::from_utf8(bytes.clone()).ok(),
+    };
+    let mut files = Vec::with_capacity(paths.len());
+    if !bounded {
+        let read = |change: ChangeId, paths: Vec<String>| {
+            let st = st.clone();
+            let repo = repo.clone();
+            async move { st.vcs.read_files(&repo, &change, &paths).await }
         };
-        let (a, b) = (present(a)?, present(b)?);
+        let (old, new) =
+            futures::try_join!(read(from.clone(), paths.clone()), read(to.clone(), paths))?;
+        for ((path, a), (_, b)) in old.into_iter().zip(new) {
+            let (a, b) = (present(a)?, present(b)?);
+            let status = match (&a, &b) {
+                (None, _) => "added",
+                (_, None) => "deleted",
+                _ => "modified",
+            };
+            let diff = match (text(&a), text(&b)) {
+                (Some(a), Some(b)) => json!(margincode_pack::diff::unified_diff(&path, &a, &b)),
+                _ => Value::Null,
+            };
+            files.push(
+                json!({"path": path, "status": status, "diff": diff, "binary": diff.is_null()}),
+            );
+        }
+        return Ok(Json(json!({"from": from, "to": to, "files": files})));
+    }
+    let mut used_bytes = 0usize;
+    for path in paths {
+        if let Some(max_total) = q.max_total_bytes
+            && used_bytes >= max_total
+        {
+            truncated = true;
+            break;
+        }
+        let one = vec![path.clone()];
+        let (old, new) = futures::try_join!(
+            st.vcs.read_files(&repo, &from, &one),
+            st.vcs.read_files(&repo, &to, &one),
+        )?;
+        let a = present(old.into_iter().next().expect("one path").1)?;
+        let b = present(new.into_iter().next().expect("one path").1)?;
         let status = match (&a, &b) {
             (None, _) => "added",
             (_, None) => "deleted",
             _ => "modified",
         };
-        let text = |x: &Option<Vec<u8>>| match x {
-            None => Some(String::new()),
-            Some(bytes) => String::from_utf8(bytes.clone()).ok(),
+        let (diff, file_truncated) = match (text(&a), text(&b)) {
+            (Some(a), Some(b)) => {
+                let raw = margincode_pack::diff::unified_diff(&path, &a, &b);
+                let rem_total = q
+                    .max_total_bytes
+                    .map_or(usize::MAX, |m| m.saturating_sub(used_bytes));
+                let limit = q.max_file_bytes.unwrap_or(usize::MAX).min(rem_total);
+                let kept = cut_diff(&raw, limit);
+                let cut = kept.len() < raw.len();
+                if cut {
+                    truncated = true;
+                }
+                used_bytes += kept.len();
+                (json!(kept), cut)
+            }
+            _ => (Value::Null, false),
         };
-        let diff = match (text(&a), text(&b)) {
-            (Some(a), Some(b)) => json!(margincode_pack::diff::unified_diff(&path, &a, &b)),
-            _ => Value::Null,
-        };
-        files.push(json!({"path": path, "status": status, "diff": diff, "binary": diff.is_null()}));
+        files.push(json!({
+            "path": path, "status": status, "diff": diff,
+            "binary": diff.is_null(), "truncated": file_truncated,
+        }));
     }
-    Ok(Json(json!({"from": from, "to": to, "files": files})))
+    Ok(Json(json!({
+        "from": from, "to": to, "files": files,
+        "total_files": total_files, "truncated": truncated,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1567,6 +1997,9 @@ struct BundleQuery {
     kind: Option<String>,
     budget: Option<u32>,
     family: Option<AgentFamily>,
+    /// As `ContextQuery`'s.
+    #[serde(default)]
+    remote_checkout: bool,
 }
 
 /// `?kind=handoff` (default) or `?kind=pr`: the review bundle with tests, risks and checklist.
@@ -1586,6 +2019,7 @@ async fn bundle(
         task_id: task_id(id),
         budget_tokens: q.budget.unwrap_or(BUNDLE_BUDGET),
         family: q.family.unwrap_or_default(),
+        remote_checkout: q.remote_checkout,
     };
     let _guard = st.lock_task(task_id(id)).await;
     let task = st.store.get_task(task_id(id)).await?;
@@ -1599,33 +2033,53 @@ async fn bundle(
 }
 
 #[derive(Deserialize)]
-struct ExpandQuery {
+pub(crate) struct ExpandQuery {
     session: Option<String>,
 }
 
 /// With `?session=`, the expansion is charged to that session (and capped by `AV_EXPAND_CAP_TOKENS`).
-async fn expand(
+pub(crate) async fn expand(
     State(st): State<AppState>,
     Path((id, item_id)): Path<(Uuid, String)>,
     Query(q): Query<ExpandQuery>,
 ) -> ApiResult<Value> {
-    match q.session.filter(|s| !s.trim().is_empty()) {
+    Ok(Json(
+        expand_item(&st, task_id(id), &item_id, q, false).await?,
+    ))
+}
+
+/// `memory`: `task` is a repo's memory task, whose records are judged as its packs judge them.
+pub(crate) async fn expand_item(
+    st: &AppState,
+    task: TaskId,
+    item_id: &str,
+    q: ExpandQuery,
+    memory: bool,
+) -> Result<Value> {
+    let answer = match q.session.filter(|s| !s.trim().is_empty()) {
         Some(session) => {
-            let e = st
-                .packer
-                .expand_charged(task_id(id), &item_id, &session, st.expand_cap)
-                .await?;
-            crate::outcomes::note_expand(&st, task_id(id), &item_id);
-            Ok(Json(json!({
+            let (p, cap) = (&st.packer, st.expand_cap);
+            let e = if memory {
+                p.memory_expand_charged(task, item_id, &session, cap)
+                    .await?
+            } else {
+                p.expand_charged(task, item_id, &session, cap).await?
+            };
+            json!({
                 "full": e.full,
                 "tokens": e.tokens,
                 "session_expand_tokens": e.session_expand_tokens,
-            })))
+            })
         }
         None => {
-            let full = st.packer.expand(task_id(id), &item_id).await?;
-            crate::outcomes::note_expand(&st, task_id(id), &item_id);
-            Ok(Json(json!({ "full": full })))
+            let full = if memory {
+                st.packer.memory_expand(task, item_id).await?
+            } else {
+                st.packer.expand(task, item_id).await?
+            };
+            json!({ "full": full })
         }
-    }
+    };
+    crate::outcomes::note_expand(st, task, item_id);
+    Ok(answer)
 }

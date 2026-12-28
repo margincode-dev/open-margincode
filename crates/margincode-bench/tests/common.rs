@@ -173,6 +173,22 @@ fn start(
 /// `FAKE_*` env vars are process-wide, so the tests that set them run one at a time across every module.
 pub static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+pub struct Serial {
+    _here: std::sync::MutexGuard<'static, ()>,
+    _host: std::fs::File,
+}
+
+/// Held by the tests that run as `nobody` too, and across the test runs on this machine: the end
+/// of a session kills every process of its user, another run's as well.
+pub fn serial() -> Serial {
+    let here = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // a file per user: another user's in a shared /tmp can't be opened
+    let uid = margincode_bench::isolate::harness_uid().unwrap();
+    let path = std::env::temp_dir().join(format!("margincode-bench-tests-{uid}.lock"));
+    let host = std::fs::File::create(path).unwrap();
+    host.lock().unwrap();
+    Serial {
+        _here: here,
+        _host: host,
+    }
 }

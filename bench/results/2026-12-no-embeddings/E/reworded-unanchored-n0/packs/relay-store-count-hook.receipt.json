@@ -1,0 +1,175 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-14T00:06:44.433632+00:00",
+  "head_change": "eeaf9781aa9d6cd9358f72b619657d048e858417",
+  "id": "rcp:9ed0de0b",
+  "items": [
+    {
+      "id": "task:relay-store-count",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 92
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "rec:c73ab96b",
+      "reason": "goal-lead",
+      "score": 2.031099319458008,
+      "source": null,
+      "tier": "summary",
+      "tokens": 47
+    },
+    {
+      "id": "rec:3a8ed7c0",
+      "reason": "goal-lead",
+      "score": 2.0163934230804443,
+      "source": null,
+      "tier": "handle",
+      "tokens": 32
+    },
+    {
+      "id": "rec:74f31960",
+      "reason": "semantic",
+      "score": 0.6416245698928833,
+      "source": null,
+      "tier": "handle",
+      "tokens": 28
+    },
+    {
+      "id": "rec:9ee1fa34",
+      "reason": "semantic",
+      "score": 0.6307976841926575,
+      "source": null,
+      "tier": "handle",
+      "tokens": 29
+    },
+    {
+      "id": "sym:11558",
+      "reason": "lexical",
+      "score": 0.7704545259475708,
+      "source": [
+        "tallyho/store/base.py",
+        39,
+        41
+      ],
+      "tier": "summary",
+      "tokens": 40
+    },
+    {
+      "id": "sym:11565",
+      "reason": "lexical",
+      "score": 0.770024836063385,
+      "source": [
+        "tallyho/store/jsonfile.py",
+        47,
+        54
+      ],
+      "tier": "handle",
+      "tokens": 23
+    },
+    {
+      "id": "sym:11559",
+      "reason": "lexical",
+      "score": 0.7568038702011108,
+      "source": [
+        "tallyho/store/jsonfile.py",
+        14,
+        72
+      ],
+      "tier": "full",
+      "tokens": 30
+    },
+    {
+      "id": "sym:11553",
+      "reason": "lexical",
+      "score": 0.7504920959472656,
+      "source": [
+        "tallyho/store/base.py",
+        17,
+        41
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:11569",
+      "reason": "semantic",
+      "score": 0.5625,
+      "source": [
+        "tallyho/store/memory.py",
+        12,
+        46
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:11576",
+      "reason": "semantic",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/store/scan.py",
+        23,
+        24
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:11571",
+      "reason": "semantic",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/store/memory.py",
+        18,
+        26
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:11575",
+      "reason": "lexical",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/store/scan.py",
+        10,
+        20
+      ],
+      "tier": "handle",
+      "tokens": 20
+    },
+    {
+      "id": "sym:11518",
+      "reason": "lexical",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/pricing/discounts.py",
+        22,
+        23
+      ],
+      "tier": "handle",
+      "tokens": 22
+    }
+  ],
+  "omitted": [
+    "- rec:1c269d2b attempt, open: Splitting Money by multiplying with 1/n (total.times(Decimal(1) / n))…",
+    "- rec:64768e9b attempt, open: Currencies have different minor units (JPY 0 decimals, KWD 3). A fixed…",
+    "- rec:d5f84f71 decision, open: Order ids are \"o\" plus a six-digit zero-padded sequence (o000001, o000…",
+    "- rec:aeeb525c decision, open: Event payloads carry money as integer minor units plus the currency co…",
+    "- rec:0841dc24 decision, open: A refund is booked as the exact reverse of the sale: the same three ac…"
+  ],
+  "packer_version": 18,
+  "session": "23f10f9b-4c84-4b1e-b2f8-e4b01b00693f",
+  "task_id": "e7b9f6d8-68d6-422d-87af-f43b47e71a61",
+  "tokens": 702
+}

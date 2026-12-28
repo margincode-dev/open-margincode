@@ -9,9 +9,9 @@ use margincode_core::{
 use qdrant_client::qdrant::r#match::MatchValue;
 use qdrant_client::qdrant::value::Kind;
 use qdrant_client::qdrant::{
-    Condition, CreateCollectionBuilder, DeletePointsBuilder, Distance, FieldCondition, Filter,
-    Match, PointId, PointStruct, SearchPointsBuilder, SetPayloadPointsBuilder, UpsertPointsBuilder,
-    Value, VectorParamsBuilder, vectors_config,
+    Condition, CountPointsBuilder, CreateCollectionBuilder, DeletePointsBuilder, Distance,
+    FieldCondition, Filter, Match, PointId, PointStruct, SearchPointsBuilder,
+    SetPayloadPointsBuilder, UpsertPointsBuilder, Value, VectorParamsBuilder, vectors_config,
 };
 use qdrant_client::{Payload, Qdrant};
 use tokio::sync::OnceCell;
@@ -57,6 +57,8 @@ pub trait VectorIndex: Send + Sync {
         limit: usize,
     ) -> Result<Vec<SemanticHit>>;
     async fn delete_repo(&self, repo: &str) -> Result<()>;
+    /// How many points of `kind` there are, of every repo; none when the collection is missing.
+    async fn count(&self, kind: SemanticKind) -> Result<usize>;
     /// Drops and recreates all three collections at `dim`. Full reindex only.
     async fn recreate(&self, dim: usize) -> Result<()>;
 }
@@ -86,6 +88,9 @@ impl<T: VectorIndex + ?Sized> VectorIndex for Arc<T> {
     }
     async fn delete_repo(&self, repo: &str) -> Result<()> {
         (**self).delete_repo(repo).await
+    }
+    async fn count(&self, kind: SemanticKind) -> Result<usize> {
+        (**self).count(kind).await
     }
     async fn recreate(&self, dim: usize) -> Result<()> {
         (**self).recreate(dim).await
@@ -246,6 +251,10 @@ impl VectorIndex for MemoryIndex {
             map.retain(|_, point| point.payload.repo != repo);
         }
         Ok(())
+    }
+
+    async fn count(&self, kind: SemanticKind) -> Result<usize> {
+        Ok(self.lock()?.points.get(&kind).map_or(0, HashMap::len))
     }
 
     async fn recreate(&self, dim: usize) -> Result<()> {
@@ -504,6 +513,20 @@ impl VectorIndex for QdrantIndex {
             }
         }
         Ok(())
+    }
+
+    async fn count(&self, kind: SemanticKind) -> Result<usize> {
+        let name = collection_name(kind);
+        if !self.collection_present(name).await? {
+            return Ok(0);
+        }
+        let client = self.client().await?;
+        let counted = client
+            .count(CountPointsBuilder::new(name).exact(true))
+            .await
+            .map_err(qerr)?;
+        let count = counted.result.map_or(0, |r| r.count);
+        usize::try_from(count).map_err(|e| AvError::Semantic(format!("{name}: {e}")))
     }
 
     async fn recreate(&self, dim: usize) -> Result<()> {

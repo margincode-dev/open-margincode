@@ -140,8 +140,19 @@ pub(crate) struct WhyQuery {
     line: usize,
 }
 
+fn handle(id: margincode_core::RecordId) -> String {
+    format!("rec:{}", &id.0.simple().to_string()[..8])
+}
+
+async fn mark_superseded(st: &AppState, v: &mut Value, rec: &margincode_core::Record) {
+    if let Some((live, _)) = margincode_pack::newest_superseder(&*st.store, rec).await {
+        v["superseded_by_latest"] = json!(handle(live));
+    }
+}
+
 /// Why a line of main is the way it is: the commit that last changed it, that commit's task with
-/// its goal, and the task's decisions, dead ends, notes and review findings.
+/// its goal, and the task's decisions, dead ends, notes and review findings. A superseded one
+/// carries `superseded_by_latest`, the newest record of its supersede chain.
 pub(crate) async fn why(
     State(st): State<AppState>,
     Path(repo): Path<String>,
@@ -171,41 +182,61 @@ pub(crate) async fn why(
         .as_ref()
         .map(|c| c.description.clone())
         .unwrap_or_default();
-    let task = crate::checks::task_of(&st, &description).await;
+    let task = match crate::checks::task_of(&st, &description).await {
+        Some(t) => Some(margincode_core::screen::shown_task(&*st.store, t).await?),
+        None => None,
+    };
     let records: Vec<Value> = match &task {
-        Some(t) => st
-            .store
-            .task_records(t.id)
-            .await?
-            .into_iter()
-            .filter(|r| {
-                matches!(
-                    r.kind,
-                    RecordKind::Decision
-                        | RecordKind::Attempt
-                        | RecordKind::Note
-                        | RecordKind::Review
-                )
-            })
-            .map(|r| {
-                json!({"id": format!("rec:{}", &r.id.0.simple().to_string()[..8]),
-                            "kind": r.kind.as_str(), "summary": r.summary, "by": r.author_agent})
-            })
-            .collect(),
-        // imported history: what was mined from that commit (`av repo add --mine-history`)
-        None => match crate::history::history_task(&st, &repo).await? {
-            Some(h) => st
+        Some(t) => {
+            let recs: Vec<_> = st
                 .store
-                .task_records(h.id)
+                .task_records(t.id)
                 .await?
                 .into_iter()
-                .filter(|r| r.change_id.as_ref().is_some_and(|c| c.0 == change))
-                .map(|r| {
-                    json!({"id": format!("rec:{}", &r.id.0.simple().to_string()[..8]),
-                           "kind": r.kind.as_str(), "summary": r.summary, "by": r.author_agent,
-                           "origin": "git history"})
+                .filter(|r| {
+                    !r.held()
+                        && matches!(
+                            r.kind,
+                            RecordKind::Decision
+                                | RecordKind::Attempt
+                                | RecordKind::Note
+                                | RecordKind::Review
+                        )
                 })
-                .collect(),
+                .collect();
+            let ids: Vec<_> = recs.iter().map(|r| r.id).collect();
+            let origins = st.store.record_origins(&ids).await?;
+            let mut rows = Vec::with_capacity(recs.len());
+            for r in recs {
+                let mut v = json!({
+                    "id": handle(r.id),
+                    "kind": r.kind.as_str(),
+                    "summary": r.summary,
+                    "by": r.author_agent,
+                    "draft": r.draft,
+                });
+                crate::api::attach_verdicts(&mut v, origins.get(&r.id));
+                mark_superseded(&st, &mut v, &r).await;
+                rows.push(v);
+            }
+            rows
+        }
+        // imported history: what was mined from that commit (`av repo add --mine-history`)
+        None => match crate::history::history_task(&st, &repo).await? {
+            Some(h) => {
+                let mut rows = vec![];
+                for r in st.store.task_records(h.id).await? {
+                    if r.held() || r.change_id.as_ref().is_none_or(|c| c.0 != change) {
+                        continue;
+                    }
+                    let mut v = json!({"id": handle(r.id),
+                           "kind": r.kind.as_str(), "summary": r.summary, "by": r.author_agent,
+                           "origin": "git history"});
+                    mark_superseded(&st, &mut v, &r).await;
+                    rows.push(v);
+                }
+                rows
+            }
             None => vec![],
         },
     };

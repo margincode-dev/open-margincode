@@ -3,9 +3,10 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::Result;
+use crate::events::ParsedSession;
 use crate::metrics::compute_priced;
 use crate::report::{Meta, Row, Status, read_rows, render_report};
-use crate::runner::{Arm, Daemon, RunConfig, parse_session, run_session};
+use crate::runner::{Arm, Daemon, RunConfig, Vendor, parse_session, run_session};
 use crate::spec::TaskSpec;
 use crate::stats::{Rng, median};
 
@@ -47,8 +48,82 @@ pub struct RunArgs {
 pub struct RunReport {
     pub rows: Vec<Row>,
     pub plan_text: String,
-    /// 0: everything ran; 2: sessions were skipped for budget; 3: dry run.
+    /// 0: everything ran; 2: sessions were skipped for budget (or the hard cap); 3: dry run.
     pub exit_code: i32,
+    /// Set when `--hard-cap-usd` stopped the run.
+    pub hard_cap_stop: Option<HardCapStop>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HardCapStop {
+    pub hard_cap_usd: f64,
+    pub not_started: usize,
+    pub worst_case_usd: f64,
+}
+
+impl HardCapStop {
+    pub fn line(&self) -> String {
+        format!(
+            "the hard cap of ${:.2} stopped the run: {} sessions not started; worst-case real \
+             cost of the sessions run ${:.2}",
+            self.hard_cap_usd, self.not_started, self.worst_case_usd
+        )
+    }
+}
+
+/// What a row's session may have cost at most: the larger of Claude Code's reported cost and
+/// the harness's estimate. Without a usable figure from Claude Code (no result event: killed,
+/// timed out, crashed; a cost missing, not a number, zero, negative or not finite; or a row
+/// from before it was kept) it is at least the session cap.
+fn worst_case_usd(r: &Row, session_cap_usd: f64) -> f64 {
+    if r.status == Status::SkippedBudget {
+        return 0.0;
+    }
+    let reported = r.claude_cost_usd.filter(|c| c.is_finite() && *c > 0.0);
+    r.cost_usd.max(reported.unwrap_or(session_cap_usd))
+}
+
+fn positive(v: f64) -> bool {
+    v.is_finite() && v > 0.0
+}
+
+/// `--hard-cap-usd` is only a bound if no one session and no budget can go past it, and if the
+/// agent CLI takes Claude Code's per-session limit. Every limit is a finite amount above zero.
+fn check_hard_cap(args: &RunArgs, cfg: &RunConfig) -> Result<()> {
+    if !positive(cfg.session_cap_usd) {
+        return Err(format!(
+            "--session-cap-usd must be a finite amount above 0, not {}",
+            cfg.session_cap_usd
+        ));
+    }
+    let Some(cap) = cfg.hard_cap_usd else {
+        return Ok(());
+    };
+    if !positive(cap) {
+        return Err(format!(
+            "--hard-cap-usd must be a finite amount above 0, not {cap}"
+        ));
+    }
+    if cfg.vendor != Vendor::Claude {
+        return Err(format!(
+            "--hard-cap-usd relies on Claude Code's --max-budget-usd, which {} does not take",
+            cfg.vendor.as_str()
+        ));
+    }
+    if cfg.session_cap_usd > cap + 1e-9 {
+        return Err(format!(
+            "--session-cap-usd {:.2} is above --hard-cap-usd {cap:.2}: one session could pass it",
+            cfg.session_cap_usd
+        ));
+    }
+    if args.budget_usd > cap + 1e-9 {
+        return Err(format!(
+            "--budget-usd {:.2} is above --hard-cap-usd {cap:.2}: the budget must be at most the \
+             hard cap",
+            args.budget_usd
+        ));
+    }
+    Ok(())
 }
 
 fn arm_estimates(pilot: Option<&Path>) -> Vec<(Arm, f64)> {
@@ -150,6 +225,16 @@ pub fn plan_text(
         "budget: ${:.2}; sessions stop launching once spent + one session's cap would exceed it",
         args.budget_usd
     );
+    if let Some(cap) = cfg.hard_cap_usd {
+        let _ = writeln!(
+            t,
+            "hard cap: ${cap:.2}; every session gets claude --max-budget-usd {:.2}, and sessions \
+             stop launching once the worst-case real cost so far (per session the larger of Claude \
+             Code's reported cost and the estimate, or the cap without a result) + one session's \
+             cap would exceed it",
+            cfg.session_cap_usd
+        );
+    }
     if let Some(u) = &cfg.agent_user {
         let _ = writeln!(
             t,
@@ -180,7 +265,7 @@ fn open_result(path: &Path, append: bool, private: bool) -> Result<std::fs::File
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn write_result(path: &Path, bytes: impl AsRef<[u8]>, private: bool) -> Result<()> {
+pub(crate) fn write_result(path: &Path, bytes: impl AsRef<[u8]>, private: bool) -> Result<()> {
     open_result(path, false, private)?
         .write_all(bytes.as_ref())
         .map_err(|e| format!("{}: {e}", path.display()))
@@ -278,6 +363,7 @@ fn check_plain_records(out: &Path, meta: &Meta) -> Result<()> {
 
 /// Sessions already in `out/rows.jsonl` (an interrupted run) are not repeated and their cost counts toward the budget.
 pub fn run(specs: &[TaskSpec], args: &RunArgs, cfg: &RunConfig) -> Result<RunReport> {
+    check_hard_cap(args, cfg)?;
     let sessions = plan(specs.len(), &args.arms, args.reps, args.seed);
     let text = plan_text(specs, args, cfg, &sessions);
     if args.dry_run || !args.confirm {
@@ -285,10 +371,22 @@ pub fn run(specs: &[TaskSpec], args: &RunArgs, cfg: &RunConfig) -> Result<RunRep
             rows: vec![],
             plan_text: text,
             exit_code: 3,
+            hard_cap_stop: None,
         });
     }
-    if args.budget_usd <= 0.0 {
-        return Err("--budget-usd must be positive".into());
+    if !positive(args.budget_usd) {
+        return Err(format!(
+            "--budget-usd must be a finite amount above 0, not {}",
+            args.budget_usd
+        ));
+    }
+    if !args.meta.rev_known() {
+        return Err(format!(
+            "the build's commit is {:?}, not a commit id (7 to 40 of 0-9a-f), so meta.json \
+             could not record it: pass --av-rev (or set AV_BENCH_REV) to the commit this \
+             harness was built from",
+            args.meta.av_rev
+        ));
     }
     let plain_records = match args.arms.iter().any(|a| a.uses_av()) {
         true => {
@@ -361,6 +459,10 @@ fn run_sessions(
         write_result(&rows_path, kept, private)?;
     }
     let mut spent: f64 = rows.iter().map(|r| r.cost_usd).sum();
+    let mut worst: f64 = rows
+        .iter()
+        .map(|r| worst_case_usd(r, cfg.session_cap_usd))
+        .sum();
     // from the configuration, not the caller: a result must not be labelled by hand
     let meta = Meta {
         agent_isolation: Some(
@@ -370,6 +472,7 @@ fn run_sessions(
         ),
         memory: Some(crate::dreamed::memory_of(cfg)?),
         plain_records,
+        hard_cap_usd: cfg.hard_cap_usd,
         ..args.meta.clone()
     };
     check_noise_level(&args.out, &meta)?;
@@ -382,6 +485,9 @@ fn run_sessions(
         private,
     )?;
     let mut over_budget = false;
+    // the first limit reached stops every later session; `Some(reason)` is the hard cap's
+    let mut hard_cap_reason: Option<String> = None;
+    let mut hard_capped = 0;
     for p in sessions {
         let spec = &specs[p.task];
         let done = rows
@@ -390,23 +496,42 @@ fn run_sessions(
         if done {
             continue;
         }
-        let row = if over_budget || spent + cfg.session_cap_usd > args.budget_usd + 1e-9 {
-            over_budget = true;
+        if !over_budget && hard_cap_reason.is_none() {
+            if spent + cfg.session_cap_usd > args.budget_usd + 1e-9 {
+                over_budget = true;
+            } else if let Some(cap) = cfg.hard_cap_usd
+                && worst + cfg.session_cap_usd > cap + 1e-9
+            {
+                hard_cap_reason = Some(format!(
+                    "hard cap: worst case ${worst:.2} + the ${:.2} session cap would exceed \
+                     ${cap:.2}",
+                    cfg.session_cap_usd
+                ));
+            }
+        }
+        let row = if over_budget || hard_cap_reason.is_some() {
+            hard_capped += usize::from(hard_cap_reason.is_some());
             Row {
                 task: spec.name.clone(),
                 arm: p.arm.as_str().into(),
                 rep: p.rep,
                 status: Status::SkippedBudget,
-                reason: None,
+                reason: hard_cap_reason.clone(),
                 success: false,
                 metrics: None,
                 wall_secs: 0.0,
                 cost_usd: 0.0,
                 memory_tokens: None,
+                claude_cost_usd: None,
+                changed_files: None,
+                failure: None,
             }
         } else {
+            let worst_text = cfg.hard_cap_usd.map_or_else(String::new, |cap| {
+                format!("; worst case ${worst:.2} of ${cap:.2}")
+            });
             eprintln!(
-                "margincode-bench: {} · {} · rep {} (spent ${spent:.2} of ${:.2})",
+                "margincode-bench: {} · {} · rep {} (spent ${spent:.2} of ${:.2}{worst_text})",
                 spec.name,
                 p.arm.as_str(),
                 p.rep,
@@ -414,12 +539,8 @@ fn run_sessions(
             );
             let o = run_session(spec, p.arm, p.rep, run_id, cfg)?;
             let events = std::fs::read_to_string(&o.events_path).unwrap_or_default();
-            let m = compute_priced(
-                spec,
-                &parse_session(cfg.vendor, &events),
-                cfg.session_cap_usd,
-                cfg.prices.as_ref(),
-            );
+            let parsed = parse_session(cfg.vendor, &events);
+            let m = compute_priced(spec, &parsed, cfg.session_cap_usd, cfg.prices.as_ref());
             spent += m.cost_usd;
             let reason = o.invalid_reason.clone().or_else(|| {
                 o.verify_timed_out
@@ -436,8 +557,12 @@ fn run_sessions(
                 metrics: Some(m),
                 wall_secs: o.wall_secs,
                 memory_tokens: o.memory_tokens,
+                claude_cost_usd: parsed.result.as_ref().and_then(|r| r.cost_usd),
+                changed_files: o.changed_files.clone(),
+                failure: session_failure(o.claude_killed, &parsed, &events),
             }
         };
+        worst += worst_case_usd(&row, cfg.session_cap_usd);
         append_row(&rows_path, &row, private)?;
         rows.push(row);
     }
@@ -449,6 +574,68 @@ fn run_sessions(
     Ok(RunReport {
         rows,
         plan_text: text,
-        exit_code: if over_budget { 2 } else { 0 },
+        exit_code: if over_budget || hard_capped > 0 { 2 } else { 0 },
+        hard_cap_stop: cfg
+            .hard_cap_usd
+            .filter(|_| hard_capped > 0)
+            .map(|cap| HardCapStop {
+                hard_cap_usd: cap,
+                not_started: hard_capped,
+                worst_case_usd: worst,
+            }),
     })
+}
+
+/// Why a session did not end on its own, or `None`. Running out of turns or of the session's
+/// budget (`error_max_turns`, `error_max_budget_usd`) is the model's own result, not a failure.
+fn session_failure(killed: bool, parsed: &ParsedSession, events: &str) -> Option<String> {
+    if killed {
+        return Some("killed: the session timeout".into());
+    }
+    let result = match &parsed.result {
+        None => return Some("no result event".into()),
+        Some(r) => r,
+    };
+    if !result.is_error {
+        return None;
+    }
+    let subtype = events
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|e| e["type"] == "result")
+        .and_then(|e| e["subtype"].as_str().map(str::to_owned));
+    match subtype.as_deref() {
+        Some("error_max_turns" | "error_max_budget_usd") => None,
+        Some(s) => Some(format!("error result ({s})")),
+        None => Some("error result".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reported_cost_that_is_not_finite_counts_as_the_session_cap() {
+        let row = |reported: Option<f64>| Row {
+            task: "t".into(),
+            arm: "baseline".into(),
+            rep: 1,
+            status: Status::Ok,
+            reason: None,
+            success: true,
+            metrics: None,
+            wall_secs: 1.0,
+            cost_usd: 0.01,
+            memory_tokens: None,
+            claude_cost_usd: reported,
+            changed_files: None,
+            failure: None,
+        };
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(worst_case_usd(&row(Some(bad)), 0.11), 0.11, "{bad}");
+        }
+        assert_eq!(worst_case_usd(&row(Some(0.05)), 0.11), 0.05);
+    }
 }

@@ -157,7 +157,10 @@ pub fn compute_priced(
         tokens_total: total,
         cost_usd: match prices {
             Some(p) => p.cost(&session_usage(s)),
-            None => s.result.as_ref().map_or(session_cap_usd, |r| r.cost_usd),
+            None => s
+                .result
+                .as_ref()
+                .map_or(session_cap_usd, |r| r.cost_usd.unwrap_or(0.0)),
         },
         turns: s
             .result

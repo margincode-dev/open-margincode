@@ -56,7 +56,24 @@ struct Env {
 }
 
 async fn env() -> Env {
-    let src = fixture_git_repo();
+    env_of(fixture_git_repo()).await
+}
+
+/// A git repo holding `files` (path, contents) in one commit on `main`.
+fn git_repo_with(files: &[(&str, &str)]) -> TempDir {
+    let d = TempDir::new().unwrap();
+    git(d.path(), &["init", "-q", "-b", "main"]);
+    for (path, contents) in files {
+        let p = d.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, contents).unwrap();
+    }
+    git(d.path(), &["add", "-A", "--force"]);
+    git(d.path(), &["commit", "-q", "-m", "init"]);
+    d
+}
+
+async fn env_of(src: TempDir) -> Env {
     let store = TempDir::new().unwrap();
     let ws = TempDir::new().unwrap();
     let vcs = JjVcs::new(store.path().to_path_buf(), ws.path().to_path_buf());
@@ -387,6 +404,115 @@ async fn build_output_is_never_snapshotted_even_when_the_repo_does_not_ignore_it
             .await
             .unwrap(),
         vec!["pkg/target/kept.py"]
+    );
+}
+
+/// Writes each of `paths` (relative to `root`) with a little content.
+fn write_all(root: &Path, paths: &[&str]) {
+    for path in paths {
+        let p = root.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "generated").unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn regenerated_output_is_never_snapshotted_even_without_a_gitignore() {
+    let e = env_of(git_repo_with(&[("pkg/b.py", "def b():\n    return 2\n")])).await;
+    let w = e.vcs.create_workspace("demo", "gen").await.unwrap();
+    write_all(
+        &w.path,
+        &[
+            "pkg/__pycache__/b.cpython-312.pyc",
+            "__pycache__/top.cpython-312.pyc",
+            "loose.pyc",
+            "pkg/deep/stray.pyc",
+            "node_modules/left-pad/index.js",
+            "web/node_modules/react/index.js",
+            ".pytest_cache/v/cache/lastfailed",
+            "pkg/.mypy_cache/3.12/b.meta.json",
+            ".ruff_cache/0.6.0/123",
+            ".DS_Store",
+            "pkg/.DS_Store",
+        ],
+    );
+    std::fs::write(w.path.join("pkg/b.py"), "def b():\n    return 3\n").unwrap();
+    let head = e.vcs.snapshot("demo", "gen").await.unwrap();
+    assert_eq!(
+        e.vcs
+            .changed_paths("demo", &w.base_change, &head)
+            .await
+            .unwrap(),
+        vec!["pkg/b.py"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tracked_file_under_a_built_in_ignore_stays_tracked() {
+    let e = env_of(git_repo_with(&[
+        ("legacy.pyc", "v1"),
+        ("vendor/node_modules/lib.js", "v1"),
+        ("pkg/__pycache__/kept.pyc", "v1"),
+        (".DS_Store", "v1"),
+    ]))
+    .await;
+    let w = e.vcs.create_workspace("demo", "tracked").await.unwrap();
+    for path in [
+        "legacy.pyc",
+        "vendor/node_modules/lib.js",
+        "pkg/__pycache__/kept.pyc",
+        ".DS_Store",
+    ] {
+        std::fs::write(w.path.join(path), "v2").unwrap();
+    }
+    let head = e.vcs.snapshot("demo", "tracked").await.unwrap();
+    assert_eq!(
+        e.vcs
+            .changed_paths("demo", &w.base_change, &head)
+            .await
+            .unwrap(),
+        vec![
+            ".DS_Store",
+            "legacy.pyc",
+            "pkg/__pycache__/kept.pyc",
+            "vendor/node_modules/lib.js"
+        ]
+    );
+    assert_eq!(
+        e.vcs
+            .read_file("demo", &head, "vendor/node_modules/lib.js")
+            .await
+            .unwrap(),
+        b"v2"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repos_gitignore_can_re_include_a_built_in_ignore() {
+    // a later (the repo's) pattern wins over the built-in one, as in git: a directory by
+    // `!name/`, a file by `!name`; a file inside a still-ignored directory stays out
+    let e = env_of(git_repo_with(&[(
+        ".gitignore",
+        "!node_modules/\n!keep.pyc\n",
+    )]))
+    .await;
+    let w = e.vcs.create_workspace("demo", "re").await.unwrap();
+    write_all(
+        &w.path,
+        &[
+            "node_modules/a.js",
+            "keep.pyc",
+            "other.pyc",
+            "__pycache__/keep.pyc",
+        ],
+    );
+    let head = e.vcs.snapshot("demo", "re").await.unwrap();
+    assert_eq!(
+        e.vcs
+            .changed_paths("demo", &w.base_change, &head)
+            .await
+            .unwrap(),
+        vec!["keep.pyc", "node_modules/a.js"]
     );
 }
 

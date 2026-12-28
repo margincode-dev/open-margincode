@@ -47,7 +47,8 @@ impl Origin {
 pub struct OriginFacts {
     pub status: TaskStatus,
     pub reverted_at: Option<DateTime<Utc>>,
-    /// The newest verdict on the record that a second look confirmed and nothing retracted.
+    /// The newest verdict on the record that a second look confirmed and nothing retracted. A
+    /// `duplicate` only while the record it names is not hidden itself; else none.
     pub verdict: Option<EffectiveVerdict>,
     /// The agreed `conflict` verdicts whose rule is still in force, read beside `verdict` and
     /// never in its place: organisation articles first, then the repository's, then conventions.
@@ -110,15 +111,35 @@ impl VerdictKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// `VerdictKind::hides` for a record, `draft` or not (`Record::draft`): a draft is av's copy of
+/// an agent's closing words that nobody stood behind, so a dispute hides it too.
+/// `PgStore::dream_candidates` counts the same records apart in SQL.
+pub fn hides_record(verdict: Option<&EffectiveVerdict>, draft: bool) -> bool {
+    verdict.is_some_and(|v| v.kind.hides() || (draft && v.kind == VerdictKind::Disputed))
+}
+
+/// A draft no `confirmed` verdict has checked: ranked lower, never leading, and marked.
+pub fn unchecked_draft(verdict: Option<&EffectiveVerdict>, draft: bool) -> bool {
+    draft && !verdict.is_some_and(|v| v.kind == VerdictKind::Confirmed)
+}
+
+/// What an unchecked draft's line says after its summary.
+pub const DRAFT_MARK: &str = " (draft, unchecked)";
+
+/// What another task's record says after its summary when its writer had read outside content
+/// first (`Record::outside`, `margincode_core::provenance`).
+pub const OUTSIDE_MARK: &str = " (after outside content)";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectiveVerdict {
     pub id: uuid::Uuid,
     pub kind: VerdictKind,
     /// Why, in at most 200 characters (always set for `disputed`).
     pub reason: String,
-    /// For `confirmed` (and, from dreams that store them, `disputed`): per anchor of the record,
-    /// the hash of the anchored code the verdict saw. A confirmed record's "changed since
-    /// recorded", and whether a dream looks at a judged record again, are reckoned from these.
+    /// For `confirmed` (and, from dreams that store them, `disputed` and `outdated`): per anchor
+    /// of the record, the hash of the anchored code the verdict saw. A confirmed record's
+    /// "changed since recorded", and whether a dream looks at a judged record again, are reckoned
+    /// from these.
     #[serde(skip)]
     pub anchor_hashes: Vec<Option<String>>,
 }
@@ -127,6 +148,78 @@ impl EffectiveVerdict {
     /// `vd:<8 hex>`, as a record's line names it.
     pub fn handle(&self) -> String {
         format!("vd:{}", &self.id.simple().to_string()[..8])
+    }
+}
+
+const OVERRULINGS_SHOWN: usize = 2;
+
+/// Verdict suffixes for a record's printed line: `(short, long)`, where `short` is for a pack
+/// handle and `long` carries each verdict's reason and `vd:` handle. Only `disputed` and
+/// `overruled` mark a record; any other verdict kind produces nothing.
+pub fn verdict_marks(
+    verdict: Option<&EffectiveVerdict>,
+    overruled: &[Overruling],
+) -> (String, String) {
+    let disputed = verdict.filter(|v| v.kind == VerdictKind::Disputed);
+    let (short, long) = match disputed {
+        Some(v) if v.reason.is_empty() => (
+            " (disputed)".to_owned(),
+            format!(" (disputed, {})", v.handle()),
+        ),
+        Some(v) => (
+            " (disputed)".to_owned(),
+            format!(" (disputed: {}, {})", v.reason, v.handle()),
+        ),
+        None => (String::new(), String::new()),
+    };
+    match overruled {
+        [] => (short, long),
+        all => {
+            let shown = &all[..all.len().min(OVERRULINGS_SHOWN)];
+            let more = match all.len() - shown.len() {
+                0 => String::new(),
+                n => format!(", +{n} more"),
+            };
+            let rules: Vec<&str> = shown.iter().map(|o| o.rule.as_str()).collect();
+            let why: Vec<String> = shown
+                .iter()
+                .map(|o| match o.reason.as_str() {
+                    "" => format!("{}, {}", o.rule, o.handle()),
+                    r => format!("{}: {r}, {}", o.rule, o.handle()),
+                })
+                .collect();
+            let more_long = more.replacen(',', ";", 1);
+            (
+                format!("{short} (overruled by {}{more})", rules.join(", ")),
+                format!("{long} (overruled by {}{more_long})", why.join("; ")),
+            )
+        }
+    }
+}
+
+/// Long verdict mark parsed from a record JSON object's `verdict` and `overruled` fields.
+pub fn verdict_mark_from_json(rec: &serde_json::Value) -> String {
+    let verdict: Option<EffectiveVerdict> = serde_json::from_value(rec["verdict"].clone()).ok();
+    let overruled: Vec<Overruling> =
+        serde_json::from_value(rec["overruled"].clone()).unwrap_or_default();
+    verdict_marks(verdict.as_ref(), &overruled).1
+}
+
+/// `OUTSIDE_MARK` for a record JSON object whose `outside` names a kind; else nothing (unknown
+/// and none seen look alike on a line).
+pub fn outside_mark_from_json(rec: &serde_json::Value) -> &'static str {
+    match rec["outside"].as_array() {
+        Some(kinds) if !kinds.is_empty() => OUTSIDE_MARK,
+        _ => "",
+    }
+}
+
+/// A record JSON object's `kind` as a line prints it: `note (draft)` for a draft.
+pub fn kind_from_json(rec: &serde_json::Value) -> String {
+    let kind = rec["kind"].as_str().unwrap_or_default();
+    match rec["draft"] == true {
+        true => format!("{kind} (draft)"),
+        false => kind.to_owned(),
     }
 }
 
@@ -350,6 +443,33 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_says_so_where_its_kind_is_printed() {
+        let draft = serde_json::json!({"kind": "note", "draft": true});
+        assert_eq!(kind_from_json(&draft), "note (draft)");
+        assert_eq!(kind_from_json(&serde_json::json!({"kind": "note"})), "note");
+    }
+
+    #[test]
+    fn a_dispute_hides_a_draft_and_a_confirmation_checks_it() {
+        let verdict = |kind| EffectiveVerdict {
+            id: uuid::Uuid::nil(),
+            kind,
+            reason: String::new(),
+            anchor_hashes: vec![],
+        };
+        let (confirmed, disputed) = (
+            verdict(VerdictKind::Confirmed),
+            verdict(VerdictKind::Disputed),
+        );
+        assert!(hides_record(Some(&disputed), true));
+        assert!(!hides_record(Some(&disputed), false));
+        assert!(hides_record(Some(&verdict(VerdictKind::Outdated)), false));
+        assert!(!hides_record(None, true) && !hides_record(Some(&confirmed), true));
+        assert!(unchecked_draft(None, true) && unchecked_draft(Some(&disputed), true));
+        assert!(!unchecked_draft(Some(&confirmed), true) && !unchecked_draft(None, false));
+    }
+
+    #[test]
     fn without_origins_only_a_disputed_verdict_lowers_a_record() {
         let written = Utc::now();
         let disputed = EffectiveVerdict {
@@ -415,6 +535,17 @@ mod tests {
             DISPUTED_FACTOR
         );
         assert_eq!(factor(&facts(None, vec![])), 1.0);
+    }
+
+    #[test]
+    fn the_outside_mark_is_for_kinds_only() {
+        let mark = |outside: serde_json::Value| {
+            outside_mark_from_json(&serde_json::json!({"outside": outside}))
+        };
+        assert_eq!(mark(serde_json::json!(["web"])), OUTSIDE_MARK);
+        assert_eq!(mark(serde_json::json!([])), "");
+        assert_eq!(mark(serde_json::Value::Null), "");
+        assert_eq!(outside_mark_from_json(&serde_json::json!({})), "");
     }
 
     #[test]

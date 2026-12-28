@@ -1,0 +1,56 @@
+pad no longer cuts long text (the stock report lost the ends of SKUs); clip cuts
+
+diff --git a/tallyho/text.py b/tallyho/text.py
+index 8201a4a..07fa533 100644
+--- a/tallyho/text.py
++++ b/tallyho/text.py
+@@ -20,9 +20,8 @@ def slugify(text: str) -> str:
+ 
+ 
+ def pad(text: str, width: int, align: str = "left") -> str:
+-    """Pad or cut ``text`` to exactly ``width`` characters."""
+-    if len(text) > width:
+-        return text[: max(width - 1, 0)] + "…" if width else ""
++    """Pad ``text`` with spaces to ``width`` characters. Longer text is returned whole: cut it
++    first with ``clip`` where a column must not grow."""
+     if align == "right":
+         return text.rjust(width)
+     if align == "center":
+@@ -30,6 +29,13 @@ def pad(text: str, width: int, align: str = "left") -> str:
+     return text.ljust(width)
+ 
+ 
++def clip(text: str, width: int) -> str:
++    """``text`` cut to at most ``width`` characters, ending in ``"…"`` when it was cut."""
++    if len(text) <= width:
++        return text
++    return text[: max(width - 1, 0)] + "…" if width else ""
++
++
+ def summarize(text: str, max_length: int = 60) -> str:
+     """The first sentence of ``text``, for one-line listings.
+ 
+diff --git a/tests/test_text.py b/tests/test_text.py
+index add5bee..39fe472 100644
+--- a/tests/test_text.py
++++ b/tests/test_text.py
+@@ -1,4 +1,4 @@
+-from tallyho.text import pad, plural, slugify, summarize
++from tallyho.text import clip, pad, plural, slugify, summarize
+ 
+ 
+ def test_slugify():
+@@ -7,7 +7,12 @@ def test_slugify():
+ 
+ def test_pad():
+     assert pad("abc", 5, "right") == "  abc"
+-    assert pad("abcdef", 4) == "abc…"
++    assert pad("abcdef", 4) == "abcdef"
++
++
++def test_clip():
++    assert clip("abcdef", 4) == "abc…"
++    assert clip("abc", 4) == "abc"
+ 
+ 
+ def test_summarize_first_sentence():

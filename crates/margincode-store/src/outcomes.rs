@@ -209,11 +209,13 @@ impl PgStore {
         Ok(out)
     }
 
-    /// Merged tasks of the repo with no outcome yet, oldest first, at most `limit`.
+    /// Merged tasks of the repo with no outcome yet, oldest first, at most `limit`. Holding tasks
+    /// (merged with no base: the repo's memory, its rule files, its git history) are no one's
+    /// work and are left out.
     pub async fn merged_without_outcome(&self, repo: &str, limit: i64) -> Result<Vec<TaskId>> {
         let rows: Vec<(Uuid,)> = sqlx::query_as(
             "SELECT t.id FROM tasks t
-             WHERE t.repo = $1 AND t.status = 'merged'
+             WHERE t.repo = $1 AND t.status = 'merged' AND t.base_change <> ''
                AND NOT EXISTS (SELECT 1 FROM pack_outcomes o WHERE o.task_id = t.id)
              ORDER BY t.created_at, t.id LIMIT $2",
         )

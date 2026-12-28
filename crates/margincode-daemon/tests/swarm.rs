@@ -508,6 +508,7 @@ struct SlowOverlay {
     running: std::sync::atomic::AtomicUsize,
     most: std::sync::atomic::AtomicUsize,
     delay: Duration,
+    fake_main_at_once: std::sync::Mutex<Option<(String, ChangeId)>>,
 }
 
 #[async_trait]
@@ -557,6 +558,14 @@ impl CodeIndex for SlowOverlay {
         repo: &str,
         scope: &str,
     ) -> margincode_core::Result<Option<ChangeId>> {
+        if let Some((_, fake)) = self
+            .fake_main_at_once
+            .lock()
+            .unwrap()
+            .take_if(|(s, _)| s == scope)
+        {
+            return Ok(Some(fake));
+        }
         self.inner.overlay_main_at(repo, scope).await
     }
     async fn set_overlay_main_at(
@@ -689,6 +698,7 @@ async fn a_burst_of_starts_queues_for_overlay_opens_and_all_succeed() {
                 running: Default::default(),
                 most: Default::default(),
                 delay: Duration::from_millis(50),
+                fake_main_at_once: Default::default(),
             });
             *slow.lock().unwrap() = Some(s.clone());
             s
@@ -719,6 +729,7 @@ async fn a_start_whose_client_leaves_while_queued_leaves_no_task_behind() {
                 running: Default::default(),
                 most: Default::default(),
                 delay: Duration::from_secs(2),
+                fake_main_at_once: Default::default(),
             })
         },
         |s| s.with_start_limit(1),
@@ -893,14 +904,25 @@ struct LoopRun {
     calls: usize,
 }
 
+async fn all_merged(e: &Env) -> bool {
+    sqlx::query_scalar(
+        "SELECT bool_and(t.status IS NOT DISTINCT FROM 'merged')
+           FROM backlog b LEFT JOIN tasks t ON t.id = b.task_id",
+    )
+    .fetch_one(e.store.pool())
+    .await
+    .unwrap()
+}
+
 /// An agent that does only what `next` returns, as the agent instructions say: review, merge,
-/// take a handoff, or work a new task. It stops after `idle` empty waits in a row. When
-/// `hand_off` is set, it hands off the first task it starts, with no tags, instead of finishing.
+/// take a handoff, or work a new task. It stops after `idle` empty waits in a row, but not while
+/// the other agent is still at a task it will have to review (a minute at most). When `hand_off`
+/// is set, it hands off the first task it starts, with no tags, instead of finishing.
 async fn loop_agent(e: &Env, agent: &str, idle: usize, hand_off: bool) -> LoopRun {
     let mut run = LoopRun::default();
     let mut empty = 0;
     let mut handed = !hand_off;
-    while empty < idle {
+    while empty < idle || (empty < 60 && !all_merged(e).await) {
         run.calls += 1;
         let (status, body) = post(
             e,
@@ -991,10 +1013,8 @@ async fn swarm_loop_runs_backlog_to_merged() {
         loop_agent(&e, "claude", 4, true),
         loop_agent(&e, "grok", 4, false)
     );
-    eprintln!(
-        "loop: {:?}\nclaude {claude:?}\ngrok {grok:?}",
-        started.elapsed()
-    );
+    let took = started.elapsed();
+    eprintln!("loop: {took:?}\nclaude {claude:?}\ngrok {grok:?}");
 
     let (_, list) = call(&e.app, "GET", "/v1/backlog?state=taken", None).await;
     let items = list["items"].as_array().unwrap();
@@ -1024,8 +1044,10 @@ async fn swarm_loop_runs_backlog_to_merged() {
     assert_eq!(reviewed, worked);
     assert!(claude.reviewed.iter().all(|(_, o)| o == "grok"));
     assert!(grok.reviewed.iter().all(|(_, o)| o == "claude"));
+    // an empty wait takes a second: neither agent spins
+    let calls = 25 + took.as_secs() as usize;
     assert!(
-        claude.calls <= 25 && grok.calls <= 25,
+        claude.calls <= calls && grok.calls <= calls,
         "{claude:?} {grok:?}"
     );
 }
@@ -1303,6 +1325,40 @@ async fn an_undo_racing_a_retraction_of_one_of_its_verdicts_still_finishes() {
     assert_eq!(body["dream"]["status"], "undone", "{body}");
 }
 
+/// The removal holds the record while it waits for the verdict that the retraction holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removal_racing_a_retraction_of_a_verdict_on_the_note_still_finishes() {
+    let e = env().await;
+    let (verdict, vd) = proposed_promote(&e).await;
+    let record: uuid::Uuid =
+        sqlx::query_scalar("SELECT record_id FROM record_verdicts WHERE id = $1")
+            .bind(verdict)
+            .fetch_one(e.store.pool())
+            .await
+            .unwrap();
+    let hold = hold_verdict(&e, verdict).await;
+    let by = json!({"by": "vinh"});
+    let retract = spawn_post(&e, format!("/v1/verdicts/{vd}/retract"), by.clone());
+    lock_waiters(&e, "record_verdicts", 1).await;
+    let remove = spawn_post(&e, format!("/v1/records/{record}/remove"), by);
+    lock_waiters(&e, "record_verdicts", 2).await;
+    hold.commit().await.unwrap();
+    let (status, body) = retract.await.unwrap();
+    // the verdict can be gone with its note before the retraction reads it back
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::NOT_FOUND),
+        "{status}: {body}"
+    );
+    let (status, body) = remove.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM record_verdicts WHERE record_id = $1")
+        .bind(record)
+        .fetch_one(e.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
 fn spawn_call(
     e: &Env,
     method: &'static str,
@@ -1512,4 +1568,169 @@ async fn a_requeued_item_starts_one_task() {
         item_row(&e, item).await,
         ("taken".to_owned(), Some(took[0]))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pack_rebuilt_when_main_moves_does_not_reference_the_discarded_pack() {
+    let index_holder: std::sync::Mutex<Option<Arc<SlowOverlay>>> = Default::default();
+    let e = env_with_index(
+        |inner| {
+            let s = Arc::new(SlowOverlay {
+                inner,
+                running: Default::default(),
+                most: Default::default(),
+                delay: Duration::ZERO,
+                fake_main_at_once: Default::default(),
+            });
+            *index_holder.lock().unwrap() = Some(s.clone());
+            s
+        },
+        |s| s,
+    )
+    .await;
+    let index = index_holder.lock().unwrap().clone().unwrap();
+
+    // Task A starts at initial main and records a decision so the pack has items to send.
+    let a = start_as(&e, "Improve Greeter.hello", "alice").await;
+    let a_id = id(&a);
+    let a_slug = a["task"]["slug"].as_str().unwrap().to_owned();
+    let (s, body) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{a_id}/records"),
+        Some(json!({
+            "kind": "decision",
+            "summary": "Greeter.hello stays pure",
+            "body": "no side effects",
+            "agent": "alice",
+            "anchors": [{"path": "app/greeter.py", "symbol": "Greeter.hello"}]
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+
+    // Task B edits a different file and merges, advancing main while Task A's overlay is behind.
+    let b = start_as(&e, "Edit util", "bob").await;
+    let b_id = id(&b);
+    let util = ws_dir(&e, &b).join("app/util.py");
+    let orig = std::fs::read_to_string(&util).unwrap();
+    std::fs::write(&util, format!("{orig}\ndef helper():\n    return 1\n")).unwrap();
+    let (s, _) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{b_id}/records"),
+        Some(json!({
+            "kind": "note",
+            "summary": "added helper",
+            "body": "",
+            "agent": "bob",
+            "anchors": [{"path": "app/util.py"}]
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    for (op, body) in [
+        ("submit", json!({"agent": "bob"})),
+        (
+            "validate",
+            json!({"agent": "bob", "command": "true", "exit_code": 0}),
+        ),
+        ("review", json!({"reviewer": "carol", "verdict": "approve"})),
+        ("merge", json!({"agent": "carol"})),
+    ] {
+        let (s, r) = call(
+            &e.app,
+            "POST",
+            &format!("/v1/tasks/{b_id}/{op}"),
+            Some(body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{op}: {r}");
+    }
+
+    // Make the pre-build reconcile think Task A is already at new main once, so the first build
+    // runs and then overlay_needs_reconcile sees the real behind main_at and triggers a rebuild.
+    let new_main = index
+        .scope_change("demo", "main")
+        .await
+        .unwrap()
+        .expect("main indexed");
+    *index.fake_main_at_once.lock().unwrap() = Some((a_slug, new_main));
+
+    let (s, pack1) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/tasks/{a_id}/context?budget=2500&session=rebuild-sess"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{pack1}");
+    assert!(
+        index.fake_main_at_once.lock().unwrap().is_none(),
+        "fake_main_at_once must have been consumed to trigger the rebuild"
+    );
+    let md1 = pack1["markdown"].as_str().unwrap();
+    assert!(
+        !md1.contains("sent earlier") && !md1.contains('↩'),
+        "rebuilt pack referenced discarded pack:\n{md1}"
+    );
+    let (receipts,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM context_receipts WHERE task_id = $1::uuid AND session = $2",
+    )
+    .bind(&a_id)
+    .bind("rebuild-sess")
+    .fetch_one(e.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1, "only the returned pack should store a receipt");
+
+    // A second request in the same session now sees the committed pack's items as sent earlier.
+    let (s, pack2) = call(
+        &e.app,
+        "GET",
+        &format!("/v1/tasks/{a_id}/context?budget=2500&session=rebuild-sess"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{pack2}");
+    let md2 = pack2["markdown"].as_str().unwrap();
+    assert!(md2.contains("sent earlier"), "{md2}");
+}
+
+/// Writes straight to the store, past the daemon's task lock: the store's own row lock keeps
+/// the cap exact.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_writes_never_pass_a_tasks_record_cap() {
+    let e = env_with_store(|p| p.with_task_records_max(5)).await;
+    let t = start_as(&e, "Busy", "a").await;
+    let task = margincode_core::TaskId(t["task"]["id"].as_str().unwrap().parse().unwrap());
+    let writes = (0..20).map(|n| {
+        let store = e.store.clone();
+        async move {
+            store
+                .add_record(margincode_core::NewRecord {
+                    task_id: task,
+                    kind: margincode_core::RecordKind::Note,
+                    summary: format!("greeter note {n}"),
+                    body: String::new(),
+                    change_id: None,
+                    supersedes: None,
+                    author_agent: "a".into(),
+                    anchors: vec![],
+                    draft: false,
+                    source: None,
+                    outside: None,
+                })
+                .await
+                .unwrap()
+        }
+    });
+    let written = join_all(writes.map(tokio::spawn)).await;
+    let shown = written
+        .into_iter()
+        .map(Result::unwrap)
+        .filter(|r| !r.held())
+        .count();
+    // the intent is one of the five
+    assert_eq!(shown, 4);
 }

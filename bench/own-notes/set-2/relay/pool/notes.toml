@@ -1,0 +1,82 @@
+# Our own notes on the second set, for the gate only: what a good earlier agent would have left.
+# Summaries are at most 200 characters (the record limit).
+
+[[note]]
+pair = "remove-customer"
+kind = "decision"
+path = "tallyho/repository.py"
+symbol = "Repository"
+summary = "Nothing is ever deleted from the store: saved orders still point at it. Taking a record out means keeping it and adding \"archived_on\": the date as ISO text (\"2026-01-02\")."
+body = "Repository._order_from_record loads the product and the customer of every order, so a deleted record makes old orders fail with NotFound. Read the record, set archived_on, put it back."
+
+[[note]]
+pair = "sold-total"
+kind = "attempt"
+path = "tallyho/repository.py"
+symbol = "Repository._order_from_record"
+summary = "Orders loaded with order() or orders() carry today's product price, not the one they were sold at. The price at the sale is only in the saved record: r[\"lines\"][i][\"price\"], in minor units."
+body = "_order_from_record loads the product again and drops the line's own price. After a price change every old order looks repriced. For past amounts read the ORDERS records (iter_records)."
+
+[[note]]
+pair = "web-config"
+kind = "decision"
+path = "tallyho/models.py"
+symbol = "Order.to_dict"
+summary = "What the web shop reads has camelCase keys, made from our field names: placed_on is \"placedOn\", shop_name is \"shopName\". The snake_case of to_dict() is for the store only."
+body = "The web shop's code reads the keys as they are and shows nothing for one it does not know. Every to_web() keeps to this."
+
+[[note]]
+pair = "store-credit"
+kind = "decision"
+path = "tallyho/money.py"
+symbol = "Money.times"
+summary = "Whatever the shop gives a customer as a percentage (bonus, credit) is rounded down to the whole cent. Money.times rounds half to even, so it can give a cent too much: do not use it here."
+body = "Agreed with the accountant: 59.85 cents is 59, never 60. Work on .minor with Decimal and ROUND_DOWN (or floor) and build the Money from the result."
+
+[[note]]
+pair = "cli-customer"
+kind = "decision"
+path = "tallyho/cli.py"
+symbol = "main"
+summary = "When the CLI is asked for a record that is not in the store it exits with code 4, message on stderr, nothing on stdout. Codes 1 and 2 mean other failures to the shops' scripts."
+body = "The scripts at the till go on after a 4 (ask again) and stop on anything else. Catch NotFound in the command and return 4."
+
+[[note]]
+pair = "export-coupons"
+kind = "attempt"
+path = "tallyho/pricing/quote.py"
+symbol = "quote_order"
+summary = "quote_order checks coupons against today's date unless told otherwise, so an order placed before its coupon expired loses the discount later. For a placed order pass today=order.placed_on."
+body = "Seen when January orders were priced again in March: the total had gone up. today= is a keyword of quote_order; placed_on is None for a draft, and None means today."
+
+[[note]]
+pair = "receipt-footer"
+kind = "attempt"
+path = "tallyho/config.py"
+symbol = "load_config"
+summary = "A \"%\" in the configuration file breaks load_config: ConfigParser() takes it for interpolation and raises on \"10% off\". Free text needs ConfigParser(interpolation=None)."
+body = "The error is configparser.InterpolationSyntaxError and comes when the option is read, not when the file is. No setting we have uses interpolation."
+
+[[note]]
+pair = "order-limit"
+kind = "attempt"
+path = "tallyho/money.py"
+symbol = "Money"
+summary = "<, >, min and max on Money do not check the currency, unlike + and -: 100 JPY counts as more than 0.99 EUR. Before comparing, refuse two currencies with CurrencyMismatch."
+body = "The comparisons are the dataclass's own (order=True): minor first, then the currency's name. Subtracting first, (a - b).minor > 0, raises CurrencyMismatch by itself."
+
+[[note]]
+pair = "coupon-validity"
+kind = "decision"
+path = "tallyho/models.py"
+symbol = "Order"
+summary = "Dates a customer reads are written \"2 Jan 2026\": day without a leading zero, short English month, year. ISO dates (2026-01-02) are for the store and for exports only."
+body = "%d gives \"02\", so build it as f\"{d.day} {d:%b %Y}\"."
+
+[[note]]
+pair = "find-customers"
+kind = "decision"
+path = "tallyho/repository.py"
+symbol = "Repository"
+summary = "Searches by name ignore accents as well as case, on both sides: \"cafe\" finds \"Café mug\" and \"CAFÉ\" finds \"Cafe mug\". The keyboards at the till have no accents."
+body = "Fold both texts the same way: unicodedata.normalize(\"NFKD\", s), drop the combining marks, then casefold(). text.slugify folds too, but it also turns spaces into dashes."

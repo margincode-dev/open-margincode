@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -113,11 +113,33 @@ impl<'a> Git<'a> {
     }
 }
 
-/// Hooks may checkpoint while a command does.
-fn lock(dir: &Path) -> Result<std::fs::File> {
+/// Hooks may checkpoint while a command does. A budgeted hook gives up once its budget runs out
+/// instead of waiting behind another command's lock, and counts the wait against that budget.
+fn lock(client: &Client, dir: &Path) -> Result<std::fs::File> {
     let at = dir.join(".git/av-lock");
-    margincode_agentrun::slots::wait_for(&at, 1, Duration::from_millis(100), || {})
-        .map_err(|e| local(format!("locking {}: {e}", at.display())))
+    let Some(budget) = client.budget_left() else {
+        return margincode_agentrun::slots::wait_for(&at, 1, Duration::from_millis(100), || {})
+            .map_err(|e| local(format!("locking {}: {e}", at.display())));
+    };
+    let started = Instant::now();
+    let deadline = started + budget;
+    loop {
+        if let Some(slot) = margincode_agentrun::slots::take(&at, 1)
+            .map_err(|e| local(format!("locking {}: {e}", at.display())))?
+        {
+            client.charge_budget(started.elapsed());
+            return Ok(slot);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            client.charge_budget(started.elapsed());
+            return Err(local(format!(
+                "checkout lock {} is held; gave up after the hook's budget",
+                at.display()
+            )));
+        }
+        std::thread::sleep(left.min(Duration::from_millis(100)));
+    }
 }
 
 /// The task's head as a patch from `from` (the empty tree when `None`): (patch, head, tree).
@@ -208,35 +230,145 @@ pub fn clone(client: &Client, task: &str, dir: &Path, session: &str) -> Result<V
     let dir = &std::path::absolute(dir).map_err(local)?;
     let git = Git::new(dir);
     git.run(&["init", "-q"])?;
-    // as in a workspace: the task file and build output are never part of a change
+    // what a workspace's snapshot leaves out is never part of a change here either
     let info = dir.join(".git/info");
     std::fs::create_dir_all(&info).map_err(local)?;
-    std::fs::write(info.join("exclude"), "/.av-task\n/target/\n").map_err(local)?;
+    std::fs::write(info.join("exclude"), taskfile::AGENT_IGNORES).map_err(local)?;
     // the checkout's bytes are the daemon's bytes: no line-ending or filter conversion
     std::fs::write(info.join("attributes"), "* -text -filter -ident\n").map_err(local)?;
     let (patch, head, tree) = fetch(client, &id, None)?;
     let commit = commit_of(dir, None, &patch, &head, tree.as_deref())?;
     git.run(&["update-ref", "HEAD", &commit])?;
     git.run(&["reset", "-q", "--hard"])?;
-    let (agent, aliases) = taskfile::owned_by(client, t);
-    let tf = TaskFile {
-        task: id.clone(),
-        session: session.to_owned(),
-        generation: t["generation"].as_i64(),
-        agent,
-        aliases,
-        last_checkpoint_ms: None,
-        nudged_session: None,
-        told_session: None,
-        continue_session: None,
-        continues: 0,
-        remote: Some(Remote {
-            base: head.clone(),
-            commit,
-        }),
-    };
+    let mut tf = taskfile::handed_out(client, t, session, t["generation"].as_i64());
+    tf.remote = Some(Remote {
+        base: head.clone(),
+        commit,
+        url: Some(client.base().to_owned()),
+    });
     taskfile::write(dir, &tf).map_err(local)?;
     Ok(json!({"task": t, "head_change": head}))
+}
+
+/// Where a project keeps the checkouts nobody named a folder for: in the project, so that an
+/// agent opened there may write to them, and out of its git status.
+pub const TASKS_DIR: &str = ".av/tasks";
+
+/// `TASKS_DIR` of the project `cwd` is in, also from inside one of its checkouts.
+fn tasks_dir(cwd: &Path) -> Result<PathBuf> {
+    let root = crate::local::checkout_root(cwd).unwrap_or(cwd);
+    if let Some(tasks) = root.parent().filter(|p| p.ends_with(TASKS_DIR)) {
+        return Ok(tasks.to_owned());
+    }
+    if root.join(".git").exists() {
+        let git = Git::new(root);
+        let exclude = root.join(git.line(&["rev-parse", "--git-path", "info/exclude"])?);
+        let ours = format!("/{TASKS_DIR}/");
+        let mut text = std::fs::read_to_string(&exclude).unwrap_or_default();
+        if !text.lines().any(|l| l.trim() == ours) {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&ours);
+            text.push('\n');
+            if let Some(dir) = exclude.parent() {
+                std::fs::create_dir_all(dir).map_err(local)?;
+            }
+            std::fs::write(&exclude, text).map_err(local)?;
+        }
+    }
+    Ok(root.join(TASKS_DIR))
+}
+
+/// `slug` when it is the name of one folder. The server sent it, and may lead nowhere else on this
+/// computer.
+fn folder_name(slug: &str) -> Result<&str> {
+    let leads = |c: char| matches!(c, '/' | '\\' | ':') || c.is_control();
+    if slug.trim_matches(['.', ' ']).is_empty() || slug.contains(leads) {
+        return Err(local(format!(
+            "the server calls the task {slug:?}, which names no folder"
+        )));
+    }
+    Ok(slug)
+}
+
+/// The checkout of `task` in the project `cwd` is in, handed out as `session`: the one it had, brought up to the
+/// daemon's head with its edits kept, else a new one named after the task.
+pub fn checkout_here(client: &Client, task: &Value, session: &str, cwd: &Path) -> Result<PathBuf> {
+    let id = task["id"].as_str().unwrap_or_default();
+    let slug = folder_name(task["slug"].as_str().unwrap_or(id))?;
+    let tasks = tasks_dir(&std::path::absolute(cwd).map_err(local)?)?;
+    tidy(client, &tasks);
+    for n in 1.. {
+        let dir = match n {
+            1 => tasks.join(slug),
+            n => tasks.join(format!("{slug}-{n}")),
+        };
+        let had = taskfile::find(&dir).filter(|(at, tf)| *at == dir && tf.task == id);
+        if let Some((_, TaskFile { remote, .. })) = had
+            && remote.is_some()
+        {
+            let pulled = pull(client, &dir)?;
+            let mut tf = taskfile::handed_out(client, task, session, task["generation"].as_i64());
+            tf.remote = read_tf(&dir)?.1.into();
+            taskfile::write(&dir, &tf).map_err(local)?;
+            if !pulled.conflicts.is_empty() {
+                eprintln!(
+                    "av: warning: your edits meet the daemon's changes in: {}; resolve the \
+                     conflict markers there",
+                    pulled.conflicts.join(", ")
+                );
+            }
+            return Ok(dir);
+        }
+        if check_empty(&dir).is_ok() {
+            clone(client, id, &dir, session)?;
+            return Ok(dir);
+        }
+    }
+    unreachable!("some number is free")
+}
+
+/// How long the checkout of a task that ended stays, and how many are asked about at once.
+const KEPT: Duration = Duration::from_secs(24 * 3600);
+const TIDIED: usize = 20;
+
+/// Removes checkouts in `tasks` whose task merged or was abandoned, when all of their work was
+/// sent. What cannot be told is left alone.
+fn tidy(client: &Client, tasks: &Path) {
+    let Ok(dirs) = std::fs::read_dir(tasks) else {
+        return;
+    };
+    let old = dirs.flatten().map(|d| d.path()).filter(|dir| {
+        std::fs::metadata(dir.join(taskfile::NAME))
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEPT))
+    });
+    for dir in old.take(TIDIED) {
+        if ended_and_sent(client, &dir).unwrap_or(false)
+            && let Err(e) = std::fs::remove_dir_all(&dir)
+        {
+            eprintln!("av: warning: {} was not removed: {e}", dir.display());
+        }
+    }
+}
+
+fn ended_and_sent(client: &Client, dir: &Path) -> Result<bool> {
+    let (tf, r) = read_tf(dir)?;
+    if r.url.as_deref() != Some(client.base()) {
+        return Ok(false);
+    }
+    let git = Git::new(dir);
+    if git.line(&["rev-parse", "HEAD"])? != r.commit
+        || !git.line(&["status", "--porcelain"])?.is_empty()
+    {
+        return Ok(false);
+    }
+    let task = client.get(&format!("/v1/tasks/{}", tf.task), &[])?;
+    Ok(matches!(
+        task["task"]["status"].as_str(),
+        Some("merged" | "abandoned")
+    ))
 }
 
 pub struct Pulled {
@@ -247,7 +379,7 @@ pub struct Pulled {
 }
 
 pub fn pull(client: &Client, dir: &Path) -> Result<Pulled> {
-    let _lock = lock(dir)?;
+    let _lock = lock(client, dir)?;
     pull_locked(client, dir)
 }
 
@@ -296,6 +428,7 @@ fn pull_locked(client: &Client, dir: &Path) -> Result<Pulled> {
     tf.remote = Some(Remote {
         base: head.clone(),
         commit,
+        url: Some(client.base().to_owned()),
     });
     taskfile::write(dir, &tf).map_err(local)?;
     let mut conflicts = vec![];
@@ -321,7 +454,7 @@ fn pull_locked(client: &Client, dir: &Path) -> Result<Pulled> {
 
 /// On a stale base it pulls and sends once more. Returns the daemon's answer.
 pub fn checkpoint(client: &Client, dir: &Path, generation: Option<i64>) -> Result<Value> {
-    let _lock = lock(dir)?;
+    let _lock = lock(client, dir)?;
     let mut pulled = false;
     loop {
         let (mut tf, r) = read_tf(dir)?;
@@ -373,7 +506,11 @@ pub fn checkpoint(client: &Client, dir: &Path, generation: Option<i64>) -> Resul
             git.run(&["reset", "-q", &c])?;
             c
         };
-        tf.remote = Some(Remote { base: head, commit });
+        tf.remote = Some(Remote {
+            base: head,
+            commit,
+            url: Some(client.base().to_owned()),
+        });
         taskfile::write(dir, &tf).map_err(local)?;
         return Ok(v);
     }
@@ -404,6 +541,12 @@ pub fn checkpoint_task(
     )
 }
 
+/// Whether `cwd` is in a checkout of `task`: packs and bundles asked for there name the checkout,
+/// not the daemon's workspace (`remote_checkout`).
+pub fn checkout_of(task: &str, cwd: &Path) -> bool {
+    taskfile::find(cwd).is_some_and(|(_, tf)| tf.task == task && tf.remote.is_some())
+}
+
 /// Before a command the daemon answers from its workspace (submit, record, handoff, sync).
 pub fn push_if_remote(
     client: &Client,
@@ -413,9 +556,40 @@ pub fn push_if_remote(
 ) -> Result<bool> {
     match taskfile::find(cwd) {
         Some((dir, tf)) if tf.task == task && tf.remote.is_some() => {
-            checkpoint(client, &dir, generation)?;
+            crate::print_notices(&checkpoint(client, &dir, generation)?);
             Ok(true)
         }
         _ => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_task_whose_name_leads_out_of_the_tasks_folder_gets_no_checkout() {
+        let project = tempfile::tempdir().unwrap();
+        let client = Client::new("http://127.0.0.1:9", None, None);
+        let outside = project.path().join("outside");
+        for name in [
+            "",
+            ".",
+            "..",
+            "../../outside",
+            "a/b",
+            "a/",
+            "/tmp/x",
+            r"..\x",
+            r"C:\x",
+        ] {
+            let task = json!({"id": "0b5c", "slug": name});
+            let e = checkout_here(&client, &task, "s", project.path()).unwrap_err();
+            assert!(e.to_string().contains("names no folder"), "{name}: {e}");
+        }
+        assert!(!outside.exists());
+        let task = json!({"id": "0b5c", "slug": "größe-2"});
+        let e = checkout_here(&client, &task, "s", project.path()).unwrap_err();
+        assert!(matches!(e, CliError::Unreachable { .. }), "{e}");
     }
 }

@@ -23,6 +23,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::ext::ToolAnnotations;
 
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const SESSION_HEADER: &str = "mcp-session-id";
@@ -30,7 +31,6 @@ const SESSION_HEADER: &str = "mcp-session-id";
 pub(crate) const MAX_REQUEST_BYTES: usize = 8 << 20;
 const MAX_ARGUMENTS_BYTES: usize = 1 << 20;
 const MAX_TEXT_BYTES: usize = 64 << 10;
-const MAX_SUMMARY_CHARS: usize = 200;
 const SESSION_IDLE: Duration = Duration::from_secs(24 * 3600);
 
 const INVALID_REQUEST: i64 = -32600;
@@ -38,12 +38,19 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const PARSE_ERROR: i64 = -32700;
 const INTERNAL_ERROR: i64 = -32603;
+/// The code the MCP SDKs give for an unknown session; clients look for it (and for the words
+/// "Session not found") before they initialize again by themselves.
+const SESSION_NOT_FOUND: i64 = -32001;
 
 #[derive(Clone)]
 pub(crate) struct McpSession {
     agent: String,
     /// The agent named itself (`X-Av-Agent`), not only its client: workspaces it is handed name it as owner.
     named: bool,
+    /// The client's own name (`clientInfo.name`): the session's tool in `agent_sessions`.
+    client: Option<String>,
+    /// The protocol revision `initialize` agreed on: `tools/list` gives only the fields it defines.
+    protocol: &'static str,
     /// The tasks this session started, claimed or resumed, oldest first, each with the claim
     /// generation it writes under. Usually one at a time; an agent CLI's subagents share their
     /// parent's session (checked with Claude Code), so a team can hold several.
@@ -90,10 +97,22 @@ pub(crate) fn community_tool_names() -> Vec<String> {
         .collect()
 }
 
-fn listed_tools(st: &AppState) -> Value {
+fn listed_tools(st: &AppState, protocol: &str) -> Value {
     let mut all = tools();
     if let Some(list) = all.as_array_mut() {
         list.extend(st.mcp_tools.iter().map(|t| t.definition()));
+        for tool in list.iter_mut().filter_map(Value::as_object_mut) {
+            match protocol {
+                "2024-11-05" => {
+                    tool.remove("title");
+                    tool.remove("annotations");
+                }
+                "2025-03-26" => {
+                    tool.remove("title");
+                }
+                _ => {}
+            }
+        }
     }
     all
 }
@@ -109,10 +128,13 @@ nothing. `start_task` with no title or goal gives your next job; to review: `rev
 tests in its workspace, `validate`, `post_review`, then `merge` if approved.";
 
 fn tools() -> Value {
-    let task_id = json!({"type": "string", "description": "Task id (default: the task this session started or claimed)."});
+    let task_id = json!({"type": "string", "description": "Task id (default: this session's or your agent's open task)."});
     let repo = json!({"type": "string", "description": "Default: the task's repo."});
     let at =
         json!({"type": "string", "description": "main (default), task:<slug> or a commit id."});
+    let checkout = json!({"type": "boolean"});
+    let memory =
+        json!({"type": "string", "description": "This repo's open task, else its memory."});
     let anchors = json!({"type": "array", "description": "Code the record is about.", "items": {
         "type": "object", "required": ["path"],
         "properties": {"path": {"type": "string"}, "symbol": {"type": "string"}}}});
@@ -121,26 +143,27 @@ fn tools() -> Value {
         "kind": {"type": "string", "enum": ["intent", "decision", "attempt", "note"]},
         "summary": {"type": "string"}, "body": {"type": "string"}, "anchors": anchors,
         "receipt": {"type": "string"}, "supersedes": {"type": "string"}}});
-    json!([
+    let mut list = json!([
         {"name": "start_task", "description": "Start a task: creates its isolated workspace and returns the workspace path and a first context pack. Omit title and goal for your next job: a review or merge of others' work, a handoff, else a backlog task that fits you. wait: seconds to wait for one.",
          "inputSchema": {"type": "object", "properties": {
             "repo": {"type": "string"}, "title": {"type": "string"}, "goal": {"type": "string"},
             "budget": {"type": "integer", "description": "Token budget of the pack (default 800)."},
-            "wait": {"type": "integer"}}}},
+            "wait": {"type": "integer"}, "checkout": checkout.clone()}}},
         {"name": "checkpoint", "description": "Snapshot the workspace and refresh the code index. Only needed to refresh `get_context` mid-task; `submit` checkpoints for you.",
          "inputSchema": {"type": "object", "properties": {"task_id": task_id}}},
-        {"name": "record", "description": "Record a decision, attempt (dead end), note or intent, anchored to code. Call `record` with kind=attempt immediately when an approach fails, including why. Summary at most 200 characters.",
+        {"name": "record", "description": "Record a decision, attempt (dead end), note or intent, anchored to code. Use kind=attempt immediately when an approach fails, with why. Body: where it lives, a test or command that shows it. Long summaries move to body.",
          "inputSchema": {"type": "object", "required": ["kind", "summary"], "properties": {
             "kind": {"type": "string", "enum": ["intent", "decision", "attempt", "note"]},
             "summary": {"type": "string"}, "body": {"type": "string"}, "anchors": anchors,
             "receipt": {"type": "string", "description": "The rcp:… id of the pack you worked from."},
             "supersedes": {"type": "string", "description": "rec:… id of a record this corrects."},
-            "task_id": task_id}}},
+            "task_id": task_id, "repo": memory.clone()}}},
         {"name": "get_context", "description": "A token-budgeted context pack for the task (small by default; pass a larger budget for more): code, decisions, dead ends, conventions, other agents' live work. Items sent earlier in this session are referenced, not resent.",
          "inputSchema": {"type": "object", "properties": {
             "budget": {"type": "integer", "description": "Token budget (default 800)."},
             "code": {"type": "string", "enum": ["signatures", "full"], "description": "`signatures` (default): path, lines and signature of each code item; `full`: with its source."},
-            "focus": {"type": "string"}, "task_id": task_id}}},
+            "focus": {"type": "string"}, "task_id": task_id, "repo": memory,
+            "checkout": {"type": "boolean", "description": "true: you work in a checkout (av remote clone)."}}}},
         {"name": "expand", "description": "Full text of an item id shown in a pack (rec:… or sym:…).",
          "inputSchema": {"type": "object", "required": ["item_id"], "properties": {
             "item_id": {"type": "string"}, "task_id": task_id}}},
@@ -172,7 +195,7 @@ fn tools() -> Value {
             "after": {"type": "array", "items": {"type": "string"}}}}},
         {"name": "claim_task", "description": "Take over a handed-off task (or an open one whose lease expired); returns the workspace and the handoff bundle.",
          "inputSchema": {"type": "object", "required": ["task_id"], "properties": {
-            "task_id": {"type": "string"}, "budget": {"type": "integer"}}}},
+            "task_id": {"type": "string"}, "budget": {"type": "integer"}, "checkout": checkout}}},
         {"name": "submit", "description": "Send the task to review; checkpoints for you. Needs changes and a recorded decision, attempt or note. Pass the last ones as `records` (same fields as `record`) to record and submit in one call; if any is invalid nothing is written and the task stays open.",
          "inputSchema": {"type": "object", "properties": {
             "records": {"type": "array", "items": record_item},
@@ -222,7 +245,75 @@ fn tools() -> Value {
         {"name": "log", "description": "Main's history, newest first; with `path`, only the commits that changed it.",
          "inputSchema": {"type": "object", "properties": {
             "path": {"type": "string"}, "limit": {"type": "integer"}, "repo": repo}}}
-    ])
+    ]);
+    for tool in list.as_array_mut().into_iter().flatten() {
+        if let Some((title, hints)) = tool["name"].as_str().and_then(classified) {
+            tool["title"] = json!(title);
+            tool["annotations"] = hints.json(title);
+        }
+    }
+    list
+}
+
+const READS: ToolAnnotations = ToolAnnotations::READ_ONLY;
+const WRITES: ToolAnnotations = ToolAnnotations {
+    read_only: false,
+    destructive: false,
+    idempotent: false,
+    open_world: false,
+};
+
+/// Each Community tool's title and annotations, from what its route does. `merge` and `undo`
+/// start a push to the repo's backup remote when one is set, so they reach outside the daemon.
+fn classified(name: &str) -> Option<(&'static str, ToolAnnotations)> {
+    Some(match name {
+        "start_task" => ("Start a task", WRITES),
+        "checkpoint" => ("Checkpoint the workspace", WRITES),
+        "record" => ("Record a decision or dead end", WRITES),
+        "get_context" => ("Get the context pack", READS),
+        "expand" => ("Expand a pack item", READS),
+        "read_symbol" => ("Read a symbol", READS),
+        "search_history" => ("Search the records", READS),
+        "handoff" => ("Hand off the task", WRITES),
+        "ask" => ("Ask a person", WRITES),
+        "post_backlog" => ("Add to the backlog", WRITES),
+        "claim_task" => ("Claim a task", WRITES),
+        "submit" => ("Submit for review", WRITES),
+        "review_task" => ("Get a task's review bundle", READS),
+        "post_review" => ("Post a review verdict", WRITES),
+        "merge" => (
+            "Merge into main",
+            ToolAnnotations {
+                open_world: true,
+                ..WRITES
+            },
+        ),
+        "undo" => (
+            "Undo a merge",
+            ToolAnnotations {
+                destructive: true,
+                open_world: true,
+                ..WRITES
+            },
+        ),
+        "status" => ("Task status", READS),
+        "validate" => ("Report a check's result", WRITES),
+        "sync" => ("Sync with main", WRITES),
+        "abandon" => (
+            "Abandon the task",
+            ToolAnnotations {
+                destructive: true,
+                ..WRITES
+            },
+        ),
+        "list_conventions" => ("List conventions", READS),
+        "why" => ("Explain a line of main", READS),
+        "read_file" => ("Read a file", READS),
+        "list_files" => ("List files", READS),
+        "diff" => ("Diff two commits", READS),
+        "log" => ("History of main", READS),
+        _ => return None,
+    })
 }
 
 struct RpcError {
@@ -314,10 +405,12 @@ fn check_sizes(v: &Value) -> Result<(), RpcError> {
         Value::Object(map) => {
             for (key, val) in map {
                 if let Some(s) = val.as_str() {
-                    if key == "summary" && s.chars().count() > MAX_SUMMARY_CHARS {
+                    // counted as stored: without its `<private>` spans
+                    let n = margincode_core::private::strip(s).chars().count();
+                    if key == "summary" && n > margincode_core::MAX_SUMMARY_CHARS {
                         return Err(invalid(format!(
-                            "`summary` has {} characters; at most {MAX_SUMMARY_CHARS}",
-                            s.chars().count()
+                            "`summary` has {n} characters; at most {}",
+                            margincode_core::MAX_SUMMARY_CHARS
                         )));
                     }
                     if s.len() > MAX_TEXT_BYTES {
@@ -336,6 +429,50 @@ fn check_sizes(v: &Value) -> Result<(), RpcError> {
     }
 }
 
+fn fit_summary_in(item: &mut Value) -> Option<(usize, usize)> {
+    let summary = item.get("summary")?.as_str()?.to_owned();
+    let body = item.get("body").and_then(Value::as_str).unwrap_or_default();
+    let (headline, new_body) = margincode_core::fit_summary(&summary, body)?;
+    let orig = summary.chars().count();
+    let kept = headline.chars().count();
+    item["summary"] = json!(headline);
+    item["body"] = json!(new_body);
+    Some((orig, kept))
+}
+
+/// Fits overlong summaries on `record`, `submit`'s inline `records`, and `post_review`'s
+/// `findings` the same way the CLI does, before size checks run on the resulting body.
+fn fit_tool_summaries(name: &str, args: &mut Value) -> Option<String> {
+    match name {
+        "record" => fit_summary_in(args).map(|(orig, kept)| {
+            format!("note: summary was {orig} chars, kept {kept}; the whole text is in body")
+        }),
+        "submit" => {
+            for item in args
+                .get_mut("records")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                fit_summary_in(item);
+            }
+            None
+        }
+        "post_review" => {
+            for item in args
+                .get_mut("findings")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                fit_summary_in(item);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 async fn inner(
     st: &AppState,
     method: &str,
@@ -343,7 +480,7 @@ async fn inner(
     body: Option<Value>,
     generation: Option<i64>,
 ) -> (StatusCode, Value) {
-    inner_with(st, method, uri, body, generation, None, false).await
+    inner_with(st, method, uri, body, generation, None, None).await
 }
 
 async fn inner_with(
@@ -353,13 +490,17 @@ async fn inner_with(
     body: Option<Value>,
     generation: Option<i64>,
     phase: Option<crate::routing_api::NextPhase>,
-    named: bool,
+    session: Option<&McpSession>,
 ) -> (StatusCode, Value) {
-    let mut req = Request::builder().method(method).uri(uri);
+    let client = session.and_then(|s| s.client.as_deref());
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .extension(crate::provenance::ViaMcp::of(client));
     if let Some(phase) = phase {
         req = req.extension(phase);
     }
-    if named {
+    if session.is_some_and(|s| s.named) {
         req = req.extension(crate::task_file::NamedByAgent);
     }
     if let Some(g) = generation {
@@ -477,26 +618,53 @@ async fn repo_arg(st: &AppState, s: &McpSession, args: &Value) -> Result<String,
 
 /// The task a tool acts on and the generation to write under (only for the session's own tasks).
 /// Without `task_id`: the session's task; when it holds several, the one still open, and when
-/// more than one is open, an error that names them rather than a guess.
+/// more than one is open, an error that names them rather than a guess. A session that holds
+/// none (its task was started by the CLI, as in a checkout) gets its agent's one open task.
 async fn target(
     st: &AppState,
     s: &McpSession,
     args: &Value,
 ) -> Result<(String, Option<i64>), RpcError> {
+    target_or_none(st, s, args, None)
+        .await?
+        .ok_or_else(|| invalid(NO_TASK))
+}
+
+const NO_TASK: &str = "no task: pass `task_id`, or call start_task or claim_task first";
+
+/// `target`, with `None` where the session and its agent hold no task at all. With `repo`, only
+/// tasks of that repo count: a note about one project never lands in a task of another.
+async fn target_or_none(
+    st: &AppState,
+    s: &McpSession,
+    args: &Value,
+    repo: Option<&str>,
+) -> Result<Option<(String, Option<i64>)>, RpcError> {
     if let Some(t) = str_arg(args, "task_id") {
         let generation = s.tasks.iter().find(|(id, _)| id == t).and_then(|(_, g)| *g);
-        return Ok((t.to_owned(), generation));
+        return Ok(Some((t.to_owned(), generation)));
     }
-    let Some(last) = s.tasks.last() else {
-        return Err(invalid(
-            "no task: pass `task_id`, or call start_task or claim_task first",
-        ));
+    let mut tasks = s.tasks.clone();
+    if let Some(repo) = repo {
+        let mut there = Vec::new();
+        for t in tasks {
+            let Ok(id) = t.0.parse().map(margincode_core::TaskId) else {
+                continue;
+            };
+            if st.store.get_task(id).await.is_ok_and(|t| t.repo == repo) {
+                there.push(t);
+            }
+        }
+        tasks = there;
+    }
+    let Some(last) = tasks.last() else {
+        return agents_open_task(st, s, repo).await;
     };
-    if s.tasks.len() == 1 {
-        return Ok(last.clone());
+    if tasks.len() == 1 {
+        return Ok(Some(last.clone()));
     }
     let mut open = Vec::new();
-    for (id, generation) in &s.tasks {
+    for (id, generation) in &tasks {
         let Ok(uuid) = id.parse::<Uuid>() else {
             continue;
         };
@@ -512,10 +680,10 @@ async fn target(
         }
     }
     match open.len() {
-        0 => Ok(last.clone()),
+        0 => Ok(Some(last.clone())),
         1 => {
             let (id, generation, _) = open.remove(0);
-            Ok((id, generation))
+            Ok(Some((id, generation)))
         }
         _ => Err(invalid(format!(
             "this session holds several open tasks ({}): pass `task_id` (a slug works)",
@@ -527,8 +695,187 @@ async fn target(
     }
 }
 
+/// The one open task the session's agent owns, written to as with `task_id`: under no claim
+/// generation, and remembered nowhere, so a second open task is seen by the next call. With
+/// `repo`, its one open task there.
+async fn agents_open_task(
+    st: &AppState,
+    s: &McpSession,
+    repo: Option<&str>,
+) -> Result<Option<(String, Option<i64>)>, RpcError> {
+    // An unnamed session has its client's name, which every session of that client shares.
+    let mut open = if s.named {
+        st.pg
+            .open_tasks_of(&s.agent)
+            .await
+            .map_err(|e| invalid(e.to_string()))?
+    } else {
+        Vec::new()
+    };
+    open.retain(|t| repo.is_none_or(|r| t.repo == r));
+    match open.as_slice() {
+        [task] => Ok(Some((task.id.to_string(), None))),
+        [] => Ok(None),
+        many => Err(invalid(format!(
+            "no task: {} owns several open tasks ({}): pass `task_id` (a slug works)",
+            s.agent,
+            many.iter()
+                .map(|t| format!("{}/{}", t.repo, t.slug))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
+fn record_body(args: &Value, agent: &str) -> Value {
+    json!({"kind": args["kind"], "summary": args["summary"], "body": args["body"],
+           "anchors": args["anchors"], "receipt": args["receipt"],
+           "supersedes": args["supersedes"], "agent": agent})
+}
+
+fn recorded(r: &Value) -> String {
+    let short = |id: &Value| {
+        id.as_str()
+            .unwrap_or_default()
+            .replace('-', "")
+            .chars()
+            .take(8)
+            .collect::<String>()
+    };
+    let mut said = format!(
+        "recorded rec:{} ({})",
+        short(&r["id"]),
+        r["kind"].as_str().unwrap_or_default()
+    );
+    // `demo/memory`: only the answer of a repo's memory names its task
+    if let Some((repo, _)) = r["task"].as_str().and_then(|t| t.rsplit_once('/')) {
+        said.push_str(&format!(" in the memory of {repo}"));
+    }
+    if r["supersedes"].is_string() {
+        let old = short(&r["supersedes"]);
+        said.push_str(&if r["held"].is_string() {
+            format!(", to supersede rec:{old} once released")
+        } else {
+            format!(", supersedes rec:{old}")
+        });
+    }
+    for w in r["warnings"].as_array().into_iter().flatten() {
+        said.push_str(&format!("\nwarning: {}", w.as_str().unwrap_or_default()));
+    }
+    if let Some(held) = r["held"].as_str() {
+        said.push_str(&format!("\n{held}"));
+    }
+    said
+}
+
+/// `{base}/context` with the session as the pack's ledger and the tool's budget, focus and code.
+fn context_uri(base: &str, sid: &str, client: Option<&str>, args: &Value) -> String {
+    let mut uri = format!(
+        "{base}/context?session={}&budget={}",
+        enc(sid),
+        args["budget"].as_u64().unwrap_or(800)
+    );
+    if let Some(c) = client {
+        uri.push_str(&format!("&tool={}", enc(c)));
+    }
+    if let Some(f) = str_arg(args, "focus") {
+        uri.push_str(&format!("&focus={}", enc(f)));
+    }
+    if let Some(c) = str_arg(args, "code") {
+        uri.push_str(&format!("&code={}", enc(c)));
+    }
+    uri
+}
+
+fn pack_text(r: &Value) -> String {
+    let mut text = r["markdown"].as_str().unwrap_or_default().to_owned();
+    if let Some(rcp) = r["receipt"].as_str() {
+        text.push_str(&format!("\nreceipt: {rcp}"));
+    }
+    text
+}
+
+/// A tool called with no task anywhere, or none in the `repo` it names: `record` and
+/// `get_context` given `repo` use that repo's memory (`memory.rs`), and `expand` of a record goes to its repo's memory expand route. The
+/// rest need a task.
+async fn memory_call(
+    st: &AppState,
+    sid: &str,
+    client: Option<&str>,
+    agent: &str,
+    name: &str,
+    args: &Value,
+) -> Result<Call, RpcError> {
+    let repo = str_arg(args, "repo").map(enc);
+    let item = str_arg(args, "item_id").unwrap_or_default();
+    Ok(match (name, repo) {
+        ("record", Some(r)) => (
+            "POST",
+            format!("/v1/repos/{r}/records"),
+            Some(record_body(args, agent)),
+            None,
+            recorded,
+        ),
+        ("get_context", Some(r)) => (
+            "GET",
+            context_uri(&format!("/v1/repos/{r}"), sid, client, args),
+            None,
+            None,
+            pack_text,
+        ),
+        ("record" | "get_context", None) => {
+            return Err(invalid(
+                "no task: pass `repo` for that repository's memory, or `task_id`, or call \
+                 start_task or claim_task first",
+            ));
+        }
+        ("expand", _) if item.starts_with("rec:") => {
+            let repo = memory_repo_of(st, &item["rec:".len()..])
+                .await
+                .ok_or_else(|| invalid(NO_TASK))?;
+            (
+                "GET",
+                format!(
+                    "/v1/repos/{}/items/{}?session={}",
+                    enc(&repo),
+                    enc(item),
+                    enc(sid)
+                ),
+                None,
+                None,
+                |r| r["full"].as_str().unwrap_or_default().to_owned(),
+            )
+        }
+        _ => return Err(invalid(NO_TASK)),
+    })
+}
+
+/// The repo of the record `prefix` names; its memory route makes the memory task if need be.
+async fn memory_repo_of(st: &AppState, prefix: &str) -> Option<String> {
+    let rec = st.store.find_record(prefix).await.ok()?;
+    Some(st.store.get_task(rec.task_id).await.ok()?.repo)
+}
+
+/// An answer's `held` line (`api::tell_held`), on a line of its own, or nothing.
+fn held_line(r: &Value) -> String {
+    r["held"]
+        .as_str()
+        .map(|h| format!("\n{h}"))
+        .unwrap_or_default()
+}
+
 fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
+}
+
+/// The task route's answer for an agent: a title and goal held for a person are not shown.
+fn status_text(v: &Value) -> String {
+    let mut v = v.clone();
+    if v["text_held"] == true {
+        v["task"]["title"] = json!(margincode_core::screen::HELD_TEXT);
+        v["task"]["goal"] = json!(margincode_core::screen::HELD_TEXT);
+    }
+    pretty(&v)
 }
 
 /// Method, URI, JSON body, generation header, and how the response becomes the tool's text.
@@ -546,6 +893,15 @@ struct Ran {
     started: Option<(String, Option<i64>)>,
 }
 
+/// Where a task's files are, for an agent on another computer than the daemon's. `av submit` and
+/// not the `submit` tool: only the command sends what changed in the checkout.
+fn get_the_files(task: &str) -> String {
+    format!(
+        "not on this computer yet. In the project's folder run `av remote clone {task}` and work \
+         only in the folder it prints; when done, run `av submit` there (it sends your files)"
+    )
+}
+
 /// Runs one tool. The `Err` is a protocol error (unknown tool, bad arguments).
 async fn run_tool(
     st: &AppState,
@@ -556,12 +912,15 @@ async fn run_tool(
     phase: Option<crate::routing_api::NextPhase>,
 ) -> Result<Ran, RpcError> {
     let agent = s.agent.as_str();
+    let elsewhere = st.caller_elsewhere();
+    let checkout = elsewhere || args["checkout"] == true;
     let (method, uri, body, generation, render): Call = match name {
         "start_task" if args["title"].is_null() && args["goal"].is_null() => (
             "POST",
             "/v1/backlog/next".into(),
             Some(json!({"repo": args["repo"], "agent": agent, "session": sid,
-                        "budget": args["budget"], "wait_secs": args["wait"]})),
+                        "budget": args["budget"], "wait_secs": args["wait"],
+                        "remote_checkout": checkout})),
             None,
             |r| {
                 if r["task"].is_null() && r["at_capacity"].is_object() {
@@ -629,16 +988,18 @@ async fn run_tool(
                 "/v1/tasks".into(),
                 Some(
                     json!({"repo": args["repo"], "title": args["title"], "goal": args["goal"],
-                                "agent": agent, "session": sid, "budget": args["budget"]}),
+                                "agent": agent, "session": sid, "budget": args["budget"],
+                                "remote_checkout": checkout}),
                 ),
                 None,
                 |r| {
                     format!(
-                        "workspace: {}\ntask: {} ({})\ngeneration: {}\n\n{}",
+                        "workspace: {}\ntask: {} ({})\ngeneration: {}{}\n\n{}",
                         r["task"]["workspace_path"].as_str().unwrap_or_default(),
                         r["task"]["id"].as_str().unwrap_or_default(),
                         r["task"]["slug"].as_str().unwrap_or_default(),
                         r["task"]["generation"],
+                        held_line(r),
                         r["pack"]["markdown"].as_str().unwrap_or_default()
                     )
                 },
@@ -650,7 +1011,8 @@ async fn run_tool(
                 "/v1/tasks/{}/claim",
                 enc(str_arg(args, "task_id").unwrap_or_default())
             ),
-            Some(json!({"agent": agent, "budget": args["budget"]})),
+            Some(json!({"agent": agent, "budget": args["budget"],
+                        "remote_checkout": checkout})),
             None,
             |r| {
                 format!(
@@ -680,17 +1042,23 @@ async fn run_tool(
                     if hits.is_empty() {
                         return "no matching records".to_owned();
                     }
-                    hits.iter()
+                    let mut lines: Vec<String> = hits
+                        .iter()
                         .map(|h| {
                             format!(
-                                "- rec:{} {}: {}",
+                                "- rec:{} {}: {}{}",
                                 &h["id"].as_str().unwrap_or_default().replace('-', "")[..8],
-                                h["kind"].as_str().unwrap_or_default(),
-                                h["summary"].as_str().unwrap_or_default()
+                                margincode_core::standing::kind_from_json(h),
+                                h["summary"].as_str().unwrap_or_default(),
+                                margincode_core::standing::verdict_mark_from_json(h),
                             )
                         })
-                        .collect::<Vec<_>>()
-                        .join("\n")
+                        .collect();
+                    if r["some_words"] == true {
+                        let note = "no record has all of these words; these have some:";
+                        lines.insert(0, note.to_owned());
+                    }
+                    lines.join("\n")
                 },
             )
         }
@@ -787,10 +1155,12 @@ async fn run_tool(
                         ));
                         for rec in r["records"].as_array().into_iter().flatten() {
                             out.push_str(&format!(
-                                "\n- {} {}: {}",
+                                "\n- {} {}: {}{}{}",
                                 rec["id"].as_str().unwrap_or_default(),
-                                rec["kind"].as_str().unwrap_or_default(),
-                                rec["summary"].as_str().unwrap_or_default()
+                                margincode_core::standing::kind_from_json(rec),
+                                rec["summary"].as_str().unwrap_or_default(),
+                                margincode_core::standing::verdict_mark_from_json(rec),
+                                margincode_core::superseded_mark_from_json(rec),
                             ));
                         }
                     }
@@ -903,7 +1273,7 @@ async fn run_tool(
         "review_task" => (
             "GET",
             format!(
-                "/v1/tasks/{}/bundle?kind=pr&budget={}",
+                "/v1/tasks/{}/bundle?kind=pr&budget={}&remote_checkout={elsewhere}",
                 enc(str_arg(args, "task_id").unwrap_or_default()),
                 args["budget"].as_u64().unwrap_or(4000)
             ),
@@ -922,8 +1292,13 @@ async fn run_tool(
             None,
             pretty,
         ),
-        _ => {
-            let (task, generation) = target(st, s, args).await?;
+        _ => 'call: {
+            let repo = matches!(name, "record" | "get_context")
+                .then(|| str_arg(args, "repo"))
+                .flatten();
+            let Some((task, generation)) = target_or_none(st, s, args, repo).await? else {
+                break 'call memory_call(st, sid, s.client.as_deref(), agent, name, args).await?;
+            };
             let t = enc(&task);
             let sess = enc(sid);
             match name {
@@ -937,55 +1312,17 @@ async fn run_tool(
                 "record" => (
                     "POST",
                     format!("/v1/tasks/{t}/records"),
-                    Some(json!({"kind": args["kind"], "summary": args["summary"],
-                                    "body": args["body"], "anchors": args["anchors"],
-                                    "receipt": args["receipt"],
-                                    "supersedes": args["supersedes"], "agent": agent})),
+                    Some(record_body(args, agent)),
                     generation,
-                    |r| {
-                        let short = |id: &Value| {
-                            id.as_str()
-                                .unwrap_or_default()
-                                .replace('-', "")
-                                .chars()
-                                .take(8)
-                                .collect::<String>()
-                        };
-                        let mut said = format!(
-                            "recorded rec:{} ({})",
-                            short(&r["id"]),
-                            r["kind"].as_str().unwrap_or_default()
-                        );
-                        if r["supersedes"].is_string() {
-                            said.push_str(&format!(", supersedes rec:{}", short(&r["supersedes"])));
-                        }
-                        for w in r["warnings"].as_array().into_iter().flatten() {
-                            said.push_str(&format!(
-                                "\nwarning: {}",
-                                w.as_str().unwrap_or_default()
-                            ));
-                        }
-                        said
-                    },
+                    recorded,
                 ),
                 "get_context" => {
-                    let mut uri = format!(
-                        "/v1/tasks/{t}/context?session={sess}&budget={}",
-                        args["budget"].as_u64().unwrap_or(800)
-                    );
-                    if let Some(f) = str_arg(args, "focus") {
-                        uri.push_str(&format!("&focus={}", enc(f)));
+                    let mut uri =
+                        context_uri(&format!("/v1/tasks/{t}"), sid, s.client.as_deref(), args);
+                    if checkout {
+                        uri.push_str("&remote_checkout=true");
                     }
-                    if let Some(c) = str_arg(args, "code") {
-                        uri.push_str(&format!("&code={}", enc(c)));
-                    }
-                    ("GET", uri, None, None, |r| {
-                        let mut text = r["markdown"].as_str().unwrap_or_default().to_owned();
-                        if let Some(rcp) = r["receipt"].as_str() {
-                            text.push_str(&format!("\nreceipt: {rcp}"));
-                        }
-                        text
-                    })
+                    ("GET", uri, None, None, pack_text)
                 }
                 "expand" | "read_symbol" => {
                     let item = match name {
@@ -1013,8 +1350,9 @@ async fn run_tool(
                     generation,
                     |r| {
                         format!(
-                            "{}\n\n{}",
+                            "{}{}\n\n{}",
                             r["status"].as_str().unwrap_or_default(),
+                            held_line(r),
                             r["bundle"]["markdown"].as_str().unwrap_or_default()
                         )
                     },
@@ -1033,8 +1371,9 @@ async fn run_tool(
                     generation,
                     |r| {
                         format!(
-                            "{}\n(question {}; {} open on this task, {} allowed)",
+                            "{}{}\n(question {}; {} open on this task, {} allowed)",
                             r["told"].as_str().unwrap_or_default(),
+                            held_line(r),
                             r["handle"].as_str().unwrap_or_default(),
                             r["open"],
                             margincode_core::question::MAX_OPEN_QUESTIONS
@@ -1116,12 +1455,25 @@ async fn run_tool(
                         _ => format!("task {}", r["status"].as_str().unwrap_or_default()),
                     },
                 ),
-                "status" => ("GET", format!("/v1/tasks/{t}"), None, None, pretty),
+                "status" => ("GET", format!("/v1/tasks/{t}"), None, None, status_text),
                 other => return Err(invalid(format!("unknown tool: {other}"))),
             }
         }
     };
-    let (status, out) = inner_with(st, method, &uri, body, generation, phase, s.named).await;
+    let (status, mut out) = inner_with(st, method, &uri, body, generation, phase, Some(s)).await;
+    // a render is a plain `fn`, so the daemon's path it would print is replaced here
+    if checkout
+        && ["start_task", "claim_task"].contains(&name)
+        && (elsewhere || out["from"] != "review")
+        && let Some(id) = out["task"]["id"].as_str()
+    {
+        let named = match (elsewhere, out["from"] == "review") {
+            (false, _) => "your checkout".to_owned(),
+            (true, false) => get_the_files(id),
+            (true, true) => format!("not on this computer; `av remote clone {id}` makes a copy"),
+        };
+        out["task"]["workspace_path"] = json!(named);
+    }
     if status.is_success() {
         let mut started = None;
         match name {
@@ -1396,8 +1748,9 @@ async fn call_tool(
         return Err(invalid(format!("unknown tool: {name}")));
     };
     check_args(&tool["inputSchema"], &args)?;
-    check_sizes(&args)?;
     let mut args = args;
+    let fit_note = fit_tool_summaries(name, &mut args);
+    check_sizes(&args)?;
     if let Some(given) = args["task_id"].as_str() {
         args["task_id"] = json!(task_ref(st, given).await?);
     }
@@ -1407,7 +1760,13 @@ async fn call_tool(
         run_tool(st, sid, s, name, &args, None).await?.text
     };
     let (text, is_error) = match ran {
-        Ok(text) => (text, false),
+        Ok(mut text) => {
+            if let Some(note) = fit_note {
+                text.push('\n');
+                text.push_str(&note);
+            }
+            (text, false)
+        }
         Err(text) => (text, true),
     };
     Ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))
@@ -1448,6 +1807,7 @@ async fn initialize(
         .map(str::trim)
         .filter(|a| !a.is_empty());
     let named = own_name.is_some();
+    let client = params["clientInfo"]["name"].as_str().map(str::to_owned);
     let agent = own_name
         .or(params["clientInfo"]["name"].as_str())
         .map(str::trim)
@@ -1455,15 +1815,23 @@ async fn initialize(
         .unwrap_or("mcp")
         .to_owned();
     // Resolve profile aliases (`av agent set --alias`) so routing, ownership and fencing use one name.
-    let agent = match st.store.list_profiles().await {
+    let mut agent = match st.store.list_profiles().await {
         Ok(profiles) => margincode_core::routing::resolve(&profiles, &agent)
             .map(|p| p.name.clone())
             .unwrap_or(agent),
         Err(_) => agent,
     };
+    st.own_name(&mut agent)
+        .await
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, invalid(e.to_string())))?;
     st.may_act_as(&agent)
         .await
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, invalid(e.to_string())))?;
+    let asked = params["protocolVersion"].as_str().unwrap_or_default();
+    let version = PROTOCOL_VERSIONS
+        .into_iter()
+        .find(|v| *v == asked)
+        .unwrap_or(PROTOCOL_VERSIONS[0]);
     let sid = Uuid::new_v4().to_string();
     {
         let mut map = st.mcp.lock().unwrap_or_else(|e| e.into_inner());
@@ -1473,17 +1841,14 @@ async fn initialize(
             McpSession {
                 agent,
                 named,
+                client,
+                protocol: version,
                 tasks: pinned.map(|(t, g)| (t, Some(g))).into_iter().collect(),
                 starts: Vec::new(),
                 last_used: Instant::now(),
             },
         );
     }
-    let asked = params["protocolVersion"].as_str().unwrap_or_default();
-    let version = PROTOCOL_VERSIONS
-        .iter()
-        .find(|v| **v == asked)
-        .unwrap_or(&PROTOCOL_VERSIONS[0]);
     Ok((
         sid,
         json!({
@@ -1555,8 +1920,8 @@ pub(crate) async fn post(State(st): State<AppState>, headers: HeaderMap, body: B
             reply(
                 &id.unwrap_or(Value::Null),
                 Err(RpcError {
-                    code: INVALID_REQUEST,
-                    message: "unknown or expired session: initialize again".into(),
+                    code: SESSION_NOT_FOUND,
+                    message: "Session not found: initialize again".into(),
                 }),
             ),
         );
@@ -1579,7 +1944,7 @@ pub(crate) async fn post(State(st): State<AppState>, headers: HeaderMap, body: B
     };
     let outcome = match method.as_str() {
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": listed_tools(&st)})),
+        "tools/list" => Ok(json!({"tools": listed_tools(&st, session.protocol)})),
         "tools/call" => call_tool(&st, sid, &session, &params, &id).await,
         other => Err(RpcError {
             code: METHOD_NOT_FOUND,

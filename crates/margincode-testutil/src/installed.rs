@@ -10,8 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use sqlx::{Connection, PgConnection};
-
 const NEEDED: [&str; 3] = ["initdb", "postgres", "pg_ctl"];
 
 fn usable(bin: &Path) -> bool {
@@ -135,7 +133,11 @@ impl Server {
     }
 
     pub(crate) async fn start(bin: &Path) -> Server {
-        let dir = tempfile::Builder::new()
+        Self::start_on(bin, free_port).await
+    }
+
+    async fn start_on(bin: &Path, mut port: impl FnMut() -> u16) -> Server {
+        let mut dir = tempfile::Builder::new()
             .prefix("av-test-pg-")
             .tempdir()
             .expect("a temporary directory for the test database");
@@ -173,50 +175,75 @@ impl Server {
             "initdb failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let log =
-            std::fs::File::create(dir.path().join("server.log")).expect("the test database's log");
-        // a port that was free a moment ago; a clash shows as a server that never answers
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .expect("a free local port")
-            .port();
-        let child = Self::command(bin, "postgres", run_as)
-            .arg("-D")
-            .arg(&data)
-            .args(["-p", &port.to_string()])
-            .args(["-c", "listen_addresses=127.0.0.1"])
-            .args(["-c", "unix_socket_directories="])
-            .args(["-c", "fsync=off"])
-            .args(["-c", "synchronous_commit=off"])
-            .args(["-c", "full_page_writes=off"])
-            .args(["-c", "shared_buffers=16MB"])
-            .args(["-c", "timezone=UTC"])
-            .current_dir(dir.path())
-            .stdout(Stdio::null())
-            .stderr(log)
-            .spawn()
-            .expect("start postgres");
-        let mut server = Server {
-            url: format!("postgres://postgres@127.0.0.1:{port}/postgres"),
-            bin: bin.to_path_buf(),
-            dir: Some(dir),
-            child,
-            run_as,
-        };
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            if PgConnection::connect(&server.url).await.is_ok() {
+        for _ in 0..10 {
+            let log = std::fs::File::create(dir.path().join("server.log"))
+                .expect("the test database's log");
+            let port = port();
+            let child = Self::command(bin, "postgres", run_as)
+                .arg("-D")
+                .arg(&data)
+                .args(["-p", &port.to_string()])
+                .args(["-c", "listen_addresses=127.0.0.1"])
+                .args(["-c", "unix_socket_directories="])
+                .args(["-c", "fsync=off"])
+                .args(["-c", "synchronous_commit=off"])
+                .args(["-c", "full_page_writes=off"])
+                .args(["-c", "shared_buffers=16MB"])
+                .args(["-c", "timezone=UTC"])
+                .current_dir(dir.path())
+                .stdout(Stdio::null())
+                .stderr(log)
+                .spawn()
+                .expect("start postgres");
+            let mut server = Server {
+                url: format!("postgres://postgres@127.0.0.1:{port}/postgres"),
+                bin: bin.to_path_buf(),
+                dir: Some(dir),
+                child,
+                run_as,
+            };
+            if server.ready().await {
                 return server;
             }
-            let gone = server.child.try_wait().ok().flatten().is_some();
-            if gone || Instant::now() > deadline {
-                let log =
-                    std::fs::read_to_string(server.dir().join("server.log")).unwrap_or_default();
-                panic!("the test database did not come up on port {port}:\n{log}");
+            dir = server.dir.take().expect("only a drop takes it");
+        }
+        panic!("the test database did not start:\n{}", log(dir.path()));
+    }
+
+    /// Waits until the server serves on its port; false when it went away instead, as one does
+    /// whose port another process took first. Its own `postmaster.pid` tells, not the port: there
+    /// the other process answers, which may be another test's database.
+    async fn ready(&mut self) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            // the eighth line is the server's status
+            let file = std::fs::read_to_string(self.dir().join("data/postmaster.pid"));
+            if file.is_ok_and(|f| f.lines().nth(7).is_some_and(|l| l.trim() == "ready")) {
+                return true;
             }
+            if self.child.try_wait().ok().flatten().is_some() {
+                return false;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the test database did not start in 30 s:\n{}",
+                log(self.dir())
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
+}
+
+fn log(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("server.log")).unwrap_or_default()
+}
+
+/// A port that is free now; another process may take it before a server does.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("a free local port")
+        .port()
 }
 
 impl Drop for Server {
@@ -244,6 +271,7 @@ impl Drop for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::{Connection, PgConnection};
 
     #[test]
     fn the_newest_install_with_all_three_programs_is_chosen() {
@@ -266,5 +294,20 @@ mod tests {
         );
         assert_eq!(newest_under(&[(root_str, "pgsql-")]), None);
         assert_eq!(newest_under(&[("/no/such/dir", "")]), None);
+    }
+
+    #[tokio::test]
+    async fn a_port_another_server_took_first_is_left_to_it() {
+        let Some(bin) = installed_bin() else {
+            eprintln!("SKIPPED: no PostgreSQL is installed on this machine");
+            return;
+        };
+        let first = Server::start(&bin).await;
+        let taken = first.url.rsplit_once(':').unwrap().1;
+        let taken = taken.split_once('/').unwrap().0.parse().unwrap();
+        let mut ports = [taken, free_port()].into_iter();
+        let second = Server::start_on(&bin, || ports.next().unwrap()).await;
+        assert_ne!(second.url, first.url, "the first server's database");
+        PgConnection::connect(&second.url).await.unwrap();
     }
 }

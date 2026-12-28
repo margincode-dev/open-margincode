@@ -243,6 +243,7 @@ async fn qdrant_scenario(
     repo_b: &str,
 ) -> margincode_core::Result<()> {
     index.ensure(4).await?;
+    let before = index.count(SemanticKind::Record).await?;
     let missing = Uuid::new_v4().to_string();
     index.set_superseded(SemanticKind::Record, &missing).await?;
     index
@@ -276,6 +277,7 @@ async fn qdrant_scenario(
         )
         .await?;
 
+    assert_eq!(index.count(SemanticKind::Record).await?, before + 3);
     let hits = index
         .search(SemanticKind::Record, repo_a, &vector, 8)
         .await?;

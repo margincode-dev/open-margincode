@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use async_trait::async_trait;
@@ -19,6 +19,16 @@ pub trait Vcs: Send + Sync {
         base: &ChangeId,
         head: &ChangeId,
     ) -> Result<Vec<String>>;
+    /// The files that moved from `base` to `head`, as (old path, new path). None from a `Vcs` that
+    /// does not look for them.
+    async fn renames(
+        &self,
+        _repo: &str,
+        _base: &ChangeId,
+        _head: &ChangeId,
+    ) -> Result<Vec<(String, String)>> {
+        Ok(vec![])
+    }
     /// `.gitignore`-filtered file list at `change`.
     async fn list_files(&self, repo: &str, change: &ChangeId) -> Result<Vec<String>>;
     async fn read_file(&self, repo: &str, change: &ChangeId, path: &str) -> Result<Vec<u8>>;
@@ -46,6 +56,12 @@ pub trait Vcs: Send + Sync {
     async fn trunk(&self, _repo: &str) -> Result<ChangeId> {
         Err(AvError::Vcs("trunk is not supported by this Vcs".into()))
     }
+    /// The git branch trunk was imported from: the source's `HEAD` at the import.
+    async fn trunk_branch(&self, _repo: &str) -> Result<String> {
+        Err(AvError::Vcs(
+            "trunk_branch is not supported by this Vcs".into(),
+        ))
+    }
     /// Snapshots the workspace, refuses (`IllegalState`) unless it equals `expected_head`, then
     /// three-way merges the task's change onto trunk as one commit and advances trunk (and the
     /// exported git ref). Any conflict leaves trunk untouched and returns `Conflicted`.
@@ -58,9 +74,11 @@ pub trait Vcs: Send + Sync {
     ) -> Result<MergeOutcome> {
         Err(AvError::Vcs("merge is not supported by this Vcs".into()))
     }
-    /// Pushes the trunk ref (as exported to the repo's git dir) to `remote_url`, never forcing;
-    /// returns the pushed commit. `branch` names the remote branch it lands on (`None`: the
-    /// trunk's own name). A rejected (non-fast-forward) or failed push is an error.
+    /// Pushes the trunk ref (as exported to the repo's git dir) to `remote_url`; returns the
+    /// pushed commit. `branch` names the remote branch it lands on (`None`: the trunk's own
+    /// name). A rejected (non-fast-forward) or failed push is an error. Only a branch of another
+    /// name than trunk's, which still is the commit pushed last, is replaced when trunk has left
+    /// that commit (`advance_trunk` to a rewritten history, `undo_merge`).
     async fn push_backup(
         &self,
         _repo: &str,
@@ -72,8 +90,9 @@ pub trait Vcs: Send + Sync {
         ))
     }
     /// Fetches `branch` of `remote_url` into the repo's git dir (a private ref, never a
-    /// local branch) and, when the fetched commit descends from trunk, moves trunk to it (and the
-    /// exported git ref). Equal, behind or diverged changes nothing; see `Advance`.
+    /// local branch) and, when the fetched commit descends from trunk, or trunk holds nothing
+    /// that branch did not have when it was last seen, moves trunk to it (and the exported git
+    /// ref). Else equal, behind or diverged changes nothing; see `Advance`.
     async fn advance_trunk(
         &self,
         _repo: &str,
@@ -465,6 +484,9 @@ pub trait IntentStore: Send + Sync {
         paths: &[String],
         exclude: TaskId,
     ) -> Result<Vec<Task>>;
+    /// Every task of `repo` in flight (as `live_tasks_touching`), oldest first, with the paths its
+    /// last `set_head` touched, sorted.
+    async fn live_tasks(&self, repo: &str) -> Result<Vec<(Task, Vec<String>)>>;
     /// Rejects summaries over 200 chars.
     async fn add_record(&self, r: NewRecord) -> Result<Record> {
         self.add_record_with(r, &[], None).await
@@ -479,6 +501,19 @@ pub trait IntentStore: Send + Sync {
         receipt: Option<&str>,
     ) -> Result<Record>;
     async fn task_records(&self, id: TaskId) -> Result<Vec<Record>>;
+    /// The tasks of `ids` whose title and goal are held for a person
+    /// (`screen::task_text_held`), for a list of tasks. The default reads each task's records.
+    async fn tasks_text_held(&self, ids: &[TaskId]) -> Result<HashSet<TaskId>> {
+        let mut held = HashSet::new();
+        for &id in ids {
+            if crate::screen::task_text_held(&self.task_records(id).await?) {
+                held.insert(id);
+            }
+        }
+        Ok(held)
+    }
+    /// How many records `id` holds, superseded ones included.
+    async fn count_task_records(&self, id: TaskId) -> Result<i64>;
     /// Excludes superseded records.
     async fn records_anchored_to(
         &self,
@@ -486,6 +521,22 @@ pub trait IntentStore: Send + Sync {
         paths: &[String],
         symbols: &[String],
     ) -> Result<Vec<Record>>;
+    /// The paths the file at `path` had on main before, each with the time it moved away: a record
+    /// written on that path until then is about this file.
+    async fn former_paths(
+        &self,
+        repo: &str,
+        path: &str,
+    ) -> Result<Vec<(String, chrono::DateTime<chrono::Utc>)>>;
+    /// The newest `limit` decisions, dead ends and notes of `repo`, superseded ones left out:
+    /// agents' records first, then drafts and what was mined from git history, so a bulk import
+    /// never pushes them out.
+    async fn recent_records(&self, repo: &str, limit: usize) -> Result<Vec<Record>>;
+    /// What a project's import brought: its newest `limit` commits' notes, then as many of
+    /// its rule files', superseded ones left out. For a project whose agents wrote little yet.
+    async fn imported_records(&self, _repo: &str, _limit: usize) -> Result<Vec<Record>> {
+        Ok(vec![])
+    }
     /// What became of the task of each of `ids` (`standing::standing` turns it into a record's
     /// origin), in one query. A record it does not answer for has no known origin and is ranked
     /// and shown as before; the default answers for none.
@@ -516,7 +567,7 @@ pub trait IntentStore: Send + Sync {
     /// One amendment, in one transaction under the lock every amendment takes. Refuses (as
     /// `IllegalState`) a title over 60 characters, a text over 400, a reason outside 1..=200,
     /// an empty title or text, an article not in force, an amendment that changes nothing, and
-    /// an add that would put more than ten articles (shared ones included) on any repository.
+    /// an add that would put more than twenty articles (shared ones included) on any repository.
     async fn amend_constitution(
         &self,
         level: ConstitutionLevel<'_>,
@@ -531,6 +582,11 @@ pub trait IntentStore: Send + Sync {
         since: i64,
         limit: usize,
     ) -> Result<Vec<AvEvent>>;
+    /// The newest event of `kind` of `repo` and of the shared level (repo `""`) for each value of
+    /// its payload's `check`; none unless the store keeps events.
+    async fn newest_per_check(&self, _repo: &str, _kind: &str) -> Result<Vec<AvEvent>> {
+        Ok(vec![])
+    }
     /// The newest event id (of one repo, or all); 0 when there is none.
     async fn last_event_id(&self, repo: Option<&str>) -> Result<i64>;
     /// Sets (or with `None` clears) a convention's check command.
@@ -570,6 +626,16 @@ pub trait IntentStore: Send + Sync {
         &self,
         repo: &str,
         query: &str,
+        limit: usize,
+    ) -> Result<Vec<Record>>;
+    /// Full-text over `records.tsv` for any one of `terms` (`search_records_fts` needs all of its
+    /// words), best `ts_rank` for its length first, ties as there. Leaves out `task`'s own records, superseded
+    /// records and other repos. No term with a lexeme returns an empty vec.
+    async fn search_records_any_word(
+        &self,
+        repo: &str,
+        task: TaskId,
+        terms: &[String],
         limit: usize,
     ) -> Result<Vec<Record>>;
 }

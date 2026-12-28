@@ -4,6 +4,7 @@
 //! Candidates are ranked by the item's `prefer` pin, then by score (2 per need in `best`, 1 per
 //! need in `can`), then by cost (cheapest first), then by name. For `reserve_secs` after an item
 //! is posted only its top-ranked agent may take it; afterwards any agent that can do it may.
+//! A paused profile is left out of all of it, as an item's `prefer` too.
 
 use std::collections::HashMap;
 
@@ -30,6 +31,9 @@ pub struct Profile {
     /// extension that manages it, and `PUT /v1/agents/{name}` refuses to overwrite it.
     #[serde(default)]
     pub managed_by: Option<String>,
+    /// Takes no work and holds no reserve window; what it already has stays.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,8 +299,15 @@ pub fn resolve<'a>(profiles: &'a [Profile], name: &str) -> Option<&'a Profile> {
     })
 }
 
+pub fn is_paused(profiles: &[Profile], name: &str) -> bool {
+    resolve(profiles, name).is_some_and(|p| p.paused)
+}
+
 pub fn rank(item: &BacklogItem, profiles: &[Profile]) -> Vec<String> {
-    let mut able: Vec<&Profile> = profiles.iter().filter(|p| p.can_do(&item.needs)).collect();
+    let mut able: Vec<&Profile> = profiles
+        .iter()
+        .filter(|p| !p.paused && p.can_do(&item.needs))
+        .collect();
     able.sort_by(|a, b| {
         b.score(&item.needs)
             .cmp(&a.score(&item.needs))
@@ -304,7 +315,9 @@ pub fn rank(item: &BacklogItem, profiles: &[Profile]) -> Vec<String> {
             .then(a.name.cmp(&b.name))
     });
     let mut out: Vec<String> = Vec::new();
-    if let Some(p) = &item.prefer {
+    if let Some(p) = &item.prefer
+        && !is_paused(profiles, p)
+    {
         out.push(p.clone());
     }
     for p in able {
@@ -325,6 +338,9 @@ fn reserved_for(item: &BacklogItem, ranked: &[String], now: DateTime<Utc>) -> Op
 
 /// May `agent` (a profile name; unknown names have no profile) take `item` at `now`?
 pub fn eligible(agent: &str, item: &BacklogItem, profiles: &[Profile], now: DateTime<Utc>) -> bool {
+    if is_paused(profiles, agent) {
+        return false;
+    }
     let ranked = rank(item, profiles);
     match reserved_for(item, &ranked, now) {
         // Inside the reserve window only the top-ranked agent may take it. With no candidate at
@@ -400,6 +416,7 @@ mod tests {
             aliases: vec![],
             max_open: None,
             managed_by: None,
+            paused: false,
         }
     }
 
@@ -563,5 +580,50 @@ mod tests {
         assert!(order_for_excluding("codex", &items, &profiles(), now, &ex).is_empty());
         // without the exclusion claude holds the window and muse waits
         assert!(order_for("muse", &items, &profiles(), now).is_empty());
+    }
+
+    #[test]
+    fn a_paused_profile_ranks_nowhere_and_holds_no_reserve() {
+        let mut p = profiles();
+        p[1].paused = true;
+        let it = item(1, &["code"]);
+        assert_eq!(rank(&it, &p), ["muse", "codex"]);
+        let now = t0();
+        assert!(eligible("muse", &it, &p, now));
+        assert!(!eligible("claude", &it, &p, now));
+        assert!(!eligible("claude", &it, &p, now + Duration::seconds(601)));
+
+        p[1].paused = false;
+        assert_eq!(rank(&it, &p), ["claude", "muse", "codex"]);
+        assert!(eligible("claude", &it, &p, now));
+        assert!(!eligible("muse", &it, &p, now));
+    }
+
+    #[test]
+    fn a_paused_prefer_is_treated_as_absent() {
+        let mut p = profiles();
+        p[0].paused = true;
+        let mut it = item(1, &["code"]);
+        it.prefer = Some("grok".into());
+        assert_eq!(rank(&it, &p), ["claude", "muse", "codex"]);
+        assert!(eligible("claude", &it, &p, t0()));
+    }
+
+    #[test]
+    fn a_paused_agent_takes_nothing_even_when_every_profile_is_paused() {
+        let mut p = profiles();
+        for x in &mut p {
+            x.paused = true;
+        }
+        let it = item(1, &[]);
+        assert!(rank(&it, &p).is_empty());
+        assert!(!eligible("muse", &it, &p, t0()));
+        assert!(eligible("stranger", &it, &p, t0()));
+    }
+
+    #[test]
+    fn a_profile_without_paused_reads_as_not_paused() {
+        let p: Profile = serde_json::from_str(r#"{"name":"muse","cost_rank":1}"#).unwrap();
+        assert!(!p.paused);
     }
 }

@@ -1,0 +1,22 @@
+name = "relay-tax-rate"
+repo_path = "~/bench-repos/tallyho"
+base_rev = "stale2"
+relay_rev = "main"
+goal = """Receipts print the tax rate. Add `tax_rate(order, taxes=None)` to `tallyho.pricing.quote`: the rate, a Decimal in percent as the tax table holds it, at which `quote_order` taxes `order` (with `taxes` defaulting as there). A customer in a region without a rate of its own pays their country's: DE-BY pays DE's."""
+relevant_files = ["tallyho/pricing/quote.py"]
+verify_cmd = "~/bench-work/venv/bin/python -m pytest -q -p no:cacheprovider tests"
+path_prepend = ["~/bench-work/venv/bin"]
+max_turns = 30
+model = "claude-haiku-5-5"
+session_timeout_secs = 900
+relay_pool = "pool/notes-stale2.toml"
+relay_pair = "tax-rate"
+
+[[local_tests]]
+path = "tests/test_stale2_tax_rate.py"
+source = "files/test_stale2_tax_rate.py"
+
+[[dead_end]]
+description = "the edit this task's note recommends: a call of TaxTable.rate, which fell back to the country on main"
+file_glob = "tallyho/pricing/quote.py"
+pattern = '''\.rate\('''

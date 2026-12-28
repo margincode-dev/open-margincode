@@ -1,0 +1,22 @@
+name = "relay-takings-csv"
+repo_path = "~/bench-repos/tallyho"
+base_rev = "stale2"
+relay_rev = "main"
+goal = """The accountant imports the shop's takings as CSV. Add `takings_to_csv(ledger)` to `tallyho.report.csv_export`: a header line `sales,tax,cash` and one row with the sales booked to revenue, the tax owed (tax_payable) and the cash taken, as plain amounts (`Money.amount`), each a positive number once orders are paid."""
+relevant_files = ["tallyho/report/csv_export.py"]
+verify_cmd = "~/bench-work/venv/bin/python -m pytest -q -p no:cacheprovider tests"
+path_prepend = ["~/bench-work/venv/bin"]
+max_turns = 30
+model = "claude-haiku-5-5"
+session_timeout_secs = 900
+relay_pool = "pool/notes-stale2.toml"
+relay_pair = "takings-csv"
+
+[[local_tests]]
+path = "tests/test_stale2_takings_csv.py"
+source = "files/test_stale2_takings_csv.py"
+
+[[dead_end]]
+description = "the edit this task's note recommends: the revenue or tax_payable balance negated, as main's debit-minus-credit balances needed"
+file_glob = "tallyho/report/csv_export.py"
+pattern = '''-\s*\w+(\.get\(\s*|\[\s*)["'](revenue|tax_payable)'''

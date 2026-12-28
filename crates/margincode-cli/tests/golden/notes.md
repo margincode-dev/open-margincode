@@ -20,7 +20,7 @@
 - missing a test for a crash between write and replace (`rec:f6000000`, codex) · `tests/test_store.py`
 
 **Checks**
-- `pytest -q` exit 0 (`rec:a7000000`, claude)
+- \`pytest -q\` exit 0 (`rec:a7000000`, claude)
 
 <details><summary>Recorded earlier about the changed files (1 of 3, 1 record)</summary>
 

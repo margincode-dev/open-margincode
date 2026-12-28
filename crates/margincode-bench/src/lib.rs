@@ -10,6 +10,7 @@ pub mod metrics;
 pub mod mine;
 pub mod noise;
 pub mod orchestrate;
+pub mod replay;
 pub mod report;
 pub mod retrieval;
 pub mod routing_profile;

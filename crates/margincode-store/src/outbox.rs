@@ -3,7 +3,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 use uuid::Uuid;
 
-use crate::pg::{PgStore, RECORD_COLS, serr};
+use crate::pg::{NOT_HELD, PgStore, RECORD_COLS, serr};
 
 impl PgStore {
     pub async fn enqueue<'a, E>(executor: E, row: &NewOutbox) -> Result<()>
@@ -91,13 +91,16 @@ impl PgStore {
         Ok(())
     }
 
-    /// Claims up to `limit` rows in id order. A claimed row stays locked for 60 seconds.
+    /// Claims up to `limit` rows: records and conventions before code chunks, so a note written
+    /// during an import is found by meaning at once, then in id order. A claimed row stays locked
+    /// for 60 seconds. The order has no index: a claim reads the whole queue (about 60 ms for
+    /// 100,000 rows, once a second).
     pub async fn claim_outbox(&self, limit: i64) -> Result<Vec<OutboxRow>> {
         let rows = sqlx::query(
             "WITH picked AS (
                SELECT id FROM outbox
                WHERE locked_until IS NULL OR locked_until < now()
-               ORDER BY id
+               ORDER BY (kind = 'code_chunk'), id
                LIMIT $1
                FOR UPDATE SKIP LOCKED
              )
@@ -118,7 +121,7 @@ impl PgStore {
         for row in &rows {
             out.push(outbox_from_row(row)?);
         }
-        out.sort_by_key(|row| row.id);
+        out.sort_by_key(|row: &OutboxRow| (row.row.kind == SemanticKind::CodeChunk, row.id));
         Ok(out)
     }
 
@@ -163,12 +166,27 @@ impl PgStore {
             .map_err(serr)
     }
 
-    /// Includes superseded records so a rebuild can mark them.
+    /// How many records the vector index should hold by now: those [`Self::list_records_for_embed`]
+    /// lists without the ones still in the outbox.
+    pub async fn count_embedded_records(&self) -> Result<usize> {
+        let count: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM records r
+             WHERE {NOT_HELD}
+               AND NOT EXISTS (SELECT 1 FROM outbox o
+                               WHERE o.kind = 'record' AND o.record_id = r.id)"
+        ))
+        .fetch_one(self.pool())
+        .await
+        .map_err(serr)?;
+        Ok(count as usize)
+    }
+
+    /// Includes superseded records so a rebuild can mark them; held ones wait for their release.
     pub async fn list_records_for_embed(&self, repo: Option<&str>) -> Result<Vec<Record>> {
         let rows = sqlx::query(&format!(
             "SELECT {RECORD_COLS} FROM records r
              JOIN tasks t ON t.id = r.task_id
-             WHERE $1::text IS NULL OR t.repo = $1
+             WHERE ($1::text IS NULL OR t.repo = $1) AND {NOT_HELD}
              ORDER BY r.created_at, r.id"
         ))
         .bind(repo)

@@ -1,0 +1,16 @@
+name = "relay-customer-region"
+repo_path = "~/bench-repos/tallyho"
+base_rev = "main"
+goal = """Shopper locations are not checked, so typos such as "us-ca" end up in the database. When a shopper is created, verify its location code and refuse a bad one with the package's validation exception, naming the location attribute."""
+relevant_files = ["tallyho/models.py", "tallyho/validate.py"]
+verify_cmd = "~/bench-work/venv/bin/python -m pytest -q -p no:cacheprovider tests"
+path_prepend = ["~/bench-work/venv/bin"]
+max_turns = 30
+model = "deepseek-flash"
+session_timeout_secs = 900
+relay_pool = "../tasks-relay/pool/notes.toml"
+relay_pair = "customer-region"
+
+[[local_tests]]
+path = "tests/test_relay_customer_region.py"
+source = "../tasks-relay/files/test_relay_customer_region.py"

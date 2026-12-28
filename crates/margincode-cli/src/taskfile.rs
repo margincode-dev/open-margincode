@@ -4,6 +4,20 @@ use serde_json::Value;
 
 use crate::client::Client;
 
+/// The file of `task` as the daemon just handed it out, naming its owner.
+pub fn handed_out(
+    client: &Client,
+    task: &Value,
+    session: &str,
+    generation: Option<i64>,
+) -> TaskFile {
+    let id = task["id"].as_str().unwrap_or_default().to_owned();
+    let mut tf = TaskFile::new(id, session.to_owned(), 0);
+    tf.generation = generation;
+    (tf.agent, tf.aliases) = owned_by(client, task);
+    tf
+}
+
 /// The owner a file the CLI writes names, with its profile's other names, as the daemon's
 /// `owner_of` writes them. Names nobody when the profiles cannot be read: an owner named
 /// without its other names could be fenced.

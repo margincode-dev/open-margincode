@@ -1,206 +1,241 @@
+<div align="center">
+
+<img src="site/favicon.svg" width="72" height="72" alt="Margincode">
+
 # Margincode
 
-**One memory for all the coding agents you pay for, and it stays right as it grows.** Margincode
-pins one-line notes (decisions, and what didn't work) to the code they are about, and hands
-whichever agent comes next a small brief built from them.
+### One memory for all your coding agents.
 
-- **Lessons reach the next agent:** 30 of 30 runs accepted against 18 of 30 without them (DeepSeek
-  Flash); a hand-kept `NOTES.md` did as well at ten notes ([run](bench/results/2026-10-29-relay-lean/)).
-- **It holds up as memory grows:** with 500 unrelated notes, 39.9 % cheaper per accepted task
-  than a flat `NOTES.md`; both solved 30 of 30, so this shows cost ([run](bench/results/2026-11-e4-scale/)).
-- **Agents get past wrong notes:** 30 of 30 runs accepted with a wrong note, against 11 of 30 before
-  (Haiku 5.5, [run](bench/results/2026-11-14-m0/)); on DeepSeek Flash the gain was smaller and a
-  notes file still did better ([Does it help?](#does-it-help)).
+Your agents forget everything between sessions, and they never tell each other what they learned.<br>
+Margincode pins their decisions and dead ends to the code, and hands the next agent a short brief.
 
-For one agent alone, it is not shown to cost less ([Does it help?](#does-it-help)).
-
-The memory crosses vendors: Claude Code starts a job, Codex picks it up from the brief, Gemini
-reviews it, and the reviewer merges.
-
-*σχόλιον (margincode): a note written in the margin of a manuscript. Margincode keeps notes in the
-margins of your code, so your AI agents stop forgetting.*
-
-[![GitHub stars](https://img.shields.io/github/stars/margincode-dev/open-margincode?style=social)](https://github.com/margincode-dev/open-margincode/stargazers)
+[![GitHub stars](https://img.shields.io/github/stars/margincode-dev/open-margincode?style=flat&logo=github&color=ff6b4a)](https://github.com/margincode-dev/open-margincode/stargazers)
+[![Release](https://img.shields.io/github/v/release/margincode-dev/open-margincode?include_prereleases&color=ff6b4a)](https://github.com/margincode-dev/open-margincode/releases)
+[![npm](https://img.shields.io/npm/v/margincode?color=ff6b4a)](https://www.npmjs.com/package/margincode)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/margincode-dev/open-margincode?include_prereleases)](https://github.com/margincode-dev/open-margincode/releases)
 
-**New in 0.0.6:** agents ask a person instead of guessing (`ask`, `av ask`), and a person answers
-with `av answer`. First packs find the files a goal names. Each hook waits on the daemon for at
-most its own budget, so a daemon that does not answer no longer holds an agent's reads and edits.
-`av uninstall` takes out what `av init` added, `av init --for opencode` connects OpenCode, and
-`av constitution` keeps a repository's rules in every pack, right after the task. **In 0.0.5:**
-two security fixes. A daemon without `AV_TOKEN` refuses requests a web page on
-another site could send (a `Host` that is an unknown dotted name, a foreign `Origin`); a client
-that reaches it by such a name needs `AV_TOKEN` or `AV_ALLOWED_HOSTS`. A backup remote's
-credentials stay out of logs, stored errors and answers. **In 0.0.4**, the first release from
-this repository: agents can correct a stored record (`av record --supersedes`), packs say when a
-record comes from reverted, abandoned or open work, `av dream` and `av verdict` give records a
-second look, and `av init --for antigravity` connects Google's Antigravity CLI
-([changelog](CHANGELOG.md)).
+**Claude Code** · **Codex** · **Gemini CLI** · **Cursor** · **Grok Build** · **Antigravity** · **OpenCode** · **Hermes Agent** · any MCP client
 
-## A short story
+[Quick start](#quick-start) · [How it works](#how-it-works) · [Benchmarks](#does-it-help) · [Compare](#how-it-compares) · [Docs](docs/reference.md)
 
-**Monday.** Claude Code spends an hour on a flaky network call. First it tries the obvious fix,
-a retry library, and finds out the library isn't installed in production. Then it finds the real
-fix, gets halfway, and runs out of context.
+[![Margincode demo: av init seeds memory from CLAUDE.md and git history, Claude Code records a dead end and a decision, and Codex's session-start hook prints them](docs/img/memory-demo.gif)](https://open.margincode.dev/memory-demo)
 
-**Tuesday.** Codex picks the job up. Git shows it a diff and nothing else. So it reads the whole
-repo again, reaches for the same retry library, hits the same wall, and burns the same hour.
+<sub>A replay of the real <code>av</code> binaries. <a href="https://open.margincode.dev/memory-demo">Watch it with captions</a>.</sub>
+
+</div>
+
+## The problem
+
+Picture this.
+
+**Monday.** Claude Code spends an hour on a flaky network call. It tries a retry library, finds
+out the library isn't installed in production, finds the real fix, gets halfway, and runs out of
+context.
+
+**Tuesday.** Codex picks up the job. Git shows it a diff and nothing else. It reads the whole repo
+again, reaches for the same retry library, hits the same wall, and burns the same hour.
 
 **Tuesday, with Margincode.** Codex opens the task and gets a one-page brief: the goal, what's done,
 *"tried the retry library: not installed in prod, don't"*, and the three files that matter. It
-starts where Claude stopped. Gemini reviews the work, and the reviewer merges it.
+starts where Claude stopped.
 
-Git remembers **what** changed. Margincode also remembers **why**, and **what didn't work**, and
-hands it to whichever agent comes next.
+> Git remembers **what** changed. Margincode also remembers **why**, and **what didn't work**.
 
-[![A recorded run: Codex's brief leads with Claude's decision and dead end](docs/img/demo-replay.png)](https://open.margincode.dev/demo)
+## Quick start
 
-**[Watch the recorded run](https://open.margincode.dev/demo)**
-
-## Why it exists
-
-Many developers now pay for more than one agent subscription, such as Claude Code, Codex, Gemini, Grok, Cursor or Antigravity, because each model is better at something different. Today those agents cannot share what they learned about your code, so every handoff between them is a diff with no reasoning, and each one starts from zero and repeats the dead ends of the others. Margincode gives all your subscriptions one repository, one backlog and one shared memory, so the next agent, from any vendor, starts where the last one stopped.
-
-## What you get
-
-- **Notes in the margin.** Agents leave one-line notes (decisions, dead ends) pinned to the code
-  they touched. When any agent opens that file later, the note comes with it.
-- **A brief instead of a re-read.** Every agent starts from a small brief, sized to a token
-  budget: the goal, the history that matters, and the code to look at.
-- **One backlog for all your agents.** Claude Code, Codex, Gemini, Cursor, Grok, Antigravity and OpenCode share it. Each
-  takes the work it's best at, another agent reviews it, and the reviewer merges.
-- **A dashboard** at `http://localhost:7420/ui` to watch them work.
-- **A disk that stays lean.** Workspaces of merged and abandoned tasks are removed after an hour
-  with their build output, a Rust repo's tasks build lean (a fifth of the disk of a default
-  `cargo test`, each task in its own target dir), and the hooks tell an agent what it left outside
-  its workspace. `av disk` shows where the space went; `av gc` reclaims it.
-
-The Community edition runs on your machine. No Docker and no account, and it never sees your model keys.
-
-## How it compares
-
-| | Margincode | Claude Code memory | claude-mem | Beads | Entire | `NOTES.md` by hand |
-|---|---|---|---|---|---|---|
-| Agents from other vendors share it | yes: an MCP server for any client; hooks for Claude Code and Grok Build, a hooks plugin for OpenCode; MCP only for Codex, Gemini CLI, Cursor and Antigravity | `CLAUDE.md` can be an `AGENTS.md` other agents read; auto memory is Claude Code's and machine-local | yes: Claude Code, Codex, Cursor, OpenCode and more | yes: `bd setup` for Codex, Claude, Cursor and more | records Claude Code, Codex, Cursor and more; resuming in another agent not stated | yes, if each agent is told to read it |
-| Notes anchored to code | yes: a path or `path:Symbol`, marked when that code changes | rules scoped by path glob; auto memory not stated | not stated | not stated | to commits, by a trailer | no |
-| A wrong note is corrected or retired | yes: `av record --supersedes` | you or Claude edit or delete the files | not stated | `bd close`, `bd update`, a `supersedes` link | not stated | edit the file |
-| Brief cut to a token budget, no model call | yes: 800 tokens by default, deterministic | first 200 lines or 25 KB of `MEMORY.md`; Claude writes auto memory | a second agent writes observations and summaries; a count limit, no token budget stated | `bd prime`; no token budget stated | not stated | no: the agent reads the whole file |
-| Works with no daemon or server | **no**: a daemon with its own Postgres | yes: plain files, built in | no: a local HTTP worker and SQLite | yes: Dolt runs in-process (a server mode exists) | hooks and git; no daemon mentioned | yes |
-| Setup | install script, Homebrew or cargo-binstall, then `av init` per repo (or Docker for the daemon) | none, built in | `npx claude-mem install` | `brew install beads`, then `bd init` | `brew install --cask entireio/tap/entire`, then `entire enable` | none |
-| Changes how you use git | **yes**: each job is an av task in its own workspace, and a merge moves Margincode's `main`, not your checkout | `CLAUDE.md` is a file in the repo, shared through source control; auto memory lives outside it | not stated | `bd init` writes `AGENTS.md`; `--stealth` turns off its git hooks; syncs over `refs/dolt/data` on your remote | git hooks, a commit trailer, checkpoint refs pushed with your code; no commits on your branch | a file in the repo |
-| One agent alone costs less | **not shown**: 7 % more in the tracker run of 2026-11-21 ([Does it help?](#does-it-help)) | not measured here | not measured here | not measured here | not measured here | not measured here |
-
-From each project's own page, read on 2026-11-28:
-[Claude Code memory](https://code.claude.com/docs/en/memory),
-[claude-mem](https://github.com/thedotmack/claude-mem),
-[Beads](https://github.com/gastownhall/beads), [Entire](https://github.com/entireio/cli).
-"Not stated" means that page does not say; "not measured here" means this repository has no run
-of it.
-
-## Does it help?
-
-Measured so far, including where it didn't help:
-
-- On a small Python repo, Claude Code needed **12.9 % fewer turns per task at the same cost**
-  (October 2026, [benchmark](bench/results/2026-10-27-haiku/)).
-- On the openevaluations tracker's run of 2026-11-20, on the same four tasks and model, release
-  0.0.2 cost more than plain Claude Code: $0.0679 against $0.0540 for a leg of 12 sessions, too
-  few for a claim. In that run every session was stopped once after its final answer and asked to
-  record what it had changed, and its first record was refused for length. Both are changed in
-  release 0.0.4
-  ([report](https://github.com/vinhqbui/openevaluations/blob/main/docs/results/2026-11-20-tracker-haiku.md)).
-  On the run of 2026-11-21, release 0.0.4 cost $0.0580 against $0.0545 for plain Claude Code on
-  the same day, again a leg of 12 sessions and too few for a claim: 7 % more when paired by task
-  (95 % interval 1 % to 14 %), with 20 % more billed tokens and 10 % fewer turns, and no session
-  was stopped. The two runs differ in day and in Claude Code version
-  ([report](https://github.com/vinhqbui/openevaluations/blob/main/docs/results/2026-11-21-tracker-haiku-margincode-0.0.4.md)).
-- When one agent's lessons were passed on to the next (Claude Code on DeepSeek Flash, 10 tasks ×
-  3 runs, lessons written for the benchmark), cost per accepted task dropped by **42.2 %**, and 30
-  of 30 runs were accepted instead of 18. A hand-written `NOTES.md` did as well (Margincode 1.8 %
-  cheaper), so this is the lessons, not Margincode ([results](bench/results/2026-10-29-relay-lean/)).
-- With 500 unrelated notes next to the ten that matter, cost per accepted task on DeepSeek Flash
-  was **$0.0143 with Margincode against $0.0237 with a flat `NOTES.md`, 39.9 % less**. Without
-  the extra notes the two cost the same ($0.0125 and $0.0126). Both had 30 of 30 runs accepted, so
-  this shows cost, not solve rate ([results](bench/results/2026-11-e4-scale/)).
-- With a wrong note in memory, on Claude Haiku 5.5 (3 tasks × 10 runs), **30 of 30 runs were
-  accepted on the build where agents can correct records** (`av record --supersedes`, and the pack
-  says records are claims to check), against 11 of 30 on the build before. All of the difference
-  is on two of the three tasks. The same note in a `NOTES.md` got 12 of 30, and no note at all 30
-  of 30. 15 of the 30 Haiku runs superseded the note, and all 30 were accepted. On Claude Sonnet
-  5.5 the two builds got 30 and 10 of 30
-  ([results](bench/results/2026-11-14-m0/)). On DeepSeek Flash, on one task, the same change went
-  from 2 of 30 to 12 of 30, still below a `NOTES.md`'s 28 of 30
-  ([results](bench/results/2026-11-wrong-lesson-3/)).
-- Not measured yet: large repositories.
-
-## Try it
-
-**The easy way: ask Claude.** Add the Margincode plugin to Claude Code once:
+In your repository:
 
 ```bash
-claude plugin marketplace add margincode-dev/open-margincode
-claude plugin install margincode@margincode
+npx margincode@latest install                              # Claude Code
+npx margincode@latest install --for codex --for cursor     # or the agents you use
 ```
 
-Then open Claude Code in your repository and say *"set up Margincode for this repo"* (or run
-`/margincode:setup`). Claude installs it, connects your agents and checks that everything works.
-`/margincode:team` sets up several agents to share one backlog, and `/margincode:doctor` fixes a setup
-that isn't working.
+Then restart your agent and ask it: *what do you remember about this project?* Day one is not empty: the
+memory starts with notes from your `CLAUDE.md`, `AGENTS.md`, Cursor rules and git history. To look yourself:
+`av search retry`, or the dashboard at `http://localhost:7420/ui`.
 
-**By hand** (Linux, macOS on Apple silicon, or Windows through WSL):
+Free, open source, no account, no Docker. **What it puts on your machine:** three programs in
+`~/.local/bin`, a daemon on `127.0.0.1:7420` with its own Postgres (data in `~/.margincode`), and av's entries
+in each agent's settings. `av uninstall` takes those entries out again, and
+[the rest is a few deletes](docs/install.md#uninstall).
+
+<details>
+<summary><b>As a Claude Code or Hermes Agent plugin</b></summary>
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/margincode-dev/open-margincode/main/scripts/install.sh | sh
-cd your-repo && av init                       # starts Margincode, adds this repo, connects Claude Code
-av init --for codex --for gemini --for cursor # the same for other agents (also grok, antigravity, opencode)
+claude plugin install margincode --marketplace margincode-dev/open-margincode   # Claude Code 2.1.275 or later
+hermes plugins install margincode-dev/open-margincode/integrations/hermes --enable   # Hermes Agent 1.1 or later
 ```
 
-Restart your agent, then ask it to *"start an av task to …"*. Open `http://localhost:7420/ui` to
-watch. A merge moves Margincode's own `main`, not your checkout's: `av repo backup NAME --remote URL`
-pushes it to a git remote after every merge (a bare repo or GitHub; add `--branch av-main` to get
-a branch you can open a pull request from), and `av log --repo NAME` shows it.
+Before Claude Code 2.1.275: `claude plugin marketplace add margincode-dev/open-margincode`, then
+`claude plugin install margincode@margincode`. Then tell the agent: *"set up Margincode for this repo"*.
 
-**Let the agent lead a team.** In our own use, one Claude Code or Grok session pointed at one av
-task at a time, carried by the hooks, does the task but loses the thread between tasks. What
-works better is to ask the session to run the backlog as a lead: *"take the av backlog: start a
-subagent per task, monitor them, review what comes back and keep going"*. The session and its
-subagents count as one agent to Margincode (the same name on every call), so it never reviews its
-own work; another agent does. Size backlog items as whole jobs with a definition of done, not
-single steps. We have not benchmarked this; it is what the project itself is built with.
+</details>
 
-Other channels ([details](docs/install.md)):
+<details>
+<summary><b>Without Node: shell script, Homebrew, Cargo, Docker</b></summary>
 
 ```bash
-cargo binstall --git https://github.com/margincode-dev/open-margincode margincode-cli   # prebuilt, no compile
+curl -fsSL https://open.margincode.dev/install.sh | sh     # no Node or Rust needed
 brew tap margincode-dev/open-margincode https://github.com/margincode-dev/open-margincode && brew install margincode
+cargo binstall --git https://github.com/margincode-dev/open-margincode margincode-cli margincode-daemon
+cargo install --git https://github.com/margincode-dev/open-margincode margincode-cli margincode-daemon  # from source
 docker run -d -p 127.0.0.1:7420:7420 -e AV_LISTEN_OPEN=1 -v margincode:/data ghcr.io/margincode-dev/open-margincode
 ```
 
-## ⭐ If it helps, star it
+Then, in your repository:
 
-Margincode is a small open-source project. If it saved your agents a re-read, a
-[star](https://github.com/margincode-dev/open-margincode/stargazers) is how other people find it.
-Bugs and ideas are welcome in [issues](https://github.com/margincode-dev/open-margincode/issues).
+```bash
+av init                                        # starts the daemon, connects Claude Code
+av init --for codex --for gemini --for cursor  # more agents (also grok, antigravity, opencode)
+```
 
-## Learn more
+</details>
 
-- **[Reference](docs/reference.md)**: every command, configuration, the Docker stack, design,
-  architecture and the full measurements.
-- [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Benchmarks](bench/README.md)
-- The CLI is `margincode`, with the short alias `av`.
+<details>
+<summary><b>Windows</b></summary>
 
-**How it was built.** Margincode is vibe-coded: AI coding agents (mostly Claude Code) wrote almost all
-of the code, tests and docs, with one human steering and reviewing. Treat it as an experiment, not
-as audited infrastructure. Some of the design borrows ideas from Anthropic's public article
-[Redesigning source control](https://www.anthropic.com/research/redesigning-source-control).
-Margincode is an independent project, **not affiliated with or endorsed by Anthropic**.
+The daemon runs in WSL (use the commands above there), Docker Desktop or Margincode Cloud. The `av` program
+alone, in PowerShell:
 
-**Editions.** This repository is the free Community edition ([MIT](LICENSE)). It works with any
-number of agents, with no seat limit. A hosted Commercial edition, **Margincode Cloud**, is open by invitation
-from 1 January 2027 ([cloud.margincode.dev](https://cloud.margincode.dev)). Keep your subscription: your agents
-keep running on your own machine, in the vendor's own CLI (Claude Code, Codex or OpenCode), signed in to your
-own plan or key, and Margincode Cloud hosts the memory they share, a board for your team and review before
-anything merges. The login and the calls to the model never reach its hosts. For unattended work it also runs
-hosted agents through OpenCode, on a pay-per-use model key of your own; the nightly review of the memory runs
-there. Antigravity and Grok Build work with the Community edition only.
+```powershell
+irm https://open.margincode.dev/install.ps1 | iex     # or: scoop bucket add margincode https://github.com/margincode-dev/open-margincode; scoop install margincode/margincode
+```
+
+</details>
+
+Versions, install folder and uninstalling are in [docs/install.md](docs/install.md).
+
+**See it work with no model and no API key**, once `av` is installed. Each takes a few seconds in a daemon of
+its own and cleans up after itself:
+
+```bash
+git clone --depth 1 https://github.com/margincode-dev/open-margincode && cd open-margincode
+examples/relay/run.sh        # one agent hands a task to another
+examples/wrong-note/run.sh   # a wrong note is corrected for the next agent
+```
+
+## How it works
+
+1. **Agents leave notes in the margin.** One-line records (a decision, a dead end, a note) pinned
+   to a file or a symbol, like `src/net.rs:fetch`. When that code changes, the note is marked.
+2. **The next agent gets a brief, not a re-read.** At session start each agent receives a small
+   pack built from those notes, cut to a token budget (800 tokens by default). It is
+   deterministic: no model call, no extra spend.
+3. **Memory stays right as it grows.** Agents correct a wrong note with `av record --supersedes`,
+   and an optional *dream* pass gives old records a second look.
+
+## What you get
+
+| | |
+|---|---|
+| 🧠 **One memory across vendors** | Claude Code starts a job, Codex picks it up from the brief, Gemini reviews it. |
+| 📌 **Notes anchored to code** | A record lives on `path` or `path:Symbol`, and shows up when any agent opens that file. |
+| ✂️ **Token-budgeted briefs** | The context each agent gets is small, ranked and repeatable. |
+| 📋 **One backlog for all agents** | Optional tasks, each in its own [jj](https://github.com/jj-vcs/jj) workspace; another agent reviews and merges. |
+| 🔍 **Memory on pull requests** | `av pr-check` comments what memory says about the files a PR touches, dead ends first ([workflow](integrations/github/README.md#memory-on-any-pull-request-av-pr-check)). |
+| 🛡️ **Guarded against bad notes** | A record that tries to steer other agents is held for a person ([what to do](docs/poisoned-note.md)). |
+| 📦 **Your data, open format** | `av export` writes every record as [documented NDJSON](docs/record-format.md). `av import FILE` reads them back in on another computer, and `av import claude-mem` brings claude-mem notes in. |
+| 📊 **A dashboard** | Watch your agents at `http://localhost:7420/ui`. |
+
+## Does it help?
+
+Highlights, measured in the open. Every run, losses included, is in
+[Can you trust the memory?](docs/trusted-memory-benchmark.md).
+
+**Agents' own notes help, and a plain `NOTES.md` helped more.** On 27 December 2026 one agent did a task and wrote
+notes; a new agent then did a related task. We ran this twice, on different tasks. Tasks solved:
+
+| | No notes | Margincode | Same notes in `NOTES.md` |
+|---|:-:|:-:|:-:|
+| First test, Claude Haiku 5.5 | 27 of 50 | 32 | 36 |
+| First test, Claude Sonnet 5.5 | 26 of 50 | 34 | **44** |
+| Second test, Claude Haiku 5.5 | 9 of 80 | 26 | **40** |
+| Second test, Claude Sonnet 5.5 | 5 of 50 | 31 | **40** |
+
+Bold: `NOTES.md` beat Margincode by more than chance when we count every run; counted by task, ten in each test, it
+could still be chance.
+
+The first test did not show that Margincode helps: its lead over no notes could be chance. We then changed the line
+Margincode puts above the notes and tried ten new tasks. There it clearly beat no notes on both models. That line is
+newer than release 0.0.16, and we did not test old against new, so we can't say it made the difference.
+
+These are small tasks in one small library, written so that an earlier note matters. They don't show how often real work
+is like that. Runs: [first](bench/results/2026-12-27-own-notes/), [second](bench/results/2026-12-27-own-notes-2/).
+
+In the runs below, we wrote the notes ourselves.
+
+| Benchmark | Result |
+|---|---|
+| Lessons passed from one agent to the next (DeepSeek Flash, 10 tasks × 3 runs) | **30/30 accepted vs 18/30** without them, 42 % cheaper per accepted task. A hand-kept `NOTES.md` did as well. ([run](bench/results/2026-10-29-relay-lean/)) |
+| 500 unrelated notes stored next to the 10 that matter (DeepSeek Flash) | **39.9 % cheaper** per accepted task than a flat `NOTES.md`; both accepted 30/30, so this is cost, not solve rate ([run](bench/results/2026-11-e4-scale/)) |
+| A wrong note in memory (Claude Haiku 5.5, 3 tasks × 10 runs) | **30/30 accepted** once agents can correct records, vs 11/30 before and 12/30 with the note in `NOTES.md` ([run](bench/results/2026-11-14-m0/)). On DeepSeek Flash, one task: 2/30 → 12/30, still below `NOTES.md`'s 28/30 ([run](bench/results/2026-11-wrong-lesson-3/)) |
+| Small Python repo, Claude Code | **12.9 % fewer turns** per task at the same cost ([run](bench/results/2026-10-27-haiku/)) |
+| One agent alone, tracker tasks (Claude Haiku, 12 sessions a leg) | **Costs more** than plain Claude Code: 0.0.2 $0.0679 vs $0.0540 (Nov 20); 0.0.4 7 % more paired by task, 95 % interval 1–14 % (Nov 21). Too few sessions for a claim, and not shown to save money for one agent alone ([report](https://github.com/vinhqbui/openevaluations/blob/main/docs/results/2026-11-21-tracker-haiku-margincode-0.0.4.md)). |
+
+Large repositories are not measured yet.
+
+## How it compares
+
+| | Margincode | Claude Code memory | claude-mem | Beads | `NOTES.md` |
+|---|:-:|:-:|:-:|:-:|:-:|
+| Shared across agents from different vendors | ✅ | ⚠️ via `AGENTS.md` | ✅ | ✅ | ⚠️ if told to |
+| Notes anchored to code, flagged when it changes | ✅ | ⚠️ path globs | — | — | ❌ |
+| Wrong notes corrected or retired | ✅ | ✅ by editing | — | ✅ | ✅ by editing |
+| Brief cut to a token budget, no model call | ✅ | ⚠️ first 200 lines | ❌ | — | ❌ |
+| Works with no daemon | ❌ | ✅ | ❌ | ✅ | ✅ |
+
+<sub>✅ yes · ⚠️ partly · ❌ no · — not stated on the project's own page (read 2026-11-28:
+<a href="https://code.claude.com/docs/en/memory">Claude Code memory</a>,
+<a href="https://github.com/thedotmack/claude-mem">claude-mem</a>,
+<a href="https://github.com/gastownhall/beads">Beads</a>). The full table, with Entire, is in the
+<a href="docs/reference.md#how-it-compares-full-table">reference</a>.</sub>
+
+## Run a team of agents
+
+Ask one agent session to lead: *"take the av backlog: start a subagent per task, monitor them,
+review what comes back and keep going"*. Size backlog items as whole jobs with a definition of
+done. Margincode keeps any agent from reviewing its own work. Merges land on Margincode's own
+`main`; `av repo backup NAME --remote URL` pushes it to GitHub after every merge.
+
+Sharing a daemon with your team? `av login https://ADDRESS` signs you in from the browser.
+
+## Docs
+
+- **[Reference](docs/reference.md)**: every command and setting, design, architecture and measurements
+- [Install](docs/install.md) · [Agent integrations](integrations/README.md) · [Record format](docs/record-format.md)
+- [Changelog](CHANGELOG.md)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Benchmarks](bench/README.md)
+
+The CLI is `margincode`, with the short alias `av`.
+
+## Privacy
+
+Everything (repositories, tasks, records, briefs) stays in the local daemon on `127.0.0.1:7420`
+and its Postgres, unless you connect a project to a server elsewhere (`av login`, `av start`,
+`av send`): then its notes go there, its code if you send it, and what the page below lists. **No telemetry.** The installers contact GitHub, for the
+archive and its checksum. Before that, npx gets the installer from npm's registry, and
+`open.margincode.dev/install.sh` sends you to the script on GitHub. Margincode never sees your model keys.
+Every file it changes, every address it contacts and how to check both:
+[What Margincode does on your computer](docs/what-it-does-on-your-computer.md).
+
+## About
+
+Margincode is built mostly by AI coding agents, with one human steering and reviewing. Every pull
+request passes fmt, clippy with warnings as errors and the full test suite, and a scale benchmark
+runs nightly. It has not had an outside security audit. Some of the design borrows from
+Anthropic's article [Redesigning source control](https://www.anthropic.com/research/redesigning-source-control);
+Margincode is independent and **not affiliated with or endorsed by Anthropic**.
+
+*σχόλιον: a note written in the margin of a manuscript.*
+
+This repository is the free Community edition ([MIT](LICENSE)), with no seat limit. A hosted
+edition, **[Margincode Cloud](https://cloud.margincode.dev)**, is open by invitation from
+1 January 2027. Your agents stay on your machine, on your own plan or key; the Cloud hosts the
+memory they share, a board for your team and review before anything merges.
+
+<div align="center">
+
+**If Margincode saved your agents a re-read, [⭐ star it](https://github.com/margincode-dev/open-margincode/stargazers): it's how other people find it.**
+
+</div>

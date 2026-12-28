@@ -5,6 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use margincode_core::private;
 use margincode_core::question::{
     Asked, MAX_COMMENT_CHARS, MAX_OPEN_QUESTIONS, Question, QuestionState, Undo, answer_record,
     profile_of, same_agent,
@@ -39,29 +40,43 @@ struct AskBody {
     state: Option<QuestionState>,
     anchors: Option<Vec<Anchor>>,
     agent: Option<String>,
+    /// The asking agent's session and a lost outside report, as on a record (`RecordBody`).
+    session: Option<String>,
+    #[serde(default)]
+    outside_lost: bool,
 }
 
 async fn ask(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
+    ext: axum::http::Extensions,
     Json(b): Json<AskBody>,
 ) -> ApiResult<Value> {
+    // checked as it will be stored: `<private>` spans gone, so no limit counts them and no
+    // refusal repeats them
+    let strip = |t: &str| private::strip(t).into_owned();
+    let state = b.state.unwrap_or_default();
     let question = Question {
-        question: b.question.unwrap_or_default(),
-        options: b.options.unwrap_or_default(),
-        recommended: b.recommended.unwrap_or_default(),
-        why: b.why.unwrap_or_default(),
-        depends: b.depends.unwrap_or_default(),
+        question: private::required("the question", b.question.as_deref().unwrap_or_default())?
+            .into_owned(),
+        options: b.options.iter().flatten().map(|o| strip(o)).collect(),
+        recommended: strip(b.recommended.as_deref().unwrap_or_default()),
+        why: strip(b.why.as_deref().unwrap_or_default()),
+        depends: strip(b.depends.as_deref().unwrap_or_default()),
         undo: Undo::named(b.undo.as_deref().unwrap_or_default())?,
-        state: b.state.unwrap_or_default(),
+        state: QuestionState {
+            done: strip(&state.done),
+            remaining: strip(&state.remaining),
+        },
     }
     .checked()?;
-    let anchors = b.anchors.unwrap_or_default();
-    let agent = b.agent.unwrap_or_default().trim().to_owned();
+    let mut anchors = b.anchors.unwrap_or_default();
+    let mut agent = b.agent.unwrap_or_default().trim().to_owned();
     if agent.is_empty() {
         return Err(AvError::Invalid("agent must name who asks".into()).into());
     }
+    st.own_name(&mut agent).await?;
     let _guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     fence(&st, &task, &headers).await?;
@@ -93,6 +108,7 @@ async fn ask(
     }
     // the anchored code is hashed as it is now, as `record` does
     snapshot_and_index(&st, &task).await?;
+    crate::api::own_paths(&st, &task, &mut anchors).await?;
     let level = match profile_of(&st.store.list_profiles().await?, &task.owner_agent) {
         Some(owner) => st.store.ask_level(&owner.name).await?,
         None => None,
@@ -104,6 +120,9 @@ async fn ask(
         level,
     };
     let hashes = st.packer.anchor_hashes(task.id, &anchors).await?;
+    let stamp = crate::provenance::Writer::of(&ext, &headers)
+        .stamp(&st, &task, b.session.as_deref(), false, b.outside_lost)
+        .await?;
     let record = st
         .store
         .add_record_with(
@@ -116,6 +135,9 @@ async fn ask(
                 supersedes: None,
                 author_agent: agent.clone(),
                 anchors,
+                draft: false,
+                source: stamp.source,
+                outside: stamp.outside,
             },
             &hashes,
             None,
@@ -130,14 +152,16 @@ async fn ask(
     {
         tracing::warn!(error = %e, record = %record.id, "question:asked event not written");
     }
-    Ok(Json(json!({
+    let mut out = json!({
         "id": record.id,
         "handle": rec_handle(record.id),
         "level": asked.level.as_str(),
         "instruction": asked.instruction.as_str(),
         "told": asked.told(),
-        "open": open.len() + 1,
-    })))
+        "open": open.len() + usize::from(!record.held()),
+    });
+    crate::api::tell_held(&mut out, &record);
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]
@@ -150,6 +174,7 @@ async fn open(State(st): State<AppState>, Query(q): Query<OpenQuery>) -> ApiResu
     let mut out = vec![];
     for r in st.store.open_questions(repo).await? {
         let task = st.store.get_task(r.task_id).await?;
+        let task = margincode_core::screen::shown_task(&*st.store, task).await?;
         let asked: Option<Asked> = serde_json::from_str(&r.body).ok();
         out.push(json!({
             "id": r.id,
@@ -199,13 +224,18 @@ struct AnswerBody {
 async fn answer(
     State(st): State<AppState>,
     Path(named): Path<String>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
     Json(b): Json<AnswerBody>,
 ) -> ApiResult<Value> {
     let by = b.by.trim().to_owned();
     if by.is_empty() {
         return Err(AvError::Invalid("by must name who answers".into()).into());
     }
-    let comment = b.comment.trim();
+    // as stored: `<private>` spans gone before the limit, and a refusal never repeats them
+    let comment = private::strip(&b.comment);
+    let comment = comment.trim();
+    let given = private::strip(&b.option);
     if comment.chars().count() > MAX_COMMENT_CHARS {
         return Err(AvError::Invalid(format!(
             "the comment is {} characters; the limit is {MAX_COMMENT_CHARS}",
@@ -228,6 +258,13 @@ async fn answer(
     }
     let _guard = st.lock_task(found.task_id).await;
     let q = st.store.get_record(found.id).await?;
+    crate::held::not_removed(&q)?;
+    if q.held() {
+        return Err(AvError::IllegalState(format!(
+            "{shown} is held for a person: release it first (`av release {shown}`)"
+        ))
+        .into());
+    }
     let task = st.store.get_task(q.task_id).await?;
     if matches!(task.status, TaskStatus::Merged | TaskStatus::Abandoned) {
         return Err(AvError::IllegalState(format!(
@@ -292,11 +329,11 @@ async fn answer(
         .collect();
     let option = asked
         .question
-        .option(&b.option)
+        .option(&given)
         .ok_or_else(|| {
             AvError::Invalid(format!(
                 "{:?} is not an option of {shown}; its options: {}",
-                b.option.trim(),
+                given.trim(),
                 numbered.join(", ")
             ))
         })?
@@ -304,6 +341,9 @@ async fn answer(
     let replaced = earlier.as_ref().unwrap_or(&q);
     guard_supersede(&st, &task, replaced, &by, true).await?;
     let (summary, body) = answer_record(&asked.question, &option, comment);
+    let stamp = crate::provenance::Writer::of(&ext, &headers)
+        .stamp_foreign(&st, &task)
+        .await?;
     let decision = st
         .store
         .add_record_with(
@@ -316,35 +356,51 @@ async fn answer(
                 supersedes: Some(replaced.id),
                 author_agent: by.clone(),
                 anchors: q.anchors.clone(),
+                draft: false,
+                source: stamp.source,
+                outside: stamp.outside,
             },
             &q.anchor_hashes,
             None,
         )
         .await?;
     let recommended = option == asked.question.recommended;
-    for (kind, payload) in [
-        (
-            "record:superseded",
-            json!({"old": replaced.id, "new": decision.id, "by": by}),
-        ),
-        (
-            "question:answered",
-            json!({"question": q.id, "decision": decision.id, "option": option, "by": by,
-                   "recommended": recommended, "corrects": earlier.as_ref().map(|r| r.id)}),
-        ),
-    ] {
+    // a held answer answers nothing until a person releases it (`held::release` tells then)
+    if !decision.held() {
+        let payload = json!({"old": replaced.id, "new": decision.id, "by": by});
         if let Err(e) = st
             .store
-            .add_event(&task.repo, kind, Some(task.id), payload)
+            .add_event(&task.repo, "record:superseded", Some(task.id), payload)
             .await
         {
-            tracing::warn!(error = %e, record = %decision.id, "{kind} event not written");
+            tracing::warn!(error = %e, record = %decision.id, "record:superseded event not written");
         }
+        tell_answered(&st, &task.repo, &q, &decision).await;
     }
-    Ok(Json(json!({
+    let mut out = json!({
         "question": q.id,
         "decision": decision,
         "option": option,
         "recommended": recommended,
-    })))
+    });
+    crate::api::tell_held(&mut out, &decision);
+    Ok(Json(out))
+}
+
+/// `question:answered` for `decision`, a person's answer to `q` or a correction of one.
+pub(crate) async fn tell_answered(st: &AppState, repo: &str, q: &Record, decision: &Record) {
+    let option = margincode_core::question::chosen(&decision.body).unwrap_or_default();
+    let recommended = serde_json::from_str::<Asked>(&q.body)
+        .is_ok_and(|asked| asked.question.recommended == option);
+    let corrects = decision.supersedes.filter(|earlier| *earlier != q.id);
+    let payload = json!({"question": q.id, "decision": decision.id, "option": option,
+                         "by": decision.author_agent, "recommended": recommended,
+                         "corrects": corrects});
+    if let Err(e) = st
+        .store
+        .add_event(repo, "question:answered", Some(q.task_id), payload)
+        .await
+    {
+        tracing::warn!(error = %e, record = %decision.id, "question:answered event not written");
+    }
 }

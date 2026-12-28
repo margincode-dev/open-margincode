@@ -60,6 +60,36 @@ pub fn clean_message(subject: &str, body: &str, max_chars: usize) -> String {
     text
 }
 
+/// A commit that takes an earlier one back (`Revert "…"`): what was tried and did not stay.
+pub fn undoes(subject: &str) -> bool {
+    static UNDOES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^revert\b").unwrap());
+    UNDOES.is_match(subject.trim())
+}
+
+/// The first sentence of a commit message's `body` that says why, by its words; English only.
+pub fn reason(body: &str) -> Option<String> {
+    static WHY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)\b(because|instead of|rather than|turned out|used to|broke|failed|regressed|to avoid|did not|didn['’]t)\b",
+        )
+        .unwrap()
+    });
+    static PARAGRAPH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\n\s*\n|\n\s*[-*] ").unwrap());
+    static SENTENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?]\s+").unwrap());
+    PARAGRAPH.split(body).find_map(|p| {
+        let p = p.split_whitespace().collect::<Vec<_>>().join(" ");
+        let p = p.trim_start_matches(['-', '*', ' ']);
+        let mut from = 0;
+        let ends = SENTENCE.find_iter(p).map(|m| (m.start() + 1, m.end()));
+        ends.chain([(p.len(), p.len())]).find_map(|(end, next)| {
+            let sentence = &p[from..end];
+            from = next;
+            WHY.is_match(sentence).then(|| sentence.to_owned())
+        })
+    })
+}
+
 /// Whether a subject looks like housekeeping (merges, reverts, version bumps, formatting, typos,
 /// `wip`) rather than a change with a reason.
 pub fn housekeeping(subject: &str) -> bool {
@@ -74,9 +104,10 @@ pub fn split_message(description: &str) -> (&str, &str) {
     }
 }
 
-/// `None` for a merge, a root commit, housekeeping, or a message too short to keep.
+/// `None` for a merge, a root commit, housekeeping, or a message too short to keep. A commit that
+/// undoes another ([`undoes`]) is kept.
 pub fn worth_mining(parents: usize, subject: &str, body: &str, max_chars: usize) -> Option<String> {
-    if parents != 1 || housekeeping(subject) {
+    if parents != 1 || (housekeeping(subject) && !undoes(subject)) {
         return None;
     }
     let text = clean_message(subject, body, max_chars);
@@ -144,6 +175,34 @@ mod tests {
         assert!(worth_mining(0, "Parse config files as TOML", body, 1500).is_none());
         assert!(worth_mining(1, "fmt", "", 1500).is_none());
         assert!(worth_mining(1, "Fix it", "", 1500).is_none(), "too short");
+    }
+
+    #[test]
+    fn a_commit_that_undoes_another_is_worth_mining() {
+        let subject = "Revert \"Parse config files as YAML\"";
+        assert!(undoes(subject) && housekeeping(subject));
+        assert!(worth_mining(1, subject, "", 1500).is_some());
+        assert!(worth_mining(2, subject, "", 1500).is_none(), "a merge");
+        assert!(!undoes("Reverted charges show on the invoice"));
+    }
+
+    #[test]
+    fn reason_is_the_first_sentence_that_says_why() {
+        let body = "Configs are TOML now. We dropped YAML because\nanchors\nmade two files disagree. More.";
+        assert_eq!(
+            reason(body).as_deref(),
+            Some("We dropped YAML because anchors made two files disagree.")
+        );
+        assert_eq!(
+            reason("Two fixes:\n\n- Bump the limit\n- Retry twice instead of once\n").as_deref(),
+            Some("Retry twice instead of once")
+        );
+        assert_eq!(
+            reason("v1.2 failed to build.").as_deref(),
+            Some("v1.2 failed to build.")
+        );
+        assert_eq!(reason("Add a button.\n\nMined from git commit abc."), None);
+        assert_eq!(reason(""), None);
     }
 
     #[test]

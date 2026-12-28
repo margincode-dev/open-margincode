@@ -2,9 +2,10 @@
 //! step gets the built `AppState`, adds the points below and returns it with its extra routes. The daemon alone uses
 //! none of them (`AllowAll`, `NoCaller`, `NoCheckpointHook`, `NoUsage`, no extensions).
 //!
-//! Points: `router_with` (routes), `with_extension` (typed services), `subscribe_events`, `MergeGuard`,
-//! `CallerResolver` (who sent a request, told to the guard's `check_as`),
-//! `with_mcp_tools`, `UsageSink`, `CheckpointHook`, `put_profile`, the constitution's reads (`constitution`,
+//! Points: `router_with` (routes), `with_extension` (typed services), `subscribe_events` (with
+//! `events_after` and `last_event_id` to catch up after a lag or a restart), `MergeGuard`,
+//! `CallerResolver` (who sent a request, told to the guard's `check_as`, and the name its agent goes by),
+//! `with_mcp_tools`, `UsageSink`, `CheckpointHook`, `put_profile`, `put_back` (a person takes a task from its agent), the constitution's reads (`constitution`,
 //! `constitution_history`) and the unguarded rule writes (`amend_constitution`, `amend_shared_constitution`,
 //! `add_convention`, `remove_convention`), and `migrate_extension` then `pool` for the
 //! extension's own tables. `AppState::shutdown` turns `true` when the daemon stops, for `customize`'s background tasks.
@@ -14,8 +15,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use margincode_core::routing::BacklogEntry;
-use margincode_core::{AvEvent, Convention, IntentStore, Record, Task, Verdict};
+use margincode_core::routing::{BacklogEntry, Profile};
+use margincode_core::{AvEvent, Convention, IntentStore, Record, RepoSettings, Task, Verdict};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -92,10 +93,94 @@ pub enum Guarded<'a> {
     },
     /// A caller would act as `agent`: start a task under that name (`POST /v1/tasks`), claim a
     /// task (`POST /v1/tasks/{id}/claim`), take work with `next` (`POST /v1/backlog/next`, dry
-    /// runs too, after alias resolution) or open an MCP session (`initialize`: `X-Av-Agent`, else
-    /// `clientInfo.name`, after alias resolution). Asked before anything is written; a refusal
+    /// runs too, after alias resolution), open an MCP session (`initialize`: `X-Av-Agent`, else
+    /// `clientInfo.name`, after alias resolution), start a dream under that name
+    /// (`POST /v1/repos/{repo}/dreams`) or propose verdicts in a run that name started
+    /// (`POST /v1/dreams/{id}/verdicts`). `agent` is the name the caller's agent was given
+    /// (`CallerResolver::agent_name`). Asked before anything is written; a refusal
     /// is HTTP 422, and an MCP session is then not opened.
     ActAs { agent: &'a str },
+    /// A caller would write the routing profile of `agent` (`ProfileAction`), the name in the
+    /// path, trimmed. A profile decides which work `next` offers that name and which other
+    /// names it answers to. Asked after the daemon's own checks (a managed profile is `409`, a
+    /// profile to remove that is not there `404`) and before anything is written, so a refusal
+    /// leaves the profile and its ask level as they were. `AppState::put_profile` and
+    /// `set_ask_level` do not ask.
+    ProfileWrite {
+        agent: &'a str,
+        action: ProfileAction<'a>,
+    },
+    /// A caller would change `repo`'s settings (`PUT /v1/repos/{name}/settings`): `current` is
+    /// what is stored and `proposed` what the request would store, so the fields that differ
+    /// are the change (none may). The route carries no actor. Asked before anything is written.
+    SettingsWrite {
+        repo: &'a str,
+        current: &'a RepoSettings,
+        proposed: &'a RepoSettings,
+    },
+    /// `by` (as the request names them) would release `record`, which the write screen held
+    /// (`POST /v1/records/{id}/release`): other agents would then be shown it. Asked once the
+    /// record is known to be held and before anything is written, so a refusal leaves it held.
+    ReleaseHeld { record: &'a Record, by: &'a str },
+    /// A caller would read `repo`'s records the write screen or a dream's `suspect` verdict held,
+    /// or that a `suspect` names (`HeldRead`): the routes are for a person, and carry no actor.
+    /// Asked once the repository is known to exist and before any record is read, whether or not
+    /// it holds any; the export is asked before its first line is sent, so a refusal is an
+    /// ordinary answer, never a stream cut short. A refusal reads nothing.
+    ReadHeld { repo: &'a str, what: HeldRead },
+    /// `by` (as the request names them) would hold `record` for a person by hand
+    /// (`POST /v1/records/{id}/hold`): no other agent would be shown it until it is released.
+    /// Asked once the record is known and before anything is written, so a refusal leaves it as
+    /// it was.
+    HoldRecord { record: &'a Record, by: &'a str },
+    /// `by` (as the request names them) would remove `record` for good
+    /// (`POST /v1/records/{id}/remove`): its text goes from every table and nothing brings it
+    /// back. Asked once the record is known and before anything is read out or written, for a
+    /// dry run too, whose answer shows the record's text, held or not.
+    RemoveRecord { record: &'a Record, by: &'a str },
+    /// A caller would list `repo`'s agent sessions (`GET /v1/repos/{name}/sessions`): which
+    /// agent tool and model ran each, what outside content its hooks reported and how many
+    /// records the pre-read hook showed it. The route carries no actor. Asked once the
+    /// repository is known to exist and before any row is read; a refusal reads nothing.
+    ReadSessions { repo: &'a str },
+    /// `by` (as the request names them) would read an export's `records` records back into
+    /// `repo` (`POST /v1/repos/{name}/import/records`): their text, who wrote them, what
+    /// supersedes what and which verdicts are in effect are then the file's word, held records
+    /// among them. Asked once the file is known to be a whole export and the repository to exist,
+    /// for a dry run too, and before anything is written.
+    ImportRecords {
+        repo: &'a str,
+        by: &'a str,
+        records: usize,
+    },
+}
+
+/// What `Guarded::ReadHeld` would read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldRead {
+    /// `GET /v1/repos/{name}/export`: every record of the repository, held ones marked `held`.
+    Export,
+    /// `GET /v1/repos/{name}/export?held=false`: the records not held now, with a held task's
+    /// title and goal as `screen::HELD_TEXT`; held records' words are not in it (but for a
+    /// verdict's evidence quoting one, `docs/record-format.md`).
+    ExportWithoutHeld,
+    /// `GET /v1/repos/{name}/held`: the held records alone, with why each is held, and the
+    /// `suspect` verdicts that hold nothing, with their records' summaries (`suspected`).
+    List,
+}
+
+/// What `Guarded::ProfileWrite` would do.
+#[derive(Debug, Clone, Copy)]
+pub enum ProfileAction<'a> {
+    /// `PUT /v1/agents/{name}`: `profile` as it would be stored, in place of `current`
+    /// (`None`: there is no such profile yet). The request's `ask_level` is not shown.
+    Put {
+        profile: &'a Profile,
+        current: Option<&'a Profile>,
+    },
+    /// `DELETE /v1/agents/{name}`: `current` removed; with `force`, also when that name still
+    /// owns unfinished tasks.
+    Delete { current: &'a Profile, force: bool },
 }
 
 /// What `Guarded::Backup` would do. A `remote` is shown without the user and password a URL may
@@ -116,6 +201,9 @@ pub enum BackupAction<'a> {
     /// `POST /v1/repos/{name}/trunk/advance`: trunk fast-forwarded to `branch` of `remote` when
     /// that descends from it.
     Advance { remote: &'a str, branch: &'a str },
+    /// `POST /v1/repos/{name}/trunk/bundle`: trunk fast-forwarded to the commits a checkout on
+    /// another machine sent, when they descend from it. Only a repository that was itself sent.
+    Sent { branch: &'a str },
 }
 
 /// A write to a repository's shared memory, as `Guarded::MemoryWrite` names it.
@@ -128,14 +216,43 @@ pub enum MemoryAction<'a> {
     /// with `record` the question.
     Supersede { record: &'a Record, answer: bool },
     /// The one review of a proposed verdict (`verdict` is its id, `kind` what it says of
-    /// `record`: `confirmed`, `disputed`, `duplicate`, `outdated`, `promote` or `conflict`; the
-    /// last two are reviewed by name only, never with `dream`). With `agree` it takes effect in
-    /// packs; without, it never does. `by` is the reviewer.
+    /// `record`: `confirmed`, `disputed`, `duplicate`, `outdated`, `promote`, `conflict` or
+    /// `suspect`; the last three are reviewed by name only, never with `dream`; an agreeing
+    /// review of a `suspect` holds its record for a person). With `agree` it takes effect in
+    /// packs; without, it never does. `by` is the reviewer, `author` the agent name the verdict
+    /// was proposed under (its run's agent), so a guard that knows whose each name is can tell a
+    /// second look from the proposer's own.
     VerdictReview {
         verdict: Uuid,
         kind: &'a str,
         record: &'a Record,
         agree: bool,
+        author: &'a str,
+    },
+    /// `by` would take back `verdict` (`kind` as for `VerdictReview`), which packs then show
+    /// `record` without: `POST /v1/verdicts/{id}/retract`, or, with `dream` the run being
+    /// undone, one of the verdicts `POST /v1/dreams/{id}/undo` takes back (asked for each, after
+    /// that run's `DreamEnd`, before any is written). `author` is the name it was proposed
+    /// under and `state` what it is now: `proposed`, `effective`, `rejected` or `lapsed`.
+    /// `reviewer` is who gave its review, if it has one, and `review_dream` the verify run that
+    /// review came from (`None` with a `reviewer`: a review by name, a person's or an agent's).
+    VerdictRetract {
+        verdict: Uuid,
+        kind: &'a str,
+        record: &'a Record,
+        author: &'a str,
+        state: &'a str,
+        reviewer: Option<&'a str>,
+        review_dream: Option<Uuid>,
+    },
+    /// The run `dream` (always set), started under `agent` in `mode` (`review` or `verify`),
+    /// would end with `status`: `done` or `failed` (`POST /v1/dreams/{id}/finish`, which carries
+    /// no name, so `by` is `agent`), or `undone` (`POST /v1/dreams/{id}/undo`, `by` the name
+    /// the request gave). Asked before anything is written.
+    DreamEnd {
+        agent: &'a str,
+        mode: &'a str,
+        status: &'a str,
     },
     /// A rule agents are held to would change: an article of `repo`'s own constitution (`POST`,
     /// `PUT`, `DELETE /v1/repos/{name}/constitution/articles…`), or a required convention
@@ -187,10 +304,14 @@ pub enum RuleChange<'a> {
 }
 
 /// Asked before a submit, a review verdict, an approval, a merge, the acceptance of a proposed
-/// backlog item, a write to shared memory (a supersede, a verdict's review, a change to an
-/// article or a required convention), a caller's change to the backup or advance of trunk
-/// (`Guarded::Backup`) and an agent name a caller takes (`Guarded::ActAs`). The daemon asks
-/// `check_as`, which is told the request's caller and by default asks `check`. `Err(reason)`
+/// backlog item, a write to shared memory (a supersede, a verdict's review or retraction, the
+/// end of a dream, a change to an article or a required convention), a caller's change to the
+/// backup or advance of trunk (`Guarded::Backup`), an agent name a caller takes
+/// (`Guarded::ActAs`), a write to an agent's profile (`Guarded::ProfileWrite`), a change to a
+/// repository's settings (`Guarded::SettingsWrite`), the release of a held record
+/// (`Guarded::ReleaseHeld`), a hold by hand (`Guarded::HoldRecord`), a removal for good
+/// (`Guarded::RemoveRecord`) and a read that shows held records (`Guarded::ReadHeld`). The daemon
+/// asks `check_as`, which is told the request's caller and by default asks `check`. `Err(reason)`
 /// refuses the request with HTTP 422 and the reason; the task (or item, record or verdict) stays
 /// as it was. A review verdict asks `Review` first and, for an approval, `Approve`
 /// after it.
@@ -208,7 +329,7 @@ pub trait MergeGuard: Send + Sync {
 
 /// Who sent a request, beyond the shared `AV_TOKEN`, as an extension's `CallerResolver` names
 /// it. The daemon only hands it on: to `MergeGuard::check_as`, and to `current_caller`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Caller {
     /// The extension's own namespace for `id` (a persona, a member, a runner).
     pub kind: String,
@@ -230,6 +351,43 @@ impl Caller {
 #[async_trait]
 pub trait CallerResolver: Send + Sync {
     async fn resolve(&self, headers: &axum::http::HeaderMap) -> Result<Option<Caller>, String>;
+
+    /// The name an agent of `caller` goes by here when its request calls it `name`: the same, or
+    /// another when two callers' agents would otherwise share one (every `av` that is given no name
+    /// calls itself `agent`). Asked, for a request with a caller, wherever the request names
+    /// its own agent, before the guard is (`Guarded::ActAs`) and before anything is written; the
+    /// answer is the name that is stored. Asked again with a name it gave, it must answer the
+    /// same one: an MCP tool's call passes here a second time. `GET /v1/agents` lists `name` to
+    /// `caller` as an alias of the one it was given. `Err(reason)` is HTTP 422.
+    async fn agent_name(&self, caller: &Caller, name: &str) -> Result<String, String> {
+        let _ = caller;
+        Ok(name.to_owned())
+    }
+
+    /// Who is stored as the author of an instruction (a posted or accepted backlog item, a review)
+    /// that a request of `caller` (`None`: none was found) says is `name`'s, after `agent_name`: the
+    /// same, or the person behind the request when the name could be another's. What `is_own` answers
+    /// rests on it. `Err(reason)` is HTTP 422.
+    async fn author(&self, caller: Option<&Caller>, name: &str) -> Result<String, String> {
+        let _ = caller;
+        Ok(name.to_owned())
+    }
+
+    /// Whether `name`, a stored author, is the person behind `caller` or an agent of theirs: an
+    /// agent that works with nobody at the keyboard asks for its own person's work only (`own` of
+    /// `POST /v1/backlog/next`). `None`, the default: it is not known who the people are.
+    async fn is_own(&self, caller: &Caller, name: &str) -> Result<Option<bool>, String> {
+        let _ = (caller, name);
+        Ok(None)
+    }
+
+    /// Whether `caller`'s agent works on another computer than the daemon's, where the path of a
+    /// task's workspace means nothing. The MCP tools then name the agent's own checkout as with
+    /// `checkout: true`, and say how to make it (`av remote clone`). The default is `false`.
+    fn works_elsewhere(&self, caller: &Caller) -> bool {
+        let _ = caller;
+        false
+    }
 }
 
 pub struct NoCaller;
@@ -266,10 +424,11 @@ impl MergeGuard for AllowAll {
 /// /v1/tasks/{id}/checkpoint`, a remote checkout's patch too; not the snapshots `validate`,
 /// `submit` and `merge` take, whose answers are their own). What it returns is added to the
 /// answer beside `head_change`, `changed` and `warnings`: an object whose keys are added where the
-/// daemon's are not (the daemon's win). A `notices` field, a list of strings, is for the agent:
+/// daemon's are not (the daemon's win). A `notices` field, a list of strings, is for the agent and
+/// follows the daemon's own notices (`live.rs`: another task changing the same function):
 /// the MCP `checkpoint` tool answers with the whole object, and the Claude Code `post-edit` hook
 /// prints `notices` as `additionalContext`, so an extension can warn an agent right after an
-/// edit (another task editing the same lines, say). `Err(reason)` is logged and the answer is
+/// edit. `Err(reason)` is logged and the answer is
 /// as it was; the checkpoint itself is done by then and never fails on the hook.
 #[async_trait]
 pub trait CheckpointHook: Send + Sync {
@@ -297,7 +456,8 @@ impl CheckpointHook for NoCheckpointHook {
     }
 }
 
-/// `answer` plus the hook's keys that it lacks; a hook that fails or answers a non-object adds nothing.
+/// `answer` plus the hook's keys that it lacks, and the hook's `notices` after its own; a hook
+/// that fails or answers a non-object adds nothing.
 pub(crate) async fn with_hook(
     hook: &dyn CheckpointHook,
     task: &Task,
@@ -309,7 +469,15 @@ pub(crate) async fn with_hook(
         Ok(Value::Object(extra)) => {
             if let Some(a) = answer.as_object_mut() {
                 for (k, v) in extra {
-                    a.entry(k).or_insert(v);
+                    match (a.get_mut(&k), v) {
+                        (Some(Value::Array(ours)), Value::Array(more)) if k == "notices" => {
+                            ours.extend(more);
+                        }
+                        (Some(_), _) => {}
+                        (None, v) => {
+                            a.insert(k, v);
+                        }
+                    }
                 }
             }
         }
@@ -330,6 +498,41 @@ pub trait ToolHandler: Send + Sync {
     async fn call(&self, agent: &str, args: Value) -> Result<String, String>;
 }
 
+/// The MCP tool annotations `tools/list` gives a tool, for clients and directories (a model is
+/// not sent them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolAnnotations {
+    /// It changes nothing in the daemon's state.
+    pub read_only: bool,
+    /// It may delete or overwrite something that cannot be got back. Not listed for a read-only
+    /// tool, where MCP gives it no meaning.
+    pub destructive: bool,
+    /// A second call with the same arguments has no further effect. Not listed for a read-only
+    /// tool either.
+    pub idempotent: bool,
+    /// It may reach something outside the daemon.
+    pub open_world: bool,
+}
+
+impl ToolAnnotations {
+    pub const READ_ONLY: Self = Self {
+        read_only: true,
+        destructive: false,
+        idempotent: false,
+        open_world: false,
+    };
+
+    pub(crate) fn json(&self, title: &str) -> Value {
+        let mut hints = serde_json::json!({"title": title, "readOnlyHint": self.read_only,
+                                           "openWorldHint": self.open_world});
+        if !self.read_only {
+            hints["destructiveHint"] = Value::Bool(self.destructive);
+            hints["idempotentHint"] = Value::Bool(self.idempotent);
+        }
+        hints
+    }
+}
+
 /// An MCP tool an extension adds (`AppState::with_mcp_tools`). It is listed by `tools/list` after
 /// the Community tools. A name a Community tool, or an earlier extension tool, already has is
 /// refused when the tool is registered, so `tools/call` can search either list first.
@@ -339,6 +542,8 @@ pub struct ExtTool {
     pub(crate) description: String,
     pub(crate) input_schema: Value,
     pub(crate) handler: Arc<dyn ToolHandler>,
+    title: Option<String>,
+    annotations: Option<ToolAnnotations>,
 }
 
 impl ExtTool {
@@ -353,12 +558,31 @@ impl ExtTool {
             description: description.into(),
             input_schema,
             handler,
+            title: None,
+            annotations: None,
         }
     }
 
+    /// The name a client shows; without one it shows the tool's name.
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Without them the tool is listed as not read-only, the other hints left to the MCP defaults.
+    pub fn with_annotations(mut self, annotations: ToolAnnotations) -> Self {
+        self.annotations = Some(annotations);
+        self
+    }
+
     pub(crate) fn definition(&self) -> Value {
-        serde_json::json!({"name": self.name, "description": self.description,
-                           "inputSchema": self.input_schema})
+        let title = self.title.as_deref().unwrap_or(&self.name);
+        let annotations = match &self.annotations {
+            Some(a) => a.json(title),
+            None => serde_json::json!({"title": title, "readOnlyHint": false}),
+        };
+        serde_json::json!({"name": self.name, "title": title, "description": self.description,
+                           "inputSchema": self.input_schema, "annotations": annotations})
     }
 }
 

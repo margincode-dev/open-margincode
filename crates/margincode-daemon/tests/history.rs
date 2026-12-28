@@ -165,6 +165,7 @@ async fn import_mines_commits_worth_keeping_into_anchored_notes() {
     for r in &recs {
         assert_eq!(r.kind, margincode_core::RecordKind::Note);
         assert_eq!(r.author_agent, "git");
+        assert_eq!(r.source.as_deref(), Some("import:git-history"));
         let sha = r.change_id.as_ref().unwrap().0.clone();
         assert_eq!(
             git_out(src.path(), &["log", "-1", "--format=%s", &sha]),
@@ -176,6 +177,14 @@ async fn import_mines_commits_worth_keeping_into_anchored_notes() {
                 .contains(&format!("Mined from git commit {}", &sha[..12]))
         );
     }
+    let mut by_age: Vec<_> = recs.iter().collect();
+    by_age.sort_by_key(|r| r.created_at);
+    let by_age: Vec<&str> = by_age.iter().map(|r| r.summary.as_str()).collect();
+    assert_eq!(
+        (by_age.first(), by_age.last()),
+        (Some(&TOML), Some(&DEFAULTS)),
+        "the newest commit is the newest note: {by_age:?}"
+    );
     let toml = recs.iter().find(|r| r.summary == TOML).unwrap();
     assert!(
         toml.body.starts_with("Users already write TOML"),
@@ -358,4 +367,106 @@ async fn mined_records_reach_agents_below_their_own_and_why_names_the_commit() {
     assert_eq!(recs[0]["summary"], DEFAULTS);
     assert_eq!(recs[0]["by"], "git");
     assert_eq!(recs[0]["origin"], "git history");
+    assert!(recs[0].get("superseded_by_latest").is_none(), "{why}");
+
+    let (status, live) = call(
+        &e.app,
+        "POST",
+        &format!("/v1/tasks/{id}/records"),
+        Some(
+            json!({"kind": "note", "summary": "DEFAULTS moved to yaml", "agent": "claude",
+                    "supersedes": recs[0]["id"]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{live}");
+    let (_, why) = call(
+        &e.app,
+        "GET",
+        "/v1/repos/hist/why?path=app/config.py&line=1",
+        None,
+    )
+    .await;
+    let live = format!(
+        "rec:{}",
+        &live["id"].as_str().unwrap().replace('-', "")[..8]
+    );
+    assert_eq!(
+        why["records"][0]["superseded_by_latest"],
+        json!(live),
+        "{why}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_message_holding_a_key_is_not_mined() {
+    let e = env().await;
+    let src = history_repo();
+    let p = src.path();
+    write(p, "app/config.py", "TOKEN = None\n");
+    git(p, &["add", "-A"]);
+    let message = format!(
+        "Read the deploy token from the environment, not {}_{}",
+        "ghp",
+        "aB3".repeat(12)
+    );
+    commit_at(p, 10_000, &["commit", "-q", "-m", &message]);
+    let job = import(&e, "hist", p, 50).await;
+    assert_eq!(
+        job["mined_records"], 3,
+        "the three of history_repo only: {job}"
+    );
+    assert_eq!(
+        summaries(&mined(&e, "hist").await),
+        vec![CACHE, DEFAULTS, TOML]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_message_is_cut_after_its_private_spans_are_gone() {
+    let e = env().await;
+    let src = history_repo();
+    let p = src.path();
+    write(p, "app/config.py", "RETRIES = 3\n");
+    git(p, &["add", "-A"]);
+    // the span opens in the subject and closes in the body: none of it is kept
+    let message = format!(
+        "<private>Initech {}\n\nasked for it</private> Retry the config load three times\n\nThe disk is slow at boot.",
+        "x".repeat(250)
+    );
+    commit_at(p, 10_000, &["commit", "-q", "-m", &message]);
+    import(&e, "hist", p, 50).await;
+    let recs = mined(&e, "hist").await;
+    let note = recs
+        .iter()
+        .find(|r| r.summary.starts_with("[private]"))
+        .unwrap_or_else(|| panic!("the commit is mined: {:?}", summaries(&recs)));
+    assert_eq!(note.summary, "[private] Retry the config load three times");
+    for r in &recs {
+        assert!(
+            !r.summary.contains("Initech") && !r.body.contains("Initech"),
+            "{r:?}"
+        );
+        assert!(!r.body.contains("asked for it"), "{r:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_whose_subject_is_all_private_is_skipped() {
+    let e = env().await;
+    let src = history_repo();
+    let p = src.path();
+    write(p, "app/config.py", "RETRIES = 3\n");
+    git(p, &["add", "-A"]);
+    let message = "<private>Initech hotfix</private>\n\nRetry the config load three times because the disk is slow at boot.";
+    commit_at(p, 10_000, &["commit", "-q", "-m", message]);
+    let job = import(&e, "hist", p, 50).await;
+    assert_eq!(
+        job["mined_records"], 3,
+        "the three of history_repo only: {job}"
+    );
+    assert_eq!(
+        summaries(&mined(&e, "hist").await),
+        vec![CACHE, DEFAULTS, TOML]
+    );
 }

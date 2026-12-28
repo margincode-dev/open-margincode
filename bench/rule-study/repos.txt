@@ -1,0 +1,3 @@
+# One public GitHub repository per line, as owner/name (https://github.com/owner/name).
+# Lines starting with # and blank lines are ignored.
+# Used by run.sh: bench/rule-study/run.sh [this file] [output directory]

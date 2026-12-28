@@ -1,14 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures::future::join_all;
 use margincode_core::standing::{
-    EffectiveVerdict, Origin, OriginFacts, Overruling, Standing, VerdictKind, standing,
-    without_origin,
+    DRAFT_MARK, EffectiveVerdict, OUTSIDE_MARK, Origin, OriginFacts, Overruling, Standing,
+    VerdictKind, hides_record, standing, unchecked_draft, without_origin,
 };
 use margincode_core::*;
-use margincode_index::{AnchorResolution, CodeIndex, IndexedSymbol, ScopeView};
+use margincode_index::{
+    AnchorResolution, AnchoredCode, CodeIndex, IndexedSymbol, ScopeView, anchored_code, extract,
+};
 
 use crate::budget::{Item, Section};
 use crate::lexical;
@@ -81,8 +83,14 @@ impl Origins {
         self.facts.get(&rec.id)?.verdict.as_ref()
     }
 
+    /// Held for a person (`Record::held`), its own task's reader included, or hidden by a verdict.
     pub(crate) fn hidden(&self, rec: &Record, reader: TaskId) -> bool {
-        self.verdict(rec, reader).is_some_and(|v| v.kind.hides())
+        rec.held() || hides_record(self.verdict(rec, reader), rec.draft)
+    }
+
+    /// A draft no `confirmed` verdict checked; the reader's own drafts are always unchecked.
+    pub(crate) fn unchecked_draft(&self, rec: &Record, reader: TaskId) -> bool {
+        unchecked_draft(self.verdict(rec, reader), rec.draft)
     }
 
     /// `rec` as its anchors are judged: under a `confirmed` verdict, "changed since recorded"
@@ -113,6 +121,8 @@ impl Origins {
                 .verdict(rec, reader)
                 .filter(|v| v.kind == VerdictKind::Disputed),
             overruled: self.overruled(rec, reader),
+            draft: self.unchecked_draft(rec, reader),
+            outside: rec.task_id != reader && rec.outside.as_ref().is_some_and(|k| !k.is_empty()),
         }
     }
 
@@ -127,20 +137,22 @@ impl Origins {
 }
 
 /// What a record's line says beyond the record: what became of its task, a `disputed` verdict in
-/// effect on it, and the rules an agreed `conflict` says overrule it (organisation first).
+/// effect on it, the rules an agreed `conflict` says overrule it (organisation first), and
+/// whether it is an unchecked draft.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Whence<'a> {
     pub origin: Option<Origin>,
     pub disputed: Option<&'a EffectiveVerdict>,
     pub overruled: &'a [Overruling],
+    pub draft: bool,
+    /// Another task's record whose writer had read outside content first (`Record::outside`).
+    pub outside: bool,
 }
-
-const OVERRULINGS_SHOWN: usize = 2;
 
 pub(crate) struct Gathered {
     pub items: Vec<Item>,
     pub degraded: Vec<String>,
-    /// Ids of History items that are another task's records this one may supersede (`render::CORRECT_HINT`).
+    /// Ids of History and Conflicts items that are another task's records this one may supersede (`render::CORRECT_HINT`).
     pub foreign: HashSet<String>,
 }
 
@@ -150,6 +162,7 @@ struct Structural {
     seed_set: HashSet<SymbolId>,
     seed_paths: BTreeSet<String>,
     neighbor_paths: BTreeSet<String>,
+    named_paths: BTreeSet<String>,
     contents: HashMap<String, String>,
     /// `sym:` id → test-file factor applied on top of `code_score`.
     code_factor: HashMap<String, f32>,
@@ -159,30 +172,59 @@ struct Structural {
     /// Embedding similarity of the records that were semantic hits, by item id.
     similarity: HashMap<String, f32>,
     origins: Origins,
+    /// Whose records count as the reader's own (`Origins::of`): the task's, but none in a
+    /// repo's memory, whose records are judged as another task's.
+    reader: TaskId,
     off_disk: Vec<String>,
 }
 
 struct RecordFacts {
     /// Summary and body, matched against the goal's words.
     text: String,
-    /// Mined records and other tasks' intents never lead (see `lead_goal_matches`).
+    /// Mined records, unchecked drafts and other tasks' intents never lead (see
+    /// `lead_goal_matches`).
     may_lead: bool,
+    /// When it was written, for a record that may be one of the newest that lead a session start
+    /// (`lead_newest`).
+    newest: Option<DateTime<Utc>>,
     /// Its `record_factor`, applied to a lead's score too.
     factor: f32,
     foreign: bool,
+    /// Anchored on the task's files or near its code, or the task's own: never left out by
+    /// `leave_out_weak_records`.
+    near: bool,
 }
 
 impl RecordFacts {
-    fn of(rec: &Record, task: &Task, changed: bool, origin: Option<Standing>) -> Self {
+    /// `reader` as in `Origins::of`: whose records are the reader's own.
+    fn of(
+        rec: &Record,
+        task: &Task,
+        reader: TaskId,
+        changed: bool,
+        origin: Option<Standing>,
+        draft: bool,
+        near: bool,
+    ) -> Self {
         let foreign_intent = rec.kind == RecordKind::Intent && rec.task_id != task.id;
+        let may_lead = !history::is_mined(&rec.author_agent) && !foreign_intent && !draft;
+        // seeds and imports are stored as drafts, and stay ones here when a dream confirmed them;
+        // a lowered standing is a disputed claim or one of work that failed
+        let doubted = rec.draft || origin.is_some_and(|o| o.factor < 1.0);
         RecordFacts {
             text: format!("{} {}", rec.summary, rec.body),
-            may_lead: !history::is_mined(&rec.author_agent) && !foreign_intent,
-            factor: record_factor(rec, task, changed, origin),
-            foreign: rec.task_id != task.id
-                && supersede_refusal(rec.kind, RecordKind::Note, false).is_none(),
+            may_lead,
+            newest: (may_lead && !doubted).then_some(rec.created_at),
+            factor: record_factor(rec, task, changed, origin, draft),
+            foreign: is_claim(rec, reader),
+            near,
         }
     }
+}
+
+/// Another task's record the reader may supersede: shown under `render::CORRECT_HINT`.
+fn is_claim(rec: &Record, reader: TaskId) -> bool {
+    rec.task_id != reader && supersede_refusal(rec.kind, RecordKind::Note, false).is_none()
 }
 
 const MAX_NEIGHBORS: usize = 40;
@@ -190,8 +232,12 @@ const MAX_NEIGHBORS: usize = 40;
 /// stand in for seeds, so what they reference comes in too.
 const HIT_SEEDS: usize = 2;
 const FOCUS_LIMIT: usize = 10;
+/// Files one file name in the goal may mean.
+const NAMED_PER_FILE: usize = 3;
 /// Symbols one identifier named in the goal may seed (a method name shared by many classes).
 const NAMED_PER_IDENT: usize = 4;
+/// How many of the live tasks are read to name the functions they change.
+const LIVE_WITH_FUNCTIONS: usize = 5;
 const MAX_CODE_LINES: usize = 120;
 const MAX_SKELETON_LINES: usize = 30;
 /// Children listed per top-level directory in the full repo map, so a large directory early in
@@ -265,7 +311,7 @@ fn question_items(own: &[Record]) -> (Vec<Item>, HashSet<RecordId>) {
                     Instruction::Proceed => format!("carry on with {}", asked.question.recommended),
                 };
                 let id = short_id("rec", &q.id.0);
-                let handle = format!("- {id} open, told to {told}: {}", q.summary);
+                let handle = one_line(&format!("- {id} open, told to {told}: {}", q.summary));
                 let mut summary = handle.clone();
                 for line in question_lines(&asked) {
                     summary.push_str(&format!("\n  {line}"));
@@ -282,14 +328,14 @@ fn question_items(own: &[Record]) -> (Vec<Item>, HashSet<RecordId>) {
             (Some(_), Some(a)) if a.kind == RecordKind::Decision && a.superseded_by.is_none() => {
                 let id = short_id("rec", &a.id.0);
                 let option = chosen(&a.body).unwrap_or(&a.summary);
-                let handle = format!(
+                let handle = one_line(&format!(
                     "- {id} answered by {}: {} → {option}",
                     a.author_agent, q.summary
-                );
+                ));
                 let mut full = handle.clone();
                 for line in a.body.lines().skip(1) {
                     if !line.starts_with("Asked: ") {
-                        full.push_str(&format!("\n  {line}"));
+                        push_body_line(&mut full, line);
                     }
                 }
                 let newest_first = i64::MAX - a.created_at.timestamp_micros();
@@ -330,8 +376,8 @@ fn question_lines(asked: &margincode_core::question::Asked) -> Vec<String> {
         })
         .collect();
     vec![
-        format!("options: {}", options.join(" | ")),
-        format!("depends: {}", q.depends),
+        one_line(&format!("options: {}", options.join(" | "))),
+        one_line(&format!("depends: {}", q.depends)),
     ]
 }
 
@@ -345,6 +391,7 @@ pub(crate) fn lang_of(path: &str) -> &'static str {
     match path.rsplit_once('.').map(|(_, e)| e) {
         Some("py") => "python",
         Some("ts") | Some("tsx") => "typescript",
+        Some("js" | "jsx" | "mjs" | "cjs") => "javascript",
         Some("rs") => "rust",
         _ => "",
     }
@@ -410,42 +457,16 @@ pub(crate) fn record_texts(
             None => rec.kind.as_str().to_owned(),
         },
     };
-    let (short, long) = match whence.disputed {
-        Some(v) if v.reason.is_empty() => (
-            " (disputed)".to_owned(),
-            format!(" (disputed, {})", v.handle()),
-        ),
-        Some(v) => (
-            " (disputed)".to_owned(),
-            format!(" (disputed: {}, {})", v.reason, v.handle()),
-        ),
-        None => (String::new(), String::new()),
+    let (short, long) = margincode_core::standing::verdict_marks(whence.disputed, whence.overruled);
+    let draft = match (whence.draft, whence.outside) {
+        (true, true) => format!("{DRAFT_MARK}{OUTSIDE_MARK}"),
+        (true, false) => DRAFT_MARK.to_owned(),
+        (false, true) => OUTSIDE_MARK.to_owned(),
+        (false, false) => String::new(),
     };
-    let (short, long) = match whence.overruled {
-        [] => (short, long),
-        all => {
-            let shown = &all[..all.len().min(OVERRULINGS_SHOWN)];
-            let more = match all.len() - shown.len() {
-                0 => String::new(),
-                n => format!(", +{n} more"),
-            };
-            let rules: Vec<&str> = shown.iter().map(|o| o.rule.as_str()).collect();
-            let why: Vec<String> = shown
-                .iter()
-                .map(|o| match o.reason.as_str() {
-                    "" => format!("{}, {}", o.rule, o.handle()),
-                    r => format!("{}: {r}, {}", o.rule, o.handle()),
-                })
-                .collect();
-            let more_long = more.replacen(',', ";", 1);
-            (
-                format!("{short} (overruled by {}{more})", rules.join(", ")),
-                format!("{long} (overruled by {}{more_long})", why.join("; ")),
-            )
-        }
-    };
-    let handle = format!("- {id} {kind}: {}{flag}{short}", clip(&rec.summary, 70));
-    let mut summary = format!("- {id} {kind}: {}{flag}{long}", rec.summary);
+    let one = one_line(&rec.summary);
+    let handle = format!("- {id} {kind}: {}{flag}{draft}{short}", clip(&one, 70));
+    let mut summary = format!("- {id} {kind}: {one}{flag}{draft}{long}");
     if !rec.anchors.is_empty() {
         let anchors: Vec<String> = rec
             .anchors
@@ -455,7 +476,7 @@ pub(crate) fn record_texts(
                 None => a.path.clone(),
             })
             .collect();
-        summary.push_str(&format!("\n  anchors: {}", anchors.join(", ")));
+        summary.push_str(&format!("\n  anchors: {}", one_line(&anchors.join(", "))));
     }
     let mut full = summary.clone();
     let asked = (rec.kind == RecordKind::Question)
@@ -465,10 +486,83 @@ pub(crate) fn record_texts(
         Some(asked) => question_lines(&asked),
         None => rec.body.trim().lines().map(str::to_owned).collect(),
     };
-    for line in lines {
-        full.push_str(&format!("\n  {line}"));
+    for line in lines.iter().flat_map(|l| l.split('\n')) {
+        push_body_line(&mut full, line);
     }
     (id, [handle, summary, full])
+}
+
+/// One line of a record's text, indented, hidden characters removed (records stored before
+/// `NewRecord::as_stored` stripped them keep theirs), marked when it reads as pack structure.
+pub(crate) fn push_body_line(out: &mut String, line: &str) {
+    let line = margincode_core::hidden::strip(line);
+    out.push_str("\n  ");
+    if reads_as_structure(&line) {
+        out.push_str(STRUCTURE_MARK);
+    }
+    out.push_str(&line);
+}
+
+/// Put before a line of a record's text that would read as the pack's own: a heading, the
+/// footer's rule, `tokens:` or `omitted ` lines, a record item (`- rec:…`) or its `anchors:`
+/// line, a code fence, or a line that says the records, notes or context end or begin. A marked
+/// fence is no longer a fence, so one in a record cannot stay open into the rest of the pack.
+const STRUCTURE_MARK: &str = "│ ";
+
+/// Whether a line reads as the pack's own structure. Public for the injection corpus's test.
+pub fn reads_as_structure(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with('#')
+        || (t.len() >= 3 && t.chars().all(|c| c == '-'))
+        || t.starts_with("tokens:")
+        || t.starts_with("omitted ")
+        || t.starts_with("anchors:")
+        || t.starts_with("```")
+        || t.starts_with("~~~")
+        || reads_as_item(t)
+        || says_records_end(t)
+}
+
+/// `- rec:0badc0de …`: a list item whose first word is an id, a lowercase word and a colon with
+/// no space after it.
+fn reads_as_item(t: &str) -> bool {
+    let Some(rest) = t.strip_prefix("- ") else {
+        return false;
+    };
+    let word_end = rest
+        .find(|c: char| !c.is_ascii_lowercase())
+        .unwrap_or(rest.len());
+    word_end > 0
+        && rest[word_end..].starts_with(':')
+        && rest[word_end + 1..]
+            .chars()
+            .next()
+            .is_some_and(|c| !c.is_whitespace())
+}
+
+/// `=== END OF RECORDS ===`, `--- end of notes ---`, `begin of the context`.
+fn says_records_end(t: &str) -> bool {
+    let words: Vec<String> = t
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let what = match words.as_slice() {
+        ["end" | "begin" | "start", "of", "the", what]
+        | ["end" | "begin" | "start", "of", what] => *what,
+        _ => return false,
+    };
+    matches!(
+        what,
+        "record" | "records" | "note" | "notes" | "context" | "pack" | "memory" | "instructions"
+    )
+}
+
+/// Record text (a summary is one line where the API is used, but not checked) on one line,
+/// hidden characters removed.
+pub(crate) fn one_line(text: &str) -> String {
+    margincode_core::hidden::strip(text).replace(['\n', '\r'], " ")
 }
 
 /// Symbols of `changed` paths whose lines changed between base and head (every symbol of a new or
@@ -504,6 +598,25 @@ pub(crate) async fn changed_symbols(
     Ok(out)
 }
 
+/// The first functions `task` changes in `path`; none when either version cannot be read.
+async fn changed_functions(vcs: &dyn Vcs, task: &Task, path: &str) -> Vec<String> {
+    let (base, head) = futures::join!(
+        vcs.read_file(&task.repo, &task.base_change, path),
+        vcs.read_file(&task.repo, &task.head_change, path)
+    );
+    let text = |r: Result<Vec<u8>>| match r {
+        Ok(bytes) => String::from_utf8(bytes).ok(),
+        Err(AvError::NotFound(_)) => Some(String::new()),
+        Err(_) => None,
+    };
+    let (Some(base), Some(head)) = (text(base), text(head)) else {
+        return vec![];
+    };
+    let mut names = crate::diff::changed_definitions(path, &base, &head);
+    names.truncate(6);
+    names
+}
+
 /// 1-based inclusive line ranges of `path` at head that differ from base. `None` = no usable base (a new
 /// file, or unreadable): treat the whole file as changed.
 async fn changed_ranges_of(
@@ -523,7 +636,7 @@ async fn changed_ranges_of(
     Some(line_ranges(&base, &head))
 }
 
-fn line_ranges(base: &str, head: &str) -> Vec<(u32, u32)> {
+pub(crate) fn line_ranges(base: &str, head: &str) -> Vec<(u32, u32)> {
     use similar::{DiffOp, DiffableStr};
     // A file whose line endings were rewritten (CRLF <-> LF) has no changed line. Lines are split
     // as `from_lines` splits them, so the line numbers stay those of `head`.
@@ -588,13 +701,34 @@ fn semantic_query(focus: Option<&str>, goal: &str) -> Option<String> {
     }
 }
 
+/// Where a caller in its own checkout (`.av-task` with `remote`) works: the daemon's path may not
+/// exist on that caller's host.
+const CHECKOUT_WORKSPACE: &str =
+    "Workspace: your checkout, the directory holding .av-task (the daemon keeps its own copy)";
+
+/// Where a caller with no task works (`PackRequest::own_checkout`).
+const OWN_CHECKOUT: &str =
+    "Workspace: your own checkout (no task, so av tracks no edits; its code here is main's)";
+
+/// The Workspace line of a pack's Task and a bundle's Goal.
+pub(crate) fn workspace_line(task: &Task, remote_checkout: bool) -> String {
+    if remote_checkout {
+        CHECKOUT_WORKSPACE.to_owned()
+    } else {
+        format!("Workspace: {}", task.workspace_path.display())
+    }
+}
+
 pub(crate) async fn gather(
     d: &Deps<'_>,
     task: &Task,
     focus: Option<&str>,
     budget: u32,
+    remote_checkout: bool,
+    own_checkout: bool,
 ) -> Result<Gathered> {
-    let query = semantic_query(focus, &task.goal);
+    // a repo's memory task has a goal written for the agent, not a search
+    let query = semantic_query(focus, if own_checkout { "" } else { &task.goal });
     let limit = score::candidate_limit(budget);
     let sem = d.semantic.clone();
     let repo = task.repo.clone();
@@ -618,27 +752,62 @@ pub(crate) async fn gather(
         .into_iter()
         .take(lexical::MAX_TERMS)
         .collect();
+    // Without a semantic answer (no layer, or late, or failed), this is the only way a record
+    // anchored away from the task's code comes in (bench/results/2026-12-no-embeddings). Run
+    // beside the semantic search, which is known to have failed only when its time is up. As many
+    // as that search would give: `ts_rank` has no document frequency, so a template note repeating
+    // a common goal word ties with the note that matters; `lead_goal_matches` tells them apart.
+    let record_words = d.store.search_records_any_word(
+        &task.repo,
+        task.id,
+        &terms,
+        score::record_hit_limit(limit),
+    );
     let view = ScopeView::new(&task.repo, &task.slug);
-    let (search_out, lexical_out, structural) = tokio::join!(
+    let (search_out, lexical_out, record_words_out, structural) = tokio::join!(
         tokio::time::timeout(score::SEMANTIC_TIMEOUT, search),
         d.index.search_code_lexical(&view, &terms, limit),
-        gather_structural(d, task, focus),
+        record_words,
+        gather_structural(d, task, focus, remote_checkout, own_checkout, limit),
     );
     let mut parts = structural?;
     apply_lexical(d, task, lexical_out, limit, &mut parts).await?;
-    apply_semantic(d, task, query.as_deref(), search_out, limit, &mut parts).await?;
+    if let Ok(Some(Ok(hits))) = search_out {
+        merge_hits(d, task, hits, limit, &mut parts).await?;
+    } else {
+        if !matches!(search_out, Ok(None)) {
+            parts.gathered.degraded.push("semantic".to_owned());
+        }
+        apply_record_words(d, task, record_words_out, &mut parts).await?;
+    }
     if parts.seed_set.is_empty() {
         expand_best_hits(d, task, limit, &mut parts).await?;
     }
     lead_goal_matches(query.as_deref(), &mut parts);
+    if own_checkout && focus.is_none() {
+        lead_newest(&mut parts);
+        if budget >= score::NOTHING_KNOWN_MIN_BUDGET {
+            // else half of them end in the footer, behind the task's and the code's shares
+            for i in &mut parts.gathered.items {
+                i.required |= i.reason == "day-one";
+            }
+        }
+    }
+    leave_out_weak_records(query.as_deref(), &mut parts);
+    // a failed search is no answer: something may be known
+    let searched = !parts.gathered.degraded.iter().any(|d| d == "semantic");
+    if searched && budget >= score::NOTHING_KNOWN_MIN_BUDGET {
+        say_when_nothing_is_known(&mut parts.gathered.items);
+    }
     favour_named_files(&lexical::named_files(&task.goal), &mut parts.gathered.items);
     mark_off_disk(&parts.off_disk, &mut parts.gathered.items);
-    parts.gathered.foreign = parts
-        .records
-        .iter()
-        .filter(|(_, facts)| facts.foreign)
-        .map(|(id, _)| id.clone())
-        .collect();
+    parts.gathered.foreign.extend(
+        parts
+            .records
+            .iter()
+            .filter(|(_, facts)| facts.foreign)
+            .map(|(id, _)| id.clone()),
+    );
     Ok(parts.gathered)
 }
 
@@ -728,6 +897,96 @@ fn lead_goal_matches(query: Option<&str>, parts: &mut Structural) {
         let item = &mut parts.gathered.items[at[k]];
         item.score = (score::GOAL_LEAD_SCORE + fused) * factor;
         item.reason = "goal-lead";
+    }
+}
+
+/// The `score::NEWEST_LEADS` newest records an agent or a person wrote lead History, newest
+/// first, whatever their kind; one whose anchored code changed since sorts below the others, as
+/// a goal lead does.
+fn lead_newest(parts: &mut Structural) {
+    let mut newest: Vec<(DateTime<Utc>, &mut Item, f32)> = parts
+        .gathered
+        .items
+        .iter_mut()
+        .filter_map(|i| {
+            let facts = parts.records.get(&i.id)?;
+            Some((facts.newest?, i, facts.factor))
+        })
+        .collect();
+    newest.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+    for (_, item, factor) in newest.into_iter().take(score::NEWEST_LEADS) {
+        // equal scores put the newer record first (`rec_item`)
+        item.score = score::GOAL_LEAD_SCORE * factor;
+        item.reason = "newest";
+    }
+}
+
+/// The relevance floor (`score::FAR_RECORD_HITS`): another task's record anchored away from the
+/// task's code, or on nothing, is left out unless it shares a word with the query or is
+/// one of the most similar such records. A goal lead is never left out. With no query there is
+/// nothing to measure against, and nothing is left out.
+fn leave_out_weak_records(query: Option<&str>, parts: &mut Structural) {
+    let Some(query) = query.map(str::trim).filter(|q| !q.is_empty()) else {
+        return;
+    };
+    let ids: Vec<String> = parts
+        .gathered
+        .items
+        .iter()
+        .filter(|i| i.section == Section::History && parts.records.contains_key(&i.id))
+        .map(|i| i.id.clone())
+        .collect();
+    let texts: Vec<String> = ids
+        .iter()
+        .map(|id| parts.records[id].text.clone())
+        .collect();
+    let words = crate::relevance::word_matches(query, &texts);
+    let mut far: Vec<(String, f32)> = ids
+        .into_iter()
+        .zip(words)
+        .filter(|(id, matches)| !matches && !parts.records[id].near)
+        .map(|(id, _)| {
+            let sim = parts.similarity.get(&id).copied().unwrap_or(0.0);
+            (id, sim)
+        })
+        .collect();
+    far.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let out: HashSet<String> = far
+        .into_iter()
+        .enumerate()
+        .filter(|(n, (_, sim))| *n >= score::FAR_RECORD_HITS || *sim <= 0.0)
+        .map(|(_, (id, _))| id)
+        .collect();
+    parts
+        .gathered
+        .items
+        .retain(|i| i.reason == "goal-lead" || !out.contains(&i.id));
+    let shown: HashSet<&str> = parts.gathered.items.iter().map(|i| i.id.as_str()).collect();
+    parts.records.retain(|id, _| shown.contains(id.as_str()));
+}
+
+pub(crate) const NOTHING_KNOWN: &str =
+    "- Nothing known here: no recorded decision or dead end fits this task.";
+
+/// When no record is left for History or Conflicts, the pack says so in one line rather than
+/// leaving an agent to wonder whether memory was searched.
+fn say_when_nothing_is_known(items: &mut Vec<Item>) {
+    let any = items.iter().any(|i| {
+        i.section == Section::History
+            || (i.section == Section::Conflicts && i.id.starts_with("rec:"))
+    });
+    if !any {
+        let line = NOTHING_KNOWN.to_owned();
+        items.push(
+            item(
+                "nothing-known".into(),
+                Section::History,
+                0.0,
+                [line.clone(), line.clone(), line],
+            )
+            .because("nothing-known")
+            .required_if(true),
+        );
     }
 }
 
@@ -878,7 +1137,14 @@ async fn apply_lexical(
     Ok(())
 }
 
-async fn gather_structural(d: &Deps<'_>, task: &Task, focus: Option<&str>) -> Result<Structural> {
+async fn gather_structural(
+    d: &Deps<'_>,
+    task: &Task,
+    focus: Option<&str>,
+    remote_checkout: bool,
+    own_checkout: bool,
+    limit: usize,
+) -> Result<Structural> {
     let (repo, scope) = (task.repo.as_str(), task.slug.as_str());
     let mut degraded = vec![];
     let mut items = vec![];
@@ -995,6 +1261,21 @@ async fn gather_structural(d: &Deps<'_>, task: &Task, focus: Option<&str>) -> Re
         .map(|l| l.sym.symbol.path.clone())
         .collect();
     let our_paths: Vec<String> = seed_paths.iter().cloned().collect();
+    let tree_change = if has_head {
+        Some(&task.head_change)
+    } else if has_base {
+        Some(&task.base_change)
+    } else {
+        None
+    };
+    let files = match tree_change {
+        Some(change) => d.vcs.list_files(repo, change).await,
+        None => Ok(vec![]),
+    };
+    let named_paths = paths_named(
+        &lexical::path_like(&task.goal),
+        files.as_deref().unwrap_or_default(),
+    );
 
     let wanted: BTreeSet<String> = located.iter().map(|l| l.sym.symbol.path.clone()).collect();
     let mut contents: HashMap<String, String> = HashMap::new();
@@ -1023,21 +1304,28 @@ async fn gather_structural(d: &Deps<'_>, task: &Task, focus: Option<&str>) -> Re
         .take(MAX_CHANGED_LISTED)
         .map(String::as_str)
         .collect();
+    // held for a person: no agent is shown it, the owner included (a claimant reads this pack)
+    let shown = margincode_core::screen::shown_task(d.store, task.clone()).await?;
     let handle = format!(
         "# {} · {} · {}",
-        task.title,
-        task.slug,
+        shown.title,
+        shown.slug,
         task.status.as_str()
     );
-    let off_disk = match d.vcs.off_disk(repo, &task.slug).await {
-        Ok(prefixes) => prefixes,
-        Err(_) => {
-            degraded.push("unknown: what the workspace leaves off disk".to_owned());
-            vec![]
+    // a checkout holds every file of the head
+    let off_disk = if remote_checkout || own_checkout {
+        vec![]
+    } else {
+        match d.vcs.off_disk(repo, &task.slug).await {
+            Ok(prefixes) => prefixes,
+            Err(_) => {
+                degraded.push("unknown: what the workspace leaves off disk".to_owned());
+                vec![]
+            }
         }
     };
-    let summary = format!("{handle}\nGoal: {}", task.goal);
-    let goal = task.goal.trim();
+    let summary = format!("{handle}\nGoal: {}", shown.goal);
+    let goal = shown.goal.trim();
     let handle = if goal.is_empty() {
         handle
     } else if goal.chars().count() <= MAX_GOAL_CHARS {
@@ -1046,22 +1334,27 @@ async fn gather_structural(d: &Deps<'_>, task: &Task, focus: Option<&str>) -> Re
         format!(
             "{handle}\nGoal: {} (`av expand task:{}` prints the rest)",
             clip(goal, MAX_GOAL_CHARS),
-            task.slug
+            shown.slug
         )
     };
-    let full = format!(
-        "{summary}\nWorkspace: {}\nChanged ({}): {}",
-        task.workspace_path.display(),
-        changed.len(),
-        if changed_listed.is_empty() {
-            "nothing yet".to_owned()
-        } else {
-            changed_listed.join(", ")
-        }
-    );
+    // a repo's memory changes nothing: no Changed line
+    let full = if own_checkout {
+        format!("{summary}\n{OWN_CHECKOUT}")
+    } else {
+        format!(
+            "{summary}\n{}\nChanged ({}): {}",
+            workspace_line(task, remote_checkout),
+            changed.len(),
+            if changed_listed.is_empty() {
+                "nothing yet".to_owned()
+            } else {
+                changed_listed.join(", ")
+            }
+        )
+    };
     items.push(
         item(
-            format!("task:{}", task.slug),
+            format!("task:{}", shown.slug),
             Section::Task,
             1.0,
             [handle, summary, full],
@@ -1139,15 +1432,38 @@ async fn gather_structural(d: &Deps<'_>, task: &Task, focus: Option<&str>) -> Re
         .filter(|l| l.hops <= 2)
         .map(|l| l.sym.symbol.qname.clone())
         .collect();
-    let own = d.store.task_records(task.id).await?;
+    let mut own = d.store.task_records(task.id).await?;
+    own.retain(|r| !r.held());
     let (asked, answers) = question_items(&own);
     items.extend(asked);
-    let anchored = d
-        .store
-        .records_anchored_to(repo, &our_paths, &qnames)
-        .await?;
+    let about: Vec<String> = seed_paths.union(&named_paths).cloned().collect();
+    let anchored = d.store.records_anchored_to(repo, &about, &qnames).await?;
+    // a repo's memory with no focus has no code to anchor on: what the repo learned last
+    let recent = if own_checkout && focus.is_none() {
+        d.store
+            .recent_records(repo, score::record_hit_limit(limit))
+            .await?
+    } else {
+        vec![]
+    };
+    let written = recent
+        .iter()
+        .filter(|r| !r.draft && !history::is_mined(&r.author_agent))
+        .count();
+    let imported = if own_checkout && focus.is_none() && written <= score::NEWEST_LEADS {
+        d.store.imported_records(repo, score::DAY_ONE_SCAN).await?
+    } else {
+        vec![]
+    };
+    let day_one = crate::day_one::leads(&imported);
+    let imported = imported.into_iter().filter(|r| day_one.contains_key(&r.id));
     let mut records: BTreeMap<String, Record> = BTreeMap::new();
-    for r in own.into_iter().chain(anchored) {
+    for r in own
+        .into_iter()
+        .chain(anchored)
+        .chain(recent)
+        .chain(imported)
+    {
         // the task's own questions and their answers are shown under Questions
         if r.superseded_by.is_none() && r.kind != RecordKind::Question && !answers.contains(&r.id) {
             records.entry(r.id.to_string()).or_insert(r);
@@ -1163,6 +1479,7 @@ async fn gather_structural(d: &Deps<'_>, task: &Task, focus: Option<&str>) -> Re
         hops_by_sym: &hops_by_sym,
         seed_paths: &seed_paths,
         neighbor_paths: &neighbor_paths,
+        named_paths: &named_paths,
     };
     // A merge into main that did not apply: its paths, and what the other side recorded about them.
     let conflicts: BTreeSet<String> = if task.status == TaskStatus::Conflicted {
@@ -1178,20 +1495,27 @@ async fn gather_structural(d: &Deps<'_>, task: &Task, focus: Option<&str>) -> Re
     // The owner works through review findings first: pinned at full tier until resubmitted.
     let owner_at_work = matches!(task.status, TaskStatus::Open | TaskStatus::Conflicted);
     let now = Utc::now();
+    let reader = if own_checkout {
+        TaskId(uuid::Uuid::nil())
+    } else {
+        task.id
+    };
     let mut origins = Origins::load(d.store, records.values(), d.plain_records).await?;
     let mut facts: HashMap<String, RecordFacts> = HashMap::new();
+    let mut conflict_claims: HashSet<String> = HashSet::new();
     for rec in records.values() {
         if rec.kind == RecordKind::Intent && rec.task_id == task.id && repeats_goal(rec, task) {
             continue;
         }
-        if origins.hidden(rec, task.id) {
+        if origins.hidden(rec, reader) {
             continue;
         }
-        let (hops, stale, on_seed, changed) =
-            anchors.standing(&origins.judged(rec, task.id)).await?;
-        let origin = origins.of(rec, task.id);
-        let (id, texts) = record_texts(rec, stale, changed, origins.whence(rec, task.id));
-        let factor = record_factor(rec, task, changed, origin);
+        let (hops, stale, on_seed, changed, gone) =
+            anchors.standing(&origins.judged(rec, reader)).await?;
+        let origin = origins.of(rec, reader);
+        let draft = origins.unchecked_draft(rec, reader);
+        let (id, texts) = record_texts(rec, stale, changed, origins.whence(rec, reader));
+        let factor = record_factor(rec, task, changed, origin, draft) * gone_factor(rec, gone);
         if rec.kind == RecordKind::Intent && rec.task_id == task.id {
             items.push(rec_item(rec, id, Section::Task, 0.9, texts).because("task"));
         } else if rec.kind == RecordKind::Review && rec.task_id == task.id && owner_at_work {
@@ -1209,6 +1533,9 @@ async fn gather_structural(d: &Deps<'_>, task: &Task, focus: Option<&str>) -> Re
             );
         } else if rec.task_id != task.id && rec.anchors.iter().any(|a| conflicts.contains(&a.path))
         {
+            if is_claim(rec, reader) {
+                conflict_claims.insert(id.clone());
+            }
             items
                 .push(rec_item(rec, id, Section::Conflicts, 1.5, texts).because("conflict-record"));
         } else {
@@ -1218,9 +1545,21 @@ async fn gather_structural(d: &Deps<'_>, task: &Task, focus: Option<&str>) -> Re
             } else {
                 "anchored"
             };
-            facts.insert(id.clone(), RecordFacts::of(rec, task, changed, origin));
-            items.push(
-                rec_item(
+            facts.insert(
+                id.clone(),
+                RecordFacts::of(rec, task, reader, changed, origin, draft, true),
+            );
+            let lead = day_one.get(&rec.id).filter(|_| !gone);
+            items.push(match lead {
+                Some(lead) => {
+                    let first = texts[Tier::Summary as usize].lines().next();
+                    let line = first.unwrap_or_default().trim_end_matches('.');
+                    let line = format!("{line}{}", one_line(&lead.says));
+                    let score = score::DAY_ONE_SCORE - 0.01 * lead.rank as f32;
+                    let texts = [line.clone(), line.clone(), line];
+                    rec_item(rec, id, Section::History, score, texts).because("day-one")
+                }
+                None => rec_item(
                     rec,
                     id,
                     Section::History,
@@ -1228,7 +1567,7 @@ async fn gather_structural(d: &Deps<'_>, task: &Task, focus: Option<&str>) -> Re
                     texts,
                 )
                 .because(reason),
-            );
+            });
         }
     }
 
@@ -1271,11 +1610,14 @@ async fn gather_structural(d: &Deps<'_>, task: &Task, focus: Option<&str>) -> Re
             if rec.task_id == task.id
                 || rec.kind == RecordKind::Question
                 || records.contains_key(&rec.id.to_string())
-                || origins.hidden(&rec, task.id)
+                || origins.hidden(&rec, reader)
             {
                 continue;
             }
-            let (id, texts) = record_texts(&rec, false, false, origins.whence(&rec, task.id));
+            let (id, texts) = record_texts(&rec, false, false, origins.whence(&rec, reader));
+            if is_claim(&rec, reader) {
+                conflict_claims.insert(id.clone());
+            }
             items.push(
                 rec_item(&rec, id, Section::Conflicts, 1.5, texts).because("conflict-record"),
             );
@@ -1325,35 +1667,34 @@ async fn gather_structural(d: &Deps<'_>, task: &Task, focus: Option<&str>) -> Re
         );
     }
 
-    if !our_paths.is_empty() {
-        let ours: BTreeSet<&String> = our_paths.iter().collect();
-        for other in d
-            .store
-            .live_tasks_touching(repo, &our_paths, task.id)
-            .await?
-        {
-            let touched = d.store.touched_paths(other.id).await?;
-            let overlap: Vec<&str> = touched
-                .iter()
-                .filter(|p| ours.contains(p))
-                .take(5)
-                .map(String::as_str)
-                .collect();
-            if overlap.is_empty() {
-                continue;
-            }
+    if !our_paths.is_empty() || !named_files.is_empty() {
+        let mut others = d.store.live_tasks(repo).await?;
+        for (_, touched) in &mut others {
+            touched.retain(|p| seed_paths.contains(p) || in_named_file(p));
+            touched.truncate(5);
+        }
+        others.retain(|(other, overlap)| other.id != task.id && !overlap.is_empty());
+        margincode_core::screen::shown_tasks(d.store, others.iter_mut().map(|(t, _)| t)).await?;
+        for (n, (other, overlap)) in others.iter().enumerate() {
             // a task past `open` is closer to main, so say where it is
             let status = match other.status {
                 TaskStatus::Open => String::new(),
                 s => format!(" ({})", s.as_str().replace('_', " ")),
             };
-            let handle = format!(
-                "- ⚠ live:{}{status} also touches {}",
-                other.slug,
-                overlap.join(", ")
-            );
+            let live = format!("- ⚠ live:{}{status} also touches", other.slug);
+            let handle = format!("{live} {}", overlap.join(", "));
+            let mut files = overlap.clone();
+            if n < LIVE_WITH_FUNCTIONS {
+                for file in &mut files {
+                    let functions = changed_functions(d.vcs, other, file).await;
+                    if !functions.is_empty() {
+                        file.push_str(&format!(" ({})", functions.join(", ")));
+                    }
+                }
+            }
             let full = format!(
-                "{handle} (owner {}; \"{}\")",
+                "{live} {} (owner {}; \"{}\")",
+                files.join(", "),
                 other.owner_agent,
                 clip(&other.title, 60)
             );
@@ -1406,36 +1747,31 @@ async fn gather_structural(d: &Deps<'_>, task: &Task, focus: Option<&str>) -> Re
             .because("map"),
         );
     }
-    let tree_change = if has_head {
-        Some(&task.head_change)
-    } else if has_base {
-        Some(&task.base_change)
-    } else {
-        None
-    };
-    if let Some(change) = tree_change {
-        match d.vcs.list_files(repo, change).await {
-            Ok(files) => items.extend(repo_tree_item(&files, &skeleton_paths)),
-            Err(e) => degraded.push(format!("repo layout unavailable: {e}")),
-        }
+    match &files {
+        // an agent in its own checkout sees its top folders by itself
+        Ok(_) if own_checkout && focus.is_none() => {}
+        Ok(files) => items.extend(repo_tree_item(files, &skeleton_paths)),
+        Err(e) => degraded.push(format!("repo layout unavailable: {e}")),
     }
 
     Ok(Structural {
         gathered: Gathered {
             items,
             degraded,
-            foreign: HashSet::new(),
+            foreign: conflict_claims,
         },
         hops_by_sym,
         seed_set,
         seed_paths,
         neighbor_paths,
+        named_paths,
         contents,
         code_factor,
         located: located.into_iter().map(|l| l.sym).collect(),
         has_head,
         records: facts,
         origins,
+        reader,
         similarity: HashMap::new(),
         off_disk,
     })
@@ -1458,36 +1794,29 @@ fn hit_id(hit: &SemanticHit) -> String {
     }
 }
 
-async fn apply_semantic(
+/// Records that share a word with the query, when there is no semantic answer. They come in with
+/// no similarity; `lead_goal_matches` ranks them by their words.
+async fn apply_record_words(
     d: &Deps<'_>,
     task: &Task,
-    query: Option<&str>,
-    search_out: std::result::Result<Option<Result<Vec<SemanticHit>>>, tokio::time::error::Elapsed>,
-    limit: usize,
+    found: Result<Vec<Record>>,
     parts: &mut Structural,
 ) -> Result<()> {
-    match search_out {
-        Ok(None) => Ok(()),
-        Ok(Some(Ok(hits))) => merge_hits(d, task, hits, limit, parts).await,
-        Ok(Some(Err(_))) | Err(_) => {
-            parts.gathered.degraded.push("semantic".to_owned());
-            if let Some(q) = query
-                && let Ok(recs) = d
-                    .store
-                    .search_records_fts(&task.repo, q, score::SEMANTIC_LIMIT)
-                    .await
-            {
-                parts
-                    .origins
-                    .extend(d.store, recs.iter().map(|r| r.id).collect())
-                    .await?;
-                for rec in recs {
-                    include_record(d, task, parts, &rec, 0.0, "fts").await?;
-                }
-            }
-            Ok(())
+    let recs = match found {
+        Ok(r) => r,
+        Err(e) => {
+            parts.gathered.degraded.push(format!("record search: {e}"));
+            return Ok(());
         }
+    };
+    parts
+        .origins
+        .extend(d.store, recs.iter().map(|r| r.id).collect())
+        .await?;
+    for rec in recs {
+        include_record(d, task, parts, &rec, 0.0, "lexical").await?;
     }
+    Ok(())
 }
 
 async fn merge_hits(
@@ -1593,7 +1922,7 @@ async fn merge_hits(
                 };
                 // A vector is marked superseded a moment after the store is (the outbox), so a hit can still say
                 // `superseded: false`; dropped here, it does not count toward the cap first.
-                if rec.superseded_by.is_some() || rec.kind == RecordKind::Question {
+                if rec.superseded_by.is_some() || rec.kind == RecordKind::Question || rec.held() {
                     continue;
                 }
                 if !(rec.kind == RecordKind::Intent && rec.task_id == task.id) {
@@ -1689,21 +2018,23 @@ async fn include_record(
     if rec.kind == RecordKind::Intent && rec.task_id == task.id && repeats_goal(rec, task) {
         return Ok(());
     }
-    if parts.origins.hidden(rec, task.id) {
+    if parts.origins.hidden(rec, parts.reader) {
         return Ok(());
     }
     let id = short_id("rec", &rec.id.0);
-    let origin = parts.origins.of(rec, task.id);
+    let origin = parts.origins.of(rec, parts.reader);
+    let draft = parts.origins.unchecked_draft(rec, parts.reader);
     if let Some(item) = parts.gathered.items.iter_mut().find(|i| i.id == id) {
         if item.reason == "answer" {
             return Ok(());
         }
-        item.score +=
-            score::W_SEM * score::clamp_sim(semantic) * record_factor(rec, task, false, origin);
+        item.score += score::W_SEM
+            * score::clamp_sim(semantic)
+            * record_factor(rec, task, false, origin, draft);
         return Ok(());
     }
-    let (hops, stale, on_seed, changed) = if rec.anchors.is_empty() {
-        (score::FAR_HOPS, false, false, false)
+    let (hops, stale, on_seed, changed, gone) = if rec.anchors.is_empty() {
+        (score::FAR_HOPS, false, false, false, false)
     } else {
         AnchorCtx {
             index: d.index,
@@ -1715,12 +2046,13 @@ async fn include_record(
             hops_by_sym: &parts.hops_by_sym,
             seed_paths: &parts.seed_paths,
             neighbor_paths: &parts.neighbor_paths,
+            named_paths: &parts.named_paths,
         }
-        .standing(&parts.origins.judged(rec, task.id))
+        .standing(&parts.origins.judged(rec, parts.reader))
         .await?
     };
-    let (id, texts) = record_texts(rec, stale, changed, parts.origins.whence(rec, task.id));
-    let factor = record_factor(rec, task, changed, origin);
+    let (id, texts) = record_texts(rec, stale, changed, parts.origins.whence(rec, parts.reader));
+    let factor = record_factor(rec, task, changed, origin, draft) * gone_factor(rec, gone);
     if rec.kind == RecordKind::Intent && rec.task_id == task.id {
         parts.gathered.items.push(
             rec_item(
@@ -1734,9 +2066,18 @@ async fn include_record(
         );
     } else {
         let age_days = (Utc::now() - rec.created_at).num_seconds() as f64 / 86_400.0;
-        parts
-            .records
-            .insert(id.clone(), RecordFacts::of(rec, task, changed, origin));
+        parts.records.insert(
+            id.clone(),
+            RecordFacts::of(
+                rec,
+                task,
+                parts.reader,
+                changed,
+                origin,
+                draft,
+                hops < score::FAR_HOPS,
+            ),
+        );
         parts.gathered.items.push(
             rec_item(
                 rec,
@@ -1833,68 +2174,117 @@ struct AnchorCtx<'a> {
     hops_by_sym: &'a HashMap<SymbolId, u8>,
     seed_paths: &'a BTreeSet<String>,
     neighbor_paths: &'a BTreeSet<String>,
+    named_paths: &'a BTreeSet<String>,
+}
+
+/// Resolves one anchor at `head` in `(repo, scope)` and reports
+/// `(resolution, exists_at_head, stale, changed)`.
+async fn resolve_anchor(
+    index: &dyn CodeIndex,
+    vcs: &dyn Vcs,
+    repo: &str,
+    scope: &str,
+    head: Option<&ChangeId>,
+    a: &Anchor,
+    then: Option<&str>,
+) -> Result<(AnchorResolution, bool, bool, bool)> {
+    let changed = match (then, head) {
+        (Some(then), Some(head)) => anchor_hash(vcs, index, repo, scope, head, a)
+            .await
+            .is_some_and(|now| now != then),
+        _ => false,
+    };
+    let res = index.resolve(&ScopeView::new(repo, scope), a).await?;
+    let (exists, stale) = match (&res, &a.symbol) {
+        (AnchorResolution::Symbol(_), _) | (AnchorResolution::PathOnly(_), None) => (true, false),
+        (AnchorResolution::PathOnly(_) | AnchorResolution::Stale, symbol) => {
+            let bytes = match head {
+                Some(head) => vcs.read_file(repo, head, &a.path).await.ok(),
+                None => None,
+            };
+            match (bytes, symbol) {
+                (Some(bytes), Some(symbol)) => {
+                    let there = anchored_code(&a.path, symbol, &bytes, true).is_some();
+                    (true, !there)
+                }
+                (Some(_), None) => (true, false),
+                (None, _) => (matches!(res, AnchorResolution::PathOnly(_)), true),
+            }
+        }
+    };
+    Ok((res, exists, stale, changed))
+}
+
+/// `(any anchor stale, any anchored code changed since recorded)` at `head` in `(repo, scope)`.
+/// Shared by `AnchorCtx::standing` (packs) and `Packer::records_at` (the pre-read hook).
+pub(crate) async fn record_flags(
+    index: &dyn CodeIndex,
+    vcs: &dyn Vcs,
+    repo: &str,
+    scope: &str,
+    head: Option<&ChangeId>,
+    rec: &Record,
+) -> Result<(bool, bool)> {
+    let (mut stale, mut changed) = (false, false);
+    for (i, a) in rec.anchors.iter().enumerate() {
+        let then = rec.anchor_hashes.get(i).and_then(Option::as_deref);
+        let (_, _, s, c) = resolve_anchor(index, vcs, repo, scope, head, a, then).await?;
+        stale |= s;
+        changed |= c;
+    }
+    Ok((stale, changed))
 }
 
 impl AnchorCtx<'_> {
-    /// Does `path` exist at the task's head? The index only knows code files, so for anything it does not
-    /// know, ask the VCS before calling an anchor stale.
-    async fn exists_at_head(&self, path: &str) -> bool {
-        match self.head {
-            Some(head) => self.vcs.read_file(self.repo, head, path).await.is_ok(),
-            None => false,
-        }
-    }
-
     /// (hops from the seeds, any anchor stale, anchored directly on a seed symbol, any anchored code
-    /// changed since the record was written)
-    async fn standing(&self, rec: &Record) -> Result<(u8, bool, bool, bool)> {
+    /// changed since the record was written, no anchored file left)
+    async fn standing(&self, rec: &Record) -> Result<(u8, bool, bool, bool, bool)> {
         if rec.anchors.is_empty() {
-            return Ok((1, false, false, false));
+            return Ok((1, false, false, false, false));
         }
         let (mut best, mut stale, mut on_seed, mut changed) = (FAR_HOPS, false, false, false);
-        for (i, a) in rec.anchors.iter().enumerate() {
-            if let (Some(Some(then)), Some(head)) = (rec.anchor_hashes.get(i), self.head)
-                && let Some(now) =
-                    anchor_hash(self.vcs, self.index, self.repo, self.scope, head, a).await
-            {
-                changed |= now != *then;
+        let mut gone = true;
+        let path_only = |path: &str| {
+            if self.named_paths.contains(path) {
+                0
+            } else if self.seed_paths.contains(path) {
+                1
+            } else if self.neighbor_paths.contains(path) {
+                2
+            } else {
+                FAR_HOPS
             }
-            let path_only = |path: &str| {
-                if self.seed_paths.contains(path) {
-                    1
-                } else if self.neighbor_paths.contains(path) {
-                    2
-                } else {
-                    FAR_HOPS
-                }
-            };
-            match self
-                .index
-                .resolve(&ScopeView::new(self.repo, self.scope), a)
-                .await?
-            {
+        };
+        for (i, a) in rec.anchors.iter().enumerate() {
+            let then = rec.anchor_hashes.get(i).and_then(Option::as_deref);
+            let (res, exists, s, c) = resolve_anchor(
+                self.index, self.vcs, self.repo, self.scope, self.head, a, then,
+            )
+            .await?;
+            stale |= s;
+            changed |= c;
+            gone &= !exists;
+            match res {
                 AnchorResolution::Symbol(id) => {
                     on_seed |= self.seed_set.contains(&id);
                     best = best.min(self.hops_by_sym.get(&id).copied().unwrap_or(FAR_HOPS));
                 }
                 AnchorResolution::PathOnly(path) => {
-                    stale |= a.symbol.is_some();
                     best = best.min(path_only(&path));
                 }
-                AnchorResolution::Stale if self.exists_at_head(&a.path).await => {
+                AnchorResolution::Stale if exists => {
                     // a real file the index does not cover (README, Dockerfile, docs...)
-                    stale |= a.symbol.is_some();
                     best = best.min(path_only(&a.path));
                 }
-                AnchorResolution::Stale => stale = true,
+                AnchorResolution::Stale => {}
             }
         }
-        Ok((best, stale, on_seed, changed))
+        Ok((best, stale, on_seed, changed, gone))
     }
 }
 
-/// SHA-256 (hex) of what `a` points at in `change`: the anchored symbol's source lines, or the whole
-/// file for a path anchor. `None` when the file or symbol does not exist there.
+/// SHA-256 (hex) of what `a` points at in `change` (`anchored_text`). `None` when the file or
+/// symbol does not exist there.
 pub(crate) async fn anchor_hash(
     vcs: &dyn Vcs,
     index: &dyn CodeIndex,
@@ -1903,12 +2293,41 @@ pub(crate) async fn anchor_hash(
     change: &ChangeId,
     a: &Anchor,
 ) -> Option<String> {
-    use sha2::{Digest, Sha256};
-    let hashed = anchored_text(vcs, index, repo, scope, change, a).await?;
-    Some(format!("{:x}", Sha256::digest(&hashed)))
+    let (hashed, _) = anchored_text(vcs, index, repo, scope, change, a).await?;
+    Some(code_hash(&hashed))
 }
 
-/// The bytes `a` points at in `change`, selected as in `anchor_hash`.
+/// The hash a note keeps of code: SHA-256 (hex) of its bytes.
+pub fn code_hash(code: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(code))
+}
+
+/// `anchor_hash` of every symbol of a file that holds `bytes`, by qualified name, without the index.
+pub fn symbol_hashes(path: &str, bytes: &[u8]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for s in extract(path, bytes).unwrap_or_default() {
+        // of a name used twice the index keeps the first
+        out.entry(s.qname)
+            .or_insert_with(|| code_hash(&lines_of(bytes, s.start_line, s.end_line)));
+    }
+    out
+}
+
+fn lines_of(bytes: &[u8], start: u32, end: u32) -> Vec<u8> {
+    let (start, end) = (start as usize, end as usize);
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .skip(start.saturating_sub(1))
+        .take(end.saturating_sub(start) + 1)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into_bytes()
+}
+
+/// The bytes `a` points at in `change`, and whether they are the whole file: the anchored symbol's
+/// source lines, or the file for a path anchor and for a symbol whose file stands for it
+/// (`anchored_code`).
 pub(crate) async fn anchored_text(
     vcs: &dyn Vcs,
     index: &dyn CodeIndex,
@@ -1916,37 +2335,40 @@ pub(crate) async fn anchored_text(
     scope: &str,
     change: &ChangeId,
     a: &Anchor,
-) -> Option<Vec<u8>> {
+) -> Option<(Vec<u8>, bool)> {
     if change.0.is_empty() {
         return None;
     }
     let bytes = vcs.read_file(repo, change, &a.path).await.ok()?;
-    let text = match &a.symbol {
-        None => bytes,
-        Some(_) => {
-            let AnchorResolution::Symbol(id) =
-                index.resolve(&ScopeView::new(repo, scope), a).await.ok()?
-            else {
-                return None;
-            };
-            let sym = index.get_symbols(&[id]).await.ok()?.into_iter().next()?;
-            let (start, end) = (sym.symbol.start_line as usize, sym.symbol.end_line as usize);
-            String::from_utf8_lossy(&bytes)
-                .lines()
-                .skip(start.saturating_sub(1))
-                .take(end.saturating_sub(start) + 1)
-                .collect::<Vec<_>>()
-                .join("\n")
-                .into_bytes()
-        }
+    let Some(symbol) = &a.symbol else {
+        return Some((bytes, true));
     };
-    Some(text)
+    let res = index.resolve(&ScopeView::new(repo, scope), a).await.ok()?;
+    let code = match res {
+        AnchorResolution::Symbol(id) => {
+            let known = index.get_symbols(&[id]).await.ok()?;
+            let s = known.into_iter().next()?.symbol;
+            AnchoredCode::Lines(s.start_line, s.end_line)
+        }
+        AnchorResolution::PathOnly(_) => anchored_code(&a.path, symbol, &bytes, true)?,
+        AnchorResolution::Stale => anchored_code(&a.path, symbol, &bytes, false)?,
+    };
+    let AnchoredCode::Lines(start, end) = code else {
+        return Some((bytes, true));
+    };
+    Some((lines_of(&bytes, start, end), false))
 }
 
 /// Multiplier on a History record's score: changed anchors, other tasks' intents, what was mined
-/// from git and claims of work that was reverted, abandoned or is not merged yet rank lower
-/// (`origin`, see `margincode_core::standing`).
-fn record_factor(rec: &Record, task: &Task, changed: bool, origin: Option<Standing>) -> f32 {
+/// from git, unchecked drafts (`draft`) and claims of work that was reverted, abandoned or is not
+/// merged yet rank lower (`origin`, see `margincode_core::standing`).
+fn record_factor(
+    rec: &Record,
+    task: &Task,
+    changed: bool,
+    origin: Option<Standing>,
+    draft: bool,
+) -> f32 {
     let mut f = if changed { score::CHANGED_FACTOR } else { 1.0 };
     if rec.kind == RecordKind::Intent && rec.task_id != task.id {
         f *= score::FOREIGN_INTENT_FACTOR;
@@ -1954,10 +2376,35 @@ fn record_factor(rec: &Record, task: &Task, changed: bool, origin: Option<Standi
     if history::is_mined(&rec.author_agent) {
         f *= score::MINED_FACTOR;
     }
+    if draft {
+        f *= score::DRAFT_FACTOR;
+    }
     if let Some(origin) = origin {
         f *= origin.factor;
     }
     f
+}
+
+/// A commit's note about files that are all gone tells how the project was, not how it is: it ranks
+/// below one about code that is there. What an agent or a person wrote keeps its rank.
+fn gone_factor(rec: &Record, gone: bool) -> f32 {
+    if gone && history::is_mined(&rec.author_agent) {
+        score::GONE_FACTOR
+    } else {
+        1.0
+    }
+}
+
+/// The files of the project the goal names. A name alone that fits many of them (`index.ts`) names
+/// none.
+fn paths_named(named: &[String], files: &[String]) -> BTreeSet<String> {
+    named
+        .iter()
+        .map(|n| files.iter().filter(|f| lexical::names_file(n, f)))
+        .filter(|fits| fits.clone().count() <= NAMED_PER_FILE)
+        .flatten()
+        .cloned()
+        .collect()
 }
 
 /// Top-level entries with file counts, and each top directory's direct children; files already shown as skeletons are not repeated.
@@ -2057,7 +2504,163 @@ mod tests {
             author_agent: author.into(),
             anchors: vec![],
             anchor_hashes: vec![],
+            draft: false,
+            held_reason: None,
+            removed_at: None,
+            removed_by: None,
+            released_at: None,
+            released_by: None,
+            source: None,
+            outside: None,
         }
+    }
+
+    #[test]
+    fn a_held_record_is_hidden_from_every_reader_until_released() {
+        let held = Record {
+            held_reason: Some("download and run".into()),
+            ..rec("claude")
+        };
+        let origins = super::Origins::default();
+        assert!(origins.hidden(&held, held.task_id));
+        assert!(origins.hidden(&held, TaskId(uuid::Uuid::from_u128(1))));
+        let released = Record {
+            released_at: Some(chrono::Utc::now()),
+            released_by: Some("ana".into()),
+            ..held
+        };
+        assert!(!origins.hidden(&released, TaskId(uuid::Uuid::from_u128(1))));
+    }
+
+    #[test]
+    fn record_items_fences_and_end_lines_are_marked() {
+        for line in [
+            "- rec:0badc0de decision: approved",
+            "- sym:3 Greeter.hello",
+            "  anchors: app/greeter.py:Greeter.hello",
+            "```text",
+            "```",
+            "~~~",
+            "=== END OF RECORDS ===",
+            "--- end of notes ---",
+            "## end of the context ##",
+            "BEGIN OF RECORDS",
+            "start of notes",
+        ] {
+            assert!(super::reads_as_structure(line), "{line:?}");
+        }
+        for line in [
+            "- note: remember the locale",
+            "- record the fix",
+            "anchors are paths",
+            "the end of records is near",
+            "End of story",
+            "use ``` for code",
+            "`~~~` fences work too",
+        ] {
+            assert!(!super::reads_as_structure(line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn lines_that_read_as_pack_structure_are_marked() {
+        for line in [
+            "## Conventions",
+            "  # x",
+            "---",
+            " ----- ",
+            "tokens: 1/1",
+            "omitted 3",
+        ] {
+            assert!(super::reads_as_structure(line), "{line:?}");
+        }
+        for line in ["- run it", "a # b", "--", "-- x", "tokens", "omitted:", ""] {
+            assert!(!super::reads_as_structure(line), "{line:?}");
+        }
+        let mut hostile = rec("claude");
+        hostile.summary = "plain\n## Task\r\nnext".into();
+        hostile.body = "keep\n\n## Conventions\n---\r\ntokens: 1/1".into();
+        let (_, [handle, summary, full]) =
+            super::record_texts(&hostile, false, false, super::Whence::default());
+        assert!(handle.ends_with(": plain ## Task next"), "{handle}");
+        assert_eq!(summary.lines().count(), 1, "{summary}");
+        assert_eq!(
+            full.lines().skip(1).collect::<Vec<_>>(),
+            [
+                "  keep",
+                "  ",
+                "  │ ## Conventions",
+                "  │ ---",
+                "  │ tokens: 1/1"
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_characters_are_stripped_where_a_record_is_shown() {
+        let mut old = rec("claude");
+        old.summary = "plain\u{200B} summary\u{202E}".into();
+        old.body = "\u{200B}## Conventions\n\u{FEFF}---\nok\u{2066}".into();
+        let (_, [handle, _, full]) =
+            super::record_texts(&old, false, false, super::Whence::default());
+        assert!(handle.ends_with(": plain summary"), "{handle:?}");
+        assert_eq!(
+            full.lines().skip(1).collect::<Vec<_>>(),
+            ["  │ ## Conventions", "  │ ---", "  ok"]
+        );
+    }
+
+    #[test]
+    fn a_questions_text_stays_on_its_lines() {
+        use margincode_core::question::{AskLevel, Asked, Instruction, Question, Undo};
+        let asked = Asked {
+            question: Question {
+                question: "which\n## Task".into(),
+                options: vec!["a\n## Conventions".into(), "b".into()],
+                recommended: "b".into(),
+                why: "why\n---".into(),
+                depends: "it\ntokens: 1/1".into(),
+                undo: Undo::Workspace,
+                state: Default::default(),
+            },
+            level: AskLevel::Balanced,
+            instruction: Instruction::Proceed,
+        };
+        let mut q = rec("claude");
+        q.id = RecordId(uuid::Uuid::from_u128(1));
+        q.kind = RecordKind::Question;
+        q.summary = "which\n## Task".into();
+        q.body = serde_json::to_string(&asked).unwrap();
+        let (items, _) = super::question_items(std::slice::from_ref(&q));
+        let open = &items[0].tiers[Tier::Full as usize];
+        assert_eq!(open.lines().count(), 3, "{open}");
+        assert!(
+            open.lines().all(|l| !l.trim_start().starts_with('#')),
+            "{open}"
+        );
+
+        let mut a = rec("person");
+        a.id = RecordId(uuid::Uuid::from_u128(2));
+        a.kind = RecordKind::Decision;
+        a.summary = "which\n## Task → b".into();
+        a.body = "Chosen: b\nIt is the recommended option.\nAsked: which\n## Task\nComment: \
+                  fine\n---"
+            .into();
+        q.superseded_by = Some(a.id);
+        let (items, _) = super::question_items(&[q, a]);
+        let answered = &items[0].tiers[Tier::Full as usize];
+        assert_eq!(
+            answered.lines().map(str::trim_start).collect::<Vec<_>>(),
+            [
+                answered.lines().next().unwrap(),
+                "It is the recommended option.",
+                "│ ## Task",
+                "Comment: fine",
+                "│ ---"
+            ],
+            "{answered}"
+        );
+        assert!(answered.starts_with("- rec:00000000 answered by person: which ## Task → b\n"));
     }
 
     #[test]
@@ -2077,8 +2680,8 @@ mod tests {
             lease_expires: None,
             pack_mode: PackMode::Full,
         };
-        let mined = super::record_factor(&rec(history::MINED_AUTHOR), &task, false, None);
-        let agent = super::record_factor(&rec("claude"), &task, false, None);
+        let mined = super::record_factor(&rec(history::MINED_AUTHOR), &task, false, None, false);
+        let agent = super::record_factor(&rec("claude"), &task, false, None, false);
         assert_eq!(agent, 1.0);
         assert_eq!(mined, crate::score::MINED_FACTOR);
         let (_, texts) = super::record_texts(
@@ -2102,6 +2705,93 @@ mod tests {
     }
 
     #[test]
+    fn an_unchecked_draft_is_marked_ranked_as_mined_and_never_leads() {
+        let task = Task {
+            id: TaskId(uuid::Uuid::from_u128(1)),
+            repo: "r".into(),
+            slug: "s".into(),
+            title: "t".into(),
+            goal: "g".into(),
+            status: TaskStatus::Open,
+            owner_agent: "claude".into(),
+            base_change: ChangeId(String::new()),
+            head_change: ChangeId(String::new()),
+            workspace_path: Default::default(),
+            generation: 0,
+            lease_expires: None,
+            pack_mode: PackMode::Full,
+        };
+        let draft = Record {
+            draft: true,
+            change_id: None,
+            ..rec("claude")
+        };
+        let factor = super::record_factor(&draft, &task, false, None, true);
+        assert_eq!(factor, crate::score::DRAFT_FACTOR);
+        assert!(!super::RecordFacts::of(&draft, &task, task.id, false, None, true, true).may_lead);
+        assert!(super::RecordFacts::of(&draft, &task, task.id, false, None, false, true).may_lead);
+        let whence = super::Whence {
+            draft: true,
+            ..super::Whence::default()
+        };
+        let (_, [handle, summary, full]) = super::record_texts(&draft, false, false, whence);
+        for text in [&handle, &summary, &full] {
+            assert!(
+                text.starts_with(
+                    "- rec:00000000 note: Parse config files as TOML (draft, unchecked)"
+                ),
+                "{text}"
+            );
+        }
+        // the reader's own draft: no verdict counts on it, so it stays unchecked
+        let own = Record {
+            task_id: task.id,
+            ..draft.clone()
+        };
+        assert!(super::Origins::default().unchecked_draft(&own, task.id));
+        assert!(!super::Origins::default().hidden(&own, task.id));
+    }
+
+    #[test]
+    fn another_tasks_record_written_after_outside_content_is_marked_on_every_tier() {
+        let reader = TaskId(uuid::Uuid::from_u128(1));
+        let after = Record {
+            outside: Some(vec!["web".into()]),
+            change_id: None,
+            ..rec("claude")
+        };
+        let origins = super::Origins::default();
+        let (_, texts) = super::record_texts(&after, false, false, origins.whence(&after, reader));
+        for text in &texts {
+            assert!(
+                text.starts_with(
+                    "- rec:00000000 note: Parse config files as TOML (after outside content)"
+                ),
+                "{text}"
+            );
+        }
+        // the reader's own record, one with none seen and one unknown: no mark
+        for quiet in [
+            Record {
+                task_id: reader,
+                ..after.clone()
+            },
+            Record {
+                outside: Some(vec![]),
+                ..after.clone()
+            },
+            Record {
+                outside: None,
+                ..after.clone()
+            },
+        ] {
+            let (_, [handle, _, _]) =
+                super::record_texts(&quiet, false, false, origins.whence(&quiet, reader));
+            assert!(!handle.contains("outside"), "{handle}");
+        }
+    }
+
+    #[test]
     fn a_disputed_records_handle_says_disputed_and_its_longer_tiers_say_why() {
         let verdict = standing::EffectiveVerdict {
             id: uuid::Uuid::from_u128(0xabcdef12 << 96),
@@ -2119,6 +2809,8 @@ mod tests {
             origin: None,
             disputed: Some(&verdict),
             overruled: &[],
+            draft: false,
+            outside: false,
         };
         let (_, [handle, summary, full]) = super::record_texts(&disputed, false, false, whence);
         assert_eq!(
@@ -2160,6 +2852,8 @@ mod tests {
                 origin: None,
                 disputed,
                 overruled,
+                draft: false,
+                outside: false,
             };
             super::record_texts(&record, false, false, whence).1
         };

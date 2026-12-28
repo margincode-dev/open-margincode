@@ -11,6 +11,7 @@ use margincode_core::{
     AgentFamily, Anchor, AvError, ChangeId, Convention, HandoffState, MergeOutcome, MergeState,
     NewRecord, RecordId, RecordKind, Result, Task, TaskId, TaskStatus, Verdict,
 };
+use margincode_core::{hidden, private};
 use margincode_pack::BundleRequest;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -58,9 +59,11 @@ pub(crate) async fn fence(st: &AppState, task: &Task, headers: &HeaderMap) -> Re
 
 /// Whether the task explains itself (besides its intent, at least one decision, attempt, note or
 /// handoff record with a summary), and its changed symbols that no record of the task anchors to
-/// (by symbol or by file), sorted.
-pub(crate) async fn coverage(st: &AppState, task: &Task) -> Result<(bool, Vec<String>)> {
-    let records = st.store.task_records(task.id).await?;
+/// (by symbol or by file), as anchors sorted by symbol, then path. A draft explains nothing and
+/// covers nothing: it is av's copy of what the agent said, not a record the agent wrote.
+pub(crate) async fn coverage(st: &AppState, task: &Task) -> Result<(bool, Vec<Anchor>)> {
+    let mut records = st.store.task_records(task.id).await?;
+    records.retain(|r| !r.draft);
     let explained = records.iter().any(|r| {
         matches!(
             r.kind,
@@ -100,22 +103,38 @@ pub(crate) async fn coverage(st: &AppState, task: &Task) -> Result<(bool, Vec<St
             changed.push(s);
         }
     }
-    let unrecorded: Vec<String> = changed
+    let unrecorded: Vec<Anchor> = changed
         .into_iter()
         .filter(|s| {
             !anchored_syms.contains(&s.symbol.qname) && !anchored_paths.contains(&s.symbol.path)
         })
-        .map(|s| s.symbol.qname)
+        .map(|s| (s.symbol.qname, s.symbol.path))
         .collect::<BTreeSet<_>>()
         .into_iter()
+        .map(|(qname, path)| Anchor {
+            path,
+            symbol: Some(qname),
+        })
         .collect();
     Ok((explained, unrecorded))
+}
+
+/// The symbols of `anchors` (as `coverage` answers them), each once, in order.
+fn names(anchors: &[Anchor]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for name in anchors.iter().filter_map(|a| a.symbol.clone()) {
+        if out.last() != Some(&name) {
+            out.push(name);
+        }
+    }
+    out
 }
 
 /// The submit and handoff gate: the task must explain itself (`coverage`). Returns the changed
 /// symbols that no record of the task anchors to; the refusal lists them too.
 async fn gate(st: &AppState, task: &Task, action: &str) -> Result<Vec<String>> {
     let (explained, unrecorded) = coverage(st, task).await?;
+    let unrecorded = names(&unrecorded);
     if !explained {
         let how = if action == "submitting" {
             "av record ..., or in one call av submit --record \"decision: ... @ path:Symbol\""
@@ -148,7 +167,8 @@ pub(crate) async fn unrecorded(
     Ok(Json(serde_json::json!({
         "status": task.status.as_str(),
         "explained": explained,
-        "unrecorded_symbols": unrecorded,
+        "unrecorded_symbols": names(&unrecorded),
+        "unrecorded_anchors": unrecorded,
     })))
 }
 
@@ -163,7 +183,7 @@ pub(crate) struct SubmitBody {
 
 /// Fixed copy: agents read this verbatim.
 const NEXT_IN_REVIEW: &str =
-    "in review: a reviewer runs av review to approve or request changes; nothing else to do";
+    "in review: a reviewer approves it or asks for changes; nothing else to do";
 
 /// Turns a submit's inline records into `RecordBody`s authored by `agent`; errors name the index.
 fn inline_records(agent: &str, raw: Vec<Value>) -> Result<Vec<RecordBody>> {
@@ -190,7 +210,29 @@ pub(crate) struct SubmitReport {
     recorded: Vec<RecordId>,
     /// What their anchors did not match (`api::write_record`).
     warnings: Vec<String>,
+    /// One line for each that is held for a person (`held_lines`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    held: Vec<String>,
+    /// What no checkpoint told its agent yet about other work on the same code (`live.rs`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notices: Vec<String>,
     next: &'static str,
+}
+
+/// `rec:<hex>: held for a person (...)` for each held record, for the agent that wrote them.
+fn held_lines<'a>(records: impl IntoIterator<Item = &'a margincode_core::Record>) -> Vec<String> {
+    records
+        .into_iter()
+        .filter(|r| r.held())
+        .filter_map(|r| {
+            let reason = r.held_reason.as_deref()?;
+            Some(format!(
+                "{}: {}",
+                crate::api::rec_handle(r.id),
+                margincode_core::screen::told(reason)
+            ))
+        })
+        .collect()
 }
 
 /// Snapshot, then refuse unless there is something to review and the task explains it: besides
@@ -199,8 +241,10 @@ pub(crate) async fn submit(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    Json(body): Json<SubmitBody>,
+    ext: axum::http::Extensions,
+    Json(mut body): Json<SubmitBody>,
 ) -> ApiResult<SubmitReport> {
+    st.own_name(&mut body.agent).await?;
     // held until the transition, so no checkpoint moves the head between the gate and the status
     let _guard = st.lock_task(margincode_core::TaskId(id)).await;
     let mut task = st.store.get_task(TaskId(id)).await?;
@@ -268,14 +312,18 @@ pub(crate) async fn submit(
     // written before the gate, so they count toward it
     let mut recorded = Vec::with_capacity(inline.len());
     let mut warnings = vec![];
+    let mut written = Vec::with_capacity(inline.len());
     for r in inline {
-        let (rec, said) = write_record(&st, &task, r).await?;
+        let writer = crate::provenance::Writer::of(&ext, &headers);
+        let (rec, said) = write_record(&st, &task, r, writer).await?;
         recorded.push(rec.id);
         warnings.extend(said);
+        written.push(rec);
     }
     let unrecorded = gate(&st, &task, "submitting").await?;
     let status = st.store.transition(task.id, Event::Submit).await?;
     carry_approval(&st, &st.store.get_task(task.id).await?).await?;
+    let notices = crate::live::notices(&st, &task, &head, &changed).await;
     Ok(Json(SubmitReport {
         status: status.as_str().to_owned(),
         head: head.0,
@@ -283,6 +331,8 @@ pub(crate) async fn submit(
         unrecorded_symbols: unrecorded,
         recorded,
         warnings,
+        held: held_lines(&written),
+        notices,
         next: NEXT_IN_REVIEW,
     }))
 }
@@ -406,8 +456,18 @@ pub(crate) async fn validate(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    Json(b): Json<ValidateBody>,
+    Json(mut b): Json<ValidateBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
+    // the command's output is the program's, not the agent's: blanked, not refused; the
+    // command itself (in the summary) stays under the store's refusal
+    b.output_tail = st.pg.blank_secrets(&b.output_tail).into_owned();
+    // the commands are the agent's: their `<private>` spans go before the summary is cut
+    b.command = private::strip(&b.command).into_owned();
+    for c in &mut b.checks {
+        c.output_tail = st.pg.blank_secrets(&c.output_tail).into_owned();
+        c.command = c.command.as_deref().map(|s| private::strip(s).into_owned());
+    }
     let _guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     fence(&st, &task, &headers).await?;
@@ -438,6 +498,9 @@ pub(crate) async fn validate(
             supersedes: None,
             author_agent: b.agent,
             anchors: vec![],
+            draft: false,
+            source: None,
+            outside: None,
         })
         .await?;
     let task = st.store.get_task(task.id).await?;
@@ -555,11 +618,15 @@ pub(crate) async fn conflicted_next(
     let mut found = vec![];
     if !head.0.is_empty() {
         found = first_markers(st, repo, head, changed).await?;
-        // a conflict jj has not seen rewritten stays a conflict in the tree, with no file to read
+        // a conflict jj has not seen rewritten stays a conflict in the tree, markers or not
+        // (a binary file, a file against a directory)
         if st.vcs.tree_id(repo, head).await?.contains('+') {
-            for (path, bytes) in st.vcs.read_files(repo, head, conflicts).await? {
-                if bytes.is_err() {
-                    found.push(path);
+            for path in conflicts {
+                if !found.iter().any(|f| {
+                    f.strip_prefix(path.as_str())
+                        .is_some_and(|l| l.starts_with(':'))
+                }) {
+                    found.push(path.clone());
                 }
             }
         }
@@ -747,6 +814,9 @@ pub(crate) async fn carry_approval(st: &AppState, task: &Task) -> Result<Option<
                 supersedes: None,
                 author_agent: CARRIER.into(),
                 anchors: vec![],
+                draft: false,
+                source: None,
+                outside: None,
             },
         )
         .await?;
@@ -907,10 +977,33 @@ pub(crate) struct Finding {
     anchors: Vec<Anchor>,
 }
 
+/// The findings as the store will keep them (`NewRecord::as_stored`): hidden characters and
+/// `<private>` spans gone, so the checks and the retry's comparison with stored findings see what
+/// is stored.
+fn as_stored(findings: Vec<Finding>) -> Result<Vec<Finding>> {
+    findings
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let summary = hidden::strip(&f.summary);
+            let summary = private::required(&format!("findings[{i}]'s summary"), &summary)?;
+            Ok(Finding {
+                summary: summary.into_owned(),
+                body: private::strip_body(&hidden::strip(&f.body)).into_owned(),
+                anchors: f.anchors,
+            })
+        })
+        .collect()
+}
+
 /// What the store would refuse in a finding, checked for all of them before any is written: the
 /// store checks each summary only as it writes it. Errors name the finding's index.
-fn check_findings(findings: &[Finding]) -> Result<()> {
+fn check_findings(st: &AppState, findings: &[Finding]) -> Result<()> {
     for (i, f) in findings.iter().enumerate() {
+        st.pg.refuse_secret(
+            &format!("findings[{i}]"),
+            margincode_core::secretscan::in_record(&f.summary, &f.body, &f.anchors),
+        )?;
         let n = f.summary.chars().count();
         if f.summary.trim().is_empty() {
             return Err(AvError::Invalid(format!(
@@ -944,8 +1037,12 @@ pub(crate) struct ReviewBody {
 pub(crate) async fn review(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(b): Json<ReviewBody>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    Json(mut b): Json<ReviewBody>,
 ) -> ApiResult<Value> {
+    st.author(&mut b.reviewer).await?;
+    b.findings = as_stored(b.findings)?;
     // two reviews of one task never interleave: the second sees the first one's verdict
     let _task_guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
@@ -964,7 +1061,7 @@ pub(crate) async fn review(
         .into());
     }
     // before anything is written: a refusal leaves no verdict and no review records
-    check_findings(&b.findings)?;
+    check_findings(&st, &b.findings)?;
     let action = crate::Guarded::Review {
         task: &task,
         reviewer: &b.reviewer,
@@ -1038,14 +1135,20 @@ pub(crate) async fn review(
             .map(|r| (r.summary, r.body, sorted_anchors(r.anchors)))
             .collect()
     };
-    for f in b.findings {
+    let stamp = crate::provenance::Writer::of(&ext, &headers)
+        .stamp_foreign(&st, &task)
+        .await?;
+    let mut findings = vec![];
+    for mut f in b.findings {
+        crate::api::own_paths(&st, &task, &mut f.anchors).await?;
         let key = (f.summary, f.body, sorted_anchors(f.anchors));
         if stored.contains(&key) {
             continue;
         }
         stored.push(key.clone());
         let (summary, body, anchors) = key;
-        st.store
+        let finding = st
+            .store
             .add_record(NewRecord {
                 task_id: task.id,
                 kind: RecordKind::Review,
@@ -1055,8 +1158,12 @@ pub(crate) async fn review(
                 supersedes: None,
                 author_agent: b.reviewer.clone(),
                 anchors,
+                draft: false,
+                source: stamp.source.clone(),
+                outside: stamp.outside.clone(),
             })
             .await?;
+        findings.push(finding);
     }
     // after the findings: a write that fails among them leaves no verdict either
     st.store
@@ -1080,11 +1187,16 @@ pub(crate) async fn review(
     } else {
         st.store.transition(task.id, Event::Approve).await?
     };
-    Ok(Json(json!({
+    let mut out = json!({
         "status": status.as_str(),
         "verdict": b.verdict.as_str(),
         "head": head,
-    })))
+    });
+    let held = held_lines(&findings);
+    if !held.is_empty() {
+        out["held"] = json!(held);
+    }
+    Ok(Json(out))
 }
 
 /// A finding's anchors in one order (by path, then symbol, a path-only anchor first), so the same
@@ -1122,17 +1234,32 @@ async fn merged_already(st: &AppState, task: &Task) -> Result<Option<(ChangeId, 
 }
 
 /// What the task says it does now: once the intent made from its goal was superseded, its newest
-/// live intent; until then the goal.
-fn stated_intent(task: &Task, records: &[margincode_core::Record]) -> String {
+/// live intent that is not held (`Record::held`); until then the goal. `None` when that is the
+/// goal and the goal is held for a person (`screen::task_text_held`).
+fn stated_intent(task: &Task, records: &[margincode_core::Record]) -> Option<String> {
     let intents: Vec<_> = records
         .iter()
         .filter(|r| r.kind == RecordKind::Intent)
         .collect();
     let restated = intents.first().is_some_and(|r| r.superseded_by.is_some());
-    match intents.iter().rev().find(|r| r.superseded_by.is_none()) {
-        Some(live) if restated && live.body.trim().is_empty() => live.summary.clone(),
-        Some(live) if restated => format!("{}\n\n{}", live.summary, live.body.trim()),
-        _ => task.goal.clone(),
+    let live = intents
+        .iter()
+        .rev()
+        .find(|r| r.superseded_by.is_none() && !r.held());
+    match live {
+        Some(live) if restated && live.body.trim().is_empty() => Some(live.summary.clone()),
+        Some(live) if restated => Some(format!("{}\n\n{}", live.summary, live.body.trim())),
+        _ if margincode_core::screen::task_text_held(records) => None,
+        _ => Some(task.goal.clone()),
+    }
+}
+
+/// The task's title in a commit message: `task <slug>` while it is held for a person.
+fn commit_title(task: &Task, records: &[margincode_core::Record]) -> String {
+    if margincode_core::screen::task_text_held(records) {
+        format!("task {}", task.slug)
+    } else {
+        task.title.clone()
     }
 }
 
@@ -1146,8 +1273,9 @@ const RECOVERY_DEPTH: usize = 50;
 pub(crate) async fn merge(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(b): Json<AgentBody>,
+    Json(mut b): Json<AgentBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     let _guard = MERGE_LOCK.lock().await;
     // merge snapshots the workspace: no checkpoint of the owner may run alongside
     let _task_guard = st.lock_task(TaskId(id)).await;
@@ -1191,10 +1319,12 @@ pub(crate) async fn merge(
     };
     let records = st.store.task_records(task.id).await?;
     // git trailers: the last paragraph, after the marker `merged_already` looks for
+    let stated = stated_intent(&task, &records)
+        .map(|s| format!("{s}\n\n"))
+        .unwrap_or_default();
     let message = format!(
-        "{}\n\n{}\n\n{} ({})\n\nAv-Owner: {}\nAv-Reviewer: {}\nAv-Merged-By: {}",
-        task.title,
-        stated_intent(&task, &records),
+        "{}\n\n{stated}{} ({})\n\nAv-Owner: {}\nAv-Reviewer: {}\nAv-Merged-By: {}",
+        commit_title(&task, &records),
         merge_marker(&task),
         task.slug,
         one_line(&task.owner_agent),
@@ -1251,7 +1381,9 @@ async fn record_merge(
     crate::backup::spawn_backup(st, &task.repo);
     drop_task_scope(st, task).await;
     let changed = st.vcs.changed_paths(&task.repo, &pre_merge, &main).await?;
+    crate::backup::finish_index(st, &task.repo, &pre_merge).await?;
     let warnings = reindex_changed(st, &task.repo, "main", &main, &changed).await?;
+    crate::backup::note_moves(st, &task.repo, &pre_merge, &main).await;
     let (workspace, build) = crate::disk::reclaim_task(st, task).await;
     Ok(json!({
         "status": status.as_str(),
@@ -1281,22 +1413,31 @@ pub(crate) struct RevertBody {
 pub(crate) async fn revert(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(b): Json<RevertBody>,
+    Json(mut b): Json<RevertBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     let _guard = MERGE_LOCK.lock().await;
     // the workspace may come back: no reclaim of it may run alongside
     let _task_guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     next(task.status, Event::Revert)?;
+    // the reason goes into main's commit message too, which the store never sees
+    let reason = private::strip(&b.reason).into_owned();
+    // the note is written after main is reverted: refuse its text before anything moves
+    st.pg.refuse_secret(
+        "this revert's reason",
+        margincode_core::secretscan::secret_like(&reason),
+    )?;
     let state = st.store.merge_state(task.id).await?;
     let Some(merged) = state.merge_commit.clone() else {
         return Err(AvError::IllegalState("this task has no merge to revert".into()).into());
     };
+    let records = st.store.task_records(task.id).await?;
     let message = format!(
         "Revert {}\n\n{}{}\n{} ({})",
-        task.title,
-        if b.reason.is_empty() { "" } else { &b.reason },
-        if b.reason.is_empty() { "" } else { "\n" },
+        commit_title(&task, &records),
+        if reason.is_empty() { "" } else { &reason },
+        if reason.is_empty() { "" } else { "\n" },
         revert_marker(&task),
         task.slug
     );
@@ -1320,10 +1461,10 @@ pub(crate) async fn revert(
         short(&merged.0),
         b.agent,
         short(&main.0),
-        if b.reason.is_empty() {
+        if reason.is_empty() {
             String::new()
         } else {
-            format!(": {}", b.reason)
+            format!(": {reason}")
         }
     )
     .chars()
@@ -1343,13 +1484,18 @@ pub(crate) async fn revert(
                 supersedes: None,
                 author_agent: b.agent,
                 anchors: vec![],
+                draft: false,
+                source: None,
+                outside: None,
             },
         )
         .await?;
     crate::backup::spawn_backup(&st, &task.repo);
     // Restore main's index first so the task overlay diffs against the post-revert tip.
     let changed = st.vcs.changed_paths(&task.repo, &pre, &main).await?;
+    crate::backup::finish_index(&st, &task.repo, &pre).await?;
     reindex_changed(&st, &task.repo, "main", &main, &changed).await?;
+    crate::backup::note_moves(&st, &task.repo, &pre, &main).await;
     if let Err(e) = rebuild_task_overlay(&st, &task).await {
         tracing::warn!(task = %task.slug, error = %e, "rebuilding the reverted task overlay failed");
     }
@@ -1361,8 +1507,9 @@ pub(crate) async fn revert(
 pub(crate) async fn undo(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
-    Json(b): Json<AgentBody>,
+    Json(mut b): Json<AgentBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     let _guard = MERGE_LOCK.lock().await;
     // the workspace may come back: no reclaim of it may run alongside
     let _task_guard = st.lock_task(TaskId(id)).await;
@@ -1388,7 +1535,9 @@ pub(crate) async fn undo(
     crate::backup::spawn_backup(&st, &task.repo);
     // Restore main's index first so the task overlay diffs against the undone tip.
     let changed = st.vcs.changed_paths(&task.repo, &pre, &merged).await?;
+    crate::backup::finish_index(&st, &task.repo, &merged).await?;
     reindex_changed(&st, &task.repo, "main", &pre, &changed).await?;
+    crate::backup::note_moves(&st, &task.repo, &merged, &pre).await;
     if let Err(e) = rebuild_task_overlay(&st, &task).await {
         tracing::warn!(task = %task.slug, error = %e, "rebuilding the undone task overlay failed");
     }
@@ -1402,6 +1551,9 @@ pub(crate) async fn undo(
             supersedes: None,
             author_agent: b.agent,
             anchors: vec![],
+            draft: false,
+            source: None,
+            outside: None,
         })
         .await?;
     Ok(Json(
@@ -1414,8 +1566,9 @@ pub(crate) async fn abandon(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    Json(b): Json<AgentBody>,
+    Json(mut b): Json<AgentBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     let _guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     fence(&st, &task, &headers).await?;
@@ -1474,6 +1627,14 @@ pub(crate) struct HandoffBody {
     needs: Vec<String>,
     /// An agent pinned to the task for its reserve window.
     prefer: Option<String>,
+    /// The caller works in its own checkout (`av handoff` there): the bundle names it.
+    #[serde(default)]
+    remote_checkout: bool,
+    /// The writing agent's session and a lost report, as on a record (`RecordBody`).
+    #[serde(default)]
+    session: Option<String>,
+    #[serde(default)]
+    outside_lost: bool,
 }
 
 /// Snapshots, checks the record gate on the records that already exist, then stores the state as a
@@ -1483,8 +1644,19 @@ pub(crate) async fn handoff(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    Json(b): Json<HandoffBody>,
+    ext: axum::http::Extensions,
+    Json(mut b): Json<HandoffBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
+    // as stored, before the summary is picked and cut
+    for text in [
+        &mut b.state.done,
+        &mut b.state.remaining,
+        &mut b.state.broken,
+        &mut b.state.questions,
+    ] {
+        *text = private::strip(text).into_owned();
+    }
     // bad tags are refused before anything changes
     let needs: Vec<String> = b
         .needs
@@ -1526,11 +1698,14 @@ pub(crate) async fn handoff(
     let summary = [&b.state.remaining, &b.state.done]
         .into_iter()
         .map(|s| s.trim())
-        .find(|s| !s.is_empty())
+        .find(|s| !private::only_private(s))
         .unwrap_or("handoff")
         .chars()
         .take(200)
         .collect();
+    let stamp = crate::provenance::Writer::of(&ext, &headers)
+        .stamp(&st, &task, b.session.as_deref(), false, b.outside_lost)
+        .await?;
     let (status, record) = st
         .store
         .transition_with_record(
@@ -1545,6 +1720,9 @@ pub(crate) async fn handoff(
                 supersedes: None,
                 author_agent: b.agent,
                 anchors: vec![],
+                draft: false,
+                source: stamp.source,
+                outside: stamp.outside,
             },
         )
         .await?;
@@ -1561,14 +1739,53 @@ pub(crate) async fn handoff(
             task_id: task.id,
             budget_tokens: b.budget.unwrap_or(BUNDLE_BUDGET),
             family: b.family.unwrap_or_default(),
+            remote_checkout: b.remote_checkout,
         })
         .await?;
-    Ok(Json(json!({
+    let mut out = json!({
         "status": status.as_str(),
         "head": head,
         "record": record.id,
         "bundle": bundle,
-    })))
+    });
+    crate::api::tell_held(&mut out, &record);
+    Ok(Json(out))
+}
+
+/// `AppState::put_back`.
+pub(crate) async fn put_back(st: &AppState, id: TaskId, by: &str) -> Result<Task> {
+    let _guard = st.lock_task(id).await;
+    let task = st.store.get_task(id).await?;
+    let state = HandoffState {
+        remaining: format!(
+            "Go on from the code and the notes {} left.",
+            task.owner_agent
+        ),
+        broken: match task.status {
+            TaskStatus::Conflicted => "It clashes with changes merged since: sync it first.".into(),
+            _ => String::new(),
+        },
+        ..Default::default()
+    };
+    let summary = format!(
+        "{by} took {} off this task: any agent may take it",
+        task.owner_agent
+    );
+    st.pg
+        .put_back(NewRecord {
+            task_id: id,
+            kind: RecordKind::Handoff,
+            summary: summary.chars().take(200).collect(),
+            body: serde_json::to_string(&state).map_err(|e| AvError::Store(e.to_string()))?,
+            change_id: Some(task.head_change),
+            supersedes: None,
+            author_agent: by.to_owned(),
+            anchors: vec![],
+            draft: false,
+            source: None,
+            outside: None,
+        })
+        .await
 }
 
 #[derive(Deserialize)]
@@ -1576,6 +1793,9 @@ pub(crate) struct ClaimBody {
     agent: String,
     budget: Option<u32>,
     family: Option<AgentFamily>,
+    /// As `HandoffBody`'s (the MCP `claim_task`'s `checkout`).
+    #[serde(default)]
+    remote_checkout: bool,
 }
 
 /// Takes over a handed-off task, or an open one whose lease expired: the claimant becomes the owner
@@ -1586,11 +1806,21 @@ pub(crate) async fn claim(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
-    Json(b): Json<ClaimBody>,
+    Json(mut b): Json<ClaimBody>,
 ) -> ApiResult<Value> {
+    st.own_name(&mut b.agent).await?;
     st.may_act_as(&b.agent).await?;
     let named = crate::task_file::names_owner(&ext, &headers);
-    let claimed = claim_as(&st, TaskId(id), &b.agent, b.budget, b.family, named).await?;
+    let claimed = claim_as(
+        &st,
+        TaskId(id),
+        &b.agent,
+        b.budget,
+        b.family,
+        named,
+        b.remote_checkout,
+    )
+    .await?;
     Ok(Json(claimed))
 }
 
@@ -1620,6 +1850,7 @@ pub(crate) async fn claim_as(
     budget: Option<u32>,
     family: Option<AgentFamily>,
     named: bool,
+    remote_checkout: bool,
 ) -> Result<Value> {
     if agent.trim().is_empty() {
         return Err(AvError::Invalid("agent must not be empty".into()));
@@ -1635,12 +1866,13 @@ pub(crate) async fn claim_as(
             task_id: task.id,
             budget_tokens: budget.unwrap_or(BUNDLE_BUDGET),
             family: family.unwrap_or_default(),
+            remote_checkout,
         })
         .await?;
     Ok(json!({
         "generation": task.generation,
         "session": session,
-        "task": task,
+        "task": margincode_core::screen::shown_task(&*st.store, task).await?,
         "bundle": bundle,
     }))
 }
@@ -1655,6 +1887,7 @@ pub(crate) async fn resume_as(
     budget: Option<u32>,
     family: Option<AgentFamily>,
     named: bool,
+    remote_checkout: bool,
 ) -> Result<Value> {
     let _guard = st.lock_task(id).await;
     let task = st.store.get_task(id).await?;
@@ -1685,12 +1918,13 @@ pub(crate) async fn resume_as(
             task_id: task.id,
             budget_tokens: budget.unwrap_or(BUNDLE_BUDGET),
             family: family.unwrap_or_default(),
+            remote_checkout,
         })
         .await?;
     Ok(json!({
         "generation": task.generation,
         "session": session,
-        "task": task,
+        "task": margincode_core::screen::shown_task(&*st.store, task).await?,
         "bundle": bundle,
     }))
 }

@@ -25,7 +25,8 @@ This is the shape `opencode mcp add av --global --url … --header …` writes i
 for 2.x only: 1.x read `mcp.av`, which `av init` leaves alone if it finds one.
 
 **Headers.** `X-Av-Agent: opencode` names the MCP session, so work routes to the agent profile
-`opencode`. With `AV_TOKEN` set, `av init` also writes `"Authorization": "Bearer <the token>"`:
+`opencode`. `av --agent NAME init --for opencode` (or `AV_AGENT`) writes NAME there instead: on a
+daemon several people use, give each person's OpenCode its own name. With `AV_TOKEN` set, `av init` also writes `"Authorization": "Bearer <the token>"`:
 the token itself, not `{env:AV_TOKEN}`. OpenCode expands `{env:…}` in its server process, and by
 default that is its background service, not the shell you start `opencode` in; a header
 `Bearer {env:AV_TOKEN}` reached the daemon as an empty `Bearer`. On Linux and macOS `av init` then
@@ -59,17 +60,19 @@ every file in that folder and reloads a changed one by itself. The plugin runs t
 
 | OpenCode hook | `av hook` | What the session gets |
 |---|---|---|
-| `prompt`: a session's first prompt, and the first after a compaction | `session-start` | the task's pack, as the session's instruction entry `av-pack`. The entry stays across a restart or a resumed session, so it is put once; a compaction puts a fresh one |
-| `tool` `execute.after` on `read` | `pre-read` | other tasks' records about the file, added to what the tool returns |
+| `prompt`: a session's first prompt, and the first after a compaction | `session-start` | the task's pack, or outside a task the project's memory, as the session's instruction entry `av-pack`. The entry stays across a restart or a resumed session, so it is put once; a compaction puts a fresh one |
+| `tool` `execute.after` on `read` | `pre-read` | the records about the file (other tasks', or outside a task the project's), added to what the tool returns |
 | `tool` `execute.after` on `edit`, `write` and `patch` | `post-edit` | a checkpoint (at most every 2 s) |
 | `experimental.idle`, when the session has no background work left | `stop` | once, a message asking for the records behind unrecorded changes; else queued work (`call start_task with no title`). The message continues the session |
 
 **Where to start it.** The session's directory decides the task: start `opencode` (or
 `opencode serve`) in the task's workspace, the directory `av task start` printed. Outside any
-task the plugin puts no pack, adds nothing to tool results and does not hold the first prompt.
-It still runs `av hook session-start` and `av hook stop` there for the disk footprint check (see
-"Disk" in `docs/reference.md`): a session that left a large build or cache directory outside any
-workspace gets one `av:` message about it. `AV_FOOTPRINT=off` in the server's environment turns
+task, a session in a checkout of a repository the daemon has gets that repository's memory at its
+first prompt and with the files it reads. In any other folder the plugin puts nothing and adds
+nothing to tool results; the first prompt waits at most 3 s there for a daemon on another machine
+that does not answer. It still runs `av hook session-start` and `av hook stop` there for the disk
+footprint check (see "Disk" in `docs/reference.md`): a session that left a large build or cache
+directory outside any workspace gets one `av:` message about it. `AV_FOOTPRINT=off` in the server's environment turns
 that off.
 
 **The daemon.** The plugin reads the `av` entry at each call, from `opencode.json` and then
@@ -103,8 +106,8 @@ records through the `av` MCP tools.
 fails, or runs past 60 s (`AV_OPENCODE_HOOK_TIMEOUT_MS`; the stop hook gets its wait on top), or
 a daemon that does not answer,
 leaves the session as it was. The 60 s is a backstop: `av hook` itself gives up on a daemon that
-does not answer within its budget (3 s for `read`, 5 s for an edit, 15 s for the first prompt,
-10 s for idle; "When the daemon does not answer" in `docs/reference.md`), and for 30 s after that
+does not answer within its budget (3 s for `read`, 5 s for an edit, 15 s for the first prompt
+or 35 s for a daemon elsewhere, 10 s for idle; "When the daemon does not answer" in `docs/reference.md`), and for 30 s after that
 the `read` and edit hooks skip the daemon at once. The first problem is written once to the server's standard error,
 as `av plugin: …`; `opencode serve --print-logs` shows it among its log lines.
 

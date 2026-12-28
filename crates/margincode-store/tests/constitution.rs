@@ -148,7 +148,7 @@ async fn limits_are_checked_before_anything_is_written() {
 }
 
 #[tokio::test]
-async fn ten_articles_is_the_cap_shared_ones_included() {
+async fn twenty_articles_is_the_cap_shared_ones_included() {
     let (_db, s) = store().await;
     for i in 0..3 {
         amend(
@@ -158,7 +158,7 @@ async fn ten_articles_is_the_cap_shared_ones_included() {
         )
         .await;
     }
-    for i in 0..7 {
+    for i in 0..17 {
         amend(&s, DEMO, add(&format!("own {i}"), "own", None)).await;
     }
     let refused = s
@@ -167,12 +167,12 @@ async fn ten_articles_is_the_cap_shared_ones_included() {
     match refused {
         Err(AvError::IllegalState(m)) => assert_eq!(
             m,
-            "demo has 10 articles in force (3 from the organisation, 7 its own); the limit is 10: \
+            "demo has 20 articles in force (3 from the organisation, 17 its own); the limit is 20: \
              repeal one first"
         ),
         other => panic!("{other:?}"),
     }
-    // another repository still has room for its own seven
+    // another repository still has room for its own
     amend(&s, ConstitutionLevel::Repo("other"), add("own", "x", None)).await;
     let refused = s
         .amend_constitution(
@@ -185,7 +185,7 @@ async fn ten_articles_is_the_cap_shared_ones_included() {
     match refused {
         Err(AvError::IllegalState(m)) => assert_eq!(
             m,
-            "an organisation article would put more than 10 articles on demo (7 of its own): \
+            "an organisation article would put more than 20 articles on demo (17 of its own): \
              with 3 from the organisation, each would pass the limit; repeal one there first"
         ),
         other => panic!("{other:?}"),
@@ -193,14 +193,14 @@ async fn ten_articles_is_the_cap_shared_ones_included() {
     amend(&s, DEMO, ArticleChange::Repeal { number: 7 }).await;
     amend(&s, ConstitutionLevel::Shared, add("org 4", "x", None)).await;
     let c = s.constitution(DEMO).await.unwrap();
-    assert_eq!(c.articles.len(), 10);
-    assert_eq!((c.version, c.shared_version), (8, 4));
+    assert_eq!(c.articles.len(), 20);
+    assert_eq!((c.version, c.shared_version), (18, 4));
 }
 
 #[tokio::test]
-async fn the_organisation_level_alone_is_capped_at_ten() {
+async fn the_organisation_level_alone_is_capped_at_twenty() {
     let (_db, s) = store().await;
-    for i in 0..10 {
+    for i in 0..20 {
         amend(
             &s,
             ConstitutionLevel::Shared,
@@ -211,7 +211,7 @@ async fn the_organisation_level_alone_is_capped_at_ten() {
     match s
         .amend_constitution(
             ConstitutionLevel::Shared,
-            &add("org 10", "x", None),
+            &add("org 20", "x", None),
             "ee",
             "why",
         )
@@ -219,7 +219,7 @@ async fn the_organisation_level_alone_is_capped_at_ten() {
     {
         Err(AvError::IllegalState(m)) => assert_eq!(
             m,
-            "the organisation has 10 articles in force; the limit is 10: repeal one first"
+            "the organisation has 20 articles in force; the limit is 20: repeal one first"
         ),
         other => panic!("{other:?}"),
     }

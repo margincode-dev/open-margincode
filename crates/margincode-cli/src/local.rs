@@ -9,12 +9,38 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::agents::{self, Agent};
-use crate::client::{CliError, Client, Result};
+use crate::client::{CliError, Client, Result, VERSION, older};
+use crate::ready::is_opencode_1;
+use crate::start::find;
 
 /// First start may unpack Postgres and run initdb.
 const UP_TIMEOUT: Duration = Duration::from_secs(180);
 /// The daemon stops its Postgres before it exits.
 const DOWN_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A commit id a server sent, safe to use as a path segment: non-empty and hexadecimal only.
+/// A runner joins this onto its work directory and deletes that directory whole, so anything
+/// but hex (`..`, a separator, a drive letter) could escape it.
+pub fn is_change_id(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A relative path a server sent, safe to join onto a local directory: non-empty, and every
+/// component a plain name. Splits on both `/` and `\` so a Windows separator cannot slip through,
+/// and refuses an empty component (so a leading separator, i.e. an absolute path), `.`, `..`, a
+/// drive letter (`:`) and a NUL.
+pub fn is_plain_relpath(s: &str) -> bool {
+    !s.is_empty()
+        && s.split(['/', '\\'])
+            .all(|seg| !seg.is_empty() && seg != "." && seg != ".." && !seg.contains([':', '\0']))
+}
+
+/// A short machine word a server sent, safe as part of a local file name: non-empty, lowercase
+/// ASCII letters and `_` only. Used for the reasons a task waits (`handoff`, `changes_requested`,
+/// …), which a session-start hook turns into a file name without asking.
+pub fn is_plain_word(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+}
 
 pub fn av_home() -> PathBuf {
     margincode_agentrun::slots::av_home()
@@ -29,7 +55,7 @@ pub fn home_dir() -> Option<PathBuf> {
     margincode_agentrun::slots::home_dir()
 }
 
-fn env_path(key: &str) -> Option<PathBuf> {
+pub(crate) fn env_path(key: &str) -> Option<PathBuf> {
     std::env::var_os(key)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -39,11 +65,11 @@ fn local(m: impl Into<String>) -> CliError {
     CliError::Local(m.into())
 }
 
-fn healthy(client: &Client) -> bool {
+pub(crate) fn healthy(client: &Client) -> bool {
     client.get_text("/healthz").is_ok()
 }
 
-fn local_port(url: &str) -> Option<u16> {
+pub(crate) fn local_port(url: &str) -> Option<u16> {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let authority = rest.split('/').next().unwrap_or_default();
     let (host, port) = match authority.rsplit_once(':') {
@@ -51,6 +77,10 @@ fn local_port(url: &str) -> Option<u16> {
         None => (authority, 80),
     };
     matches!(host, "localhost" | "127.0.0.1" | "[::1]").then_some(port)
+}
+
+fn dashboard(url: &str) -> String {
+    format!("{}/ui", url.trim_end_matches('/'))
 }
 
 fn daemon_bin() -> Result<PathBuf> {
@@ -79,10 +109,52 @@ fn daemon_bin() -> Result<PathBuf> {
         })
 }
 
+/// Whether the process in `daemon.pid` is the daemon `av up` started: the file stays when the
+/// machine stops, and another program may have the number by then.
+#[cfg(unix)]
+fn started_here() -> bool {
+    let Ok(pid) = std::fs::read_to_string(av_home().join("daemon.pid")) else {
+        return false;
+    };
+    Command::new("ps")
+        .args(["-o", "args=", "-p", pid.trim()])
+        .output()
+        .is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split_whitespace()
+                .any(|arg| arg.ends_with("margincode-daemon"))
+        })
+}
+
+#[cfg(not(unix))]
+fn started_here() -> bool {
+    false
+}
+
+/// Starts the daemon unless one answers. One of an older version that `av up` started is
+/// replaced: after an update of `av` it would otherwise run on until someone stops it.
 pub fn up(client: &Client, url: &str) -> Result<()> {
-    if healthy(client) {
-        println!("daemon already running at {url} (dashboard: {url}/ui)");
-        return Ok(());
+    if let Some(running) = client.running_version() {
+        let old = older(&running, VERSION);
+        if old && local_port(url).is_some() && started_here() {
+            println!("the daemon at {url} is version {running}, this av {VERSION}: restarting it");
+            down(client, url)?;
+        } else {
+            println!(
+                "daemon already running at {url} (dashboard: {})",
+                dashboard(url)
+            );
+            if old {
+                eprintln!(
+                    "av: warning: it is version {running} and this av is {VERSION}, and `av up` did not start it: stop it where it was started, then run `av up`"
+                );
+            } else if older(VERSION, &running) {
+                eprintln!(
+                    "av: warning: it is version {running} and this av is {VERSION}: update av"
+                );
+            }
+            return Ok(());
+        }
     }
     let port = local_port(url).ok_or_else(|| {
         local(format!(
@@ -151,8 +223,9 @@ pub fn up(client: &Client, url: &str) -> Result<()> {
         std::thread::sleep(Duration::from_millis(200));
     }
     println!(
-        "daemon running at {url} (pid {}; dashboard: {url}/ui; log: {})",
+        "daemon running at {url} (pid {}; dashboard: {}; log: {})",
         child.id(),
+        dashboard(url),
         log_path.display()
     );
     Ok(())
@@ -276,13 +349,260 @@ pub fn repo_name(dir: &Path) -> String {
     }
 }
 
+/// The root of the git checkout `dir` is in.
+pub(crate) fn checkout_root(dir: &Path) -> Option<&Path> {
+    dir.ancestors().find(|d| d.join(".git").exists())
+}
+
+/// The name the project of the git root `root` should have at the address `url`: the one given to
+/// `av login --name`, else its folder's, or for a linked worktree that of the main checkout.
+pub(crate) fn project_name(url: &str, root: &Path) -> String {
+    crate::login::chosen_name(root, url)
+        .unwrap_or_else(|| repo_name(main_checkout(root).as_deref().unwrap_or(root)))
+}
+
+/// Whether the daemon `av up` runs on this machine holds the project of the git root `root`, read
+/// from its store on disk (`$AV_HOME/store/<name>`), so also while it is down.
+pub(crate) fn in_lite_store(url: &str, root: &Path) -> bool {
+    let store = env_path("AV_STORE_ROOT").unwrap_or_else(|| av_home().join("store"));
+    local_port(url).is_some() && store.join(project_name(url, root)).is_dir()
+}
+
+/// The git root holding `dir` and the daemon's name for that repository: the one given to
+/// `av login --name` and no other, else `repo_in`. `None`
+/// outside a git repository or when the daemon lacks it; an error when the daemon does not answer.
+pub(crate) fn known_repo(client: &Client, dir: &Path) -> Result<Option<(PathBuf, String)>> {
+    let Some(root) = checkout_root(dir) else {
+        return Ok(None);
+    };
+    let repos = client.get("/v1/repos", &[])?;
+    let name = match crate::login::chosen_name(root, client.base()) {
+        Some(name) => repos
+            .as_array()
+            .is_some_and(|all| all.iter().any(|r| r["name"] == name.as_str()))
+            .then_some(name),
+        None => repo_in(&repos, root),
+    };
+    Ok(name.map(|name| (root.to_path_buf(), name)))
+}
+
+/// `p` canonical, without the `\\?\` Windows puts before a drive letter there.
+pub(crate) fn real(p: &Path) -> Option<PathBuf> {
+    let p = std::fs::canonicalize(p).ok()?;
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => Some(PathBuf::from(rest)),
+        _ => Some(p),
+    }
+}
+
+/// The main checkout of the linked git worktree whose root is `root`; `None` for any other
+/// directory, or when the repository does not link back to `root` (a `.git` file that came with
+/// downloaded files must not reach another repository's login and memory).
+pub(crate) fn main_checkout(root: &Path) -> Option<PathBuf> {
+    let dot_git = root.join(".git");
+    let link = std::fs::read_to_string(&dot_git).ok()?;
+    let git_dir = root.join(link.strip_prefix("gitdir:")?.trim());
+    let linked = |file: &str| {
+        let to = std::fs::read_to_string(git_dir.join(file)).ok()?;
+        real(&git_dir.join(to.trim()))
+    };
+    if linked("gitdir")? != real(&dot_git)? {
+        return None;
+    }
+    let common = linked("commondir")?;
+    (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf))?
+}
+
+/// The lines `git ARGS` prints in `dir`; `None` when it fails.
+fn git_lines(dir: &Path, args: &[&str]) -> Option<Vec<String>> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        // a partial clone would ask its remote for each commit it lacks
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    Some(text.lines().map(str::to_owned).collect())
+}
+
+/// Whether none of `commits` is in the git repository at `root`. False when git cannot say.
+fn has_none_of(root: &Path, commits: &[&str]) -> bool {
+    let args = [&["rev-list", "--no-walk", "--ignore-missing"], commits].concat();
+    !commits.is_empty() && git_lines(root, &args).is_some_and(|found| found.is_empty())
+}
+
+/// Whether the repo `repo` of the daemon, named like the git root `root`, was imported from a
+/// checkout on this machine that shares no history with it: not its newest commit, nor its first
+/// one. A checkout that is gone may be this one before it moved.
+fn is_another_project(repo: &Value, root: &Path) -> bool {
+    let Some(source) = repo["git_source"].as_str().map(Path::new) else {
+        return false;
+    };
+    if !source.join(".git").exists() {
+        return false;
+    }
+    let commits: Vec<String> = [
+        &["rev-parse", "HEAD"][..],
+        &["rev-list", "--max-parents=0", "HEAD"],
+    ]
+    .iter()
+    .filter_map(|args| git_lines(source, args))
+    .flatten()
+    .collect();
+    let commits: Vec<&str> = commits.iter().map(String::as_str).collect();
+    has_none_of(root, &commits)
+}
+
+/// The repo of `repos` (`GET /v1/repos`) called `name`.
+fn repo_called<'a>(repos: &'a Value, name: &str) -> Option<&'a Value> {
+    repos.as_array()?.iter().find(|r| r["name"] == name)
+}
+
+/// The repo of `repos` imported from the git root `root`.
+fn imported_from<'a>(repos: &'a Value, root: &Path) -> Option<&'a Value> {
+    let source = root.to_string_lossy();
+    repos
+        .as_array()?
+        .iter()
+        .find(|r| r["git_source"] == source.as_ref())
+}
+
+/// The name of the repository of `repos` (`GET /v1/repos`) that is the git root `root` or, for a
+/// linked worktree, its main checkout: the one imported from it (`git_source`), else the one
+/// named as `repo_name` names it, unless that is another project ([`is_another_project`]).
+pub(crate) fn repo_in(repos: &Value, root: &Path) -> Option<String> {
+    let main = main_checkout(root);
+    let named =
+        |root: &Path| repo_called(repos, &repo_name(root)).filter(|r| !is_another_project(r, root));
+    let found = imported_from(repos, root)
+        .or_else(|| imported_from(repos, &real(root)?))
+        .or_else(|| imported_from(repos, main.as_deref()?))
+        .or_else(|| main.as_deref().and_then(named))
+        .or_else(|| named(root))?;
+    found["name"].as_str().map(str::to_owned)
+}
+
 /// The repo `av init` adds: its name and the path the daemon imports (defaults: from the git root).
 pub struct Repo<'a> {
     pub name: Option<&'a str>,
     pub source: Option<&'a str>,
 }
 
-/// `mcp_json` is the file for [`Agent::McpJson`]; `agent_name` is written as `X-Av-Agent`.
+/// The name to add the git root `root` under: that of the repo imported from it, else its
+/// folder's; when another project has that one, with the parent folder's in front, then a number.
+fn name_for(repos: &Value, root: &Path) -> String {
+    if let Some(name) = imported_from(repos, root).and_then(|r| r["name"].as_str()) {
+        return name.to_owned();
+    }
+    let name = repo_name(root);
+    let free = |name: &String| {
+        repo_called(repos, name).is_none_or(|taken| !is_another_project(taken, root))
+    };
+    if free(&name) {
+        return name;
+    }
+    let with_parent = format!("{}-{name}", repo_name(root.parent().unwrap_or(root)));
+    std::iter::once(with_parent)
+        .chain((2..).map(|n| format!("{name}-{n}")))
+        .find(free)
+        .expect("one of the numbers is free")
+}
+
+/// Refuses the project at `url` that has the name of the git root `root` when none of its last
+/// commits is in `root`: two projects whose folders share a name would share one memory. (A
+/// daemon on this machine is asked which checkout it imported instead: [`repo_in`].)
+pub(crate) fn refuse_another_project(client: &Client, url: &str, root: &Path) -> Result<()> {
+    let repo = repo_name(root);
+    let log = match local_port(url) {
+        None => client.get(&format!("/v1/repos/{repo}/log"), &[("limit", "200")]),
+        Some(_) => return Ok(()),
+    };
+    let log = log.unwrap_or_default();
+    let commits: Vec<&str> = log["commits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["change"].as_str())
+        .collect();
+    if has_none_of(root, &commits) {
+        return Err(local(format!(
+            "this folder is not connected: the project `{repo}` at {url} shares no commit with \
+             it, so it looks like another project of the same name. If it is this one, run this \
+             again with --name {repo}. If not, add this one there under another name, then run \
+             this again with --name and that name"
+        )));
+    }
+    Ok(())
+}
+
+/// The repo of `av init` against a daemon on another machine. That daemon reads `git_source` on
+/// its own side, so this directory is never sent as one: the repo is `name`, else the one named
+/// after this git root, when the daemon has it, and none otherwise.
+fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<String>> {
+    let root = git_root().ok();
+    if let (None, Some(root)) = (name, &root) {
+        refuse_another_project(client, url, root)?;
+    }
+    let wanted = name
+        .map(str::to_owned)
+        .or_else(|| root.map(|root| repo_name(&root)));
+    if let Some(repo) = &wanted
+        && client
+            .get(&format!("/v1/repos/{repo}/log"), &[("limit", "1")])
+            .is_ok()
+    {
+        println!("repo {repo} already added");
+        return Ok(wanted);
+    }
+    let has: Vec<String> = client
+        .get("/v1/repos", &[])
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| r["name"].as_str().map(str::to_owned))
+        .collect();
+    let some = !has.is_empty();
+    let has = if some {
+        has.join(", ")
+    } else {
+        "none it lists".to_owned()
+    };
+    if let Some(repo) = name {
+        return Err(local(format!(
+            "the daemon at {url} has no repo `{repo}` (it has: {has}). It reads paths on its own \
+             machine, so `av init` adds no repo from this one: pass --name with a repo it has, \
+             send this one with `av send`, or pass --source PATH with the path as the daemon sees \
+             it"
+        )));
+    }
+    if let Some(repo) = &wanted
+        && some
+    {
+        println!(
+            "no repo added: {url} has no repo named `{repo}` (it has: {has}). Send this project \
+             there with `av send`, or run this again with --name and the one this folder holds"
+        );
+        return Ok(None);
+    }
+    println!(
+        "no repo added: {url} does not have this project yet (it has: {has}), so nothing is \
+         remembered for it. Send it there with `av send`, then start your agent again. (If that \
+         machine can read the project at a path of its own: --source PATH)"
+    );
+    Ok(None)
+}
+
+/// `mcp_json` is the file for [`Agent::McpJson`]; `agent_name` is written as `X-Av-Agent`, and
+/// each agent CLI's own name is when none was given. `claude_plugin`: Claude Code runs av's
+/// hooks from the margincode plugin, as it does when its user settings turn that plugin on.
+/// `cursor_project`: Cursor's hooks also go into this repository's `.cursor/hooks.json`. The
+/// repo's name, if there is one.
+#[allow(clippy::too_many_arguments)]
 pub fn init(
     client: &Client,
     url: &str,
@@ -291,8 +611,241 @@ pub fn init(
     agents: &[Agent],
     mcp_json: Option<&Path>,
     agent_name: &str,
+    claude_plugin: bool,
+    cursor_project: bool,
+) -> Result<Option<String>> {
+    let repo = if local_port(url).is_none() && source.is_none() {
+        if !healthy(client) {
+            return Err(CliError::Unreachable {
+                url: url.to_owned(),
+                detail: "no answer on /healthz".into(),
+            });
+        }
+        remote_repo(client, url, name)?
+    } else {
+        Some(add_repo(client, url, name, source)?)
+    };
+    wire(
+        url,
+        token,
+        agents,
+        mcp_json,
+        agent_name,
+        claude_plugin,
+        cursor_project,
+    )?;
+    if agents.contains(&Agent::Claude) {
+        println!(
+            "A one-shot run (claude -p) waits at its end for more work: run it with AV_HOOK_WAIT_SECS=0"
+        );
+    }
+    println!(
+        "Other MCP clients: streamable HTTP at {}, or\n  \
+         av --agent NAME init --for mcp-json --path FILE",
+        mcp_url(url)
+    );
+    Ok(repo)
+}
+
+fn mcp_url(url: &str) -> String {
+    format!("{}/mcp", url.trim_end_matches('/'))
+}
+
+/// Writes av's hooks and MCP server into the config of each of `agents`; the arguments are
+/// `init`'s.
+pub(crate) fn wire(
+    url: &str,
+    token: Option<&str>,
+    agents: &[Agent],
+    mcp_json: Option<&Path>,
+    agent_name: &str,
+    claude_plugin: bool,
+    cursor_project: bool,
+) -> Result<()> {
+    const READS_ENV: &str = " (reads the token from AV_TOKEN when it starts)";
+    let named = (agent_name != DEFAULT_AGENT).then_some(agent_name);
+    let mcp_url = mcp_url(url);
+    let codex_home = env_path("CODEX_HOME");
+    let xdg_config_home = env_path("XDG_CONFIG_HOME");
+    let claude_plugin =
+        claude_plugin || claude_plugin_enabled(&home().join(".claude/settings.json"));
+    for &agent in agents {
+        let path = match agent {
+            Agent::McpJson => mcp_json
+                .ok_or_else(|| local("--for mcp-json needs --path FILE"))?
+                .to_path_buf(),
+            other => other
+                .config_path(&home(), codex_home.clone(), xdg_config_home.clone())
+                .expect("every agent but mcp-json has a home config"),
+        };
+        let token_set = token.is_some();
+        // a login's token is in no agent's environment, so the entry holds it; one given with
+        // --token or AV_TOKEN is only named
+        let entry_token = token.map(|t| match crate::login::stored(url) {
+            Some(login) if login.token == t => t,
+            _ => agents::ENV_TOKEN,
+        });
+        match agent {
+            Agent::Claude => {
+                if !claude_plugin {
+                    install_claude_hooks(&path)?;
+                    println!("Claude Code hooks: {}", path.display());
+                } else if strip_claude_hooks(&path)? {
+                    println!(
+                        "Claude Code hooks: the margincode plugin runs them; removed av's from {} \
+                         so none fires twice",
+                        path.display()
+                    );
+                } else {
+                    println!("Claude Code hooks: the margincode plugin runs them");
+                }
+                // the default name is no one's: MCP then names the session after the client
+                claude_mcp(&mcp_url, token, named);
+            }
+            Agent::Codex => {
+                let hooks_path =
+                    install_codex_hooks(path.parent().expect("the config file is in a directory"))?;
+                println!(
+                    "Codex hooks: {} (Codex runs them once you trust them: type /hooks in codex)",
+                    hooks_path.display()
+                );
+                agents::install_codex(&path, &mcp_url, named.unwrap_or("codex"), entry_token)?
+            }
+            Agent::Grok => {
+                agents::install_grok(&path, &mcp_url, named.unwrap_or("grok"), entry_token)?;
+                let home_dir = home();
+                let hooks_path = home_dir.join(".grok/hooks/av.json");
+                let claude_hooks = agents.contains(&Agent::Claude).then_some(!claude_plugin);
+                if install_grok_hooks(&home_dir, claude_hooks)? {
+                    println!("Grok Build hooks: {}", hooks_path.display());
+                } else {
+                    println!(
+                        "Grok Build hooks: skipped, already reachable from {}",
+                        home_dir.join(".claude/settings.json").display()
+                    );
+                }
+            }
+            Agent::Gemini => {
+                agents::install_gemini(&path, &mcp_url, named.unwrap_or("gemini"), entry_token)?
+            }
+            Agent::Cursor => {
+                let name = named.unwrap_or("cursor");
+                let dir = path.parent().expect("the config file is in a directory");
+                let hooks_path = install_cursor_hooks(dir, name, false)?;
+                println!("Cursor hooks: {}", hooks_path.display());
+                if cursor_project {
+                    let project = install_cursor_hooks(&git_root()?.join(".cursor"), name, true)?;
+                    println!(
+                        "Cursor project hooks: {} (once committed, they reach everyone who \
+                         clones the repository)",
+                        project.display()
+                    );
+                } else {
+                    println!(
+                        "  cursor-agent (the CLI) may not load that user file (a user report, \
+                         forum topic 177989): `av init --for cursor --cursor-project` also writes \
+                         them into this repository's .cursor/hooks.json"
+                    );
+                }
+                agents::install_url_server(&path, &mcp_url, name, token)?
+            }
+            Agent::Antigravity => {
+                let hooks_path = install_antigravity_hooks(&home())?;
+                println!("Antigravity hooks: {}", hooks_path.display());
+                agents::install_url_server(&path, &mcp_url, named.unwrap_or("antigravity"), token)?
+            }
+            Agent::Opencode => {
+                // first, so a config av cannot edit (the entry then added by hand) has the hooks
+                let av_bin = std::env::current_exe()
+                    .map_err(|e| local(format!("cannot find av's own path: {e}")))?;
+                let config_dir = path.parent().expect("the config file is in a directory");
+                let plugin = agents::install_opencode_plugin(config_dir, &av_bin)?;
+                println!("OpenCode plugin: {}", plugin.display());
+                agents::install_opencode(&path, &mcp_url, named.unwrap_or("opencode"), token)?;
+                if find("opencode").is_some_and(|p| is_opencode_1(&p)) {
+                    println!(
+                        "The `opencode` here is OpenCode 1, and av works with OpenCode 2: \
+                         install it as https://opencode.ai/docs says"
+                    );
+                }
+            }
+            Agent::McpJson => agents::install_mcp_json(&path, &mcp_url, agent_name, token_set)?,
+        }
+        if agent != Agent::Claude {
+            let note = match (agent, token_set) {
+                (_, false) => "",
+                (Agent::Codex | Agent::Grok | Agent::Gemini, true)
+                    if entry_token == Some(agents::ENV_TOKEN) =>
+                {
+                    READS_ENV
+                }
+                (Agent::McpJson, true) => READS_ENV,
+                (_, true) => {
+                    " (the token is written into the file: run `av init` again when it changes)"
+                }
+            };
+            println!(
+                "{} MCP server `{}`: {}{note}",
+                agent.name(),
+                agents::SERVER,
+                path.display(),
+            );
+        }
+        // OpenCode loads opencode.jsonc after opencode.json, and the later file's server wins
+        let jsonc = path.with_extension("jsonc");
+        if agent == Agent::Opencode && jsonc.exists() {
+            println!(
+                "OpenCode also reads {}: an mcp.servers.av entry there overrides this one",
+                jsonc.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The end of `av init` and `av login`: what to do next, after everything they set up. `repo` is
+/// what [`init`] returned.
+pub fn print_next(client: &Client, url: &str, repo: Option<&str>) {
+    // a task's workspace is on the daemon's machine: from another one, work in a checkout
+    let (checkout, dir) = if local_port(url).is_none() {
+        (" --checkout DIR", "DIR")
+    } else {
+        ("", "<the workspace it prints>")
+    };
+    // the lookup the hooks do: only then do agent sessions in this checkout get its memory
+    let memory_here = repo.is_some()
+        && std::env::current_dir()
+            .ok()
+            .and_then(|dir| known_repo(client, &dir).ok().flatten())
+            .is_some_and(|(_, known)| Some(known.as_str()) == repo);
+    let dashboard = dashboard(url);
+    if memory_here {
+        println!(
+            "\nNext: restart your agent in this folder and ask it: what do you remember about this project?\n\
+             See it yourself: `av why PATH` (the notes about a file), `av search WORDS`, or {dashboard}\n\
+             Several agents at once, each in its own copy of the project: `av task start --help`"
+        );
+        return;
+    }
+    println!(
+        "\nNext: start a task and work in its workspace (or let the agent call the `start_task` tool):\n  \
+         av task start --repo {} --title \"Add retry\" --goal \"retry failed calls with backoff\"{checkout}\n  \
+         cd {dir} && claude   (or codex, grok, gemini, cursor-agent, agy, opencode)\n\
+         Dashboard: {dashboard}",
+        repo.unwrap_or("NAME"),
+    );
+}
+
+/// Starts the daemon if this machine's is down, then adds the git repository of this directory
+/// (or `source`) unless the daemon has it, or one of the name given.
+fn add_repo(
+    client: &Client,
+    url: &str,
+    name: Option<&str>,
+    source: Option<&str>,
 ) -> Result<String> {
     let root = git_root()?;
+    let from_here = source.is_none();
     let source = source.map_or_else(|| root.to_string_lossy().into_owned(), str::to_owned);
     if !healthy(client) {
         if local_port(url).is_none() {
@@ -303,13 +856,31 @@ pub fn init(
         }
         up(client, url)?;
     }
-    let name = name.map(str::to_owned).unwrap_or_else(|| repo_name(&root));
+    let name = match name {
+        Some(name) => name.to_owned(),
+        None if from_here => {
+            let name = name_for(&client.get("/v1/repos", &[])?, &root);
+            let folder = repo_name(&root);
+            if name != folder {
+                println!("`{folder}` is another project here: this one is `{name}`");
+            }
+            name
+        }
+        None => repo_name(&root),
+    };
     let exists = client
         .get(&format!("/v1/repos/{name}/log"), &[("limit", "1")])
         .is_ok();
     if exists {
         println!("repo {name} already added");
     } else {
+        if from_here && !has_commit(&root) {
+            return Err(local(
+                "this git repository has no commit yet, and av reads the committed files. Commit \
+                 your project (`git add .`, then `git commit -m \"First commit\"`) and run this \
+                 again",
+            ));
+        }
         client
             .post(
                 "/v1/repos",
@@ -328,104 +899,33 @@ pub fn init(
             r["indexed_files"]
         );
     }
-    let mcp_url = format!("{}/mcp", url.trim_end_matches('/'));
-    let codex_home = env_path("CODEX_HOME");
-    let xdg_config_home = env_path("XDG_CONFIG_HOME");
-    for &agent in agents {
-        let path = match agent {
-            Agent::McpJson => mcp_json
-                .ok_or_else(|| local("--for mcp-json needs --path FILE"))?
-                .to_path_buf(),
-            other => other
-                .config_path(&home(), codex_home.clone(), xdg_config_home.clone())
-                .expect("every agent but mcp-json has a home config"),
-        };
-        match agent {
-            Agent::Claude => {
-                install_claude_hooks(&path)?;
-                println!("Claude Code hooks: {}", path.display());
-                // the default name is no one's: MCP then names the session after the client
-                let named = (agent_name != DEFAULT_AGENT).then_some(agent_name);
-                claude_mcp(&mcp_url, token, named);
-            }
-            Agent::Codex => agents::install_codex(&path, &mcp_url, token.is_some())?,
-            Agent::Grok => {
-                agents::install_grok(&path, &mcp_url, token.is_some())?;
-                let home_dir = home();
-                let hooks_path = home_dir.join(".grok/hooks/av.json");
-                if install_grok_hooks(&home_dir, agents.contains(&Agent::Claude))? {
-                    println!("Grok Build hooks: {}", hooks_path.display());
-                } else {
-                    println!(
-                        "Grok Build hooks: skipped, already reachable from {}",
-                        home_dir.join(".claude/settings.json").display()
-                    );
-                }
-            }
-            Agent::Gemini => agents::install_gemini(&path, &mcp_url, token.is_some())?,
-            Agent::Cursor => agents::install_cursor(&path, &mcp_url, token.is_some())?,
-            Agent::Antigravity => agents::install_antigravity(&path, &mcp_url, token)?,
-            Agent::Opencode => {
-                // first, so a config av cannot edit (the entry then added by hand) has the hooks
-                let av_bin = std::env::current_exe()
-                    .map_err(|e| local(format!("cannot find av's own path: {e}")))?;
-                let config_dir = path.parent().expect("the config file is in a directory");
-                let plugin = agents::install_opencode_plugin(config_dir, &av_bin)?;
-                println!("OpenCode plugin: {}", plugin.display());
-                agents::install_opencode(&path, &mcp_url, token)?;
-            }
-            Agent::McpJson => {
-                agents::install_mcp_json(&path, &mcp_url, agent_name, token.is_some())?
-            }
-        }
-        if agent != Agent::Claude {
-            let note = match (agent, token.is_some()) {
-                (_, false) => "",
-                (Agent::Antigravity | Agent::Opencode, true) => {
-                    " (the token is written into the file: run `av init` again when it changes)"
-                }
-                (_, true) => " (reads the token from AV_TOKEN when it starts)",
-            };
-            println!(
-                "{} MCP server `{}`: {}{note}",
-                agent.name(),
-                agents::SERVER,
-                path.display(),
-            );
-        }
-        // OpenCode loads opencode.jsonc after opencode.json, and the later file's server wins
-        let jsonc = path.with_extension("jsonc");
-        if agent == Agent::Opencode && jsonc.exists() {
-            println!(
-                "OpenCode also reads {}: an mcp.servers.av entry there overrides this one",
-                jsonc.display()
-            );
-        }
-    }
-    println!(
-        "Other MCP clients: streamable HTTP at {mcp_url}, or\n  \
-         av --agent NAME init --for mcp-json --path FILE\n\
-         \n\
-         Next: start a task and work in its workspace (or let the agent call the `start_task` tool):\n  \
-         av task start --repo {name} --title \"Add retry\" --goal \"retry failed calls with backoff\"\n  \
-         cd <the workspace it prints> && claude   (or codex, grok, gemini, cursor-agent, agy, opencode)\n\
-         Dashboard: {}/ui",
-        url.trim_end_matches('/')
-    );
     Ok(name)
 }
 
-fn git_root() -> Result<PathBuf> {
+pub fn git_root() -> Result<PathBuf> {
     let out = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .output()
         .map_err(|e| local(format!("cannot run git: {e}")))?;
     if !out.status.success() {
-        return Err(local("av init runs inside a git repository"));
+        return Err(local(
+            "this folder is not inside a git repository. Go to your project's folder (cd) and run \
+             this again. If the project is not in git yet, run `git init` there and commit its files \
+             first",
+        ));
     }
     Ok(PathBuf::from(
         String::from_utf8_lossy(&out.stdout).trim().to_owned(),
     ))
+}
+
+fn has_commit(root: &Path) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .output()
+        .is_ok_and(|o| o.status.success())
 }
 
 /// Our hook command (`av hook …`), or one `integrations/claude-code/install.sh` installed.
@@ -441,33 +941,101 @@ fn ours(entry: &Value) -> bool {
         .is_some_and(|hooks| hooks.iter().any(our_command))
 }
 
-/// Hook commands never fail the agent and do nothing where `av` is not installed.
-fn hook(sub: &str) -> Value {
-    json!({ "type": "command", "command": format!("command -v av >/dev/null 2>&1 && av hook {sub}; exit 0") })
+/// The directory to find this `av` in later: the one on `PATH` that leads to it (a package
+/// manager's link outlives the versioned directory it points to), else the program's own.
+fn av_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let this = real(&exe)?;
+    let on_path = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path).find(|dir| {
+            dir.is_absolute()
+                && real(&dir.join(exe.file_name().unwrap_or_default())) == Some(this.clone())
+        })
+    });
+    on_path.or_else(|| exe.parent().map(Path::to_path_buf))
 }
 
-/// The Stop hook waits for work (`AV_HOOK_WAIT_SECS`), so its timeout must exceed the wait: Claude
-/// Code discards the output of a hook it cancels, and its default timeout is 600 s.
-fn stop_hook() -> Value {
-    let mut h = hook("stop");
-    h["timeout"] = json!(crate::hook::stop_timeout_secs());
+/// The hook command `command`, run with the directory of this `av` at the end of `PATH`: an agent
+/// opened from the desktop, or a shell without the installer's line, does not have it there.
+/// `export`, since Codex runs it in the user's shell and fish refuses a bare `PATH=…`. As it is on
+/// Windows, whose installer sets the user's `PATH`, and for a directory `PATH` cannot hold.
+fn finding_av(command: String) -> String {
+    let dir = av_dir().map(|d| d.to_string_lossy().into_owned());
+    match dir {
+        Some(dir) if !cfg!(windows) && !dir.contains(':') => format!(
+            "export PATH=\"$PATH\":{}; {command}",
+            crate::hook::sh_quote(&dir)
+        ),
+        _ => command,
+    }
+}
+
+/// Hook commands never fail the agent and do nothing where `av` is not installed. Each has a
+/// timeout (`hook::timeout_secs`): the Stop hook's exceeds its wait for work, since Claude Code
+/// discards the output of a hook it cancels.
+/// `sub` may carry arguments after the subcommand (`session-start --outside-hook`).
+fn hook(sub: &str) -> Value {
+    let name = sub.split(' ').next().unwrap_or(sub);
+    json!({
+        "type": "command",
+        "command": finding_av(format!("command -v av >/dev/null 2>&1 && av hook {sub}; exit 0")),
+        "timeout": crate::hook::timeout_secs(name),
+    })
+}
+
+/// Claude Code runs a `"shell": "bash"` command in sh on macOS and Linux and in Git Bash on
+/// Windows; left out, Windows without Git Bash would hand this sh command to PowerShell.
+fn claude_hook(sub: &str) -> Value {
+    let mut h = hook(sub);
+    h["shell"] = json!("bash");
     h
 }
 
-/// Replaces earlier Margincode hooks; the previous file is kept as `settings.json.bak`.
+/// `av hook idle`, which Claude Code runs in the background and which wakes the window when it
+/// exits 2 (code.claude.com/docs/en/hooks, `asyncRewake`).
+fn idle_hook() -> Value {
+    let mut h = claude_hook("idle");
+    h["command"] = json!(finding_av(format!(
+        "command -v av >/dev/null 2>&1 && av hook idle; [ $? -eq {} ] && exit 2; exit 0",
+        crate::hook::WAKE
+    )));
+    h["async"] = json!(true);
+    h["asyncRewake"] = json!(true);
+    h
+}
+
+/// The tools after which `av hook outside` reports outside content: web fetch and search, the
+/// shells (it reports only a command that downloads) and every MCP tool (it skips av's own).
+pub const OUTSIDE_MATCHER: &str = "^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$";
+
+/// Replaces earlier Margincode hooks; the previous file is kept as `settings.json.bak`. The
+/// session-start hook says `--outside-hook`: only an install that also has the outside hook
+/// tells the daemon so, and only its sessions' quiet records may say nothing outside was read.
 pub fn install_claude_hooks(path: &Path) -> Result<()> {
     let mut settings = agents::read_json_object(path)?;
+    let outside = || json!({ "matcher": OUTSIDE_MATCHER, "hooks": [claude_hook("outside")] });
     let add = [
-        ("SessionStart", json!({ "hooks": [hook("session-start")] })),
+        (
+            "SessionStart",
+            vec![json!({ "hooks": [claude_hook("session-start --outside-hook"), idle_hook()] })],
+        ),
         (
             "PostToolUse",
-            json!({ "matcher": "Edit|Write|MultiEdit", "hooks": [hook("post-edit")] }),
+            vec![
+                json!({ "matcher": "Edit|Write|MultiEdit", "hooks": [claude_hook("post-edit")] }),
+                outside(),
+            ],
         ),
+        // a tool call that fails fires this instead of PostToolUse (code.claude.com/docs/en/hooks)
+        ("PostToolUseFailure", vec![outside()]),
         (
             "PreToolUse",
-            json!({ "matcher": "Read|Edit|MultiEdit", "hooks": [hook("pre-read")] }),
+            vec![json!({ "matcher": "Read|Edit|MultiEdit", "hooks": [claude_hook("pre-read")] })],
         ),
-        ("Stop", json!({ "hooks": [stop_hook()] })),
+        (
+            "Stop",
+            vec![json!({ "hooks": [claude_hook("stop"), idle_hook()] })],
+        ),
     ];
     let hooks = settings
         .as_object_mut()
@@ -477,7 +1045,7 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
     if !hooks.is_object() {
         *hooks = json!({});
     }
-    for (event, entry) in add {
+    for (event, entries) in add {
         let list = hooks
             .as_object_mut()
             .expect("an object")
@@ -487,26 +1055,48 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
             .as_array()
             .map(|a| a.iter().filter(|e| !ours(e)).cloned().collect())
             .unwrap_or_default();
-        kept.push(entry);
+        kept.extend(entries);
         *list = Value::Array(kept);
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| local(format!("cannot create {}: {e}", dir.display())))?;
-    }
-    if path.exists() {
-        std::fs::copy(path, path.with_extension("json.bak"))
-            .map_err(|e| local(format!("cannot back up {}: {e}", path.display())))?;
-    }
     let text = serde_json::to_string_pretty(&settings).expect("serializable") + "\n";
-    std::fs::write(path, text)
-        .map_err(|e| local(format!("cannot write {}: {e}", path.display())))?;
+    agents::write_with_backup(path, &text)?;
     // Grok reads this file and ~/.grok/hooks/*.json. Drop the copy `av init --for grok` wrote
     // so the same hook does not fire twice.
     if let Some(home_dir) = claude_config_home(path) {
         strip_our_hooks_file(&home_dir.join(".grok/hooks/av.json"))?;
     }
     Ok(())
+}
+
+/// Claude Code's settings at `path` turn on a plugin named `margincode`, from any marketplace
+/// (`enabledPlugins`, keyed `plugin@marketplace`); that plugin carries av's four hooks.
+pub fn claude_plugin_enabled(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(settings) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    settings
+        .get("enabledPlugins")
+        .and_then(Value::as_object)
+        .is_some_and(|plugins| {
+            plugins
+                .iter()
+                .any(|(key, on)| key.split('@').next() == Some("margincode") && on == &json!(true))
+        })
+}
+
+/// Takes av's hooks out of Claude Code's settings, keeping `settings.json.bak`; true when there
+/// were any.
+fn strip_claude_hooks(path: &Path) -> Result<bool> {
+    let text = match hooks_without_ours(path)? {
+        agents::Undo::Unchanged => return Ok(false),
+        agents::Undo::Rewrite(text) => text,
+        agents::Undo::Delete => "{}\n".to_owned(),
+    };
+    agents::write_with_backup(path, &text)?;
+    Ok(true)
 }
 
 fn claude_config_home(path: &Path) -> Option<PathBuf> {
@@ -518,7 +1108,7 @@ fn claude_config_home(path: &Path) -> Option<PathBuf> {
 }
 
 /// Grok reads that file, so a second copy in `~/.grok/hooks` would fire twice.
-fn claude_settings_have_ours(path: &Path) -> bool {
+pub(crate) fn claude_settings_have_ours(path: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(path) else {
         return false;
     };
@@ -536,19 +1126,213 @@ fn claude_settings_have_ours(path: &Path) -> bool {
         })
 }
 
+/// Command line for an Antigravity hook: `sh -c` on Unix, `cmd /c` on Windows. Prints `{}` when
+/// `av` is not installed so Antigravity still reads a JSON object on stdout.
+fn antigravity_hook_cmd(sub: &str, windows: bool) -> String {
+    if windows {
+        format!("where av >nul 2>&1 && av hook {sub} || echo {{}}")
+    } else {
+        finding_av(format!(
+            "command -v av >/dev/null 2>&1 && av hook {sub} || echo '{{}}'"
+        ))
+    }
+}
+
+/// Writes `SessionStart`, `PostToolUse` and `Stop` under top-level `"av"` in
+/// `~/.gemini/config/hooks.json`, keeping other named hooks and a `.bak`. `PreToolUse` is left
+/// out because Antigravity's contract requires a permission decision and has no context-only field.
+pub fn install_antigravity_hooks(home_dir: &Path) -> Result<PathBuf> {
+    let path = home_dir.join(".gemini/config/hooks.json");
+    let win = cfg!(windows);
+    let entry = json!({
+        "SessionStart": [{
+            "type": "command",
+            "command": antigravity_hook_cmd("session-start", win),
+            "timeout": crate::hook::timeout_secs("session-start"),
+        }],
+        "PostToolUse": [{
+            "matcher": "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file",
+            "hooks": [{
+                "type": "command",
+                "command": antigravity_hook_cmd("post-edit", win),
+            }],
+        }],
+        "Stop": [{
+            "type": "command",
+            "command": antigravity_hook_cmd("stop", win),
+            "timeout": crate::hook::stop_timeout_secs(),
+        }],
+    });
+    agents::edit_json(&path, false, |hooks| {
+        hooks[agents::SERVER] = entry;
+        Ok(())
+    })?;
+    Ok(path)
+}
+
+fn antigravity_hooks_without_ours(path: &Path) -> Result<agents::Undo> {
+    let mut v = agents::read_json_object(path)?;
+    let Some(obj) = v.as_object_mut() else {
+        return Ok(agents::Undo::Unchanged);
+    };
+    if !obj.contains_key(agents::SERVER) {
+        return Ok(agents::Undo::Unchanged);
+    }
+    obj.retain(|k, _| k != agents::SERVER);
+    Ok(agents::json_undo(&v))
+}
+
+/// av's four hooks in `hooks.json` of Codex's config dir (`$CODEX_HOME`, default `~/.codex`),
+/// beside other tools' hooks, with a `.bak`. Codex runs `command` with `$SHELL -lc` and
+/// `commandWindows` with `cmd /C`. It reads files through its shell tool, so the pre-read hook
+/// sees only the files of an `apply_patch` (an edit), not a read. Codex runs none of them until
+/// the person trusts them in `/hooks`; it trusts each by its place in the file and a hash, so a
+/// second install writes the same bytes.
+pub fn install_codex_hooks(codex_dir: &Path) -> Result<PathBuf> {
+    let path = codex_dir.join("hooks.json");
+    let codex_hook = |sub: &str| {
+        let mut h = hook(sub);
+        h["commandWindows"] = json!(format!("where av >nul 2>&1 && av hook {sub} || exit /b 0"));
+        h
+    };
+    let add = [
+        (
+            "SessionStart",
+            json!({ "hooks": [codex_hook("session-start")] }),
+        ),
+        (
+            "PreToolUse",
+            json!({ "matcher": "apply_patch", "hooks": [codex_hook("pre-read")] }),
+        ),
+        (
+            "PostToolUse",
+            json!({ "matcher": "apply_patch", "hooks": [codex_hook("post-edit")] }),
+        ),
+        ("Stop", json!({ "hooks": [codex_hook("stop")] })),
+    ];
+    merge_hook_entries(&path, &add)?;
+    Ok(path)
+}
+
+/// av's hooks in Cursor's hooks file `hooks.json` in `cursor_dir` (`~/.cursor`, or a
+/// repository's `.cursor` for `av init --cursor-project`; Cursor runs both), beside
+/// other hooks and keys, with a `.bak` (cursor.com/docs/hooks, read 2026-12-12): `sessionStart`
+/// (the pack, as `additional_context`), `postToolUse` on `Write|Delete` (a checkpoint, notices as
+/// `additional_context`) and `stop` (`followup_message`). Cursor's entries are flat, its file
+/// has `version: 1`, and it runs a user hook in `~/.cursor`, so the hook finds its task from the
+/// payload's `cwd` or `workspace_roots`. `AV_AGENT` gives the hook the name the MCP entry gives
+/// the session. There is no pre-read: no Cursor event both names the file read and passes text
+/// to the agent. `shared`: the repository's file, which gets no path of this machine.
+pub fn install_cursor_hooks(cursor_dir: &Path, agent: &str, shared: bool) -> Result<PathBuf> {
+    let path = cursor_dir.join("hooks.json");
+    let entry = |sub: &str| {
+        let command = format!(
+            "command -v av >/dev/null 2>&1 && AV_AGENT={} av hook {sub}; exit 0",
+            crate::hook::sh_quote(agent)
+        );
+        json!({
+            "command": if shared { command } else { finding_av(command) },
+            "timeout": crate::hook::timeout_secs(sub),
+        })
+    };
+    let mut post = entry("post-edit");
+    post["matcher"] = json!("Write|Delete");
+    let add = [
+        ("sessionStart", entry("session-start")),
+        ("postToolUse", post),
+        ("stop", entry("stop")),
+    ];
+    let mut doc = agents::read_json_object(&path)?;
+    let obj = doc.as_object_mut().expect("checked above");
+    if !obj.get("version").is_some_and(Value::is_u64) {
+        obj.insert("version".into(), json!(1));
+    }
+    let hooks = obj.entry("hooks").or_insert_with(|| json!({}));
+    if !hooks.is_object() {
+        *hooks = json!({});
+    }
+    for (event, h) in add {
+        let list = hooks
+            .as_object_mut()
+            .expect("an object")
+            .entry(event)
+            .or_insert_with(|| json!([]));
+        let mut kept: Vec<Value> = list
+            .as_array()
+            .map(|a| a.iter().filter(|e| !our_command(e)).cloned().collect())
+            .unwrap_or_default();
+        kept.push(h);
+        *list = Value::Array(kept);
+    }
+    let text = serde_json::to_string_pretty(&doc).expect("serializable") + "\n";
+    if tracked_by_git(&path) {
+        std::fs::write(&path, &text)
+            .map_err(|e| local(format!("cannot write {}: {e}", path.display())))?;
+    } else {
+        agents::write_with_backup(&path, &text)?;
+    }
+    Ok(path)
+}
+
+/// Whether git tracks `path`: git then holds the file as it was before av, so no `.bak` is
+/// needed beside it (a repository's `.cursor/hooks.json` is usually committed).
+fn tracked_by_git(path: &Path) -> bool {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    dir.is_dir()
+        && Command::new("git")
+            .current_dir(dir)
+            .args(["ls-files", "--error-unmatch", "--"])
+            .arg(name)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+}
+
+/// Cursor's hooks file without av's entries; with nothing but `version` left, the file goes.
+fn cursor_hooks_without_ours(path: &Path) -> Result<agents::Undo> {
+    let mut doc = agents::read_json_object(path)?;
+    let Some(hooks) = doc.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return Ok(agents::Undo::Unchanged);
+    };
+    let mut changed = false;
+    hooks.retain(|_, list| {
+        let Some(entries) = list.as_array_mut() else {
+            return true;
+        };
+        let before = entries.len();
+        entries.retain(|e| !our_command(e));
+        changed |= entries.len() != before;
+        before == entries.len() || !entries.is_empty()
+    });
+    if !changed {
+        return Ok(agents::Undo::Unchanged);
+    }
+    let obj = doc.as_object_mut().expect("an object");
+    if obj["hooks"].as_object().is_some_and(|h| h.is_empty()) {
+        obj.retain(|k, _| k != "hooks");
+    }
+    if obj.keys().all(|k| k == "version") {
+        return Ok(agents::Undo::Delete);
+    }
+    Ok(agents::json_undo(&doc))
+}
+
 /// Writes SessionStart (the pack) and Stop into `~/.grok/hooks/av.json`. Returns false, and
-/// removes a previous copy of that file, when Claude's settings already load the av hooks or
-/// this `av init` is about to install them (`claude_in_this_run`).
-pub fn install_grok_hooks(home_dir: &Path, claude_in_this_run: bool) -> Result<bool> {
+/// removes a previous copy of that file, when Claude's settings will load the av hooks:
+/// `claude_hooks` when this `av init` decides it (it wires Claude Code), else as they are now.
+pub fn install_grok_hooks(home_dir: &Path, claude_hooks: Option<bool>) -> Result<bool> {
     let path = home_dir.join(".grok/hooks/av.json");
     let settings = home_dir.join(".claude/settings.json");
-    if claude_in_this_run || claude_settings_have_ours(&settings) {
+    if claude_hooks.unwrap_or_else(|| claude_settings_have_ours(&settings)) {
         strip_our_hooks_file(&path)?;
         return Ok(false);
     }
     let add = [
         ("SessionStart", json!({ "hooks": [hook("session-start")] })),
-        ("Stop", json!({ "hooks": [stop_hook()] })),
+        ("Stop", json!({ "hooks": [hook("stop")] })),
     ];
     merge_hook_entries(&path, &add)?;
     Ok(true)
@@ -635,7 +1419,17 @@ fn hooks_without_ours(path: &Path) -> Result<agents::Undo> {
 }
 
 /// The scripts `integrations/claude-code/install.sh` copies into `~/.claude/av-hooks/`.
-const INSTALL_SH_HOOKS: [&str; 4] = ["session-start.sh", "pre-read.sh", "post-edit.sh", "stop.sh"];
+const INSTALL_SH_HOOKS: [&str; 6] = [
+    "session-start.sh",
+    "pre-read.sh",
+    "post-edit.sh",
+    "outside.sh",
+    "stop.sh",
+    "idle.sh",
+];
+
+/// [`Step::what`] of an agent's MCP entry; every other step is a hook of some kind.
+pub const MCP_SERVER: &str = "MCP server `av`";
 
 /// One file `av uninstall` checks, and what it would do to it.
 pub struct Step {
@@ -654,7 +1448,7 @@ pub fn plan_uninstall(
     mcp_json: Option<&Path>,
 ) -> Vec<Step> {
     let mut steps = Vec::new();
-    let server = "MCP server `av`";
+    let server = MCP_SERVER;
     for &agent in agents {
         let path = match agent {
             Agent::McpJson => match mcp_json {
@@ -676,12 +1470,24 @@ pub fn plan_uninstall(
                 steps.extend(install_sh_steps(&home.join(".claude/av-hooks")));
             }
             Agent::Codex | Agent::Grok => {
+                let hooks_path = path
+                    .parent()
+                    .expect("the config file is in a directory")
+                    .join("hooks.json");
                 let undo = agents::toml_without_server(&path);
                 steps.push(Step {
                     path,
                     what: server,
                     undo,
                 });
+                if agent == Agent::Codex {
+                    let undo = hooks_without_ours(&hooks_path);
+                    steps.push(Step {
+                        path: hooks_path,
+                        what: "av's hooks",
+                        undo,
+                    });
+                }
                 if agent == Agent::Grok {
                     let path = home.join(".grok/hooks/av.json");
                     let undo = hooks_without_ours(&path);
@@ -692,7 +1498,34 @@ pub fn plan_uninstall(
                     });
                 }
             }
-            Agent::Gemini | Agent::Cursor | Agent::Antigravity | Agent::McpJson => {
+            Agent::Gemini | Agent::Cursor | Agent::McpJson => {
+                if agent == Agent::Cursor {
+                    let hooks_path = path
+                        .parent()
+                        .expect("the config file is in a directory")
+                        .join("hooks.json");
+                    let undo = cursor_hooks_without_ours(&hooks_path);
+                    steps.push(Step {
+                        path: hooks_path,
+                        what: "av's hooks",
+                        undo,
+                    });
+                }
+                let undo = agents::json_without_server(&path, &["mcpServers"]);
+                steps.push(Step {
+                    path,
+                    what: server,
+                    undo,
+                });
+            }
+            Agent::Antigravity => {
+                let hooks_path = home.join(".gemini/config/hooks.json");
+                let undo = antigravity_hooks_without_ours(&hooks_path);
+                steps.push(Step {
+                    path: hooks_path,
+                    what: "av's hooks",
+                    undo,
+                });
                 let undo = agents::json_without_server(&path, &["mcpServers"]);
                 steps.push(Step {
                     path,
@@ -789,17 +1622,51 @@ fn install_sh_steps(dir: &Path) -> Vec<Step> {
     steps
 }
 
+/// The copy of Cursor's hooks `av init --cursor-project` wrote into the repository at `root`.
+pub(crate) fn cursor_project_step(root: &Path) -> Step {
+    let path = root.join(".cursor/hooks.json");
+    let undo = cursor_hooks_without_ours(&path);
+    Step {
+        path,
+        what: "av's hooks",
+        undo,
+    }
+}
+
 /// `av uninstall`: takes out what `av init` added for `agents`, entry by entry, and says what it
 /// left in place. A file it cannot read is named and makes the command fail after the others.
-pub fn uninstall(agents: &[Agent], mcp_json: Option<&Path>, dry_run: bool) -> Result<()> {
+/// `cursor_project`: also this git repository's `.cursor/hooks.json`, which is otherwise left
+/// as it is (it is usually committed) and named when it holds av's hooks.
+pub fn uninstall(
+    agents: &[Agent],
+    mcp_json: Option<&Path>,
+    cursor_project: bool,
+    dry_run: bool,
+) -> Result<()> {
     let home = home();
-    let steps = plan_uninstall(
+    let mut steps = plan_uninstall(
         &home,
         env_path("CODEX_HOME"),
         env_path("XDG_CONFIG_HOME"),
         agents,
         mcp_json,
     );
+    let mut project_left = None;
+    if cursor_project {
+        let root =
+            git_root().map_err(|_| local("--cursor-project runs inside a git repository"))?;
+        steps.push(cursor_project_step(&root));
+    } else if agents.contains(&Agent::Cursor)
+        && let Ok(root) = git_root()
+    {
+        let step = cursor_project_step(&root);
+        if matches!(
+            step.undo,
+            Ok(agents::Undo::Rewrite(_) | agents::Undo::Delete)
+        ) {
+            project_left = Some(step.path);
+        }
+    }
     let (mut changed, mut failed) = apply_steps(&steps, dry_run);
     let backups: Vec<PathBuf> = steps
         .iter()
@@ -840,6 +1707,14 @@ pub fn uninstall(agents: &[Agent], mcp_json: Option<&Path>, dry_run: bool) -> Re
             )
         }
     );
+    if let Some(path) = project_left {
+        println!(
+            "Left in place: av's hooks in {} (this repository's, usually committed): \
+             `av uninstall --for cursor --cursor-project` takes them out (with --dry-run, it shows \
+             what it would do first)",
+            path.display()
+        );
+    }
     if av_home().join("daemon.pid").exists() {
         println!("A daemon `av up` started may still be running: `av down` stops it.");
     }
@@ -896,7 +1771,7 @@ const UNINSTALL_DOCS: &str =
     "https://github.com/margincode-dev/open-margincode/blob/main/docs/install.md#uninstall";
 
 /// Removes Claude Code's user-scope `av` MCP server through its CLI; true when there was one.
-fn claude_mcp_remove(dry_run: bool) -> Result<bool> {
+pub fn claude_mcp_remove(dry_run: bool) -> Result<bool> {
     let remove = ["mcp", "remove", "--scope", "user", "av"];
     match claude_quiet(&["mcp", "get", "av"]) {
         Err(_) => {
@@ -927,8 +1802,14 @@ fn claude_mcp_remove(dry_run: bool) -> Result<bool> {
     }
 }
 
+/// Whether Claude Code has an `av` MCP server in any scope, by its own CLI.
+pub(crate) fn claude_has_server() -> bool {
+    claude_quiet(&["mcp", "get", agents::SERVER]).is_ok_and(|s| s.success())
+}
+
 fn claude_quiet(args: &[&str]) -> std::io::Result<std::process::ExitStatus> {
-    Command::new("claude")
+    // npm installs it on Windows as `claude.cmd`, which its bare name does not start
+    Command::new(crate::start::find("claude").unwrap_or_else(|| "claude".into()))
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1000,9 +1881,211 @@ fn claude_mcp_add_args(mcp_url: &str, token: Option<&str>, agent: Option<&str>) 
     args
 }
 
+/// `POST /v1/repos/{repo}/seed`: the rule files' sections (`rules`) and at most `mine` records
+/// of git history into the repo's memory, as one `Memory: ...` line and a line per refusal.
+/// Nothing to do is `None`.
+pub fn seed_memory(
+    client: &Client,
+    repo: &str,
+    rules: bool,
+    mine: usize,
+) -> Result<Option<String>> {
+    if !rules && mine == 0 {
+        return Ok(None);
+    }
+    let mut body = json!({ "rules": rules });
+    if mine > 0 {
+        body["mine"] = json!(mine);
+    }
+    let r = client.post(&format!("/v1/repos/{}/seed", crate::urlencode(repo)), &body)?;
+    Ok(Some(seed_report(&r, rules)))
+}
+
+fn seed_report(r: &Value, rules: bool) -> String {
+    let count = |v: &Value| v.as_u64().unwrap_or(0);
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let mut parts = Vec::new();
+    if rules {
+        let files: Vec<String> = list(&r["files"])
+            .iter()
+            .filter_map(|f| f.as_str().map(str::to_owned))
+            .collect();
+        let notes = count(&r["notes"]);
+        let from = if files.is_empty() {
+            "rule files (none on main)".to_owned()
+        } else {
+            files.join(", ")
+        };
+        let mut part = format!(
+            "{notes} draft note{} from {from}",
+            if notes == 1 { "" } else { "s" }
+        );
+        for (n, what) in [
+            (count(&r["already"]), "already there"),
+            (list(&r["refused"]).len() as u64, "refused"),
+            (list(&r["skipped"]).len() as u64, "files skipped"),
+        ] {
+            if n > 0 {
+                part.push_str(&format!(", {n} {what}"));
+            }
+        }
+        parts.push(part);
+    }
+    if !r["mined"].is_null() {
+        parts.push(format!(
+            "{} from git commit messages",
+            count(&r["mined"]["records"])
+        ));
+    }
+    let mut out = format!("Memory: {}", parts.join("; "));
+    for f in list(&r["refused"]) {
+        out.push_str(&format!(
+            "\n  refused {}: {}",
+            f["section"].as_str().unwrap_or_default(),
+            f["reason"].as_str().unwrap_or_default()
+        ));
+    }
+    for f in list(&r["skipped"]) {
+        out.push_str(&format!(
+            "\n  skipped {}: {}",
+            f["path"].as_str().unwrap_or_default(),
+            f["reason"].as_str().unwrap_or_default()
+        ));
+    }
+    out
+}
+
+/// `seed_memory` for `av init` and `av login`: a failure is a warning, never theirs.
+pub fn seed_memory_or_warn(client: &Client, repo: &str, rules: bool, mine: usize) {
+    match seed_memory(client, repo, rules, mine) {
+        Ok(Some(line)) => println!("{line}"),
+        Ok(None) => {}
+        Err(e) => eprintln!("av: warning: could not load the repository's memory: {e}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_id_is_hex_only() {
+        assert!(is_change_id("0a1b2c3d4e5f"));
+        assert!(is_change_id("DEADBEEF"));
+        // a hostile daemon tries to escape the work directory it is about to delete
+        assert!(!is_change_id(""));
+        assert!(!is_change_id(".."));
+        assert!(!is_change_id("../../etc"));
+        assert!(!is_change_id("..\\..\\etc")); // Windows separator
+        assert!(!is_change_id("C:\\x")); // Windows drive
+        assert!(!is_change_id("a/b"));
+        assert!(!is_change_id("xyz")); // not hex
+    }
+
+    #[test]
+    fn a_server_file_path_is_a_plain_relative_path() {
+        assert!(is_plain_relpath("src/main.rs"));
+        assert!(is_plain_relpath("a/b/c.txt"));
+        // traversal, in both separators
+        assert!(!is_plain_relpath("../secret"));
+        assert!(!is_plain_relpath("a/../../secret"));
+        assert!(!is_plain_relpath("..\\secret")); // Windows separator, no '/' to split on
+        assert!(!is_plain_relpath("a\\..\\b"));
+        // absolute, in both forms
+        assert!(!is_plain_relpath("/etc/passwd"));
+        assert!(!is_plain_relpath("\\windows\\system32"));
+        // a Windows drive letter
+        assert!(!is_plain_relpath("C:\\x"));
+        assert!(!is_plain_relpath("C:/x"));
+        assert!(!is_plain_relpath(""));
+        assert!(!is_plain_relpath("."));
+    }
+
+    #[test]
+    fn a_wait_reason_is_a_plain_lowercase_word() {
+        assert!(is_plain_word("handoff"));
+        assert!(is_plain_word("changes_requested"));
+        assert!(!is_plain_word(""));
+        assert!(!is_plain_word("../../evil"));
+        assert!(!is_plain_word("..\\evil")); // Windows separator
+        assert!(!is_plain_word("a/b"));
+        assert!(!is_plain_word("Handoff")); // uppercase
+        assert!(!is_plain_word("a.b"));
+    }
+
+    #[test]
+    fn repo_in_takes_the_repo_imported_from_this_root_over_one_of_the_same_name() {
+        let repos = serde_json::json!([
+            {"name": "app", "git_source": "/work/client-a/app"},
+            {"name": "client-b-app", "git_source": "/work/client-b/app"},
+        ]);
+        assert_eq!(
+            repo_in(&repos, Path::new("/work/client-b/app")).as_deref(),
+            Some("client-b-app")
+        );
+        assert_eq!(
+            repo_in(&repos, Path::new("/elsewhere/app")).as_deref(),
+            Some("app")
+        );
+    }
+
+    /// `main/.git/worktrees/wt` and `wt/.git`, linked with `to` and `back` as git writes them.
+    fn link(dir: &Path, to: &str, back: &str) -> (PathBuf, PathBuf) {
+        let (main, wt) = (dir.join("main"), dir.join("wt"));
+        let meta = main.join(".git/worktrees/wt");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {to}\n")).unwrap();
+        std::fs::write(meta.join("commondir"), "../..\n").unwrap();
+        std::fs::write(meta.join("gitdir"), format!("{back}\n")).unwrap();
+        (main, wt)
+    }
+
+    #[test]
+    fn main_checkout_follows_the_absolute_and_relative_links_git_writes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // git writes forward slashes on Windows too
+        let base = dir.path().to_string_lossy().replace('\\', "/");
+        for (to, back) in [
+            (
+                format!("{base}/main/.git/worktrees/wt"),
+                format!("{base}/wt/.git"),
+            ),
+            (
+                "../main/.git/worktrees/wt".to_owned(),
+                "../../../../wt/.git".to_owned(),
+            ),
+        ] {
+            let (main, wt) = link(dir.path(), &to, &back);
+            assert_eq!(main_checkout(&wt), real(&main), "{to}");
+            assert_eq!(main_checkout(&main), None);
+        }
+    }
+
+    #[test]
+    fn main_checkout_refuses_a_git_file_the_repository_does_not_link_back_to() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (_, wt) = link(
+            dir.path(),
+            "../main/.git/worktrees/wt",
+            "../../../../other/.git",
+        );
+        assert_eq!(main_checkout(&wt), None);
+    }
+
+    #[test]
+    fn repo_in_takes_a_worktrees_main_checkout_over_a_repo_named_like_the_worktree() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (_, wt) = link(
+            dir.path(),
+            "../main/.git/worktrees/wt",
+            "../../../../wt/.git",
+        );
+        let repos = serde_json::json!([{"name": "wt"}, {"name": "main"}]);
+        assert_eq!(repo_in(&repos, &wt).as_deref(), Some("main"));
+        let repos = serde_json::json!([{"name": "main"}, {"name": "own", "git_source": wt}]);
+        assert_eq!(repo_in(&repos, &wt).as_deref(), Some("own"));
+    }
 
     #[test]
     fn a_daemon_log_over_the_limit_moves_to_dot_one() {
@@ -1031,6 +2114,22 @@ mod tests {
         assert_eq!(local_port("http://127.0.0.1:9000/"), Some(9000));
         assert_eq!(local_port("http://localhost"), Some(80));
         assert_eq!(local_port("http://av.example.com:7420"), None);
+    }
+
+    #[test]
+    fn dashboard_is_under_the_configured_daemon_address() {
+        assert_eq!(
+            dashboard("http://localhost:7420"),
+            "http://localhost:7420/ui"
+        );
+        assert_eq!(
+            dashboard("http://127.0.0.1:9000/"),
+            "http://127.0.0.1:9000/ui"
+        );
+        assert_eq!(
+            dashboard("https://av.example.com/o/harbor/"),
+            "https://av.example.com/o/harbor/ui"
+        );
     }
 
     #[test]
@@ -1077,7 +2176,230 @@ mod tests {
             v["hooks"]["PostToolUse"][0]["matcher"],
             "Edit|Write|MultiEdit"
         );
-        assert!(path.with_extension("json.bak").exists());
+        // it held av's hooks (install.sh's) already, so it is not the file as it was before av
+        assert!(!path.with_extension("json.bak").exists());
+    }
+
+    /// An install from before the outside hook gets it on `av init` again, beside the user's own
+    /// PostToolUse hooks, and a third run changes nothing.
+    #[test]
+    fn reinstalling_adds_the_outside_hook_once_to_an_older_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"hooks":{"PostToolUse":[
+                {"matcher":"Bash","hooks":[{"type":"command","command":"echo mine"}]},
+                {"matcher":"Edit|Write|MultiEdit","hooks":[{"type":"command",
+                  "command":"command -v av >/dev/null 2>&1 && av hook post-edit; exit 0"}]}
+            ]}}"#,
+        )
+        .unwrap();
+        install_claude_hooks(&path).unwrap();
+        let once = std::fs::read_to_string(&path).unwrap();
+        install_claude_hooks(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), once);
+        let v: Value = serde_json::from_str(&once).unwrap();
+        let post = v["hooks"]["PostToolUse"].as_array().unwrap();
+        let shape: Vec<(&str, &str)> = post
+            .iter()
+            .map(|e| {
+                (
+                    e["matcher"].as_str().unwrap(),
+                    e["hooks"][0]["command"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(shape.len(), 3, "{shape:?}");
+        assert_eq!(shape[0], ("Bash", "echo mine"));
+        assert_eq!(shape[1].0, "Edit|Write|MultiEdit");
+        assert!(shape[1].1.contains("av hook post-edit"), "{shape:?}");
+        assert_eq!(shape[2].0, OUTSIDE_MATCHER);
+        assert!(shape[2].1.contains("av hook outside"), "{shape:?}");
+        // a tool call that fails (a download that exits non-zero) fires PostToolUseFailure, not
+        // PostToolUse (code.claude.com/docs/en/hooks)
+        let failed = v["hooks"]["PostToolUseFailure"].as_array().unwrap();
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0]["matcher"], OUTSIDE_MATCHER);
+        assert!(
+            failed[0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .contains("av hook outside")
+        );
+        // the start hook of an install that has the outside hook says so
+        let start = v["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(
+            start.contains("av hook session-start --outside-hook"),
+            "{start}"
+        );
+    }
+
+    /// Claude Code reads a matcher with other characters than letters, digits, `_`, `-`, `,`,
+    /// spaces and `|` as a regular expression (code.claude.com/docs/en/hooks, "Matcher patterns").
+    #[test]
+    fn the_outside_matcher_takes_web_shell_and_mcp_tools_and_nothing_else() {
+        let re = regex::Regex::new(OUTSIDE_MATCHER).unwrap();
+        for yes in [
+            "WebFetch",
+            "WebSearch",
+            "Bash",
+            "PowerShell",
+            "mcp__github__search",
+            "mcp__av__record",
+        ] {
+            assert!(re.is_match(yes), "{yes}");
+        }
+        for no in ["Edit", "Read", "Write", "BashOutput", "Grep", "Task"] {
+            assert!(!re.is_match(no), "{no}");
+        }
+    }
+
+    /// Each hook as (event, matcher, `av hook` subcommand, timeout, shell), sorted.
+    fn hook_shape(hooks: &Value) -> Vec<(String, String, String, Value, Value)> {
+        let mut shape = Vec::new();
+        for (event, entries) in hooks.as_object().unwrap() {
+            for entry in entries.as_array().unwrap() {
+                for h in entry["hooks"].as_array().unwrap() {
+                    let command = h["command"].as_str().unwrap();
+                    let sub = command
+                        .split("av hook ")
+                        .nth(1)
+                        .and_then(|rest| rest.split([' ', ';']).next())
+                        .unwrap_or_else(|| panic!("no `av hook` in {command}"));
+                    let matcher = entry["matcher"].as_str().unwrap_or_default();
+                    shape.push((
+                        event.clone(),
+                        matcher.to_owned(),
+                        sub.to_owned(),
+                        h["timeout"].clone(),
+                        h["shell"].clone(),
+                    ));
+                }
+            }
+        }
+        shape.sort_by(|a, b| (&a.0, &a.2).cmp(&(&b.0, &b.2)));
+        shape
+    }
+
+    /// The plugin's file is static, so its timeouts are the ones for the default budgets and wait.
+    #[test]
+    fn the_claude_code_plugin_runs_the_hooks_av_init_writes() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../integrations/claude-code/plugin/hooks/hooks.json");
+        let plugin: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        install_claude_hooks(&path).unwrap();
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+
+        let mut expected = hook_shape(&written["hooks"]);
+        let default_wait = crate::hook::stop_timeout_for(crate::hook::DEFAULT_WAIT_SECS);
+        for hook in &mut expected {
+            hook.3 = match hook.2.as_str() {
+                "session-start" => json!(65),
+                "pre-read" => json!(10),
+                "post-edit" => json!(30),
+                "outside" => json!(10),
+                "idle" => json!(3060),
+                _ => json!(default_wait),
+            };
+            assert_eq!(hook.4, "bash", "{hook:?}");
+        }
+        assert_eq!(
+            hook_shape(&plugin["hooks"]),
+            expected,
+            "the plugin's hooks.json and install_claude_hooks differ"
+        );
+        for hooks in [&plugin["hooks"], &written["hooks"]] {
+            for event in ["SessionStart", "Stop"] {
+                let idle = &hooks[event][0]["hooks"][1];
+                assert_eq!(idle["async"], true, "{idle}");
+                assert_eq!(idle["asyncRewake"], true, "{idle}");
+                let command = idle["command"].as_str().unwrap();
+                assert!(
+                    command.ends_with("av hook idle; [ $? -eq 10 ] && exit 2; exit 0"),
+                    "{command}"
+                );
+            }
+        }
+        let start = plugin["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            start
+                .matches("av hook session-start --outside-hook")
+                .count(),
+            2,
+            "the plugin carries the outside hook, so its start hook says so: {start}"
+        );
+        for entries in plugin["hooks"].as_object().unwrap().values() {
+            for h in entries[0]["hooks"].as_array().unwrap() {
+                let command = h["command"].as_str().unwrap();
+                assert!(command.contains("command -v av"), "{command}");
+                assert!(
+                    command.ends_with("; exit 0"),
+                    "never fails a session: {command}"
+                );
+            }
+        }
+    }
+
+    /// Claude Code connects once to servers that share an endpoint, and a user-scope one wins
+    /// over a plugin's: with its default, the plugin's server is the one `av init` adds, so the
+    /// tools stay `mcp__av__*` and appear once.
+    #[test]
+    fn the_claude_code_plugin_server_is_the_one_av_init_adds() {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/claude-code/plugin");
+        let read = |p: &str| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(root.join(p)).unwrap()).unwrap()
+        };
+        let (mcp, manifest) = (read(".mcp.json"), read(".claude-plugin/plugin.json"));
+        let servers = mcp["mcpServers"].as_object().unwrap();
+        assert_eq!(servers.keys().collect::<Vec<_>>(), [agents::SERVER]);
+        let server = &servers[agents::SERVER];
+        assert_eq!(server["type"], "http");
+        let config = &manifest["userConfig"];
+        assert_eq!(
+            config["token"]["sensitive"], true,
+            "the token goes to the keychain"
+        );
+        let url = server["url"].as_str().unwrap().replace(
+            "${user_config.server_url}",
+            config["server_url"]["default"].as_str().unwrap(),
+        );
+        let added = claude_mcp_add_args(&format!("{}/mcp", crate::login::DEFAULT_URL), None, None);
+        assert_eq!(added[6], agents::SERVER);
+        assert_eq!(url, added[7]);
+        let headers = &server["headers"];
+        assert_eq!(headers["Authorization"], "Bearer ${user_config.token}");
+        assert_eq!(headers["X-Av-Agent"], "${AV_AGENT:-}");
+    }
+
+    #[test]
+    fn a_margincode_plugin_on_in_user_settings_carries_the_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert!(!claude_plugin_enabled(&path), "no file");
+        for (text, on) in [
+            (r#"{"enabledPlugins":{"margincode@margincode":true}}"#, true),
+            (r#"{"enabledPlugins":{"margincode@team-tools":true}}"#, true),
+            (
+                r#"{"enabledPlugins":{"margincode@margincode":false}}"#,
+                false,
+            ),
+            (r#"{"enabledPlugins":{"other@margincode":true}}"#, false),
+            (r#"{"enabledPlugins":{"margincode-x@m":true}}"#, false),
+            (r#"{"model":"x"}"#, false),
+            ("{ not json", false),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(claude_plugin_enabled(&path), on, "{text}");
+        }
     }
 
     #[test]
@@ -1103,7 +2425,7 @@ mod tests {
         let hooks = grok.path().join(".grok/hooks/av.json");
         std::fs::create_dir_all(hooks.parent().unwrap()).unwrap();
         std::fs::write(&hooks, " \n").unwrap();
-        assert!(install_grok_hooks(grok.path(), false).unwrap());
+        assert!(install_grok_hooks(grok.path(), None).unwrap());
         assert!(grok_hooks(grok.path())["hooks"]["Stop"].is_array());
     }
 
@@ -1115,8 +2437,8 @@ mod tests {
     #[test]
     fn grok_hooks_file_is_session_start_and_stop_and_a_second_write_does_not_duplicate() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(install_grok_hooks(dir.path(), false).unwrap());
-        assert!(install_grok_hooks(dir.path(), false).unwrap());
+        assert!(install_grok_hooks(dir.path(), None).unwrap());
+        assert!(install_grok_hooks(dir.path(), None).unwrap());
         let v = grok_hooks(dir.path());
         let start = v["hooks"]["SessionStart"][0]["hooks"][0]["command"]
             .as_str()
@@ -1136,7 +2458,7 @@ mod tests {
         edited["hooks"]["Notification"] =
             json!([{ "hooks": [{ "type": "command", "command": "say hi" }] }]);
         std::fs::write(&path, serde_json::to_string(&edited).unwrap()).unwrap();
-        assert!(install_grok_hooks(dir.path(), false).unwrap());
+        assert!(install_grok_hooks(dir.path(), None).unwrap());
         let v = grok_hooks(dir.path());
         assert_eq!(
             v["hooks"]["Notification"][0]["hooks"][0]["command"],
@@ -1148,7 +2470,7 @@ mod tests {
     #[test]
     fn grok_hooks_are_left_out_when_claude_settings_already_load_them() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(install_grok_hooks(dir.path(), false).unwrap());
+        assert!(install_grok_hooks(dir.path(), None).unwrap());
         let settings = dir.path().join(".claude/settings.json");
         std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
         std::fs::write(
@@ -1156,7 +2478,7 @@ mod tests {
             r#"{"model":"x","hooks":{"Stop":[{"hooks":[{"type":"command","command":"av hook stop"}]}]}}"#,
         )
         .unwrap();
-        assert!(!install_grok_hooks(dir.path(), false).unwrap());
+        assert!(!install_grok_hooks(dir.path(), None).unwrap());
         assert!(
             !dir.path().join(".grok/hooks/av.json").exists(),
             "a second copy would fire twice"
@@ -1167,8 +2489,11 @@ mod tests {
                 .contains("\"model\"")
         );
         let bare = tempfile::tempdir().unwrap();
-        assert!(!install_grok_hooks(bare.path(), true).unwrap());
+        assert!(!install_grok_hooks(bare.path(), Some(true)).unwrap());
         assert!(!bare.path().join(".grok/hooks/av.json").exists());
+        // Claude Code takes them from its plugin, which Grok does not load
+        assert!(install_grok_hooks(dir.path(), Some(false)).unwrap());
+        assert!(dir.path().join(".grok/hooks/av.json").exists());
     }
 
     const URL: &str = "http://127.0.0.1:7420/mcp";
@@ -1199,19 +2524,28 @@ mod tests {
         let path = config(home, agent);
         match agent {
             Agent::Claude => install_claude_hooks(&path).unwrap(),
-            Agent::Codex => agents::install_codex(&path, URL, true).unwrap(),
-            Agent::Grok => {
-                agents::install_grok(&path, URL, true).unwrap();
-                // false, and no hooks file, when Claude's settings already load av's hooks
-                install_grok_hooks(home, false).unwrap();
+            Agent::Codex => {
+                agents::install_codex(&path, URL, "codex", Some("t0k3n")).unwrap();
+                install_codex_hooks(path.parent().unwrap()).unwrap();
             }
-            Agent::Gemini => agents::install_gemini(&path, URL, true).unwrap(),
-            Agent::Cursor => agents::install_cursor(&path, URL, true).unwrap(),
-            Agent::Antigravity => agents::install_antigravity(&path, URL, Some("t0k3n")).unwrap(),
+            Agent::Grok => {
+                agents::install_grok(&path, URL, "grok", Some("t0k3n")).unwrap();
+                // false, and no hooks file, when Claude's settings already load av's hooks
+                install_grok_hooks(home, None).unwrap();
+            }
+            Agent::Gemini => agents::install_gemini(&path, URL, "gemini", Some("t0k3n")).unwrap(),
+            Agent::Cursor => {
+                agents::install_url_server(&path, URL, "cursor", Some("t0k3n")).unwrap();
+                install_cursor_hooks(path.parent().unwrap(), "cursor", false).unwrap();
+            }
+            Agent::Antigravity => {
+                install_antigravity_hooks(home).unwrap();
+                agents::install_url_server(&path, URL, "antigravity", Some("t0k3n")).unwrap();
+            }
             Agent::Opencode => {
                 agents::install_opencode_plugin(path.parent().unwrap(), Path::new("/opt/av"))
                     .unwrap();
-                agents::install_opencode(&path, URL, Some("t0k3n")).unwrap();
+                agents::install_opencode(&path, URL, "opencode", Some("t0k3n")).unwrap();
             }
             Agent::McpJson => agents::install_mcp_json(&path, URL, "muse", true).unwrap(),
         }
@@ -1284,6 +2618,11 @@ mod tests {
             );
             seeded.push(hooks);
         }
+        if agent == Agent::Codex {
+            let hooks = home.join(".codex/hooks.json");
+            write(&hooks, OTHER_CODEX_HOOKS);
+            seeded.push(hooks);
+        }
         if agent == Agent::Opencode {
             let mine = home.join(".config/opencode/plugins/mine.js");
             write(&mine, "export default {}\n");
@@ -1353,8 +2692,10 @@ mod tests {
         }
     }
 
+    /// A config av made from nothing has no `.bak` (there was no file before av), however often
+    /// `av init` runs, and uninstall deletes it (Antigravity's is left empty, as it ships).
     #[test]
-    fn uninstall_deletes_a_config_init_made_from_nothing_and_leaves_its_backups() {
+    fn uninstall_deletes_a_config_init_made_from_nothing_which_has_no_backup() {
         for agent in ALL {
             let home = tempfile::tempdir().unwrap();
             init_files(home.path(), agent);
@@ -1363,15 +2704,19 @@ mod tests {
                 .into_iter()
                 .filter(|(p, _)| p.to_string_lossy().ends_with(".bak"))
                 .collect();
-            assert!(!baks.is_empty(), "{agent:?}");
             assert!(uninstall_in(home.path(), &[agent], false) > 0, "{agent:?}");
             let mut want = baks.clone();
             if agent == Agent::Antigravity {
                 want.push((config(home.path(), agent), Vec::new()));
                 want.sort();
+            } else {
+                assert!(baks.is_empty(), "{agent:?}: {baks:?}");
             }
             let left: Vec<(PathBuf, Vec<u8>)> = snapshot(home.path()).into_iter().collect();
-            assert_eq!(left, want, "{agent:?}: only the backups init kept");
+            assert_eq!(
+                left, want,
+                "{agent:?}: nothing but what was there before av"
+            );
             assert_eq!(uninstall_in(home.path(), &ALL, false), 0, "{agent:?}");
         }
     }
@@ -1388,7 +2733,7 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
         }
         for _ in 0..2 {
-            agents::install_antigravity(&path, URL, None).unwrap();
+            agents::install_url_server(&path, URL, "antigravity", None).unwrap();
             assert!(
                 std::fs::read_to_string(&path)
                     .unwrap()
@@ -1472,7 +2817,7 @@ mod tests {
     #[test]
     fn dropping_groks_copy_keeps_a_command_the_person_added_to_it() {
         let home = tempfile::tempdir().unwrap();
-        assert!(install_grok_hooks(home.path(), false).unwrap());
+        assert!(install_grok_hooks(home.path(), None).unwrap());
         let grok = home.path().join(".grok/hooks/av.json");
         let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&grok).unwrap()).unwrap();
         v["hooks"]["Stop"][0]["hooks"]
@@ -1523,7 +2868,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let path = config(home.path(), Agent::Antigravity);
         write(&path, "");
-        agents::install_antigravity(&path, URL, None).unwrap();
+        agents::install_url_server(&path, URL, "antigravity", None).unwrap();
         let spelled = home
             .path()
             .join(".gemini/config/../config/./mcp_config.json");
@@ -1532,9 +2877,13 @@ mod tests {
             [Agent::Antigravity, Agent::McpJson],
         ] {
             let steps = plan_uninstall(home.path(), None, None, &agents, Some(&spelled));
-            assert_eq!(steps.len(), 1, "{agents:?}");
+            let mcp: Vec<_> = steps
+                .iter()
+                .filter(|s| s.path.file_name() == Some(std::ffi::OsStr::new("mcp_config.json")))
+                .collect();
+            assert_eq!(mcp.len(), 1, "{agents:?}");
             assert_eq!(
-                steps[0].undo.as_ref().unwrap(),
+                mcp[0].undo.as_ref().unwrap(),
                 &agents::Undo::Rewrite(String::new()),
                 "{agents:?}"
             );
@@ -1571,8 +2920,8 @@ mod tests {
         init_files(home.path(), Agent::Gemini);
         let twice = [Agent::Codex, Agent::Gemini, Agent::Codex];
         let steps = plan_uninstall(home.path(), None, None, &twice, None);
-        assert_eq!(steps.len(), 2, "each file once");
-        assert_eq!(uninstall_in(home.path(), &[Agent::Codex], false), 1);
+        assert_eq!(steps.len(), 3, "each file once");
+        assert_eq!(uninstall_in(home.path(), &[Agent::Codex], false), 2);
         assert!(!config(home.path(), Agent::Codex).exists());
         let gemini = std::fs::read_to_string(config(home.path(), Agent::Gemini)).unwrap();
         assert!(gemini.contains("X-Av-Agent"), "{gemini}");
@@ -1597,6 +2946,21 @@ mod tests {
         );
     }
 
+    /// Every script install.sh copies is one `av uninstall` takes out, `outside.sh` included.
+    #[test]
+    fn uninstall_knows_every_script_install_sh_copies() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/claude-code/hooks");
+        let mut shipped: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        shipped.sort();
+        let mut known: Vec<String> = INSTALL_SH_HOOKS.iter().map(|n| (*n).to_owned()).collect();
+        known.sort();
+        assert_eq!(known, shipped);
+    }
+
     #[test]
     fn uninstall_takes_out_install_sh_hooks_and_their_scripts() {
         let home = tempfile::tempdir().unwrap();
@@ -1611,7 +2975,7 @@ mod tests {
             &json!({ "model": "x", "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": command }] }] } })
                 .to_string(),
         );
-        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 6);
+        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 8);
         assert!(!dir.exists());
         same_config(&settings, r#"{"model":"x"}"#);
 
@@ -1648,7 +3012,10 @@ mod tests {
         let dir = home.path().join(".claude/av-hooks");
         std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&target, &dir).unwrap();
-        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 4);
+        assert_eq!(
+            uninstall_in(home.path(), &[Agent::Claude], false),
+            INSTALL_SH_HOOKS.len()
+        );
         assert!(dir.is_symlink());
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
     }
@@ -1677,14 +3044,15 @@ mod tests {
         );
         assert!(steps[0].undo.is_err());
         assert_eq!(steps[0].path, codex);
-        assert_eq!(steps[1].undo.as_ref().unwrap(), &agents::Undo::Delete);
+        assert_eq!(steps[1].undo.as_ref().unwrap(), &agents::Undo::Unchanged);
+        assert_eq!(steps[2].undo.as_ref().unwrap(), &agents::Undo::Delete);
         assert_eq!(std::fs::read_to_string(&codex).unwrap(), "[[[ nope");
     }
 
     #[test]
     fn installing_claude_hooks_removes_the_grok_copy() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(install_grok_hooks(dir.path(), false).unwrap());
+        assert!(install_grok_hooks(dir.path(), None).unwrap());
         let settings = dir.path().join(".claude/settings.json");
         install_claude_hooks(&settings).unwrap();
         assert!(!dir.path().join(".grok/hooks/av.json").exists());
@@ -1701,5 +3069,366 @@ mod tests {
                 .unwrap()
                 .contains("av hook session-start")
         );
+    }
+
+    #[test]
+    fn install_antigravity_hooks_merges_keeps_other_hooks_and_uninstalls() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(".gemini/config/hooks.json");
+        write(
+            &path,
+            r#"{"other": {"Stop": [{"type": "command", "command": "echo ok"}]}}"#,
+        );
+        let written = install_antigravity_hooks(home.path()).unwrap();
+        assert_eq!(written, path);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(v["other"]["Stop"].is_array(), "{v}");
+        assert!(v["av"]["SessionStart"][0]["command"].is_string(), "{v}");
+        assert_eq!(v["av"]["SessionStart"][0]["timeout"], 65, "{v}");
+        assert!(v["av"]["PostToolUse"][0]["matcher"].is_string(), "{v}");
+        assert!(v["av"]["Stop"][0]["timeout"].is_u64(), "{v}");
+        assert!(v["av"].get("PreToolUse").is_none(), "{v}");
+
+        assert!(
+            antigravity_hook_cmd("stop", false)
+                .contains("command -v av >/dev/null 2>&1 && av hook stop")
+        );
+        assert!(antigravity_hook_cmd("stop", true).starts_with("where av >nul"));
+
+        assert_eq!(uninstall_in(home.path(), &[Agent::Antigravity], false), 1);
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(after.get("av").is_none(), "{after}");
+        assert!(after["other"]["Stop"].is_array(), "{after}");
+        assert_eq!(uninstall_in(home.path(), &[Agent::Antigravity], false), 0);
+    }
+
+    /// Another tool's hooks in Codex's hooks file, as a memory plugin installs them.
+    const OTHER_CODEX_HOOKS: &str = r#"{"hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command","command":"node mem.js context","timeout":20}]}],"PostToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"node mem.js observe","timeout":5}]}]}}"#;
+
+    fn read_json(path: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn codex_hooks_are_the_four_moments_kept_beside_others_and_a_second_write_changes_nothing() {
+        let codex_home = tempfile::tempdir().unwrap();
+        let path = codex_home.path().join("hooks.json");
+        write(&path, OTHER_CODEX_HOOKS);
+        assert_eq!(install_codex_hooks(codex_home.path()).unwrap(), path);
+        let first = std::fs::read_to_string(&path).unwrap();
+        install_codex_hooks(codex_home.path()).unwrap();
+        // Codex trusts a hook by its place and its hash: the same bytes keep the trust
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
+        assert_eq!(
+            std::fs::read_to_string(codex_home.path().join("hooks.json.bak")).unwrap(),
+            OTHER_CODEX_HOOKS,
+            "the file as it was before av"
+        );
+        let v = read_json(&path);
+        assert_eq!(
+            v["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+            "node mem.js context"
+        );
+        assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], ".*");
+        for (event, sub) in [
+            ("SessionStart", "session-start"),
+            ("PreToolUse", "pre-read"),
+            ("PostToolUse", "post-edit"),
+            ("Stop", "stop"),
+        ] {
+            let mine: Vec<&Value> = v["hooks"][event]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| ours(e))
+                .collect();
+            assert_eq!(mine.len(), 1, "{event}: {v}");
+            let h = &mine[0]["hooks"][0];
+            assert_eq!(h["type"], "command");
+            let unix = h["command"].as_str().unwrap();
+            assert!(
+                unix.contains("command -v av >/dev/null 2>&1 && av hook "),
+                "{unix}"
+            );
+            assert!(unix.contains(&format!("av hook {sub};")), "{unix}");
+            let windows = h["commandWindows"].as_str().unwrap();
+            assert_eq!(
+                windows,
+                format!("where av >nul 2>&1 && av hook {sub} || exit /b 0")
+            );
+        }
+        for event in ["PreToolUse", "PostToolUse"] {
+            assert_eq!(
+                v["hooks"][event].as_array().unwrap().last().unwrap()["matcher"],
+                "apply_patch"
+            );
+        }
+        assert_eq!(
+            v["hooks"]["Stop"][0]["hooks"][0]["timeout"],
+            json!(crate::hook::stop_timeout_secs())
+        );
+        for (event, sub) in [
+            ("SessionStart", "session-start"),
+            ("PreToolUse", "pre-read"),
+            ("PostToolUse", "post-edit"),
+        ] {
+            let last = v["hooks"][event].as_array().unwrap().last().unwrap();
+            assert_eq!(
+                last["hooks"][0]["timeout"],
+                json!(crate::hook::timeout_secs(sub)),
+                "{event}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_backup_is_written_once_and_keeps_the_file_as_it_was_before_av() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join(".claude/settings.json");
+        write(&settings, r#"{"model":"mine"}"#);
+        install_claude_hooks(&settings).unwrap();
+        install_claude_hooks(&settings).unwrap();
+        let bak = dir.path().join(".claude/settings.json.bak");
+        assert_eq!(
+            std::fs::read_to_string(&bak).unwrap(),
+            r#"{"model":"mine"}"#
+        );
+        let codex = dir.path().join(".codex");
+        write(&codex.join("hooks.json"), OTHER_CODEX_HOOKS);
+        install_codex_hooks(&codex).unwrap();
+        install_codex_hooks(&codex).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(codex.join("hooks.json.bak")).unwrap(),
+            OTHER_CODEX_HOOKS
+        );
+        let grok = dir.path().join(".grok/hooks/av.json");
+        write(&grok, r#"{"hooks":{}}"#);
+        install_grok_hooks(dir.path(), Some(false)).unwrap();
+        install_grok_hooks(dir.path(), Some(false)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".grok/hooks/av.json.bak")).unwrap(),
+            r#"{"hooks":{}}"#
+        );
+        // no file before av: there is nothing to keep, then or on any later write
+        let cursor = dir.path().join(".cursor");
+        install_cursor_hooks(&cursor, "cursor", false).unwrap();
+        install_cursor_hooks(&cursor, "cursor", false).unwrap();
+        install_cursor_hooks(&cursor, "cur sor", false).unwrap();
+        assert!(!cursor.join("hooks.json.bak").exists());
+        let settings = dir.path().join("fresh/.claude/settings.json");
+        install_claude_hooks(&settings).unwrap();
+        install_claude_hooks(&settings).unwrap();
+        assert!(!dir.path().join("fresh/.claude/settings.json.bak").exists());
+        // a file that already holds av's entries (its .bak deleted) is not the file before av
+        let bak = dir.path().join(".claude/settings.json.bak");
+        std::fs::remove_file(&bak).unwrap();
+        install_claude_hooks(&dir.path().join(".claude/settings.json")).unwrap();
+        assert!(!bak.exists());
+    }
+
+    /// `--cursor-project` writes the same hooks into a repository's `.cursor/hooks.json` with the
+    /// rules of the user file, and `av uninstall --for cursor --cursor-project` takes them out of both.
+    #[test]
+    fn cursor_project_hooks_are_the_user_hooks_and_uninstall_takes_out_both() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let project = repo.path().join(".cursor/hooks.json");
+        write(&project, OTHER_CURSOR_HOOKS);
+        let user = install_cursor_hooks(&home.path().join(".cursor"), "cursor", false).unwrap();
+        assert_eq!(
+            install_cursor_hooks(&repo.path().join(".cursor"), "cursor", true).unwrap(),
+            project
+        );
+        let first = std::fs::read_to_string(&project).unwrap();
+        install_cursor_hooks(&repo.path().join(".cursor"), "cursor", true).unwrap();
+        assert_eq!(std::fs::read_to_string(&project).unwrap(), first);
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join(".cursor/hooks.json.bak")).unwrap(),
+            OTHER_CURSOR_HOOKS
+        );
+        let (u, p) = (read_json(&user), read_json(&project));
+        for event in ["sessionStart", "postToolUse", "stop"] {
+            let ours = |v: &Value| {
+                v["hooks"][event]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|h| our_command(h))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            let mut shared = ours(&p);
+            assert_eq!(shared.len(), 1, "{event}");
+            let command = shared[0]["command"].as_str().unwrap().to_owned();
+            assert!(command.starts_with("command -v av "), "{command}");
+            shared[0]["command"] = json!(finding_av(command));
+            assert_eq!(ours(&u), shared, "{event}");
+        }
+        let mut steps = plan_uninstall(home.path(), None, None, &[Agent::Cursor], None);
+        steps.push(cursor_project_step(repo.path()));
+        let (changed, failed) = apply_steps(&steps, false);
+        assert_eq!((changed, failed), (2, 0));
+        assert!(!user.exists(), "made from nothing");
+        assert_eq!(
+            read_json(&project),
+            serde_json::from_str::<Value>(OTHER_CURSOR_HOOKS).unwrap()
+        );
+        assert!(matches!(
+            cursor_project_step(repo.path()).undo,
+            Ok(agents::Undo::Unchanged)
+        ));
+    }
+
+    /// A hooks file git tracks gets no `.bak` beside it: git holds the file as it was before av.
+    #[test]
+    fn cursor_hooks_tracked_by_git_get_no_backup() {
+        let repo = tempfile::tempdir().unwrap();
+        let project = repo.path().join(".cursor/hooks.json");
+        write(&project, OTHER_CURSOR_HOOKS);
+        let git = |args: &[&str]| {
+            let s = Command::new("git")
+                .current_dir(repo.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(s.status.success(), "{s:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", ".cursor/hooks.json"]);
+        install_cursor_hooks(&repo.path().join(".cursor"), "cursor", true).unwrap();
+        assert!(read_json(&project)["hooks"]["stop"].is_array());
+        assert!(!repo.path().join(".cursor/hooks.json.bak").exists());
+    }
+
+    /// Another tool's hooks in Cursor's user hooks file, with a key av does not know.
+    const OTHER_CURSOR_HOOKS: &str = r#"{"version":1,"team":"x","hooks":{"afterFileEdit":[{"command":"./hooks/format.sh"}],"stop":[{"command":"./audit.sh","loop_limit":10}]}}"#;
+
+    #[test]
+    fn cursor_hooks_are_three_events_beside_others_and_a_second_write_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.json");
+        write(&path, OTHER_CURSOR_HOOKS);
+        assert_eq!(
+            install_cursor_hooks(dir.path(), "cursor", false).unwrap(),
+            path
+        );
+        let first = std::fs::read_to_string(&path).unwrap();
+        install_cursor_hooks(dir.path(), "cursor", false).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("hooks.json.bak")).unwrap(),
+            OTHER_CURSOR_HOOKS
+        );
+        let v = read_json(&path);
+        assert_eq!(v["version"], 1);
+        assert_eq!(v["team"], "x");
+        assert_eq!(
+            v["hooks"]["afterFileEdit"][0]["command"],
+            "./hooks/format.sh"
+        );
+        assert_eq!(v["hooks"]["stop"][0]["loop_limit"], 10);
+        let mut events: Vec<(&str, &str)> = Vec::new();
+        for (event, list) in v["hooks"].as_object().unwrap() {
+            for h in list.as_array().unwrap().iter().filter(|h| our_command(h)) {
+                let command = h["command"].as_str().unwrap();
+                let sub = command
+                    .split("av hook ")
+                    .nth(1)
+                    .unwrap()
+                    .split(';')
+                    .next()
+                    .unwrap();
+                assert_eq!(
+                    command,
+                    finding_av(format!(
+                        "command -v av >/dev/null 2>&1 && AV_AGENT='cursor' av hook {sub}; exit 0"
+                    ))
+                );
+                assert_eq!(
+                    h["timeout"],
+                    json!(crate::hook::timeout_secs(sub)),
+                    "{event}"
+                );
+                assert!(
+                    h.get("type").is_none() && h.get("hooks").is_none(),
+                    "flat: {h}"
+                );
+                events.push((event.as_str(), sub));
+            }
+        }
+        events.sort();
+        assert_eq!(
+            events,
+            [
+                ("postToolUse", "post-edit"),
+                ("sessionStart", "session-start"),
+                ("stop", "stop")
+            ]
+        );
+        assert_eq!(v["hooks"]["postToolUse"][0]["matcher"], "Write|Delete");
+        // the other tool's stop hook stays first
+        assert_eq!(v["hooks"]["stop"][0]["command"], "./audit.sh");
+
+        // a name given at init names the hooks too; an old entry of av's is replaced
+        install_cursor_hooks(dir.path(), "cur sor", false).unwrap();
+        let v = read_json(&path);
+        let stops = v["hooks"]["stop"].as_array().unwrap();
+        assert_eq!(stops.len(), 2, "{v}");
+        assert!(
+            stops[1]["command"]
+                .as_str()
+                .unwrap()
+                .contains("AV_AGENT='cur sor' av hook stop"),
+            "{v}"
+        );
+
+        // uninstall leaves the other tool's hooks and keys as they were
+        let undo = cursor_hooks_without_ours(&path).unwrap();
+        agents::apply_undo(&path, &undo).unwrap();
+        assert_eq!(
+            read_json(&path),
+            serde_json::from_str::<Value>(OTHER_CURSOR_HOOKS).unwrap()
+        );
+        assert_eq!(
+            cursor_hooks_without_ours(&path).unwrap(),
+            agents::Undo::Unchanged
+        );
+
+        // a file av made from nothing is removed whole
+        let alone = tempfile::tempdir().unwrap();
+        let made = install_cursor_hooks(alone.path(), "cursor", false).unwrap();
+        assert_eq!(
+            cursor_hooks_without_ours(&made).unwrap(),
+            agents::Undo::Delete
+        );
+    }
+
+    #[test]
+    fn codex_hooks_follow_codex_home_and_uninstall_leaves_the_other_tools_hooks() {
+        let home = tempfile::tempdir().unwrap();
+        let codex_home = tempfile::tempdir().unwrap();
+        let config = Agent::Codex
+            .config_path(home.path(), Some(codex_home.path().to_path_buf()), None)
+            .unwrap();
+        let path = codex_home.path().join("hooks.json");
+        write(&path, OTHER_CODEX_HOOKS);
+        assert_eq!(install_codex_hooks(config.parent().unwrap()).unwrap(), path);
+        let steps = plan_uninstall(
+            home.path(),
+            Some(codex_home.path().to_path_buf()),
+            None,
+            &[Agent::Codex],
+            None,
+        );
+        let step = steps
+            .iter()
+            .find(|s| s.path == path)
+            .expect("hooks.json is planned");
+        agents::apply_undo(&step.path, step.undo.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            read_json(&path),
+            serde_json::from_str::<Value>(OTHER_CODEX_HOOKS).unwrap()
+        );
+        assert!(!home.path().join(".codex").exists());
     }
 }

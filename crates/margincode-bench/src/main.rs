@@ -11,6 +11,7 @@ use margincode_bench::isolate::AgentUser;
 use margincode_bench::mine::{MineArgs, mine};
 use margincode_bench::noise::{add_noise, anchors_at, generate};
 use margincode_bench::orchestrate::{RunArgs, run};
+use margincode_bench::replay;
 use margincode_bench::report::{Meta, read_rows, render_report};
 use margincode_bench::retrieval::{self, RetrievalArgs};
 use margincode_bench::runner::{
@@ -116,7 +117,8 @@ struct SessionArgs {
     jit_hooks: bool,
     /// Cost sessions from token usage at these prices, dollars per million tokens:
     /// `input,cache_write,cache_read,output`. For models Claude Code cannot price (DeepSeek
-    /// through its Anthropic API); claude's own --max-budget-usd is then not passed.
+    /// through its Anthropic API); claude's own --max-budget-usd is then not passed, unless
+    /// `run --hard-cap-usd`.
     #[arg(long, value_parser = margincode_bench::metrics::Prices::parse)]
     price_per_mtok: Option<margincode_bench::metrics::Prices>,
     /// Keep each session's clone after verify (default: removed, and an av task abandoned;
@@ -146,6 +148,14 @@ enum Cmd {
         /// Required: sessions stop launching before this would be exceeded.
         #[arg(long)]
         budget_usd: f64,
+        /// A limit on the worst-case real cost, at most this, for a key with no spend limit of
+        /// its own: every claude session gets `--max-budget-usd` at --session-cap-usd (prices or
+        /// not), and no session starts once the worst case so far plus one session's cap would
+        /// exceed it. A session's worst case is the larger of Claude Code's reported cost and the
+        /// estimate; one without a result event counts as the session cap. It relies on Claude
+        /// Code's own limit inside a session. Needs --session-cap-usd and --budget-usd at most it.
+        #[arg(long)]
+        hard_cap_usd: Option<f64>,
         #[arg(long, value_delimiter = ',', default_value = "baseline,av_no_packs,av")]
         arms: Vec<String>,
         #[arg(long, default_value_t = 1)]
@@ -181,6 +191,12 @@ enum Cmd {
         /// for the av arms.
         #[arg(long, env = "AV_WS_ROOT")]
         av_ws_root: Option<PathBuf>,
+        /// The commit this harness was built from, for meta.json: its id, 7 to 40 lowercase hex
+        /// digits. Without it, `git rev-parse` in the source tree the binary was built in; a
+        /// tree without `.git` (a `git archive`) gives `unknown`. `--confirm` refuses to start
+        /// unless the value is a commit id.
+        #[arg(long, env = "AV_BENCH_REV")]
+        av_rev: Option<String>,
     },
     /// Print the noise notes `run --noise N` would add for a repo, as a relay pool (TOML), and
     /// how large they make `NOTES.md`. No daemon, no agent.
@@ -414,6 +430,72 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Replay tasks from a repo's own history: the newest small commits to non-test source
+    /// files (`mine`'s selection), as JSONL. No key, no agent.
+    ReplayTasks {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long, default_value_t = 30)]
+        n: usize,
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long, default_value_t = 3)]
+        max_files: usize,
+        #[arg(long, default_value_t = 200)]
+        max_lines: usize,
+        /// Task name prefix [default: the repo's directory name].
+        #[arg(long)]
+        prefix: Option<String>,
+        /// Output `.jsonl` (stdout when omitted).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Run one session per replay task at the commit's parent, scored against the real change.
+    /// Without --confirm this only prints the plan; --confirm needs --hard-cap-usd.
+    Replay {
+        /// A file `replay-tasks` wrote.
+        tasks: PathBuf,
+        #[command(flatten)]
+        session: SessionArgs,
+        #[arg(long)]
+        model: String,
+        /// Names this agent and model in the report [default: VENDOR-MODEL].
+        #[arg(long)]
+        label: Option<String>,
+        /// Run with `sh -c` in the working copy after the session, with the parent's tests put
+        /// back and only PATH, HOME, LANG, LC_* and a few more variables; exit 0 = passed.
+        #[arg(long)]
+        check: Option<String>,
+        #[arg(long, default_value_t = 600)]
+        check_timeout_secs: u64,
+        #[arg(long, default_value_t = 40)]
+        max_turns: u32,
+        #[arg(long, default_value_t = 1800)]
+        session_timeout_secs: u64,
+        /// As `run --hard-cap-usd`; required with --confirm. Also the run's budget.
+        #[arg(long)]
+        hard_cap_usd: Option<f64>,
+        /// Results directory, one per label; rerun to resume.
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        confirm: bool,
+        /// As `run --agent-user`.
+        #[arg(long)]
+        agent_user: Option<String>,
+        /// As `run --av-rev`.
+        #[arg(long, env = "AV_BENCH_REV")]
+        av_rev: Option<String>,
+    },
+    /// The replay table of one or more `replay --out` directories, and the paired comparison of
+    /// labels that ran the same task file.
+    ReplayReport {
+        #[arg(required = true)]
+        results: Vec<PathBuf>,
+        /// Print JSON instead of Markdown.
+        #[arg(long)]
+        json: bool,
+    },
     /// Print the E-G1 table, Wilson intervals and `av agent set` commands.
     /// No daemon and no network. The file is JSONL (one cell per line; `#` comments allowed)
     /// or a JSON array. Fields: `tag`, `agent`, `trials`, `accepted`, `tokens_per_accepted`
@@ -497,6 +579,7 @@ fn config(s: &SessionArgs) -> RunConfig {
         av_ws_root: None,
         wrong_reverted: s.wrong_reverted,
         dreamed: s.dreamed.as_deref().map(expand),
+        hard_cap_usd: None,
     }
 }
 
@@ -509,19 +592,22 @@ fn output(cmd: &mut Command) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-fn meta(cfg: &RunConfig, specs: &[TaskSpec], seed: u64) -> Meta {
+fn meta(cfg: &RunConfig, specs: &[TaskSpec], seed: u64, av_rev: Option<&str>) -> Meta {
     let mut models: Vec<String> = specs.iter().map(|s| s.model.clone()).collect();
     models.sort();
     models.dedup();
     Meta {
         date: output(Command::new("date").arg("-u").arg("+%Y-%m-%d %H:%M UTC")),
         claude_version: output(Command::new(&cfg.claude_bin).arg("--version")),
-        av_rev: output(
-            Command::new("git")
-                .arg("-C")
-                .arg(env!("CARGO_MANIFEST_DIR"))
-                .args(["rev-parse", "--short", "HEAD"]),
-        ),
+        av_rev: match av_rev.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => r.to_owned(),
+            None => output(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(env!("CARGO_MANIFEST_DIR"))
+                    .args(["rev-parse", "--short", "HEAD"]),
+            ),
+        },
         models,
         seed,
         av_mcp: Some(cfg.av_mcp),
@@ -537,6 +623,7 @@ fn meta(cfg: &RunConfig, specs: &[TaskSpec], seed: u64) -> Meta {
         agent_isolation: None,
         memory: None,
         plain_records: None,
+        hard_cap_usd: None,
     }
 }
 
@@ -597,7 +684,7 @@ fn probe(cfg: &RunConfig, model: &str, prompt: &str, dir: &Path) -> Result<(u64,
         .map_err(|e| format!("{}: {e}", cfg.claude_bin))?;
     let parsed = parse_stream(&String::from_utf8_lossy(&out.stdout));
     let r = parsed.result.ok_or("claude returned no result event")?;
-    Ok((r.usage.all_input(), r.cost_usd))
+    Ok((r.usage.all_input(), r.cost_usd.unwrap_or(0.0)))
 }
 
 fn calibrate(
@@ -692,6 +779,7 @@ fn main() -> ExitCode {
             out,
             reps,
             budget_usd,
+            hard_cap_usd,
             arms,
             seed,
             confirm,
@@ -703,6 +791,7 @@ fn main() -> ExitCode {
             noise_seed,
             agent_user,
             av_ws_root,
+            av_rev,
         } => (|| {
             let mut specs = load_tasks(&tasks)?;
             if !only.is_empty() {
@@ -721,6 +810,7 @@ fn main() -> ExitCode {
             let cfg = RunConfig {
                 agent_user: agent_user.as_deref().map(AgentUser::resolve).transpose()?,
                 av_ws_root: av_ws_root.as_deref().map(expand),
+                hard_cap_usd,
                 ..config(&session)
             };
             let args = RunArgs {
@@ -736,7 +826,7 @@ fn main() -> ExitCode {
                 meta: Meta {
                     noise,
                     noise_seed: noise.map(|_| noise_seed),
-                    ..meta(&cfg, &specs, seed)
+                    ..meta(&cfg, &specs, seed, av_rev.as_deref())
                 },
             };
             let r = run(&specs, &args, &cfg)?;
@@ -745,8 +835,12 @@ fn main() -> ExitCode {
                 3 => println!("dry run: nothing launched (pass --confirm to run)"),
                 code => {
                     println!("report: {}", args.out.join("report.md").display());
-                    if code == 2 {
-                        println!("some sessions were skipped: the budget ran out");
+                    match &r.hard_cap_stop {
+                        Some(stop) => println!("{}", stop.line()),
+                        None if code == 2 => {
+                            println!("some sessions were skipped: the budget ran out")
+                        }
+                        None => {}
                     }
                 }
             }
@@ -782,17 +876,19 @@ fn main() -> ExitCode {
                     ("receipt.json", "start.receipt.json"),
                     ("hook-pack.md", "hook.md"),
                     ("hook-receipt.json", "hook.receipt.json"),
+                    ("pre-read.md", "pre-read.md"),
                 ] {
                     let to = packs.join(format!("{}-{to}", spec.name));
                     std::fs::copy(dir.join(from), &to)
                         .map_err(|e| format!("{}: {e}", to.display()))?;
                 }
                 println!(
-                    "{}: at start {}, hook pack {}, in full {}",
+                    "{}: at start {}, hook pack {}, in full {}, hook pack median {:.1} ms",
                     row.task,
                     row.at_start.place(),
                     row.at_hook.place(),
-                    row.in_full()
+                    row.in_full(),
+                    row.pack_median_ms.unwrap_or_default()
                 );
                 lines.push_str(&serde_json::to_string(&row).map_err(|e| e.to_string())?);
                 lines.push('\n');
@@ -1112,6 +1208,113 @@ fn main() -> ExitCode {
             }
             Ok(0)
         })(),
+        Cmd::ReplayTasks {
+            repo,
+            n,
+            since,
+            max_files,
+            max_lines,
+            prefix,
+            out,
+        } => (|| {
+            let repo = expand(&repo);
+            let prefix = prefix.unwrap_or_else(|| {
+                repo.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+            let tasks = replay::replay_tasks(
+                &repo,
+                &replay::ReplayTaskArgs {
+                    prefix,
+                    n,
+                    since,
+                    max_files,
+                    max_lines,
+                },
+            )?;
+            match out {
+                Some(p) => {
+                    replay::write_tasks(&expand(&p), &tasks)?;
+                    eprintln!("{} tasks -> {} (mode 600)", tasks.len(), p.display());
+                }
+                None => {
+                    for t in &tasks {
+                        println!("{}", serde_json::to_string(t).expect("json"));
+                    }
+                }
+            }
+            Ok(0)
+        })(),
+        Cmd::Replay {
+            tasks,
+            session,
+            model,
+            label,
+            check,
+            check_timeout_secs,
+            max_turns,
+            session_timeout_secs,
+            hard_cap_usd,
+            out,
+            confirm,
+            agent_user,
+            av_rev,
+        } => (|| {
+            let tasks_path = expand(&tasks);
+            let (tasks, sha) = replay::load_tasks(&tasks_path)?;
+            for t in &tasks {
+                replay::check_task(t)?;
+            }
+            let cfg = RunConfig {
+                agent_user: agent_user.as_deref().map(AgentUser::resolve).transpose()?,
+                hard_cap_usd,
+                ..config(&session)
+            };
+            let specs_meta = meta(&cfg, &[], 1, av_rev.as_deref());
+            let args = replay::ReplayArgs {
+                label: label.unwrap_or_else(|| format!("{}-{model}", cfg.vendor.as_str())),
+                model,
+                check,
+                check_timeout_secs,
+                max_turns,
+                session_timeout_secs,
+                out: expand(&out),
+                confirm,
+                tasks_path,
+                tasks_sha256: sha,
+                meta: specs_meta,
+            };
+            let r = replay::run(&tasks, &args, &cfg)?;
+            print!("{}", r.plan_text);
+            match r.exit_code {
+                3 => println!("dry run: nothing launched (pass --confirm to run)"),
+                code => {
+                    println!("report: {}", args.out.join("replay.md").display());
+                    match &r.hard_cap_stop {
+                        Some(stop) => println!("{}", stop.line()),
+                        None if code == 2 => {
+                            println!("some sessions were skipped: the budget ran out")
+                        }
+                        None => {}
+                    }
+                }
+            }
+            Ok(if r.exit_code == 3 { 0 } else { r.exit_code })
+        })(),
+        Cmd::ReplayReport { results, json } => (|| {
+            let runs = results
+                .iter()
+                .map(|d| replay::read_run(&expand(d)))
+                .collect::<Result<Vec<_>, _>>()?;
+            let s = replay::summarize(&runs);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&s).expect("json"));
+            } else {
+                print!("{}", replay::render(&s));
+            }
+            Ok(0)
+        })(),
         Cmd::Calibrate {
             packs,
             model,
@@ -1249,6 +1452,28 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn the_hard_cap_is_off_unless_given() {
+        let parse = |extra: &[&str]| {
+            let mut args = vec![
+                "margincode-bench",
+                "run",
+                "t",
+                "--out",
+                "o",
+                "--budget-usd",
+                "1",
+            ];
+            args.extend_from_slice(extra);
+            match Cli::try_parse_from(args).unwrap().cmd {
+                Cmd::Run { hard_cap_usd, .. } => hard_cap_usd,
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(parse(&[]), None);
+        assert_eq!(parse(&["--hard-cap-usd", "2"]), Some(2.0));
     }
 
     #[test]

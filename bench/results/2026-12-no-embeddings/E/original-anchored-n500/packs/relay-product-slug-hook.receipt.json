@@ -1,0 +1,212 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-13T23:46:37.503538+00:00",
+  "head_change": "7a80eca43af04eb5b83a8a7d556f51b2a9bc3c26",
+  "id": "rcp:cb5f6d30",
+  "items": [
+    {
+      "id": "task:relay-product-slug",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 72
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "rec:d49b79cc",
+      "reason": "goal-lead",
+      "score": 2.0320019721984863,
+      "source": null,
+      "tier": "summary",
+      "tokens": 68
+    },
+    {
+      "id": "rec:a81d134d",
+      "reason": "goal-lead",
+      "score": 2.0315449237823486,
+      "source": null,
+      "tier": "handle",
+      "tokens": 27
+    },
+    {
+      "id": "rec:896e260a",
+      "reason": "semantic",
+      "score": 0.6567639112472534,
+      "source": null,
+      "tier": "handle",
+      "tokens": 29
+    },
+    {
+      "id": "rec:12610764",
+      "reason": "semantic",
+      "score": 0.6541141867637634,
+      "source": null,
+      "tier": "handle",
+      "tokens": 24
+    },
+    {
+      "id": "sym:2685",
+      "reason": "lexical",
+      "score": 0.7769531607627869,
+      "source": [
+        "tallyho/models.py",
+        51,
+        60
+      ],
+      "tier": "summary",
+      "tokens": 23
+    },
+    {
+      "id": "sym:2688",
+      "reason": "lexical",
+      "score": 0.7472015023231506,
+      "source": [
+        "tallyho/models.py",
+        64,
+        109
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:2661",
+      "reason": "lexical",
+      "score": 0.7411764860153198,
+      "source": [
+        "tallyho/config.py",
+        15,
+        20
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:2662",
+      "reason": "lexical",
+      "score": 0.5625,
+      "source": [
+        "tallyho/config.py",
+        23,
+        47
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:2743",
+      "reason": "lexical",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/repository.py",
+        32,
+        74
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:2740",
+      "reason": "semantic",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/repository.py",
+        19,
+        21
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:2747",
+      "reason": "lexical",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/repository.py",
+        44,
+        46
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:2681",
+      "reason": "semantic",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/models.py",
+        23,
+        35
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:2745",
+      "reason": "lexical",
+      "score": 0.5486538410186768,
+      "source": [
+        "tallyho/repository.py",
+        38,
+        39
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:2739",
+      "reason": "semantic",
+      "score": 0.5454545617103577,
+      "source": [
+        "tallyho/repository.py",
+        14,
+        16
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:2746",
+      "reason": "lexical",
+      "score": 0.5454545617103577,
+      "source": [
+        "tallyho/repository.py",
+        41,
+        42
+      ],
+      "tier": "handle",
+      "tokens": 18
+    },
+    {
+      "id": "sym:2660",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/cli.py",
+        31,
+        42
+      ],
+      "tier": "handle",
+      "tokens": 17
+    }
+  ],
+  "omitted": [
+    "- rec:bb572b54 attempt, open: Caching what `product_to_record` returns in a module-level dict broke…",
+    "- rec:ba7bbf90 attempt, open: Adding type: ignore comments around `Repository.products` to quiet the…",
+    "- rec:a711bcfa attempt, open: Tried calling `cmd_products` twice to force a refresh; the second call…",
+    "- rec:37d502c7 attempt, open: Caching what `check_sku` returns in a module-level dict broke tests th…",
+    "- rec:d86aaab2 attempt, open: Caching what `plural` returns in a module-level dict broke tests that…",
+    "- rec:23964f07 attempt, open: Moving the imports inside `Product.__post_init__` to speed up start-up…"
+  ],
+  "packer_version": 18,
+  "session": "a08e0054-69d4-4dc6-8afa-90e2a0340597",
+  "task_id": "d622b2eb-ec87-435e-84db-4f5ab70b919c",
+  "tokens": 711
+}

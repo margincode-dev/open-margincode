@@ -1,0 +1,1 @@
+{"label": "local-b", "vendor": "claude", "model": "local-model", "tasks_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "check": "sh /srv/bin/public-replay-check.sh", "max_turns": 40, "session_cap_usd": 0.08, "prices": null}

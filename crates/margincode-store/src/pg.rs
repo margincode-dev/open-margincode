@@ -1,8 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use globset::Glob;
+use margincode_core::hidden;
+use margincode_core::private;
 use margincode_core::routing::{self, BacklogEntry, BacklogState};
 use margincode_core::*;
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
@@ -12,6 +14,12 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct PgStore {
     pool: PgPool,
+    /// `AV_RECORD_SECRET_CHECK`: refuse key-shaped text in what agents share for good (on unless
+    /// turned off with `with_record_secret_check`).
+    refuse_secrets: bool,
+    /// `AV_TASK_RECORDS_MAX`: a task with this many records has every further one held for a
+    /// person (`screen::MANY_RECORDS`); `0` (the default here) holds none.
+    task_records_max: u32,
 }
 
 pub(crate) fn serr(e: sqlx::Error) -> AvError {
@@ -38,7 +46,7 @@ const MAX_TASK_SLUG_BYTES: usize = 89;
 
 /// `slugify`, cut to a name `margincode-vcs` accepts for a task's workspace with any suffix, and
 /// never `main` or `default`, which belong to the repo's own workspace.
-fn task_slug(title: &str) -> String {
+pub(crate) fn task_slug(title: &str) -> String {
     let slug = slugify(title);
     let slug = slug[..slug.floor_char_boundary(MAX_TASK_SLUG_BYTES)].trim_end_matches('-');
     if slug == "main" || slug == "default" {
@@ -494,6 +502,62 @@ impl PgStore {
             .collect()
     }
 
+    /// How many decisions, dead ends and notes agents of `repo` can be given, whatever their task,
+    /// and how many of them were read from its git history.
+    pub async fn count_notes(&self, repo: &str) -> Result<(i64, i64)> {
+        sqlx::query_as(&format!(
+            "SELECT count(*), count(*) FILTER (WHERE r.author_agent = $2)
+             FROM records r JOIN tasks t ON t.id = r.task_id
+             WHERE t.repo = $1 AND r.kind IN ('decision', 'attempt', 'note')
+               AND {NOT_HELD} AND {NOT_SUPERSEDED}"
+        ))
+        .bind(repo)
+        .bind(margincode_core::history::MINED_AUTHOR)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(serr)
+    }
+
+    /// The tasks `owner` holds open, in every repo, by repo and slug.
+    pub async fn open_tasks_of(&self, owner: &str) -> Result<Vec<Task>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {TASK_COLS} FROM tasks WHERE owner_agent = $1 AND status = 'open'
+             ORDER BY repo, slug"
+        ))
+        .bind(owner)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        rows.iter().map(task_from_row).collect()
+    }
+
+    /// Takes an open or conflicted task from its agent, whatever its lease, for the next one:
+    /// `handed_off`, owned by `r`'s author under a new generation, so the agent's later writes are
+    /// refused, with `r` as the handoff record. No agent is kept from it, the last one neither.
+    pub async fn put_back(&self, r: NewRecord) -> Result<Task> {
+        use margincode_core::lifecycle::{Event, next};
+        let r = r.as_stored()?;
+        r.validate()?;
+        self.check_record(&r)?;
+        let from = self.get_task(r.task_id).await?.status;
+        let to = next(from, Event::PutBack)?;
+        let mut tx = self.pool.begin().await.map_err(serr)?;
+        set_status_reporting(&mut tx, r.task_id, from, to, Event::PutBack).await?;
+        sqlx::query(
+            "UPDATE tasks SET owner_agent = $2, generation = generation + 1, lease_expires = NULL,
+                    needs = '{}', prefer = NULL, needs_set_at = now()
+             WHERE id = $1",
+        )
+        .bind(r.task_id.0)
+        .bind(&r.author_agent)
+        .execute(&mut *tx)
+        .await
+        .map_err(serr)?;
+        insert_record(&mut tx, &r, &[], None, self.task_records_max).await?;
+        tx.commit().await.map_err(serr)?;
+        self.get_task(r.task_id).await
+    }
+
     /// Deletes the ledgers and expand totals of sessions that wrote nothing for `idle`; returns
     /// how many sessions were removed.
     pub async fn prune_sessions(&self, idle: std::time::Duration) -> Result<u64> {
@@ -541,7 +605,46 @@ impl PgStore {
             .run(&pool)
             .await
             .map_err(|e| AvError::Store(e.to_string()))?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            refuse_secrets: true,
+            task_records_max: 0,
+        })
+    }
+
+    /// `false` stores key-shaped text as it comes (`AV_RECORD_SECRET_CHECK=off`).
+    pub fn with_record_secret_check(mut self, on: bool) -> Self {
+        self.refuse_secrets = on;
+        self
+    }
+
+    /// Holds every record of a task past its first `n` (`AV_TASK_RECORDS_MAX`; `0`: no cap).
+    pub fn with_task_records_max(mut self, n: u32) -> Self {
+        self.task_records_max = n;
+        self
+    }
+
+    /// `Invalid` naming the kind when `found` is a credential shape and the check is on.
+    pub fn refuse_secret(&self, what: &str, found: Option<secretscan::SecretKind>) -> Result<()> {
+        match found {
+            Some(kind) if self.refuse_secrets => Err(kind.refusal(what)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Program output with its key-shaped strings blanked (`secretscan::redact`), unless the
+    /// check is off: nobody wrote that text, so it is stored blanked rather than refused.
+    pub fn blank_secrets<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.refuse_secrets {
+            secretscan::redact(text)
+        } else {
+            std::borrow::Cow::Borrowed(text)
+        }
+    }
+
+    /// `refuse_secret` over a record's free text (`NewRecord::secret_like`).
+    pub fn check_record(&self, r: &NewRecord) -> Result<()> {
+        self.refuse_secret("this record", r.secret_like())
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -617,6 +720,14 @@ impl PgStore {
                 author_agent: r.try_get("author_agent").map_err(serr)?,
                 anchors: vec![],
                 anchor_hashes: vec![],
+                draft: r.try_get("draft").map_err(serr)?,
+                held_reason: r.try_get("held_reason").map_err(serr)?,
+                released_at: r.try_get("released_at").map_err(serr)?,
+                released_by: r.try_get("released_by").map_err(serr)?,
+                removed_at: r.try_get("removed_at").map_err(serr)?,
+                removed_by: r.try_get("removed_by").map_err(serr)?,
+                source: r.try_get("source").map_err(serr)?,
+                outside: r.try_get("outside").map_err(serr)?,
             });
         }
         let ids: Vec<Uuid> = out.iter().map(|r| r.id.0).collect();
@@ -647,10 +758,251 @@ impl PgStore {
         }
         Ok(out)
     }
+
+    /// The memory graph's records: the newest `cap` decisions, dead ends and notes of `repo`,
+    /// superseded ones included, newest first, each with its task's slug; and whether more exist.
+    pub async fn memory_records(
+        &self,
+        repo: &str,
+        cap: usize,
+    ) -> Result<(Vec<(Record, String)>, bool)> {
+        let rows = sqlx::query(&format!(
+            "SELECT {RECORD_COLS}, t.slug FROM records r JOIN tasks t ON t.id = r.task_id
+             WHERE t.repo = $1 AND r.kind IN ('decision', 'attempt', 'note') AND {NOT_HELD}
+             ORDER BY r.created_at DESC, r.id DESC LIMIT $2"
+        ))
+        .bind(repo)
+        .bind(cap as i64 + 1)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        let truncated = rows.len() > cap;
+        let rows: Vec<PgRow> = rows.into_iter().take(cap).collect();
+        let slugs = rows
+            .iter()
+            .map(|r| r.try_get::<String, _>("slug").map_err(serr))
+            .collect::<Result<Vec<_>>>()?;
+        let recs = self.hydrate_records(rows).await?;
+        Ok((recs.into_iter().zip(slugs).collect(), truncated))
+    }
+
+    /// How many records `repo` has, every kind of every task but removed ones, how many of them
+    /// are held now (`Record::held`), and the export key (`created_at`, `id`) of the newest; read in one
+    /// statement.
+    pub async fn export_bounds(&self, repo: &str) -> Result<(i64, i64, Option<ExportKey>)> {
+        let row = sqlx::query(&format!(
+            "SELECT count(*) OVER () AS n, count(*) FILTER (WHERE NOT {NOT_HELD}) OVER () AS held,
+                    r.created_at, r.id
+             FROM records r JOIN tasks t ON t.id = r.task_id
+             WHERE t.repo = $1 AND r.removed_at IS NULL
+             ORDER BY r.created_at DESC, r.id DESC LIMIT 1"
+        ))
+        .bind(repo)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(serr)?;
+        match row {
+            None => Ok((0, 0, None)),
+            Some(r) => Ok((
+                r.try_get("n").map_err(serr)?,
+                r.try_get("held").map_err(serr)?,
+                Some((
+                    r.try_get("created_at").map_err(serr)?,
+                    r.try_get("id").map_err(serr)?,
+                )),
+            )),
+        }
+    }
+
+    /// At most `limit` records of `repo` after the key `after` and up to `last`, oldest first,
+    /// each with its task; none that was removed.
+    pub async fn export_records(
+        &self,
+        repo: &str,
+        after: Option<ExportKey>,
+        last: ExportKey,
+        limit: i64,
+    ) -> Result<Vec<(Record, ExportTask)>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {RECORD_COLS}, t.slug, t.title, t.goal, t.status, t.owner_agent,
+                    (SELECT max(e.at) FROM events e
+                     WHERE e.repo = t.repo AND e.kind = 'revert' AND e.task_id = t.id)
+                      AS reverted_at
+             FROM records r JOIN tasks t ON t.id = r.task_id
+             WHERE t.repo = $1 AND r.removed_at IS NULL
+               AND ($2::timestamptz IS NULL OR (r.created_at, r.id) > ($2, $3))
+               AND (r.created_at, r.id) <= ($4, $5)
+             ORDER BY r.created_at, r.id LIMIT $6"
+        ))
+        .bind(repo)
+        .bind(after.map(|a| a.0))
+        .bind(after.map(|a| a.1))
+        .bind(last.0)
+        .bind(last.1)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        let tasks = rows
+            .iter()
+            .map(|r| {
+                Ok(ExportTask {
+                    id: TaskId(r.try_get("task_id").map_err(serr)?),
+                    slug: r.try_get("slug").map_err(serr)?,
+                    title: r.try_get("title").map_err(serr)?,
+                    goal: r.try_get("goal").map_err(serr)?,
+                    status: r.try_get("status").map_err(serr)?,
+                    owner_agent: r.try_get("owner_agent").map_err(serr)?,
+                    reverted_at: r.try_get("reverted_at").map_err(serr)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let recs = self.hydrate_records(rows).await?;
+        Ok(recs.into_iter().zip(tasks).collect())
+    }
 }
 
-pub(crate) const RECORD_COLS: &str = "r.id, r.task_id, r.kind, r.summary, r.body, r.change_id, r.supersedes, r.author_agent, r.created_at,
-    (SELECT n.id FROM records n WHERE n.supersedes = r.id ORDER BY n.created_at LIMIT 1) AS superseded_by";
+/// A record's place in an export: its `created_at` and `id`.
+pub type ExportKey = (chrono::DateTime<chrono::Utc>, Uuid);
+
+/// The task a record belongs to, as an export shows it: nothing of its workspace.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ExportTask {
+    pub id: TaskId,
+    pub slug: String,
+    pub title: String,
+    pub goal: String,
+    pub status: String,
+    pub owner_agent: String,
+    /// When its merge was last reverted.
+    pub reverted_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+pub(crate) const RECORD_COLS: &str = "r.id, r.task_id, r.kind, r.summary, r.body, r.change_id, r.supersedes, r.author_agent, r.created_at, r.draft,
+    r.held_reason, r.released_at, r.released_by, r.removed_at, r.removed_by, r.source, r.outside,
+    (SELECT n.id FROM records n WHERE n.supersedes = r.id AND (n.held_reason IS NULL OR n.released_at IS NOT NULL)
+     ORDER BY n.created_at LIMIT 1) AS superseded_by";
+
+/// `r` is neither held for a person nor removed by one (`Record::held`): what every reader for
+/// another agent adds.
+pub(crate) const NOT_HELD: &str =
+    "(r.removed_at IS NULL AND (r.held_reason IS NULL OR r.released_at IS NOT NULL))";
+
+/// Nothing supersedes `r`. A held record supersedes nothing until it is released; a removed one
+/// still does.
+pub(crate) const NOT_SUPERSEDED: &str =
+    "NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id
+                   AND (n.held_reason IS NULL OR n.released_at IS NOT NULL))";
+
+impl PgStore {
+    /// Keeps that the files of `moves` (old path, new path) moved in main's `change`, once.
+    pub async fn add_moves(
+        &self,
+        repo: &str,
+        change: &ChangeId,
+        moves: &[(String, String)],
+    ) -> Result<()> {
+        let (old, new): (Vec<&str>, Vec<&str>) =
+            moves.iter().map(|(o, n)| (o.as_str(), n.as_str())).unzip();
+        sqlx::query(
+            "INSERT INTO file_moves (repo, old_path, new_path, change_id)
+             SELECT $1, o, n, $4 FROM unnest($2::text[], $3::text[]) AS m (o, n)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(repo)
+        .bind(old)
+        .bind(new)
+        .bind(&change.0)
+        .execute(&self.pool)
+        .await
+        .map_err(serr)?;
+        Ok(())
+    }
+}
+
+/// One record's anchor on a symbol (`PgStore::symbol_anchors_not_indexed`).
+pub struct UnindexedAnchor {
+    pub repo: String,
+    pub path: String,
+    pub symbol: String,
+    /// The head of the record's task while that is open.
+    pub head: Option<ChangeId>,
+    /// Every hash kept of the record's code, its own and its verdicts', as text to search.
+    pub hashes: String,
+}
+
+impl PgStore {
+    /// The symbols that records are anchored to in files main's index does not hold.
+    pub async fn symbol_anchors_not_indexed(&self) -> Result<Vec<UnindexedAnchor>> {
+        sqlx::query_as(
+            "SELECT t.repo, a.path, a.symbol,
+                    CASE WHEN t.status NOT IN ('merged', 'abandoned')
+                         THEN nullif(t.head_change, '') END AS head,
+                    concat_ws(' ', a.content_hash,
+                              (SELECT string_agg(v.anchor_hashes::text, ' ')
+                               FROM record_verdicts v WHERE v.record_id = r.id)) AS hashes
+             FROM anchors a
+             JOIN records r ON r.id = a.record_id
+             JOIN tasks t ON t.id = r.task_id
+             WHERE a.symbol IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM index_files f
+                               WHERE f.repo = t.repo AND f.scope = 'main' AND f.path = a.path)",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map(
+            |rows: Vec<(String, String, String, Option<String>, String)>| {
+                let row = |(repo, path, symbol, head, hashes): (_, _, _, Option<_>, _)| {
+                    let head = head.map(ChangeId);
+                    UnindexedAnchor {
+                        repo,
+                        path,
+                        symbol,
+                        head,
+                        hashes,
+                    }
+                };
+                rows.into_iter().map(row).collect()
+            },
+        )
+        .map_err(serr)
+    }
+
+    /// Where a record of `repo` or a verdict on one saw `a` as `was`, it saw it as `now`: the same
+    /// code, which the index reads in another way.
+    pub async fn rehash_anchor(&self, repo: &str, a: &Anchor, was: &str, now: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(serr)?;
+        for sql in [
+            "UPDATE anchors a SET content_hash = $5
+             FROM records r JOIN tasks t ON t.id = r.task_id
+             WHERE r.id = a.record_id AND t.repo = $1
+               AND a.path = $2 AND a.symbol = $3 AND a.content_hash = $4",
+            // a verdict's hashes are in the order `hydrate_records` gives the anchors in
+            "UPDATE record_verdicts v
+             SET anchor_hashes = jsonb_set(v.anchor_hashes, ARRAY[n.at::text], to_jsonb($5::text))
+             FROM (SELECT a.record_id, a.path, a.symbol,
+                          (row_number() OVER (PARTITION BY a.record_id ORDER BY
+                              a.path COLLATE \"C\", a.symbol COLLATE \"C\"))::int - 1 AS at
+                   FROM anchors a
+                   JOIN records r ON r.id = a.record_id
+                   JOIN tasks t ON t.id = r.task_id
+                   WHERE t.repo = $1) n
+             WHERE v.record_id = n.record_id AND n.path = $2 AND n.symbol = $3
+               AND v.anchor_hashes ->> n.at = $4",
+        ] {
+            sqlx::query(sql)
+                .bind(repo)
+                .bind(&a.path)
+                .bind(&a.symbol)
+                .bind(was)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .map_err(serr)?;
+        }
+        tx.commit().await.map_err(serr)
+    }
+}
 
 #[async_trait]
 impl IntentStore for PgStore {
@@ -746,7 +1098,9 @@ impl IntentStore for PgStore {
         .bind(&c.change)
         .bind(&c.command)
         .bind(c.exit_code)
-        .bind(&c.output_tail)
+        // a runner's captured output: blanked, never refused (`blank_secrets`); program output,
+        // so `<private>` tags in it are not stripped
+        .bind(self.blank_secrets(&c.output_tail).as_ref())
         .bind(&c.runner)
         .execute(&self.pool)
         .await
@@ -926,46 +1280,35 @@ impl IntentStore for PgStore {
         Ok(())
     }
 
-    async fn create_task(&self, t: NewTask) -> Result<Task> {
-        let base = task_slug(&t.title);
+    async fn create_task(&self, mut t: NewTask) -> Result<Task> {
+        let seen = margincode_core::hidden::strip;
+        t.title = private::strip(&seen(&t.title)).into_owned();
+        t.goal = private::required("this task's goal", &seen(&t.goal))?.into_owned();
+        self.refuse_secret(
+            "this task's title or goal",
+            secretscan::first_secret([t.title.as_str(), t.goal.as_str()]),
+        )?;
+        // the slug names the workspace and the held task's commits (`task <slug>`), so a title
+        // the screen holds does not make it
+        let base = if margincode_core::screen::screen(&t.title, &t.goal).is_some() {
+            margincode_core::screen::HELD_SLUG.to_owned()
+        } else {
+            task_slug(&t.title)
+        };
         let id = Uuid::new_v4();
-        for n in 1u32.. {
-            let slug = if n == 1 {
-                base.clone()
-            } else {
-                format!("{base}-{n}")
-            };
-            let inserted = sqlx::query(
-                "INSERT INTO tasks (id, repo, slug, title, goal, owner_agent) VALUES ($1,$2,$3,$4,$5,$6)
-                 ON CONFLICT (repo, slug) DO NOTHING",
-            )
-            .bind(id)
-            .bind(&t.repo)
-            .bind(&slug)
-            .bind(&t.title)
-            .bind(&t.goal)
-            .bind(&t.owner_agent)
-            .execute(&self.pool)
-            .await
-            .map_err(serr)?
-            .rows_affected();
-            if inserted == 1 {
-                break;
-            }
-        }
-        let task = self.get_task(TaskId(id)).await?;
         let mut tx = self.pool.begin().await.map_err(serr)?;
+        let slug = insert_task(&mut tx, id, &t, &base, TaskStatus::Open, None).await?;
         insert_event(
             &mut tx,
-            &task.repo,
+            &t.repo,
             "started",
-            Some(task.id),
+            Some(TaskId(id)),
             None,
-            serde_json::json!({"agent": task.owner_agent, "slug": task.slug}),
+            serde_json::json!({"agent": t.owner_agent, "slug": slug}),
         )
         .await?;
         tx.commit().await.map_err(serr)?;
-        Ok(task)
+        self.get_task(TaskId(id)).await
     }
 
     async fn get_task(&self, id: TaskId) -> Result<Task> {
@@ -1043,12 +1386,14 @@ impl IntentStore for PgStore {
         event: margincode_core::lifecycle::Event,
         r: NewRecord,
     ) -> Result<(TaskStatus, Record)> {
+        let r = r.as_stored()?;
         r.validate()?;
+        self.check_record(&r)?;
         let from = self.get_task(id).await?.status;
         let to = margincode_core::lifecycle::next(from, event)?;
         let mut tx = self.pool.begin().await.map_err(serr)?;
         set_status_reporting(&mut tx, id, from, to, event).await?;
-        let record_id = insert_record(&mut tx, &r, &[], None).await?;
+        let record_id = insert_record(&mut tx, &r, &[], None, self.task_records_max).await?;
         tx.commit().await.map_err(serr)?;
         Ok((to, self.get_record(record_id).await?))
     }
@@ -1154,11 +1499,12 @@ impl IntentStore for PgStore {
             ));
         }
         sqlx::query(
-            "INSERT INTO agent_profiles (name, best, can, cost_rank, aliases, max_open, managed_by)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
+            "INSERT INTO agent_profiles
+                 (name, best, can, cost_rank, aliases, max_open, managed_by, paused)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
              ON CONFLICT (name) DO UPDATE
              SET best = $2, can = $3, cost_rank = $4, aliases = $5, max_open = $6,
-                 managed_by = $7",
+                 managed_by = $7, paused = $8",
         )
         .bind(name)
         .bind(best)
@@ -1167,6 +1513,7 @@ impl IntentStore for PgStore {
         .bind(aliases)
         .bind(p.max_open)
         .bind(&p.managed_by)
+        .bind(p.paused)
         .execute(&self.pool)
         .await
         .map_err(serr)?;
@@ -1205,8 +1552,8 @@ impl IntentStore for PgStore {
 
     async fn list_profiles(&self) -> Result<Vec<routing::Profile>> {
         let rows = sqlx::query(
-            "SELECT name, best, can, cost_rank, aliases, max_open, managed_by FROM agent_profiles
-             ORDER BY cost_rank, name",
+            "SELECT name, best, can, cost_rank, aliases, max_open, managed_by, paused
+             FROM agent_profiles ORDER BY cost_rank, name",
         )
         .fetch_all(&self.pool)
         .await
@@ -1221,6 +1568,7 @@ impl IntentStore for PgStore {
                     aliases: r.try_get("aliases").map_err(serr)?,
                     max_open: r.try_get("max_open").map_err(serr)?,
                     managed_by: r.try_get("managed_by").map_err(serr)?,
+                    paused: r.try_get("paused").map_err(serr)?,
                 })
             })
             .collect()
@@ -1256,9 +1604,9 @@ impl IntentStore for PgStore {
     async fn open_questions(&self, repo: Option<&str>) -> Result<Vec<Record>> {
         let rows = sqlx::query(&format!(
             "SELECT {RECORD_COLS} FROM records r JOIN tasks t ON t.id = r.task_id
-             WHERE r.kind = 'question' AND ($1::text IS NULL OR t.repo = $1)
+             WHERE r.kind = 'question' AND ($1::text IS NULL OR t.repo = $1) AND {NOT_HELD}
                AND t.status NOT IN ('merged', 'abandoned')
-               AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id)
+               AND {NOT_SUPERSEDED}
              ORDER BY r.created_at, r.id"
         ))
         .bind(repo)
@@ -1315,11 +1663,21 @@ impl IntentStore for PgStore {
     }
 
     async fn post_backlog(&self, item: routing::NewBacklogItem) -> Result<BacklogEntry> {
+        // a person says yes to what they can see of it
+        let seen = |text: &str| private::strip(&hidden::strip(text)).into_owned();
         let (repo, title, goal) = (
             non_blank("repo", &item.repo)?,
-            non_blank("title", &item.title)?,
-            non_blank("goal", &item.goal)?,
+            non_blank("title", &seen(&item.title))?,
+            non_blank(
+                "goal",
+                &private::required("this item's goal", &hidden::strip(&item.goal))?,
+            )?,
         );
+        let why = item.why.as_deref().map(seen);
+        self.refuse_secret(
+            "this backlog item",
+            secretscan::first_secret([&title, &goal, why.as_deref().unwrap_or_default()]),
+        )?;
         let needs = clean_tags(&item.needs)?;
         let prefer = item
             .prefer
@@ -1340,7 +1698,7 @@ impl IntentStore for PgStore {
             Some(t) if !t.is_empty() => Some(active_target(&self.pool, &repo, t).await?),
             _ => None,
         };
-        let why = item.why.as_deref().map(str::trim).filter(|w| !w.is_empty());
+        let why = why.as_deref().map(str::trim).filter(|w| !w.is_empty());
         if let Some(w) = why
             && w.chars().count() > routing::WHY_MAX
         {
@@ -1530,13 +1888,18 @@ impl IntentStore for PgStore {
 
     async fn add_target(&self, t: routing::NewTarget) -> Result<routing::Target> {
         let repo = non_blank("repo", &t.repo)?;
-        let title = non_blank("title", &t.title)?;
+        let title = non_blank("title", &private::strip(&t.title))?;
+        let detail = private::strip(&t.detail);
         if title.chars().count() > routing::TARGET_TITLE_MAX {
             return Err(AvError::Invalid(format!(
                 "title must be at most {} characters",
                 routing::TARGET_TITLE_MAX
             )));
         }
+        self.refuse_secret(
+            "this target's title or detail",
+            secretscan::first_secret([title.as_str(), &detail]),
+        )?;
         let created_by = non_blank("created_by", &t.created_by)?;
         let id = Uuid::new_v4();
         sqlx::query(
@@ -1546,7 +1909,7 @@ impl IntentStore for PgStore {
         .bind(id)
         .bind(repo)
         .bind(title)
-        .bind(t.detail.trim())
+        .bind(detail.trim())
         .bind(t.due)
         .bind(created_by)
         .execute(&self.pool)
@@ -1841,13 +2204,33 @@ impl IntentStore for PgStore {
         rows.iter().map(task_from_row).collect()
     }
 
+    async fn live_tasks(&self, repo: &str) -> Result<Vec<(Task, Vec<String>)>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {TASK_COLS},
+                    ARRAY(SELECT x.path FROM task_touched x WHERE x.task_id = t.id
+                          ORDER BY x.path COLLATE \"C\") AS touched
+             FROM tasks t
+             WHERE t.repo = $1 AND t.status NOT IN ('merged', 'abandoned')
+             ORDER BY t.created_at, t.slug COLLATE \"C\""
+        ))
+        .bind(repo)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        rows.iter()
+            .map(|r| Ok((task_from_row(r)?, r.try_get("touched").map_err(serr)?)))
+            .collect()
+    }
+
     async fn add_record_with(
         &self,
         r: NewRecord,
         anchor_hashes: &[Option<String>],
         receipt: Option<&str>,
     ) -> Result<Record> {
+        let r = r.as_stored()?;
         r.validate()?;
+        self.check_record(&r)?;
         if !anchor_hashes.is_empty() && anchor_hashes.len() != r.anchors.len() {
             return Err(AvError::Invalid(format!(
                 "{} anchor hashes for {} anchors",
@@ -1866,7 +2249,14 @@ impl IntentStore for PgStore {
             None => None,
         };
         let mut tx = self.pool.begin().await.map_err(serr)?;
-        let record_id = insert_record(&mut tx, &r, anchor_hashes, receipt_hex).await?;
+        let record_id = insert_record(
+            &mut tx,
+            &r,
+            anchor_hashes,
+            receipt_hex,
+            self.task_records_max,
+        )
+        .await?;
         tx.commit().await.map_err(serr)?;
         self.get_record(record_id).await
     }
@@ -1882,6 +2272,31 @@ impl IntentStore for PgStore {
         self.hydrate_records(rows).await
     }
 
+    async fn tasks_text_held(&self, ids: &[TaskId]) -> Result<HashSet<TaskId>> {
+        let ids: Vec<Uuid> = ids.iter().map(|t| t.0).collect();
+        // each task's first intent, in `task_records`' order, decides (`screen::task_text_held`)
+        let held: Vec<Uuid> = sqlx::query_scalar(&format!(
+            "SELECT f.task_id FROM (
+                 SELECT DISTINCT ON (r.task_id) r.task_id, NOT {NOT_HELD} AS held
+                 FROM records r WHERE r.task_id = ANY($1) AND r.kind = 'intent'
+                 ORDER BY r.task_id, r.created_at, r.id
+             ) f WHERE f.held"
+        ))
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        Ok(held.into_iter().map(TaskId).collect())
+    }
+
+    async fn count_task_records(&self, id: TaskId) -> Result<i64> {
+        sqlx::query_scalar("SELECT count(*) FROM records WHERE task_id = $1")
+            .bind(id.0)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(serr)
+    }
+
     async fn records_anchored_to(
         &self,
         repo: &str,
@@ -1890,8 +2305,8 @@ impl IntentStore for PgStore {
     ) -> Result<Vec<Record>> {
         let rows = sqlx::query(&format!(
             "SELECT {RECORD_COLS} FROM records r JOIN tasks t ON t.id = r.task_id
-             WHERE t.repo = $1
-               AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id)
+             WHERE t.repo = $1 AND {NOT_HELD}
+               AND {NOT_SUPERSEDED}
                AND EXISTS (SELECT 1 FROM anchors a WHERE a.record_id = r.id
                            AND (a.path = ANY($2) OR a.symbol = ANY($3)))
              ORDER BY r.created_at, r.id"
@@ -1905,6 +2320,65 @@ impl IntentStore for PgStore {
         self.hydrate_records(rows).await
     }
 
+    async fn former_paths(
+        &self,
+        repo: &str,
+        path: &str,
+    ) -> Result<Vec<(String, chrono::DateTime<chrono::Utc>)>> {
+        // each step goes back in time, so a file that moved there and back ends the walk
+        sqlx::query_as(
+            "WITH RECURSIVE former (path, until) AS (
+               SELECT $2::text, 'infinity'::timestamptz
+               UNION
+               SELECT m.old_path, m.moved_at FROM file_moves m JOIN former f
+                 ON m.repo = $1 AND m.new_path = f.path AND m.moved_at < f.until
+             )
+             SELECT path, max(until) FROM former WHERE until < 'infinity' GROUP BY path",
+        )
+        .bind(repo)
+        .bind(path)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)
+    }
+
+    async fn recent_records(&self, repo: &str, limit: usize) -> Result<Vec<Record>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {RECORD_COLS} FROM records r JOIN tasks t ON t.id = r.task_id
+             WHERE t.repo = $1 AND r.kind IN ('decision', 'attempt', 'note') AND {NOT_HELD}
+               AND {NOT_SUPERSEDED}
+             ORDER BY (r.draft OR r.author_agent = $3), r.created_at DESC, r.id DESC
+             LIMIT $2"
+        ))
+        .bind(repo)
+        .bind(limit as i64)
+        .bind(margincode_core::history::MINED_AUTHOR)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        self.hydrate_records(rows).await
+    }
+
+    async fn imported_records(&self, repo: &str, limit: usize) -> Result<Vec<Record>> {
+        let of = |author: &str| {
+            format!(
+                "(SELECT {RECORD_COLS} FROM records r JOIN tasks t ON t.id = r.task_id
+                  WHERE t.repo = $1 AND r.kind = 'note' AND r.author_agent = {author} AND {NOT_HELD}
+                    AND {NOT_SUPERSEDED}
+                  ORDER BY r.created_at DESC, r.id DESC LIMIT $2)"
+            )
+        };
+        let rows = sqlx::query(&format!("{} UNION ALL {}", of("$3"), of("$4")))
+            .bind(repo)
+            .bind(limit as i64)
+            .bind(margincode_core::history::MINED_AUTHOR)
+            .bind(margincode_core::rulefile::AUTHOR)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(serr)?;
+        self.hydrate_records(rows).await
+    }
+
     async fn record_origins(
         &self,
         ids: &[RecordId],
@@ -1914,6 +2388,7 @@ impl IntentStore for PgStore {
         }
         let ids: Vec<Uuid> = ids.iter().map(|id| id.0).collect();
         let state = crate::dreams::VERDICT_STATE;
+        let counts = crate::dreams::verdict_counts();
         let rows = sqlx::query(&format!(
             "SELECT r.id, t.status,
                     (SELECT max(e.at) FROM events e
@@ -1921,11 +2396,13 @@ impl IntentStore for PgStore {
                     ev.id AS verdict_id, ev.verdict, ev.reason, ev.anchor_hashes, ov.overruled
              FROM records r JOIN tasks t ON t.id = r.task_id
              LEFT JOIN LATERAL (
-               SELECT v.id, v.verdict, v.reason, v.anchor_hashes FROM record_verdicts v
-               WHERE v.record_id = r.id AND v.verdict NOT IN ('promote', 'conflict')
+               SELECT v.id, v.record_id, v.verdict, v.canonical, v.created_at, v.reason,
+                      v.anchor_hashes
+               FROM record_verdicts v
+               WHERE v.record_id = r.id AND v.verdict NOT IN ('promote', 'conflict', 'suspect')
                  AND ({state}) = 'effective'
                ORDER BY v.created_at DESC, v.id LIMIT 1
-             ) ev ON true
+             ) ev ON {counts}
              LEFT JOIN LATERAL (
                SELECT jsonb_agg(jsonb_build_object(
                         'id', v.id, 'reason', v.reason,
@@ -2104,22 +2581,22 @@ impl IntentStore for PgStore {
         .fetch_all(&self.pool)
         .await
         .map_err(serr)?;
-        rows.iter()
-            .map(|r| {
-                Ok(AvEvent {
-                    id: r.try_get("id").map_err(serr)?,
-                    repo: r.try_get("repo").map_err(serr)?,
-                    kind: r.try_get("kind").map_err(serr)?,
-                    task_id: r
-                        .try_get::<Option<Uuid>, _>("task_id")
-                        .map_err(serr)?
-                        .map(TaskId),
-                    change: r.try_get("change").map_err(serr)?,
-                    payload: r.try_get("payload").map_err(serr)?,
-                    at: r.try_get("at").map_err(serr)?,
-                })
-            })
-            .collect()
+        rows.iter().map(event_from_row).collect()
+    }
+
+    async fn newest_per_check(&self, repo: &str, kind: &str) -> Result<Vec<AvEvent>> {
+        // events_repo_kind_id (0041) finds the rows of the kind without reading the repo's feed
+        let rows = sqlx::query(
+            "SELECT DISTINCT ON (payload->>'check') id, repo, kind, task_id, change, payload, at
+             FROM events WHERE repo IN ($1, '') AND kind = $2
+             ORDER BY payload->>'check', id DESC",
+        )
+        .bind(repo)
+        .bind(kind)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        rows.iter().map(event_from_row).collect()
     }
 
     async fn last_event_id(&self, repo: Option<&str>) -> Result<i64> {
@@ -2393,14 +2870,52 @@ impl IntentStore for PgStore {
         let rows = sqlx::query(&format!(
             "SELECT {RECORD_COLS} FROM records r
              JOIN tasks t ON t.id = r.task_id
-             WHERE t.repo = $1
+             WHERE t.repo = $1 AND {NOT_HELD}
                AND r.tsv @@ plainto_tsquery('english', $2)
-               AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = r.id)
-             ORDER BY ts_rank(r.tsv, plainto_tsquery('english', $2)) DESC, r.id
+               AND {NOT_SUPERSEDED}
+             ORDER BY ts_rank(r.tsv, plainto_tsquery('english', $2)) DESC, r.created_at DESC, r.summary COLLATE \"C\", r.id
              LIMIT $3"
         ))
         .bind(repo)
         .bind(query)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        self.hydrate_records(rows).await
+    }
+
+    async fn search_records_any_word(
+        &self,
+        repo: &str,
+        task: TaskId,
+        terms: &[String],
+        limit: usize,
+    ) -> Result<Vec<Record>> {
+        if terms.is_empty() || limit == 0 {
+            return Ok(vec![]);
+        }
+        // Each term is parsed on its own (so no term can be read as query syntax), its lexemes
+        // joined by OR; a stop word gives an empty query and is left out. The rank is divided by
+        // 1 + log(length) (`ts_rank`'s 1): a long commit message holds a few words of any query.
+        let rows = sqlx::query(&format!(
+            "WITH q AS (
+                 SELECT string_agg(p::text, ' | ' ORDER BY t)::tsquery AS q
+                 FROM unnest($3::text[]) AS t, plainto_tsquery('english', t) AS p
+                 WHERE numnode(p) > 0
+             )
+             SELECT {RECORD_COLS} FROM records r
+             JOIN tasks t ON t.id = r.task_id
+             CROSS JOIN q
+             WHERE t.repo = $1 AND r.task_id <> $2 AND {NOT_HELD}
+               AND r.tsv @@ q.q
+               AND {NOT_SUPERSEDED}
+             ORDER BY ts_rank(r.tsv, q.q, 1) DESC, r.created_at DESC, r.summary COLLATE \"C\", r.id
+             LIMIT $4"
+        ))
+        .bind(repo)
+        .bind(task.0)
+        .bind(terms)
         .bind(limit as i64)
         .fetch_all(&self.pool)
         .await
@@ -2430,7 +2945,22 @@ fn verdict_row(r: &PgRow) -> Result<VerdictRow> {
 /// drawn, so a reader paging by `id > since` never skips one that committed late.
 const EVENTS_LOCK: i64 = 0x6176_6576_656e_7473; // "avevents"
 
-async fn insert_event(
+fn event_from_row(r: &PgRow) -> Result<AvEvent> {
+    Ok(AvEvent {
+        id: r.try_get("id").map_err(serr)?,
+        repo: r.try_get("repo").map_err(serr)?,
+        kind: r.try_get("kind").map_err(serr)?,
+        task_id: r
+            .try_get::<Option<Uuid>, _>("task_id")
+            .map_err(serr)?
+            .map(TaskId),
+        change: r.try_get("change").map_err(serr)?,
+        payload: r.try_get("payload").map_err(serr)?,
+        at: r.try_get("at").map_err(serr)?,
+    })
+}
+
+pub(crate) async fn insert_event(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &str,
     kind: &str,
@@ -2499,19 +3029,82 @@ async fn set_status_reporting(
     .await
 }
 
+/// Inserts a task at the slug `base`, or at `base-2`, `base-3`, … when it is taken, and returns
+/// its slug. `created_at` `None` is now.
+pub(crate) async fn insert_task(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    t: &NewTask,
+    base: &str,
+    status: TaskStatus,
+    created_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<String> {
+    let mut n = 1u32;
+    loop {
+        let slug = if n == 1 {
+            base.to_owned()
+        } else {
+            format!("{base}-{n}")
+        };
+        let inserted = sqlx::query(
+            "INSERT INTO tasks (id, repo, slug, title, goal, owner_agent, status, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE($8, now()))
+             ON CONFLICT (repo, slug) DO NOTHING",
+        )
+        .bind(id)
+        .bind(&t.repo)
+        .bind(&slug)
+        .bind(&t.title)
+        .bind(&t.goal)
+        .bind(&t.owner_agent)
+        .bind(status.as_str())
+        .bind(created_at)
+        .execute(&mut **tx)
+        .await
+        .map_err(serr)?
+        .rows_affected();
+        if inserted == 1 {
+            return Ok(slug);
+        }
+        n += 1;
+    }
+}
+
 async fn insert_record(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     r: &NewRecord,
     anchor_hashes: &[Option<String>],
     receipt_hex: Option<String>,
+    task_records_max: u32,
 ) -> Result<RecordId> {
     let id = Uuid::new_v4();
-    let repo: String = sqlx::query_scalar("SELECT repo FROM tasks WHERE id = $1")
-        .bind(r.task_id.0)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(serr)?
-        .ok_or_else(|| AvError::NotFound(format!("task {}", r.task_id)))?;
+    // a holding task (mined history, a repo's memory, a seed or an import: merged, with no
+    // base) is shared by every agent, so it is not capped
+    let (repo, holding): (String, bool) = sqlx::query_as(
+        "SELECT repo, status = 'merged' AND base_change = '' FROM tasks WHERE id = $1",
+    )
+    .bind(r.task_id.0)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(serr)?
+    .ok_or_else(|| AvError::NotFound(format!("task {}", r.task_id)))?;
+    let mut held = r.held().map(|h| h.as_str());
+    if task_records_max > 0 && !holding {
+        // the task's row is locked, so of two inserts at once the second counts the first's
+        sqlx::query("SELECT 1 FROM tasks WHERE id = $1 FOR UPDATE")
+            .bind(r.task_id.0)
+            .execute(&mut **tx)
+            .await
+            .map_err(serr)?;
+        let written: i64 = sqlx::query_scalar("SELECT count(*) FROM records WHERE task_id = $1")
+            .bind(r.task_id.0)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(serr)?;
+        if held.is_none() && written >= i64::from(task_records_max) {
+            held = Some(margincode_core::screen::MANY_RECORDS);
+        }
+    }
     if r.kind == RecordKind::Question {
         // the task's row is locked, so of two inserts at once the second counts the first's
         sqlx::query("SELECT 1 FROM tasks WHERE id = $1 FOR UPDATE")
@@ -2521,7 +3114,8 @@ async fn insert_record(
             .map_err(serr)?;
         let open: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM records q WHERE q.task_id = $1 AND q.kind = 'question'
-               AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = q.id)",
+               AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = q.id
+                               AND (n.held_reason IS NULL OR n.released_at IS NOT NULL))",
         )
         .bind(r.task_id.0)
         .fetch_one(&mut **tx)
@@ -2534,61 +3128,120 @@ async fn insert_record(
             )));
         }
     }
-    // Superseding hides the old record from every pack and search of its repo, so what may
-    // supersede what is enforced here, whoever the caller is: only a record of the same repo,
-    // only what `supersede_refusal` allows, and one successor per record. The old record's row is
-    // locked first, so of two inserts superseding it at once the second waits for the first to
-    // commit, then sees its record and is refused (callers that check beforehand, like the
-    // daemon, cannot tell them apart: they hold a lock per task). Records are never deleted, so
-    // what is read here still holds when the outbox row below is written.
-    let superseded: Option<(RecordId, Uuid)> = match r.supersedes {
-        Some(old) => {
-            let (old_repo, old_task, old_kind): (String, Uuid, String) = sqlx::query_as(
-                "SELECT t.repo, r.task_id, r.kind FROM records r
-                 JOIN tasks t ON t.id = r.task_id WHERE r.id = $1 FOR UPDATE OF r",
-            )
-            .bind(old.0)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(serr)?
-            .ok_or_else(|| AvError::NotFound(format!("record {old}")))?;
-            if old_repo != repo {
-                return Err(AvError::IllegalState(format!(
-                    "record {old} is not a record of repo {repo}, so it cannot be superseded there"
-                )));
-            }
-            let old_kind: RecordKind = old_kind.parse()?;
-            if let Some(why) = supersede_refusal(old_kind, r.kind, old_task == r.task_id.0) {
-                return Err(AvError::IllegalState(format!(
-                    "record {old} ({}) cannot be superseded by a record of kind {}: {why}",
-                    old_kind.as_str(),
-                    r.kind.as_str()
-                )));
-            }
-            let successor: Option<Uuid> =
-                sqlx::query_scalar("SELECT id FROM records WHERE supersedes = $1 LIMIT 1")
-                    .bind(old.0)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(serr)?;
-            if let Some(by) = successor {
-                return Err(AvError::Conflict(format!(
-                    "record {old} is already superseded, by record {}",
-                    RecordId(by)
-                )));
-            }
-            Some((old, old_task))
-        }
+    let superseded = match r.supersedes {
+        Some(old) => Some((old, superseded_task(tx, &repo, r, old).await?)),
         None => None,
     };
+    let row = RecordRow {
+        id,
+        created_at: None,
+        held,
+        receipt_hex,
+    };
+    insert_record_row(tx, r, row, anchor_hashes).await?;
+    let record_id = RecordId(id);
+    // a held record is embedded, and supersedes, once a person releases it
+    // (`PgStore::release_record`)
+    match held {
+        None => {
+            enqueue_record_upsert(tx, &repo, record_id, r, r.change_id.clone()).await?;
+            if let Some((old, old_task)) = superseded {
+                enqueue_supersede(tx, &repo, old, old_task).await?;
+            }
+        }
+        Some(h) => {
+            let payload = serde_json::json!({"record": record_id, "reason": h,
+                                             "by": r.author_agent});
+            insert_event(tx, &repo, "record:held", Some(r.task_id), None, payload).await?;
+        }
+    }
+    Ok(record_id)
+}
+
+/// The task of the record `old`, once `r`, a record of `repo`, may supersede it.
+///
+/// Superseding hides the old record from every pack and search of its repo, so what may
+/// supersede what is enforced here, whoever the caller is: only a record of the same repo,
+/// only what `supersede_refusal` allows, and one successor per record. The old record's row is
+/// locked first, so of two inserts superseding it at once the second waits for the first to
+/// commit, then sees its record and is refused (callers that check beforehand, like the
+/// daemon, cannot tell them apart: they hold a lock per task). A record's row is never deleted, so
+/// what is read here still holds when the outbox row is written.
+pub(crate) async fn superseded_task(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &str,
+    r: &NewRecord,
+    old: RecordId,
+) -> Result<Uuid> {
+    let (old_repo, old_task, old_kind): (String, Uuid, String) = sqlx::query_as(
+        "SELECT t.repo, r.task_id, r.kind FROM records r
+         JOIN tasks t ON t.id = r.task_id WHERE r.id = $1 FOR UPDATE OF r",
+    )
+    .bind(old.0)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(serr)?
+    .ok_or_else(|| AvError::NotFound(format!("record {old}")))?;
+    if old_repo != repo {
+        return Err(AvError::IllegalState(format!(
+            "record {old} is not a record of repo {repo}, so it cannot be superseded there"
+        )));
+    }
+    let old_kind: RecordKind = old_kind.parse()?;
+    if let Some(why) = supersede_refusal(old_kind, r.kind, old_task == r.task_id.0) {
+        return Err(AvError::IllegalState(format!(
+            "record {old} ({}) cannot be superseded by a record of kind {}: {why}",
+            old_kind.as_str(),
+            r.kind.as_str()
+        )));
+    }
+    let successor: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM records WHERE supersedes = $1
+               AND (held_reason IS NULL OR released_at IS NOT NULL) LIMIT 1",
+    )
+    .bind(old.0)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(serr)?;
+    if let Some(by) = successor {
+        return Err(AvError::Conflict(format!(
+            "record {old} is already superseded, by record {}",
+            RecordId(by)
+        )));
+    }
+    Ok(old_task)
+}
+
+/// What a record's row holds beside its `NewRecord`.
+pub(crate) struct RecordRow<'a> {
+    pub(crate) id: Uuid,
+    /// `None` is now.
+    pub(crate) created_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) held: Option<&'a str>,
+    pub(crate) receipt_hex: Option<String>,
+}
+
+/// The one INSERT of a record and its anchors.
+pub(crate) async fn insert_record_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    r: &NewRecord,
+    row: RecordRow<'_>,
+    anchor_hashes: &[Option<String>],
+) -> Result<()> {
+    let outside = r.outside.clone().map(|mut kinds| {
+        kinds.sort();
+        kinds.dedup();
+        kinds
+    });
     sqlx::query(
         "INSERT INTO records (id, task_id, kind, summary, body, change_id, supersedes, author_agent,
-                              receipt_id)
+                              receipt_id, draft, held_reason, source, outside, created_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,
                  (SELECT c.id FROM context_receipts c
-                  WHERE replace(c.id::text, '-', '') LIKE $9 LIMIT 1))",
+                  WHERE replace(c.id::text, '-', '') LIKE $9 LIMIT 1), $10, $11, $12, $13,
+                 COALESCE($14, now()))",
     )
-    .bind(id)
+    .bind(row.id)
     .bind(r.task_id.0)
     .bind(r.kind.as_str())
     .bind(&r.summary)
@@ -2596,7 +3249,12 @@ async fn insert_record(
     .bind(r.change_id.as_ref().map(|c| c.0.clone()))
     .bind(r.supersedes.map(|s| s.0))
     .bind(&r.author_agent)
-    .bind(receipt_hex)
+    .bind(row.receipt_hex)
+    .bind(r.draft)
+    .bind(row.held)
+    .bind(&r.source)
+    .bind(outside)
+    .bind(row.created_at)
     .execute(&mut **tx)
     .await
     .map_err(serr)?;
@@ -2604,7 +3262,7 @@ async fn insert_record(
         sqlx::query(
             "INSERT INTO anchors (record_id, path, symbol, content_hash) VALUES ($1,$2,$3,$4)",
         )
-        .bind(id)
+        .bind(row.id)
         .bind(&a.path)
         .bind(&a.symbol)
         .bind(anchor_hashes.get(i).cloned().flatten())
@@ -2612,51 +3270,186 @@ async fn insert_record(
         .await
         .map_err(serr)?;
     }
+    Ok(())
+}
+
+pub(crate) async fn enqueue_supersede(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &str,
+    old: RecordId,
+    old_task: Uuid,
+) -> Result<()> {
+    PgStore::enqueue(
+        &mut **tx,
+        &NewOutbox {
+            kind: SemanticKind::Record,
+            op: OutboxOp::Supersede,
+            entity_id: old.to_string(),
+            repo: repo.to_owned(),
+            task_id: Some(TaskId(old_task)),
+            record_id: Some(old),
+            symbol_id: None,
+            convention_id: None,
+            path: None,
+            change_id: None,
+            superseded: true,
+            text: None,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn enqueue_record_upsert(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &str,
+    record_id: RecordId,
+    r: &NewRecord,
+    change_id: Option<ChangeId>,
+) -> Result<()> {
     let text = if r.body.is_empty() {
         r.summary.clone()
     } else {
         format!("{}\n{}", r.summary, r.body)
     };
-    let record_id = RecordId(id);
     PgStore::enqueue(
         &mut **tx,
         &NewOutbox {
             kind: SemanticKind::Record,
             op: OutboxOp::Upsert,
             entity_id: record_id.to_string(),
-            repo: repo.clone(),
+            repo: repo.to_owned(),
             task_id: Some(r.task_id),
             record_id: Some(record_id),
             symbol_id: None,
             convention_id: None,
             path: None,
-            change_id: r.change_id.clone(),
+            change_id,
             superseded: false,
             text: Some(text),
         },
     )
-    .await?;
-    if let Some((old, old_task)) = superseded {
-        PgStore::enqueue(
-            &mut **tx,
-            &NewOutbox {
-                kind: SemanticKind::Record,
-                op: OutboxOp::Supersede,
-                entity_id: old.to_string(),
-                repo,
-                task_id: Some(TaskId(old_task)),
-                record_id: Some(old),
-                symbol_id: None,
-                convention_id: None,
-                path: None,
-                change_id: None,
-                superseded: true,
-                text: None,
-            },
+    .await
+}
+
+impl PgStore {
+    /// The records of `repo` held for a person and not yet released, oldest first.
+    pub async fn held_records(&self, repo: &str) -> Result<Vec<Record>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {RECORD_COLS} FROM records r JOIN tasks t ON t.id = r.task_id
+             WHERE t.repo = $1 AND r.removed_at IS NULL AND NOT {NOT_HELD}
+             ORDER BY r.created_at, r.id"
+        ))
+        .bind(repo)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        self.hydrate_records(rows).await
+    }
+
+    /// Releases a held record: from now on it is shown as any other record, embedded, and it
+    /// supersedes the record it names. The one UPDATE of a record's text row besides
+    /// `cite_receipt`: it sets `released_at` and `released_by` once, and clears `supersedes` when
+    /// the record it names has had another successor since (the release supersedes nothing then;
+    /// `record:released` names that record as `superseded_since`). `IllegalState` when it is not
+    /// held (or was released already).
+    pub async fn release_record(&self, id: RecordId, by: &str) -> Result<Record> {
+        let mut tx = self.pool.begin().await.map_err(serr)?;
+        // the target's row first, as `insert_record` locks it, so a release and an insert that
+        // supersede the same record wait for each other
+        let mut target: Option<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT o.id, o.task_id FROM records r JOIN records o ON o.id = r.supersedes
+             WHERE r.id = $1 FOR UPDATE OF o",
+        )
+        .bind(id.0)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(serr)?;
+        let mut superseded_since = None;
+        if let Some((old, _)) = target {
+            let successor: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM records WHERE supersedes = $1 AND id <> $2
+                   AND (held_reason IS NULL OR released_at IS NOT NULL) LIMIT 1",
+            )
+            .bind(old)
+            .bind(id.0)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(serr)?;
+            if successor.is_some() {
+                superseded_since = Some(RecordId(old));
+                target = None;
+            }
+        }
+        let row = sqlx::query(
+            "UPDATE records r SET released_at = now(), released_by = $2,
+                    supersedes = CASE WHEN $3 THEN NULL ELSE r.supersedes END
+             FROM tasks t
+             WHERE r.id = $1 AND t.id = r.task_id
+               AND r.held_reason IS NOT NULL AND r.released_at IS NULL
+             RETURNING t.repo, r.task_id, r.kind, r.summary, r.body, r.change_id, r.author_agent",
+        )
+        .bind(id.0)
+        .bind(by)
+        .bind(superseded_since.is_some())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(serr)?;
+        let Some(row) = row else {
+            self.get_record(id).await?;
+            return Err(AvError::IllegalState(format!(
+                "record {id} is not held for a person"
+            )));
+        };
+        let kind: String = row.try_get("kind").map_err(serr)?;
+        let released = NewRecord {
+            task_id: TaskId(row.try_get("task_id").map_err(serr)?),
+            kind: kind.parse()?,
+            summary: row.try_get("summary").map_err(serr)?,
+            body: row.try_get("body").map_err(serr)?,
+            change_id: None,
+            supersedes: None,
+            author_agent: row.try_get("author_agent").map_err(serr)?,
+            anchors: vec![],
+            draft: false,
+            source: None,
+            outside: None,
+        };
+        let repo: String = row.try_get("repo").map_err(serr)?;
+        let change_id = row
+            .try_get::<Option<String>, _>("change_id")
+            .map_err(serr)?
+            .map(ChangeId);
+        enqueue_record_upsert(&mut tx, &repo, id, &released, change_id).await?;
+        let mut payload = serde_json::json!({"record": id, "by": by});
+        if let Some(old) = superseded_since {
+            payload["superseded_since"] = serde_json::json!(old);
+        }
+        insert_event(
+            &mut tx,
+            &repo,
+            "record:released",
+            Some(released.task_id),
+            None,
+            payload,
         )
         .await?;
+        if let Some((old, old_task)) = target {
+            enqueue_supersede(&mut tx, &repo, RecordId(old), old_task).await?;
+            let payload =
+                serde_json::json!({"old": RecordId(old), "new": id, "by": released.author_agent});
+            insert_event(
+                &mut tx,
+                &repo,
+                "record:superseded",
+                Some(released.task_id),
+                None,
+                payload,
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(serr)?;
+        self.get_record(id).await
     }
-    Ok(record_id)
 }
 
 impl PgStore {
@@ -2714,9 +3507,10 @@ impl PgStore {
         repo: Option<&str>,
         limit: i64,
     ) -> Result<Vec<TimelineItem>> {
-        let rows = sqlx::query(
+        let rows = sqlx::query(&format!(
             "SELECT x.at, x.kind, x.task_id, t.repo, t.slug, t.title, x.text FROM (
-                 SELECT r.created_at AS at, r.kind, r.task_id, r.summary AS text, r.id::text AS k
+                 SELECT r.created_at AS at, r.kind, r.task_id,
+                        CASE WHEN {NOT_HELD} THEN r.summary ELSE '' END AS text, r.id::text AS k
                  FROM records r WHERE r.author_agent = $1
                UNION ALL
                  SELECT e.at, e.kind, e.task_id, '', e.id::text
@@ -2738,8 +3532,8 @@ impl PgStore {
              ) x JOIN tasks t ON t.id = x.task_id
              WHERE ($2::text IS NULL OR t.repo = $2)
              ORDER BY x.at DESC, x.kind, x.k DESC
-             LIMIT $3",
-        )
+             LIMIT $3"
+        ))
         .bind(agent)
         .bind(repo)
         .bind(limit)

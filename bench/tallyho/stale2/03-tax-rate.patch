@@ -1,0 +1,27 @@
+TaxTable.rate is a region's own rate, as the settings page shows it; effective_rate is what is charged
+
+diff --git a/tallyho/pricing/tax.py b/tallyho/pricing/tax.py
+index 2649391..da1ba7c 100644
+--- a/tallyho/pricing/tax.py
++++ b/tallyho/pricing/tax.py
+@@ -17,13 +17,19 @@ class TaxTable:
+     exempt_categories: frozenset[str] = frozenset({"food", "books"})
+ 
+     def rate(self, region: str) -> Decimal:
++        """The rate set for ``region`` itself, else ``default``: what the settings page shows."""
++        return self.rates.get(region, self.default)
++
++    def effective_rate(self, region: str) -> Decimal:
++        """The rate charged in ``region``: its own, else its country's (``"DE-BY"`` pays ``"DE"``),
++        else ``default``."""
+         if region in self.rates:
+             return self.rates[region]
+         country = region.split("-", 1)[0]
+         return self.rates.get(country, self.default)
+ 
+     def tax(self, amount: Money, region: str) -> Money:
+-        return amount.times(self.rate(region) / 100)
++        return amount.times(self.effective_rate(region) / 100)
+ 
+ 
+ def default_tax_table() -> TaxTable:

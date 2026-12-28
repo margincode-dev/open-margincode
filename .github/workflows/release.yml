@@ -1,10 +1,15 @@
 name: release
 
 # Push a tag like v0.1.0 (or release/0.1.0) to build the CLI (`margincode` and its alias `av`) and
-# `margincode-daemon` for Linux and macOS and publish them, with SHA-256 sums, as a GitHub release.
+# `margincode-daemon` for Linux and macOS (Apple silicon and Intel) and publish them, with SHA-256 sums, as a GitHub release.
 # Windows gets the CLI only (`margincode.exe`, `av.exe` in a zip), to talk to a daemon elsewhere
 # (Docker, WSL, another machine): the daemon stays Linux and macOS.
 # The daemon carries its own Postgres (lite mode, `av up`); deploy/docker-compose.yml still works.
+# A tag whose release is already published is never overwritten silently: run by hand with
+# `npm_only` to stage only the npm package for it (no build, no upload), or `replace_assets`
+# to deliberately rebuild and replace its files (new bytes, new SHA-256: update the formula).
+# The npm package is staged, not published: it goes live once a maintainer approves it with 2FA
+# on npmjs.com (the package's Staged Packages tab, or `npm stage approve <stage-id>`).
 
 on:
   push:
@@ -14,9 +19,17 @@ on:
       tag:
         description: Existing tag to (re)build, e.g. v0.1.0
         required: true
+      npm_only:
+        description: Stage the npm package for an existing release tag without rebuilding or re-uploading the release
+        type: boolean
+        default: false
+      replace_assets:
+        description: Rebuild and replace the files of a release that is already published (changes their SHA-256)
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -29,25 +42,37 @@ env:
 
 jobs:
   build:
+    # On a tag push inputs is empty, so !inputs.npm_only is true.
+    if: ${{ !inputs.npm_only }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          # A binary needs the glibc it was built with, or newer: these images have 2.28 (AlmaLinux 8).
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, container: 'quay.io/pypa/manylinux_2_28_x86_64:2026.12.19-1' }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, container: 'quay.io/pypa/manylinux_2_28_aarch64:2026.12.19-1' }
           - { os: macos-latest, target: aarch64-apple-darwin }
+          # GitHub keeps Intel macOS runners until the macOS 15 image retires (fall 2027).
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, cli_only: true }
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           ref: ${{ env.TAG }}
+      - name: rustup (the container has none)
+        if: ${{ matrix.container }}
+        run: |
+          curl --proto '=https' -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Toolchain (from rust-toolchain.toml)
         run: rustup toolchain install && rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.target }}
+          key: ${{ matrix.target }}-${{ matrix.container }}
       - name: Build
         shell: bash
         run: |
@@ -85,7 +110,7 @@ jobs:
           else
             shasum -a 256 "$archive" > "$archive.sha256"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.target }}
           path: |
@@ -94,19 +119,115 @@ jobs:
 
   publish:
     needs: build
+    if: ${{ !inputs.npm_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           merge-multiple: true
+      # A published release's files are replaced only with replace_assets. A draft, or a release
+      # with no files, is filled in without it: that is a re-run of a tag push whose upload failed
+      # (gh creates the release as a draft, uploads, then publishes it), and nobody has its sums.
       - name: Create or update the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          REPLACE_ASSETS: ${{ inputs.replace_assets }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          if state=$(gh release view "$TAG" --json isDraft,assets --jq '"\(.isDraft) \(.assets | length)"' 2>/dev/null); then
+            read -r draft count <<<"$state"
+            if [ "$draft" != true ] && [ "$count" != 0 ] && [ "$REPLACE_ASSETS" != true ]; then
+              echo "::error title=Release already published::$TAG already has a published release with $count files; uploading would replace them (new SHA-256). Run the workflow by hand with npm_only to publish only the npm package, or with replace_assets to replace the files on purpose."
+              exit 1
+            fi
             gh release upload "$TAG" margincode-*.tar.gz* margincode-*.zip* --clobber
+            if [ "$draft" = true ]; then gh release edit "$TAG" --draft=false; fi
           else
             gh release create "$TAG" margincode-*.tar.gz* margincode-*.zip* --generate-notes --title "Margincode ${TAG#release/}"
           fi
+
+  npm:
+    # `npx margincode@latest install` (npm/): stages the package at the tag's version once the
+    # release assets it downloads exist, for release/X.Y.Z tags only (another tag skips with a
+    # notice). npm trusted publishing (OIDC): no token; the package's Trusted Publisher on
+    # npmjs.com names this repository and release.yml and allows staged publishing only, so the
+    # job runs `npm stage publish` and a maintainer approves the staged version with 2FA on
+    # npmjs.com before it is live; nothing here approves it. Staging needs npm 11.15.0+ and Node
+    # 22.14+, a GitHub-hosted runner and id-token: write; provenance comes with it (public repo
+    # and package).
+    # npm_only skips build and publish; a skipped need skips this job unless its if says
+    # otherwise, and !cancelled() (not always()) lets it run then. It never runs after a failed
+    # or cancelled build or publish.
+    needs: publish
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || (needs.publish.result == 'skipped' && inputs.npm_only)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: The release exists
+        if: ${{ inputs.npm_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != false ]; then
+            echo "::error title=No published release::npm_only needs the published GitHub release for $TAG (the package downloads its files); run without npm_only to build it."
+            exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ env.TAG }}
+      # No registry-url: with it setup-node writes an .npmrc that reads NODE_AUTH_TOKEN and
+      # exports a placeholder token, which stops npm from exchanging the OIDC token.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: npm 11.15.0 or later and Node 22.14 or later
+        run: |
+          npm install -g npm@11
+          npm_ver="$(npm --version)"
+          node_ver="$(node --version)"
+          node_ver="${node_ver#v}"
+          echo "npm $npm_ver, Node $node_ver"
+          # sort -C -V: the minimum first, so the lines are in order only when the version is at least it
+          if ! printf '11.15.0\n%s\n' "$npm_ver" | sort -C -V; then
+            echo "::error title=npm too old::npm stage publish needs npm 11.15.0 or later; npm install -g npm@11 gave $npm_ver."
+            exit 1
+          fi
+          if ! printf '22.14.0\n%s\n' "$node_ver" | sort -C -V; then
+            echo "::error title=Node too old::npm stage publish needs Node 22.14.0 or later; setup-node gave $node_ver."
+            exit 1
+          fi
+      - name: Stage
+        working-directory: npm
+        run: |
+          # The package downloads release/<its version>, so only a release/X.Y.Z tag can be
+          # staged; any other tag's GitHub release stands, without an npm package.
+          if ! printf '%s\n' "$TAG" | grep -Eq '^release/[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::notice title=npm stage skipped::The margincode npm package is staged only from release/X.Y.Z tags, not $TAG."
+            exit 0
+          fi
+          ver="${TAG#release/}"
+          if [ "$(npm view "margincode@$ver" version 2>/dev/null)" = "$ver" ]; then
+            echo "::notice title=npm stage skipped::margincode@$ver is already on npm."
+            exit 0
+          fi
+          npm version "$ver" --no-git-tag-version --allow-same-version
+          cp ../LICENSE .
+          node --test
+          status=0
+          npm stage publish --provenance --access public || status=$?
+          if [ "$status" -ne 0 ]; then
+            # a version already staged cannot be staged again
+            if grep -Fwq "$ver" <<<"$(npm stage list "margincode@$ver" 2>/dev/null)"; then
+              echo "::error title=Already staged::margincode@$ver is already staged and waits for a maintainer to approve it on npmjs.com (the package's Staged Packages tab) with 2FA; it cannot be staged again. The GitHub release for $TAG stands."
+            fi
+            exit "$status"
+          fi
+          echo "::notice title=npm package staged, not live::margincode@$ver is staged on npm and is NOT live until a maintainer approves it with 2FA on npmjs.com (the package's Staged Packages tab). The GitHub release for $TAG already stands."

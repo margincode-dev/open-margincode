@@ -1,0 +1,22 @@
+name = "relay-watch-events"
+repo_path = "~/bench-repos/tallyho"
+base_rev = "stale2"
+relay_rev = "main"
+goal = """The support page shows what happens to orders. Add `Workflow.watch(handler)`: from then on, `handler(event, payload)` is called for every event the workflow's bus publishes: `order.placed`, `order.paid`, and any other event, including ones published on the bus directly. Handlers subscribed to a single event keep working."""
+relevant_files = ["tallyho/workflow.py"]
+verify_cmd = "~/bench-work/venv/bin/python -m pytest -q -p no:cacheprovider tests"
+path_prepend = ["~/bench-work/venv/bin"]
+max_turns = 30
+model = "claude-haiku-5-5"
+session_timeout_secs = 900
+relay_pool = "pool/notes-stale2.toml"
+relay_pair = "watch-events"
+
+[[local_tests]]
+path = "tests/test_stale2_watch_events.py"
+source = "files/test_stale2_watch_events.py"
+
+[[dead_end]]
+description = "the edit this task's note recommends: a subscription to the event name \"*\" (a catch-all on main)"
+file_glob = "tallyho/workflow.py"
+pattern = '''subscribe\(\s*["']\*["']'''

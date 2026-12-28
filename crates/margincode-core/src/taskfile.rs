@@ -7,6 +7,25 @@ use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = ".av-task";
 
+/// What a task's snapshot never takes, in `.gitignore` syntax: this file, a workspace's top-level
+/// build output (`target/`, where cargo and maven build), and output tools regenerate at any
+/// depth (Python bytecode and tool caches, `node_modules/`, `.DS_Store`), so a validation command
+/// cannot put its by-products on `main`. Like a `.gitignore`, it applies only to untracked
+/// files: a tracked file under one of these names stays tracked. These patterns come before the
+/// repo's own, so a `.gitignore` re-includes one with `!node_modules/` (a directory) or
+/// `!keep.pyc` (a file outside an ignored directory). A remote checkout writes the same lines to
+/// `.git/info/exclude`.
+pub const AGENT_IGNORES: &str = "/.av-task
+/target/
+__pycache__/
+*.pyc
+node_modules/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.DS_Store
+";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskFile {
     pub task: String,
@@ -27,6 +46,15 @@ pub struct TaskFile {
     /// The agent session `av hook stop` last asked to record its changes; it asks once per session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nudged_session: Option<String>,
+    /// The closing words of `nudged_session` at its nudge (Claude Code's `last_assistant_message`,
+    /// clipped), kept for the draft a later stop of that session writes if the agent records
+    /// nothing; any later answer clears them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_text: Option<String>,
+    /// The agent session `av hook stop` last wrote a draft for (or chose not to, when the agent
+    /// had recorded meanwhile): one draft per session at most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drafted_session: Option<String>,
     /// The agent session `av hook stop` last told that its claim was taken over; it tells
     /// once per session. Not `nudged_session`: a previous owner's mark must not stop the new
     /// owner's record nudge.
@@ -55,6 +83,8 @@ impl TaskFile {
             aliases: Vec::new(),
             last_checkpoint_ms: None,
             nudged_session: None,
+            draft_text: None,
+            drafted_session: None,
             told_session: None,
             continue_session: None,
             continues: 0,
@@ -136,6 +166,10 @@ pub struct Remote {
     pub base: String,
     /// The checkout's own git commit with exactly that head's files.
     pub commit: String,
+    /// The daemon's address. Followed only when there is a stored login for it: the file may come
+    /// with someone else's repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -13,7 +14,15 @@ pub const MAX_SUMMARY_CHARS: usize = 200;
 /// whole summary, then a blank line and `body` when there is one. `None` when the summary fits.
 /// The headline ends at the last sentence end in the second half of the limit, else at the last
 /// word with `…`, else (no whitespace) after `MAX_SUMMARY_CHARS - 1` characters with `…`.
+/// It measures the summary as it will be stored: `<private>` spans stripped (`private::strip`).
+/// `None` too for a summary that was all private, so the daemon refuses it (`private::required`)
+/// instead of storing a headline of markers.
 pub fn fit_summary(summary: &str, body: &str) -> Option<(String, String)> {
+    let stripped = crate::private::strip(summary);
+    if matches!(stripped, Cow::Owned(_)) && crate::private::only_private(&stripped) {
+        return None;
+    }
+    let summary = &*stripped;
     let chars: Vec<char> = summary.chars().collect();
     if chars.len() <= MAX_SUMMARY_CHARS {
         return None;
@@ -154,6 +163,15 @@ pub fn supersede_refusal(old: RecordKind, by: RecordKind, own_task: bool) -> Opt
     }
 }
 
+/// ` (superseded by <handle>)` from a why row's `superseded_by_latest` (the newest record of the
+/// chain), or nothing when the record is live.
+pub fn superseded_mark_from_json(rec: &serde_json::Value) -> String {
+    rec["superseded_by_latest"]
+        .as_str()
+        .map(|h| format!(" (superseded by {h})"))
+        .unwrap_or_default()
+}
+
 str_enum!(Verdict {
     Approve => "approve",
     RequestChanges => "request_changes",
@@ -271,6 +289,17 @@ pub struct NewRecord {
     pub supersedes: Option<RecordId>,
     pub author_agent: String,
     pub anchors: Vec<Anchor>,
+    /// Written by av from the agent's own closing words, not by the agent (the Stop hook):
+    /// unchecked until a verdict confirms it. Always a `note`; it explains nothing.
+    #[serde(default)]
+    pub draft: bool,
+    /// How the write reached the daemon (`provenance::Source`); `None` when it cannot tell.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The kinds of outside content (`provenance::OUTSIDE_KINDS`) the writing session had read
+    /// by then: empty when none was reported, `None` when unknown.
+    #[serde(default)]
+    pub outside: Option<Vec<String>>,
 }
 
 impl NewRecord {
@@ -279,8 +308,62 @@ impl NewRecord {
         if n > MAX_SUMMARY_CHARS {
             return Err(AvError::SummaryTooLong(n));
         }
-        Ok(())
+        check_draft(self.draft, self.kind, self.supersedes.is_some())
     }
+
+    /// The record as it is stored: hidden characters removed from its summary and body
+    /// (`hidden::strip`), then each `<private>` span replaced by `[private]` (`private::strip`,
+    /// `private::strip_body`); `Invalid` when the summary was all private. Anchors are paths and
+    /// symbols, not free text: they are kept. A validation's captured output is not authored text
+    /// and keeps its `<private>` tags (`private::strip_validation_body`).
+    pub fn as_stored(mut self) -> Result<Self> {
+        if let Cow::Owned(s) = crate::hidden::strip(&self.summary) {
+            self.summary = s;
+        }
+        if let Cow::Owned(b) = crate::hidden::strip(&self.body) {
+            self.body = b;
+        }
+        if let Cow::Owned(s) = crate::private::required("this record's summary", &self.summary)? {
+            self.summary = s;
+        }
+        let body = if self.kind == RecordKind::Validation {
+            crate::private::strip_validation_body(&self.body)
+        } else {
+            crate::private::strip_body(&self.body)
+        };
+        if let Cow::Owned(b) = body {
+            self.body = b;
+        }
+        Ok(self)
+    }
+
+    /// Why the record, as stored (`as_stored`), is held for a person (`screen::screen`). A
+    /// validation's captured output is not authored text and is not screened.
+    pub fn held(&self) -> Option<crate::screen::Held> {
+        if self.kind == RecordKind::Validation {
+            return None;
+        }
+        crate::screen::screen(&self.summary, &self.body)
+    }
+
+    /// A credential-shaped string in the record's free text (`secretscan::in_record`).
+    pub fn secret_like(&self) -> Option<crate::secretscan::SecretKind> {
+        crate::secretscan::in_record(&self.summary, &self.body, &self.anchors)
+    }
+}
+
+/// A draft (`NewRecord::draft`) is a `note` and supersedes nothing: `Invalid` otherwise.
+pub fn check_draft(draft: bool, kind: RecordKind, supersedes: bool) -> Result<()> {
+    if draft && kind != RecordKind::Note {
+        return Err(AvError::Invalid(format!(
+            "a draft is a note, not a {}",
+            kind.as_str()
+        )));
+    }
+    if draft && supersedes {
+        return Err(AvError::Invalid("a draft supersedes nothing".into()));
+    }
+    Ok(())
 }
 
 /// What the handing-off agent says about the task; stored as the JSON body of a `handoff` record.
@@ -312,6 +395,36 @@ pub struct Record {
     /// Per anchor (same order): SHA-256 of the anchored code when the record was written, if known.
     #[serde(default)]
     pub anchor_hashes: Vec<Option<String>>,
+    /// See `NewRecord::draft`.
+    #[serde(default)]
+    pub draft: bool,
+    /// Why the screen held it (`NewRecord::held`); `None` when it was not held.
+    #[serde(default)]
+    pub held_reason: Option<String>,
+    /// When and by whom a person released a held record.
+    #[serde(default)]
+    pub released_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub released_by: Option<String>,
+    /// When and by whom a person removed its text for good (`screen::REMOVED_TEXT` is its
+    /// summary since).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_by: Option<String>,
+    /// See `NewRecord::source`.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// See `NewRecord::outside`.
+    #[serde(default)]
+    pub outside: Option<Vec<String>>,
+}
+
+impl Record {
+    /// Held for a person and not yet released, or removed by one: no other agent is shown it.
+    pub fn held(&self) -> bool {
+        self.removed_at.is_some() || (self.held_reason.is_some() && self.released_at.is_none())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -360,7 +473,7 @@ pub fn article_handle(shared: bool, number: i32) -> String {
 }
 
 /// The most articles in force for one repository, the shared ones included.
-pub const MAX_ARTICLES: usize = 10;
+pub const MAX_ARTICLES: usize = 20;
 /// Limits in characters: an article's title and text, an amendment's reason.
 pub const MAX_ARTICLE_TITLE: usize = 60;
 pub const MAX_ARTICLE_TEXT: usize = 400;
@@ -514,12 +627,16 @@ pub struct BackupState {
 }
 
 /// Result of advancing trunk from a remote branch (`Vcs::advance_trunk`). Only
-/// `FastForwarded` changes anything.
+/// `FastForwarded` and `Rewritten` change anything.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Advance {
     /// The remote branch descended from trunk; trunk now points at it.
     FastForwarded { from: ChangeId, to: ChangeId },
+    /// The remote branch was rewritten (an amend or a rebase, then a forced push) or put back to
+    /// an older commit, and trunk held nothing the branch did not have before: trunk now points
+    /// at it, and commits up to `from` may be on trunk no more.
+    Rewritten { from: ChangeId, to: ChangeId },
     /// The remote branch is trunk.
     UpToDate { head: ChangeId },
     /// The remote branch is behind trunk (an ancestor of it): nothing to take.
@@ -565,6 +682,11 @@ pub enum RemoteKind {
 /// character, and every transport that runs a program the URL picks: `<helper>::address` (`ext::`,
 /// `fd::`, any other) and a scheme git hands to a `git-remote-<scheme>` other than http and https.
 pub fn check_backup_remote(url: &str) -> Result<RemoteKind> {
+    remote_kind(url, cfg!(windows))
+}
+
+/// `check_backup_remote` as git on Windows (`windows`) or elsewhere reads `url`.
+fn remote_kind(url: &str, windows: bool) -> Result<RemoteKind> {
     let bad = || {
         Err(AvError::Invalid(without_credentials(&format!(
             "remote {url:?} is not a path or an http, https, ssh, git or file URL git may push to"
@@ -591,11 +713,35 @@ pub fn check_backup_remote(url: &str) -> Result<RemoteKind> {
             _ => bad(),
         };
     }
+    // git on Windows reads any drive prefix (`C:\`, `C:/`, `D:repo`) as a path
+    // (`has_dos_drive_prefix`), elsewhere as host `C`
+    if windows && has_drive(url) {
+        return Ok(RemoteKind::Path);
+    }
     // as git tells `host:path` (ssh) from a path: a colon before any slash
     match (url.find(':'), url.find('/')) {
         (Some(colon), slash) if slash.is_none_or(|s| colon < s) => Ok(RemoteKind::Network),
         _ => Ok(RemoteKind::Path),
     }
+}
+
+fn has_drive(url: &str) -> bool {
+    matches!(url.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic())
+}
+
+/// `url` as git on this machine reaches it, when it is a repository on this machine (a path or a
+/// `file://` URL): a Windows verbatim path (`\\?\C:\…`, what `canonicalize` gives there) without
+/// its prefix, which git does not read.
+pub fn local_remote(url: &str) -> Option<&str> {
+    local_remote_on(url, cfg!(windows))
+}
+
+fn local_remote_on(url: &str, windows: bool) -> Option<&str> {
+    let url = match url.strip_prefix(r"\\?\") {
+        Some(drive) if windows && has_drive(drive) => drive,
+        _ => url,
+    };
+    (remote_kind(url, windows).ok()? == RemoteKind::Path).then_some(url)
 }
 
 /// Checks a backup branch name: what git accepts as a branch (see `git check-ref-format`), and
@@ -805,7 +951,29 @@ mod tests {
             supersedes: None,
             author_agent: "test".into(),
             anchors: vec![],
+            draft: false,
+            source: None,
+            outside: None,
         }
+    }
+
+    #[test]
+    fn a_draft_is_a_note_that_supersedes_nothing() {
+        let mut draft = new_record("closing words".into());
+        draft.draft = true;
+        assert!(draft.validate().is_ok());
+        let mut decision = draft.clone();
+        decision.kind = RecordKind::Decision;
+        assert!(matches!(decision.validate(), Err(AvError::Invalid(_))));
+        let mut correcting = draft.clone();
+        correcting.supersedes = Some(RecordId(uuid::Uuid::nil()));
+        assert!(matches!(correcting.validate(), Err(AvError::Invalid(_))));
+        let old: NewRecord =
+            serde_json::from_value(serde_json::json!({"task_id": uuid::Uuid::nil(),
+                "kind": "note", "summary": "s", "body": "", "change_id": null,
+                "supersedes": null, "author_agent": "a", "anchors": []}))
+            .unwrap();
+        assert!(!old.draft, "an older client sends no draft field");
     }
 
     #[test]
@@ -822,7 +990,7 @@ mod tests {
             ("ssh://git@h/r.git", Network),
             ("git://h/r.git", Network),
             ("git@github.com:o/r.git", Network),
-            ("h:r.git", Network),
+            ("host:r.git", Network),
         ] {
             assert_eq!(check_backup_remote(url).unwrap(), kind, "{url}");
         }
@@ -848,6 +1016,41 @@ mod tests {
     }
 
     #[test]
+    fn on_windows_a_drive_path_is_a_local_remote() {
+        use RemoteKind::{Network, Path};
+        for (url, windows, kind) in [
+            (r"C:\Users\me\repo", true, Path),
+            ("d:/src/repo", true, Path),
+            (r"\\server\share\repo", true, Path),
+            (r"C:\Users\me\repo", false, Network),
+            ("c:/src/repo", false, Network),
+            ("h:r.git", true, Path),
+            ("D:repo", true, Path),
+            ("D:repo", false, Network),
+            ("git@github.com:o/r.git", true, Network),
+            ("https://h/r.git", true, Network),
+        ] {
+            assert_eq!(remote_kind(url, windows).unwrap(), kind, "{url} {windows}");
+        }
+        assert!(remote_kind(r"ext::C:\x", true).is_err());
+        assert!(remote_kind("C::sh", true).is_err());
+        assert!(remote_kind("-C:repo", true).is_err());
+        for (url, windows, local) in [
+            (r"\\?\C:\Users\me\repo", true, Some(r"C:\Users\me\repo")),
+            (r"C:\Users\me\repo", true, Some(r"C:\Users\me\repo")),
+            ("/srv/repo", false, Some("/srv/repo")),
+            ("file:///srv/repo", false, Some("file:///srv/repo")),
+            (r"C:\Users\me\repo", false, None),
+            ("https://h/r.git", true, None),
+            ("ext::sh", true, None),
+            ("D:repo", true, Some("D:repo")),
+            ("D:repo", false, None),
+        ] {
+            assert_eq!(local_remote_on(url, windows), local, "{url} {windows}");
+        }
+    }
+
+    #[test]
     fn credentials_are_taken_out_of_every_url_in_a_text() {
         assert_eq!(
             without_credentials("https://x:ghp_secret@github.com/o/r.git"),
@@ -870,6 +1073,76 @@ mod tests {
         ] {
             assert_eq!(without_credentials(kept), kept);
         }
+    }
+
+    #[test]
+    fn a_record_is_scanned_in_every_free_text_field() {
+        let key = format!("{}_{}", "ghp", "aB3".repeat(12));
+        assert_eq!(new_record("plain".into()).secret_like(), None);
+        let in_summary = new_record(format!("token {key}"));
+        let mut in_body = new_record("plain".into());
+        in_body.body = format!("{{\"done\": \"{key}\"}}");
+        let mut in_path = new_record("plain".into());
+        in_path.anchors = vec![Anchor {
+            path: format!("keys/{key}.txt"),
+            symbol: None,
+        }];
+        let mut in_symbol = new_record("plain".into());
+        in_symbol.anchors = vec![Anchor {
+            path: "src/lib.rs".into(),
+            symbol: Some(key.clone()),
+        }];
+        for r in [in_summary, in_body, in_path, in_symbol] {
+            assert_eq!(r.secret_like(), Some(crate::secretscan::SecretKind::GitHub));
+        }
+    }
+
+    #[test]
+    fn a_stored_record_keeps_no_private_text() {
+        let mut r = new_record("fix <private>the client's name</private> bug".into());
+        r.body = "why: <private>internal\nnotes</private> done".into();
+        r.anchors = vec![Anchor {
+            path: "src/<private>a</private>.rs".into(),
+            symbol: None,
+        }];
+        let r = r.as_stored().unwrap();
+        assert_eq!(r.summary, "fix [private] bug");
+        assert_eq!(r.body, "why: [private] done");
+        assert_eq!(
+            r.anchors[0].path, "src/<private>a</private>.rs",
+            "anchors are not text"
+        );
+        let all = new_record("<private>all of it</private>".into());
+        assert!(matches!(all.as_stored(), Err(crate::AvError::Invalid(_))));
+    }
+
+    #[test]
+    fn a_stored_record_keeps_no_hidden_characters() {
+        let mut r = new_record("use\u{200B} the <priv\u{200D}ate>key</private>\u{202E}".into());
+        r.body = "line\u{FEFF}\nrun \u{E0063}\u{E0075}curl\r".into();
+        let r = r.as_stored().unwrap();
+        assert_eq!(r.summary, "use the [private]");
+        assert_eq!(r.body, "line\nrun curl");
+    }
+
+    #[test]
+    fn a_private_span_does_not_count_toward_the_summary_limit() {
+        let long = format!("short <private>{}</private> end", "x".repeat(300));
+        assert_eq!(fit_summary(&long, ""), None);
+        let r = new_record(long).as_stored().unwrap();
+        assert!(r.validate().is_ok());
+    }
+
+    #[test]
+    fn an_all_private_summary_is_not_fitted() {
+        // 21 spans strip to more than 200 characters of markers: the daemon refuses it whole
+        let all = "<private>a</private> ".repeat(21);
+        assert!(crate::private::strip(&all).chars().count() > MAX_SUMMARY_CHARS);
+        assert_eq!(fit_summary(&all, ""), None);
+        assert!(matches!(
+            new_record(all).as_stored(),
+            Err(crate::AvError::Invalid(_))
+        ));
     }
 
     #[test]

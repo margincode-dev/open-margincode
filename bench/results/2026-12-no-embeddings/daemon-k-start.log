@@ -1,0 +1,3 @@
+2026-12-13T23:34:44.621716Z  INFO margincode_daemon::serve: embedder: off
+2026-12-13T23:34:44.621770Z  INFO margincode_daemon::serve: semantic layer off (needs an embedder and AV_QDRANT_URL)
+2026-12-13T23:34:44.622324Z  INFO margincode_daemon::serve: margincode-daemon ready listen=127.0.0.1:7451 ws_host_root=/home/op/bench-work/nb-k/ws

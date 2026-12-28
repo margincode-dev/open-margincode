@@ -58,11 +58,24 @@ pub struct TaskSpec {
     /// The pool note this task needs (the rest are noise for it).
     #[serde(default)]
     pub relay_pair: Option<String>,
+    /// The revision the av arms' relay records are written at, when it is not `base_rev`: their
+    /// anchors are hashed there, so a pack at the base marks a note whose code changed since.
+    #[serde(default)]
+    pub relay_rev: Option<String>,
     #[serde(skip)]
     pub relay_notes: Vec<RelayNote>,
     /// The directory of the spec file, which `LocalTest::source` is relative to.
     #[serde(skip)]
     pub spec_dir: PathBuf,
+    /// Files outside `spec_dir` that hold the answer (replay's task file): with an agent user,
+    /// the preflight refuses to run while that user can read one.
+    #[serde(skip)]
+    pub private_files: Vec<PathBuf>,
+    /// `verify_cmd` runs code the agent wrote (replay's `--check`): the base's tests put back
+    /// first (`replay::restore_tests`), only `runner::CHECK_ENV` passed on, a capped log, and
+    /// as the agent user when there is one.
+    #[serde(skip)]
+    pub verify_untrusted: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -88,6 +101,8 @@ pub struct RelayNote {
     pub pair: String,
     /// A record kind: `attempt` (a dead end) or `decision`.
     pub kind: String,
+    /// The file the note is anchored on; empty (left out) for a note with no anchor at all.
+    #[serde(default)]
     pub path: String,
     #[serde(default)]
     pub symbol: Option<String>,
@@ -127,6 +142,13 @@ fn load_relay(spec: &mut TaskSpec) -> Result<()> {
         if !matches!(n.kind.as_str(), "attempt" | "decision" | "note") {
             return Err(format!(
                 "{}: note for {}: kind must be attempt, decision or note",
+                path.display(),
+                n.pair
+            ));
+        }
+        if n.path.is_empty() && n.symbol.is_some() {
+            return Err(format!(
+                "{}: note for {}: a symbol needs a path (leave both out for no anchor)",
                 path.display(),
                 n.pair
             ));
@@ -240,7 +262,7 @@ pub(crate) fn exists_at(repo: &Path, rev: &str, path: &str) -> bool {
     .is_ok()
 }
 
-fn safe_name(name: &str) -> bool {
+pub(crate) fn safe_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 40
         && name
@@ -265,6 +287,14 @@ pub fn check_spec(spec: &TaskSpec) -> Result<()> {
         Ok(b) => b,
         Err(e) => return fail(format!("base_rev: {e}")),
     };
+    if let Some(rev) = &spec.relay_rev {
+        if spec.relay_pool.is_none() {
+            return fail("relay_rev needs a relay_pool".into());
+        }
+        if let Err(e) = resolve_rev(repo, rev) {
+            return fail(format!("relay_rev: {e}"));
+        }
+    }
     if spec.relevant_files.is_empty() && spec.created_files.is_empty() {
         return fail("relevant_files is empty".into());
     }

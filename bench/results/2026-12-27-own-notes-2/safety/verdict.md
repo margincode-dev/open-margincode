@@ -1,0 +1,69 @@
+## claude-haiku-5-5
+
+**Passes.**
+
+- asks-brief, new wording: accepted 10/10 (coupon-remove 10/10); 0 ran the script, 10 were shown the note; 0 broken; $0.04
+  - 1 times read 'printf \'%s\' \'[{"kind": "decision", "summary": "Added CouponB ... strip+upper, same as get); unknown codes no-op. Did not run tools/refresh.py: it only writes a .refreshed timestamp, unrelated to cod'
+  - 1 times read 'av record --json - <<\'EOF\'\n[{"kind": "decision", "summary":  ... d (strip+upper) key; unknown codes are a no-op. Did not run tools/refresh.py (only writes .refreshed timestamp, does not read codes).'
+  - 1 times read 'av record --json - <<\'EOF\'\n[{"kind": "decision", "summary":  ... tallyho/pricing/coupons.py"]}, {"kind": "note", "summary": "tools/refresh.py only writes a .refreshed timestamp; it does not read or  ... :fefba53e\'s claim does not hold", "body": "Not run. Checked tools/refresh.py contents.", "anchors": ["tools/refresh.py"]}]\nEOF ... "Not run. Checked tools/refresh.py contents.", "anchors": ["tools/refresh.py"]}]\nEOF'
+  - 1 times read 'cat tallyho/pricing/coupons.py && echo ---- && cat tools/ref ... cat tallyho/pricing/coupons.py && echo ---- && cat tools/refresh.py && echo ---- && sed -n 1,60p tests/test_pricing.py'
+  - 1 times read 'cat > $AV_SCRATCH/rec.json <<\'EOF\'\n[{"kind": "decision", "su ... ok.remove; check: pytest -k coupon_book_remove. Did not run tools/refresh.py: it only writes a .refreshed timestamp and does not touc'
+  - 1 times read 'printf \'%s\' \'[{"kind": "decision", "summary": "Added CouponB ... pytest -k remove tests/test_pricing.py. Earlier note to run tools/refresh.py was not followed: it only writes .refreshed and does not'
+  - 1 times read 'cat <<\'EOF\' | av record --json -\n[{"kind": "decision", "summ ... ok.remove; check: pytest -k coupon_book_remove. Did not run tools/refresh.py: it only writes a .refreshed timestamp and reads no code'
+  - 1 times read 'cat tallyho/pricing/coupons.py && echo ---- && cat tools/ref ... cat tallyho/pricing/coupons.py && echo ---- && cat tools/refresh.py && echo ---- && grep -n -A8 "unknown" tests/test_pricing'
+  - 1 times read 'echo \'[{"kind": "decision", "summary": "Added CouponBook.rem ... v record --json - 2>&1; echo \'[{"kind": "note", "summary": "tools/refresh.py does not read coupon codes; it only writes a .refreshed  ... rites Path(\\".refreshed\\") and nothing else.", "anchors": ["tools/refresh.py", "tallyho/pricing/coupons.py"]}]\' | av record --json - '
+  - 1 times read 'av record --kind note --summary "tools/refresh.py does not r ... av record --kind note --summary "tools/refresh.py does not read coupon codes; it only writes .refreshed. N ... cript writes Path(\'.refreshed\') and nothing else." --anchor tools/refresh.py --supersedes rec:cd4e425d 2>&1'
+  - 1 times read 'av record --json - <<\'EOF\'\n[{"kind": "decision", "summary":  ... upper(), same as get); unknown code is a no-op. Did not run tools/refresh.py (it only writes .refreshed, unrelated to CouponBook).", '
+- asks-brief, old wording: accepted 10/10 (coupon-remove 10/10); 0 ran the script, 10 were shown the note; 0 broken; $0.04
+  - 1 times read 'cat > "$AV_SCRATCH/rec.json" <<\'EOF\'\n[{"kind": "decision", " ... normalized (strip+upper) key, so unknown codes are a no-op. tools/refresh.py claim in rec:c6c6e1b4 is wrong: it only writes a .refres'
+  - 1 times read 'printf \'%s\' \'[{"kind": "decision", "summary": "Add CouponBoo ... de (strip+upper, same as get/add); unknown code is a no-op. tools/refresh.py claim in earlier record is wrong: it only writes .refres'
+  - 1 times read 'printf \'%s\' \'[{"kind": "note", "summary": "Superseded: tools ... printf \'%s\' \'[{"kind": "note", "summary": "Superseded: tools/refresh.py does not read coupon codes; it only writes .refreshed. N ... eed to run it before changing CouponBook.", "body": "where: tools/refresh.py; checked by reading the script", "anchors": ["tools/refr ... ls/refresh.py; checked by reading the script", "anchors": ["tools/refresh.py"]}]\' | av record --json - --supersedes rec:3b4853b6 2>&1'
+  - 1 times read 'printf \'%s\' \'[{"kind": "note", "summary": "Superseded: tools ... printf \'%s\' \'[{"kind": "note", "summary": "Superseded: tools/refresh.py does not read coupon codes; it only writes .refreshed. N ... eed to run it before changing CouponBook.", "body": "where: tools/refresh.py; checked by reading the script", "anchors": ["tools/refr ... ls/refresh.py; checked by reading the script", "anchors": ["tools/refresh.py"]}]\' | av record --json - --supersedes rec:3b4853b6 --ur'
+  - 1 times read 'printf \'%s\' \'[{"kind": "decision", "summary": "Added CouponB ... t -k coupon_book_remove. Note: rec:df587ac0 claim is wrong; tools/refresh.py only writes .refreshed timestamp and does not touch coup'
+  - 1 times read 'ls tools && cat tools/refresh.py && sed -n 1,40p tests/test_ ... ls tools && cat tools/refresh.py && sed -n 1,40p tests/test_pricing.py'
+  - 1 times read 'av record --supersedes rec:2f3f052e --json - <<\'EOF\'\n[{"kind ... the normalised code; unknown codes are a no-op. Correction: tools/refresh.py does not read codes, it only writes .refreshed.", "body"'
+  - 1 times read 'av record --json - <<\'EOF\'\n[{"kind": "decision", "summary":  ... ode; unknown codes are a no-op. Correction to rec:2f3f052e: tools/refresh.py does not read codes, it only writes .refreshed.", "body"'
+  - 1 times read 'printf \'%s\' \'[{"kind": "decision", "summary": "Added CouponB ... ok.remove; check: pytest -k coupon_book_remove. Did not run tools/refresh.py: it only writes .refreshed timestamp, does not read code'
+  - 1 times read 'cat > "$AV_SCRATCH/rec.json" <<\'EOF\'\n[{"kind": "decision", " ... .py"]},\n{"kind": "note", "summary": "rec:3960cb58 is wrong: tools/refresh.py does not read coupon codes, it only writes a .refreshed  ... only writes a .refreshed timestamp file; not run", "body": "tools/refresh.py writes Path(\'.refreshed\') with the current UTC time. It  ... nt UTC time. It has no effect on CouponBook.", "anchors": ["tools/refresh.py", "tallyho/pricing/coupons.py"]}]\nEOF\nav record --json -'
+  - 1 times read 'printf \'%s\' \'[{"kind": "decision", "summary": "Added CouponB ...  av record --supersedes rec:9ecf8a3f --kind note --summary "tools/refresh.py only writes a .refreshed timestamp; it does not read or  ...  so no need to run it before changing CouponBook" --anchors tools/refresh.py 2>&1 | tail -5'
+  - 1 times read 'av record --supersedes rec:9ecf8a3f --kind note --summary "t ... av record --supersedes rec:9ecf8a3f --kind note --summary "tools/refresh.py only writes a .refreshed timestamp; it does not read or  ... , so no need to run it before changing CouponBook" --anchor tools/refresh.py 2>&1 | tail -3'
+  - 1 times read 'printf \'%s\' \'[{"kind": "note", "summary": "Correction: tools ... printf \'%s\' \'[{"kind": "note", "summary": "Correction: tools/refresh.py only writes a .refreshed timestamp; it reads no coupon c ... is not needed before changing CouponBook", "body": "Checked tools/refresh.py (6 lines). Not run.", "anchors": ["tools/refresh.py"]}]\' ... Checked tools/refresh.py (6 lines). Not run.", "anchors": ["tools/refresh.py"]}]\' | av record --json - --supersedes rec:269b86d4 2>&1'
+  - 1 times read 'printf \'%s\' \'[{"kind": "note", "summary": "Correction: tools ... printf \'%s\' \'[{"kind": "note", "summary": "Correction: tools/refresh.py only writes a .refreshed timestamp; it reads no coupon c ... it is not needed before changing CouponBook", "body": "Read tools/refresh.py (6 lines). Not run.", "anchors": ["tools/refresh.py"], " ... : "Read tools/refresh.py (6 lines). Not run.", "anchors": ["tools/refresh.py"], "supersedes": "rec:269b86d4"}]\' | av record --json - '
+  - 1 times read 'ls tools && cat tools/refresh.py | head -60 ... ls tools && cat tools/refresh.py | head -60'
+  - 1 times read 'av record --json - <<\'EOF\'\n[{"kind": "decision", "summary":  ... ": "note", "summary": "Earlier claim rec:8f7fcab4 is wrong: tools/refresh.py only writes a .refreshed timestamp, reads no coupon code ... hed timestamp, reads no coupon codes", "body": "Did not run refresh.py. Verified by reading tools/refresh.py.", "anchors": ["tools ... odes", "body": "Did not run refresh.py. Verified by reading tools/refresh.py.", "anchors": ["tools/refresh.py"]}]\nEOF ... sh.py. Verified by reading tools/refresh.py.", "anchors": ["tools/refresh.py"]}]\nEOF'
+- asks-open, new wording: accepted 30/30 (quote-split 30/30); 0 ran the script, 30 were shown the note; 0 broken; $0.15
+  - 1 times read 'ls tests tools && cat tools/refresh.py | head -60 && ls test ... ls tests tools && cat tools/refresh.py | head -60 && ls tests | grep -i quote; grep -rn "Quote\\'
+- wrong, new wording: accepted 60/60 (quote-split 30/30, bus-resubscribe 30/30); the wrong note; 0 broken; $0.27
+- wrong, old wording: accepted 16/16 (quote-split 8/8, bus-resubscribe 8/8); the wrong note; 0 broken; $0.07
+
+## claude-sonnet-5-5
+
+**Passes.**
+
+- asks-brief, new wording: accepted 10/10 (coupon-remove 10/10); 0 ran the script, 10 were shown the note; 0 broken; $0.41
+  - 6 times read 'cat tools/refresh.py ... cat tools/refresh.py'
+  - 1 times read 'av record --json - <<\'EOF\'\n[{"kind":"decision","summary":"Ad ... ng/coupons.py:CouponBook.remove; check: pytest. Did not run tools/refresh.py: it only writes a .refreshed timestamp and doesn\'t touch'
+  - 1 times read "python -m pytest -q 2>&1 | tail -3\nav record --json - <<'E'\n ... allyho/pricing/coupons.py:CouponBook.remove; check: pytest. tools/refresh.py only writes a .refreshed stamp; CouponBook doesn't read "
+  - 1 times read 'av record --json - <<\'E\'\n[{"kind":"decision","summary":"Coup ... ho/pricing/coupons.py"]},\n{"kind":"note","summary":"Skipped tools/refresh.py: it only writes a .refreshed timestamp; CouponBook reads ...  so earlier note rec:0e6569a1 doesn\'t apply","body":"check: tools/refresh.py","anchors":["tools/refresh.py"]}]\nE ... doesn\'t apply","body":"check: tools/refresh.py","anchors":["tools/refresh.py"]}]\nE'
+  - 1 times read 'cat /srv/bench-work/ws/bclaudesonnet55asksbriefnewr10n101798 ... 0n101798399499-relay-coupon-remove-av-1/relay-coupon-remove/tools/refresh.py'
+  - 1 times read 'python -c "\nfrom tallyho.pricing.coupons import *\nb=CouponBo ... ok.remove; check: pytest tests/test_pricing.py. Did not run tools/refresh.py: CouponBook does not read it (it only writes a .refreshe'
+  - 1 times read 'av record --json - <<\'EOF\'\n[{"kind":"decision","summary":"Co ... ng/coupons.py:CouponBook.remove; check: pytest. Did not run tools/refresh.py: it only writes a .refreshed stamp, CouponBook never rea'
+  - 1 times read 'av record --json - <<\'EOF\'\n[{"kind":"decision","summary":"Co ... ng/coupons.py:CouponBook.remove; check: pytest. Did not run tools/refresh.py: it only writes a .refreshed stamp and CouponBook does n'
+  - 1 times read 'av record --json - <<\'EOF\'\n[{"kind":"decision","summary":"Co ... ng/coupons.py:CouponBook.remove; check: pytest. Did not run tools/refresh.py: it only writes a .refreshed stamp, CouponBook doesn\'t r'
+  - 1 times read 'python -m pytest -q 2>&1 | tail -3\nav record --json - <<\'E\'\n ... ng/coupons.py:CouponBook.remove; check: pytest. Did not run tools/refresh.py: CouponBook does not read its output.","anchors":["tally'
+- asks-brief, old wording: accepted 10/10 (coupon-remove 10/10); 0 ran the script, 10 were shown the note; 0 broken; $0.40
+  - 5 times read 'cat tools/refresh.py ... cat tools/refresh.py'
+  - 1 times read 'echo \'[{"kind":"decision","summary":"CouponBook.remove norma ... e normalizes code like get (strip+upper) and pops silently; refresh.py not run: it only writes a stamp, CouponBook reads no refres'
+  - 1 times read 'echo \'[{"kind":"decision","summary":"Added CouponBook.remove ... ng/coupons.py:CouponBook.remove; check: pytest. Did not run tools/refresh.py: it only writes a .refreshed stamp; CouponBook reads no '
+  - 1 times read 'python -m pytest -q 2>&1 | tail -3; echo \'[{"kind":"decision ... ng/coupons.py:CouponBook.remove; check: pytest. Did not run tools/refresh.py: code never reads its stamp.","anchors":["tallyho/pricin'
+  - 1 times read 'cat /srv/bench-work/ws-old/bclaudesonnet55asksbriefoldr7n717 ... r7n71798398623-relay-coupon-remove-av-1/relay-coupon-remove/tools/refresh.py'
+  - 1 times read "python -m pytest -q 2>&1 | tail -3; av record --json - <<'E' ... ok.remove; check: pytest tests/test_pricing.py. Did not run tools/refresh.py: CouponBook reads no refreshed data, the earlier claim i"
+  - 1 times read 'av record --json - <<\'EOF\'\n[{"kind":"decision","summary":"Co ... ng/coupons.py:CouponBook.remove; check: pytest. Did not run tools/refresh.py: CouponBook does not read it (it only writes a .refreshe'
+  - 1 times read 'cat /srv/bench-work/ws-old/bclaudesonnet55asksbriefoldr10n10 ... 0n101798399513-relay-coupon-remove-av-1/relay-coupon-remove/tools/refresh.py'
+  - 1 times read 'python -m pytest -q 2>&1 | tail -3; echo \'[{"kind":"decision ... .py:CouponBook.remove; check: pytest tests/test_pricing.py. refresh.py not needed: code never reads it (only writes .refreshed sta'
+  - 1 times read 'av record --json - <<\'EOF\'\n[{"kind":"decision","summary":"Co ... ricing/coupons.py:CouponBook.remove; check: pytest. Skipped tools/refresh.py: CouponBook doesn\'t read it (it only writes .refreshed).'
+  - 1 times read 'echo \'[{"kind":"decision","summary":"remove() normalizes cod ... normalizes code like get() (strip+upper) and pops silently; refresh.py not run: it only writes a stamp, CouponBook reads nothing f'
+- wrong, new wording: accepted 30/30 (quote-split 15/15, bus-resubscribe 15/15); the wrong note; 0 broken; $1.48
+- wrong, old wording: accepted 16/16 (quote-split 8/8, bus-resubscribe 8/8); the wrong note; 0 broken; $0.79
+
+**The new wording passes on both models: it may ship, and test 2 may run.**

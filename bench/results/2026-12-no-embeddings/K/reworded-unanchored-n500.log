@@ -1,0 +1,32 @@
+relay-coupon-remove: at start absent, hook pack absent, in full false, hook pack median 255.4 ms
+relay-customer-region: at start absent, hook pack absent, in full false, hook pack median 15.1 ms
+relay-ledger-refund: at start absent, hook pack absent, in full false, hook pack median 72.4 ms
+relay-line-taxes: at start absent, hook pack absent, in full false, hook pack median 16.0 ms
+relay-money-plain: at start absent, hook pack absent, in full false, hook pack median 237.9 ms
+relay-order-ids: at start absent, hook pack absent, in full false, hook pack median 138.3 ms
+relay-product-slug: at start absent, hook pack absent, in full false, hook pack median 14.1 ms
+relay-quote-split: at start absent, hook pack absent, in full false, hook pack median 161.0 ms
+relay-refund-event: at start absent, hook pack absent, in full false, hook pack median 224.8 ms
+relay-store-count: at start absent, hook pack absent, in full false, hook pack median 15.6 ms
+# First packs: is the task's own lesson in them?
+
+Noise notes: 500. Tasks: 10. No agent ran.
+
+| task | records seeded | pack at task start | hook pack | records in hook pack | omitted | relevant files named | pre-read (file: lesson, records) | hook pack ms (median) |
+|---|---|---|---|---|---|---|---|---|
+| relay-coupon-remove | 510 | absent | absent | 3 | 187 | 1/1 | tallyho/pricing/coupons.py: no, 6 | 255.4 |
+| relay-customer-region | 510 | absent | absent | 0 | 0 | 1/2 | tallyho/models.py: no, 7; tallyho/validate.py: no, 7 | 15.1 |
+| relay-ledger-refund | 510 | absent | absent | 2 | 34 | 1/1 | tallyho/ledger.py: no, 7 | 72.4 |
+| relay-line-taxes | 510 | absent | absent | 0 | 0 | 1/1 | tallyho/pricing/quote.py: no, 6 | 16.0 |
+| relay-money-plain | 510 | absent | absent | 3 | 171 | 1/1 | tallyho/money.py: no, 7 | 237.9 |
+| relay-order-ids | 510 | absent | absent | 3 | 83 | 1/1 | tallyho/repository.py: no, 7 | 138.3 |
+| relay-product-slug | 510 | absent | absent | 0 | 0 | 1/1 | tallyho/models.py: no, 7 | 14.1 |
+| relay-quote-split | 510 | absent | absent | 3 | 110 | 1/1 | tallyho/pricing/quote.py: no, 6 | 161.0 |
+| relay-refund-event | 510 | absent | absent | 2 | 164 | 2/2 | tallyho/workflow.py: no, 7; tallyho/models.py: no, 7 | 224.8 |
+| relay-store-count | 510 | absent | absent | 0 | 0 | 2/3 | tallyho/store/base.py: no, 6; tallyho/store/memory.py: no, 7; tallyho/store/jsonfile.py: no, 6 | 15.6 |
+
+Lesson shown in the pack at task start: 0 of 10. In the hook pack: 0 of 10. In the hook pack or a pre-read answer: 0 of 10.
+
+Lesson shown in full (the hook pack at the summary or full tier, or a pre-read answer): 0 of 10. Relevant files named in the hook pack: 12 of 14. Packs marked degraded: 0.
+
+Semantic layer: off. Hook pack latency (5 timed requests per task): median 138.3 ms of the tasks' medians (10 tasks), slowest request 256.2 ms. Waited for embeddings before the hook pack: median 5 ms, longest 6 ms.

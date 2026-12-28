@@ -23,13 +23,15 @@ async fn task(s: &PgStore, title: &str) -> Task {
 }
 
 async fn set_merged(s: &PgStore, t: &Task, status: &str, merge_commit: &str) {
-    sqlx::query("UPDATE tasks SET status = $2, merge_commit = $3 WHERE id = $1")
-        .bind(t.id.0)
-        .bind(status)
-        .bind(merge_commit)
-        .execute(s.pool())
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE tasks SET status = $2, merge_commit = $3, base_change = 'b0' WHERE id = $1",
+    )
+    .bind(t.id.0)
+    .bind(status)
+    .bind(merge_commit)
+    .execute(s.pool())
+    .await
+    .unwrap();
 }
 
 fn measures(code_tokens: u64, missed: &[&str]) -> Measures {
@@ -155,6 +157,14 @@ async fn task_packs_are_the_receipts_oldest_first_and_backfill_finds_merged_task
     assert_eq!(packs.packs[0].items[0].source, item("sym:1", 5).source);
 
     let _open = task(&s, "open").await;
+    // A holding task (merged at birth, no base: the repo's memory, its rule files) is no one's
+    // work, so there is nothing of its to measure.
+    let holding = task(&s, "memory").await;
+    sqlx::query("UPDATE tasks SET status = 'merged' WHERE id = $1")
+        .bind(holding.id.0)
+        .execute(s.pool())
+        .await
+        .unwrap();
     assert!(
         s.merged_without_outcome("demo", 10)
             .await

@@ -11,8 +11,8 @@ use axum::{Json, Router};
 use chrono::Utc;
 use margincode_core::question::fold_name;
 use margincode_core::routing::{
-    self, AgentPosts, BacklogItem, BacklogState, NewBacklogItem, NewTarget, Profile, Target,
-    TargetStatus,
+    self, AgentPosts, BacklogEntry, BacklogItem, BacklogState, NewBacklogItem, NewTarget, Profile,
+    Target, TargetStatus,
 };
 use margincode_core::*;
 use serde::Deserialize;
@@ -44,6 +44,21 @@ async fn list_agents(State(st): State<AppState>) -> ApiResult<Value> {
     for p in st.store.list_profiles().await? {
         agents.push(with_ask_level(&st, &p).await?);
     }
+    // `av` lets a checkout's owner go on under every name listed for it here
+    for (given, asked) in st.given_names() {
+        match agents.iter_mut().find(|a| a["name"] == given) {
+            Some(a) => {
+                if let Some(aliases) = a["aliases"].as_array_mut() {
+                    aliases.push(json!(asked));
+                }
+            }
+            None => agents.push(json!({
+                "name": given, "aliases": [asked], "best": [], "can": [],
+                "cost_rank": default_cost_rank(), "max_open": null, "managed_by": null,
+                "paused": false, "ask_level": null,
+            })),
+        }
+    }
     Ok(Json(json!({ "agents": agents })))
 }
 
@@ -69,6 +84,8 @@ struct AgentBody {
     /// `ask_first`, `balanced` or `carry_on`; left out, the daemon's default (`AV_ASK_LEVEL`).
     #[serde(default)]
     ask_level: Option<String>,
+    #[serde(default)]
+    paused: bool,
 }
 
 fn default_cost_rank() -> i32 {
@@ -90,11 +107,11 @@ async fn put_agent(
     // nor shadowed by a name or a new alias that is one of its names in any case; an alias the
     // profile already has stays, since a managed profile may have taken it later
     let profiles = st.store.list_profiles().await?;
-    let kept: Vec<String> = profiles
+    let current = profiles.iter().find(|p| p.name == name).cloned();
+    let kept: Vec<String> = current
         .iter()
-        .find(|p| p.name == name)
-        .map(|p| p.aliases.iter().map(|a| fold_name(a)).collect())
-        .unwrap_or_default();
+        .flat_map(|p| p.aliases.iter().map(|a| fold_name(a)))
+        .collect();
     let given: Vec<String> = std::iter::once(fold_name(&name))
         .chain(
             b.aliases
@@ -117,8 +134,7 @@ async fn put_agent(
         ))
         .into());
     }
-    // through the state, which wakes waiting `next` calls the change may now fit
-    st.put_profile(&Profile {
+    let profile = Profile {
         name: name.clone(),
         best: b.best,
         can: b.can,
@@ -126,8 +142,15 @@ async fn put_agent(
         aliases: b.aliases,
         max_open: b.max_open,
         managed_by: None,
-    })
-    .await?;
+        paused: b.paused,
+    };
+    let action = crate::ProfileAction::Put {
+        profile: &profile,
+        current: current.as_ref(),
+    };
+    may_write_profile(&st, &name, action, "change").await?;
+    // through the state, which wakes waiting `next` calls the change may now fit
+    st.put_profile(&profile).await?;
     st.store.set_ask_level(&name, ask_level).await?;
     let stored = st
         .store
@@ -140,6 +163,18 @@ async fn put_agent(
         None => Value::Null,
     };
     Ok(Json(json!({ "agent": agent })))
+}
+
+/// Asks the guard about a write to the profile `agent`; a refusal is `IllegalState` (HTTP 422).
+async fn may_write_profile(
+    st: &AppState,
+    agent: &str,
+    action: crate::ProfileAction<'_>,
+    verb: &str,
+) -> margincode_core::Result<()> {
+    st.ask_guard(crate::Guarded::ProfileWrite { agent, action })
+        .await
+        .map_err(|reason| AvError::IllegalState(format!("cannot {verb} agent {agent}: {reason}")))
 }
 
 #[derive(Deserialize)]
@@ -169,12 +204,17 @@ async fn delete_agent(
     let Some(profile) = stored else {
         return Err(AvError::NotFound(format!("agent {name}")).into());
     };
-    if let Some(manager) = profile.managed_by {
+    if let Some(manager) = &profile.managed_by {
         return Err(AvError::Conflict(format!(
             "agent {name} is managed by {manager}; change it there"
         ))
         .into());
     }
+    let action = crate::ProfileAction::Delete {
+        current: &profile,
+        force: q.force,
+    };
+    may_write_profile(&st, &name, action, "remove").await?;
     st.store.delete_profile(&name, q.force).await?;
     st.work_changed();
     Ok(Json(json!({ "removed": name })))
@@ -204,8 +244,10 @@ async fn post_usage(
     Path(name): Path<String>,
     Json(b): Json<UsageBody>,
 ) -> ApiResult<Value> {
+    let mut agent = name.trim().to_owned();
+    st.own_name(&mut agent).await?;
     let report = crate::UsageReport {
-        agent: name.trim().to_owned(),
+        agent,
         task_id: b.task_id,
         session: b.session,
         model: b.model,
@@ -250,19 +292,30 @@ struct PostBacklog {
     from_agent: bool,
 }
 
+/// An unknown repo is `NotFound`. A blank one passes: the store refuses it as malformed.
+async fn named_repo(st: &AppState, repo: &str) -> margincode_core::Result<()> {
+    match repo.trim() {
+        "" => Ok(()),
+        repo => crate::constitution::known_repo(st, repo).await,
+    }
+}
+
 /// Posts a backlog item, queued or proposed. A post is an agent's when `from_agent` is set (every
 /// post through the MCP tool) or `posted_by` names an agent profile (by name or alias). In a repo
 /// whose `agent_posts` is `propose`, an agent's post is proposed whatever it asked; anyone's
-/// `propose: true` is always honoured.
+/// `propose: true` is always honoured. An unknown repo is 404: every `next` would take the item, make no
+/// workspace and put it back.
 async fn post_backlog(
     State(st): State<AppState>,
     Json(b): Json<PostBacklog>,
 ) -> ApiResult<routing::BacklogEntry> {
-    let posted_by = b
+    named_repo(&st, &b.repo).await?;
+    let mut posted_by = b
         .posted_by
         .map(|p| p.trim().to_owned())
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| "user".into());
+    st.author(&mut posted_by).await?;
     let mut propose = b.propose;
     if !propose && st.store.repo_settings(b.repo.trim()).await?.agent_posts == AgentPosts::Propose {
         propose = b.from_agent
@@ -306,10 +359,12 @@ async fn accept_backlog(
     Path(id): Path<Uuid>,
     Json(b): Json<AcceptBody>,
 ) -> ApiResult<routing::BacklogEntry> {
-    let by = b.by.trim();
+    let mut by = b.by.trim().to_owned();
     if by.is_empty() {
         return Err(AvError::Invalid("by must not be blank".into()).into());
     }
+    st.author(&mut by).await?;
+    let by = by.as_str();
     let item = st.store.get_backlog(id).await?;
     if item.state != BacklogState::Proposed {
         return Err(AvError::IllegalState(format!(
@@ -361,12 +416,18 @@ async fn list_backlog(
         .map(|t| t.0)
         .collect();
     let statuses = st.pg.task_statuses(&task_ids).await?;
+    let overlaps = st.overlapping_backlog();
     let items: Vec<Value> = items
         .iter()
         .map(|e| {
             let mut v = json!(e);
             v["best_agent"] = json!(routing::rank(&e.item, &profiles).first());
             v["task_status"] = json!(e.task_id.and_then(|t| statuses.get(&t.0)));
+            if let Some(task) = overlaps.get(&e.item.id)
+                && e.state == BacklogState::Queued
+            {
+                v["overlaps"] = json!(task);
+            }
             v
         })
         .collect();
@@ -446,6 +507,9 @@ struct PostTarget {
 }
 
 async fn post_target(State(st): State<AppState>, Json(b): Json<PostTarget>) -> ApiResult<Target> {
+    named_repo(&st, &b.repo).await?;
+    let mut created_by = b.created_by.unwrap_or_else(|| "user".into());
+    st.own_name(&mut created_by).await?;
     Ok(Json(
         st.store
             .add_target(NewTarget {
@@ -453,7 +517,7 @@ async fn post_target(State(st): State<AppState>, Json(b): Json<PostTarget>) -> A
                 title: b.title,
                 detail: b.detail,
                 due: b.due,
-                created_by: b.created_by.unwrap_or_else(|| "user".into()),
+                created_by,
             })
             .await?,
     ))
@@ -505,10 +569,30 @@ struct NextBody {
     /// tasks are left as they are for every other call. At most `MAX_SKIP_TASKS`.
     #[serde(default)]
     skip_tasks: Vec<Uuid>,
+    /// Hold back a queued item that would change what an unmerged task changes (`overlap.rs`) until
+    /// that task is merged, abandoned or quiet, or the item waited this many seconds. Without it
+    /// such an item is only offered after the others of its priority.
+    #[serde(default)]
+    overlap_wait_secs: u64,
+    /// Only this one: a backlog item or an existing task, by id. A person picked it for the caller,
+    /// which gets it whatever its tags and whoever it is kept for.
+    item: Option<Uuid>,
+    /// Only work whose orders come from the caller's own person or their agents: what a task says
+    /// runs, and with nobody at the keyboard nobody agreed to a stranger's. The answer's `own_only`
+    /// says whether the daemon can tell (`CallerResolver::is_own`), `others` how many it held back.
+    #[serde(default)]
+    own: bool,
+    /// The caller works in its own checkout (`av next --checkout`): the pack or bundle names it
+    /// instead of the daemon's workspace path.
+    #[serde(default)]
+    remote_checkout: bool,
 }
 
 /// The most task ids one `next` call may skip.
 pub const MAX_SKIP_TASKS: usize = 64;
+
+/// The most a dry run lists under `waiting`.
+const MAX_WAITING: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -537,6 +621,17 @@ impl Choice {
         }
     }
 
+    pub(crate) fn priority(&self) -> i32 {
+        match self {
+            Choice::Review { .. } => i32::MAX,
+            Choice::Returned(i)
+            | Choice::Conflicted(i)
+            | Choice::Handoff(i)
+            | Choice::Abandoned(i)
+            | Choice::Backlog(i) => i.priority,
+        }
+    }
+
     /// The existing task this choice hands out; a backlog item has none yet.
     fn task_id(&self) -> Option<Uuid> {
         match self {
@@ -546,6 +641,13 @@ impl Choice {
             | Choice::Handoff(i)
             | Choice::Abandoned(i) => Some(i.id),
             Choice::Backlog(_) => None,
+        }
+    }
+
+    fn id(&self) -> Uuid {
+        match self {
+            Choice::Backlog(i) => i.id,
+            other => other.task_id().expect("only a backlog item has no task"),
         }
     }
 }
@@ -669,13 +771,15 @@ enum Kind {
 
 /// Everything `agent` may be given now, best first (reviews and merges, the agent's own tasks sent
 /// back with requested changes and its own conflicted tasks, then handoffs and backlog items in the
-/// order of `routing::order_for`), and how many items are queued.
-pub(crate) async fn choose(
+/// order of `routing::order_for`), and how many items are queued. `named`: a person picked this one
+/// for the agent, so neither its tags nor the time it is kept for another agent hold it back.
+async fn choose(
     st: &AppState,
     agent: &str,
     repo: Option<&str>,
     profiles: &[Profile],
-) -> Result<(Vec<Choice>, usize)> {
+    named: Option<Uuid>,
+) -> Result<(Vec<Choice>, Vec<BacklogEntry>)> {
     let mut choices = review_choices(st, agent, repo, profiles).await?;
 
     // The owner's own tasks sent back with requested changes, at once. Only while the head is the
@@ -795,6 +899,10 @@ pub(crate) async fn choose(
             items.push(task_item(&c.task, needs, None, c.since, 0));
         }
     }
+    if let Some(item) = items.iter_mut().find(|i| Some(i.id) == named) {
+        item.needs.clear();
+        item.reserve_secs = 0;
+    }
     for item in routing::order_for_excluding(agent, &items, profiles, now, &excluded) {
         choices.push(match kind.get(&item.id) {
             Some(Kind::Handoff) => Choice::Handoff(item.clone()),
@@ -803,25 +911,81 @@ pub(crate) async fn choose(
             None => Choice::Backlog(item.clone()),
         });
     }
-    Ok((choices, queued.len()))
+    Ok((choices, queued))
 }
 
-fn would(c: &Choice) -> Value {
+/// Tells the orders of the caller's own person from another's; each author is asked about once.
+struct Authors<'a> {
+    st: &'a AppState,
+    own: HashMap<String, Option<bool>>,
+}
+
+impl Authors<'_> {
+    async fn is_own(&mut self, name: &str) -> Result<Option<bool>> {
+        if let Some(own) = self.own.get(name) {
+            return Ok(*own);
+        }
+        let own = self.st.is_own(name).await?;
+        self.own.insert(name.to_owned(), own);
+        Ok(own)
+    }
+
+    /// Whose words `c` gives an agent as its orders, and whether they are all its own person's:
+    /// who posted the item, or accepted it, the agent that had the task, and the reviewer who sent
+    /// it back. One who is not its person comes first. `None`: the daemon cannot tell.
+    async fn of(&mut self, c: &Choice, queued: &[BacklogEntry]) -> Result<Option<(String, bool)>> {
+        let posted = |e: &BacklogEntry| e.accepted_by.as_ref().unwrap_or(&e.posted_by).clone();
+        let mut names: Vec<String> = Vec::new();
+        if let Some(id) = c.task_id().map(TaskId) {
+            let st = self.st;
+            let task = st.store.get_task(id).await?;
+            let taken = Some(BacklogState::Taken);
+            let items = st.store.list_backlog(Some(&task.repo), taken).await?;
+            names.extend(items.iter().find(|e| e.task_id == Some(id)).map(posted));
+            names.push(task.owner_agent);
+            if let Some(v) = st.store.latest_verdict_any(id).await?
+                && v.verdict == Verdict::RequestChanges
+            {
+                names.push(v.reviewer);
+            }
+        } else {
+            names.extend(queued.iter().find(|e| e.item.id == c.id()).map(posted));
+        }
+        for name in &names {
+            match self.is_own(name).await? {
+                None => return Ok(None),
+                Some(false) => return Ok(Some((name.clone(), false))),
+                Some(true) => {}
+            }
+        }
+        Ok(names.into_iter().next().map(|name| (name, true)))
+    }
+}
+
+/// What a dry run would give; a task's title as agents are shown it (`screen::shown_task`).
+async fn would(st: &AppState, c: &Choice) -> Result<Value> {
     let (from, item) = match c {
         Choice::Review { task, .. } => {
-            return json!({ "from": "review", "task_id": task.id, "repo": task.repo,
-                           "title": task.title });
+            let task = margincode_core::screen::shown_task(&*st.store, task.clone()).await?;
+            return Ok(
+                json!({ "from": "review", "task_id": task.id, "repo": task.repo,
+                              "title": task.title }),
+            );
         }
         Choice::Returned(i) => ("changes_requested", i),
         Choice::Handoff(i) => ("handoff", i),
         Choice::Abandoned(i) => ("abandoned", i),
         Choice::Conflicted(i) => ("conflicted", i),
         Choice::Backlog(i) => {
-            return json!({ "from": "backlog", "backlog_id": i.id, "repo": i.repo,
-                           "title": i.title });
+            return Ok(
+                json!({ "from": "backlog", "backlog_id": i.id, "repo": i.repo,
+                              "title": i.title }),
+            );
         }
     };
-    json!({ "from": from, "task_id": item.id, "repo": item.repo, "title": item.title })
+    let task = st.store.get_task(TaskId(item.id)).await?;
+    let task = margincode_core::screen::shown_task(&*st.store, task).await?;
+    Ok(json!({ "from": from, "task_id": item.id, "repo": item.repo, "title": task.title }))
 }
 
 /// An existing task as a candidate for `routing::order_for` (its `id` is the task id).
@@ -859,7 +1023,9 @@ async fn task_needs(st: &AppState, task: &Task) -> Result<Vec<String>> {
 }
 
 fn others_can(owner: &str, needs: &[String], profiles: &[Profile]) -> bool {
-    profiles.iter().any(|p| p.name != owner && p.can_do(needs))
+    profiles
+        .iter()
+        .any(|p| !p.paused && p.name != owner && p.can_do(needs))
 }
 
 /// Whether `agent` can do work that needs `needs`; with no profile, only untagged work.
@@ -889,6 +1055,9 @@ async fn review_choices(
         .pg
         .list_tasks(repo, Some(TaskStatus::InReview), 500)
         .await?;
+    if routing::is_paused(profiles, agent) {
+        rows.clear();
+    }
     rows.sort_by(|a, b| {
         a.created_at
             .cmp(&b.created_at)
@@ -916,7 +1085,7 @@ async fn review_choices(
 }
 
 /// Offers `task` to `agent` for review: reserves it, unless another agent got it meanwhile.
-fn offer_review(st: &AppState, task: Task, approved: bool, agent: &str) -> Result<Value> {
+async fn offer_review(st: &AppState, task: Task, approved: bool, agent: &str) -> Result<Value> {
     {
         let mut reviews = st.reviews.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
@@ -933,13 +1102,15 @@ fn offer_review(st: &AppState, task: Task, approved: bool, agent: &str) -> Resul
         );
     }
     let todo = if approved { MERGE_TODO } else { REVIEW_TODO };
+    let task = margincode_core::screen::shown_task(&*st.store, task).await?;
     Ok(json!({ "from": "review", "task": task, "approved": approved, "next": todo }))
 }
 
 /// The one item that fits the caller, made into its task: a queued backlog item is started (a
 /// workspace and a first pack, like `start_task`), a handed-off task that names tags is claimed
 /// (the handoff bundle, like `claim_task`). With nothing to give it returns `{"task": null,
-/// "queued": N}`: N queued items, none of which the caller may take now.
+/// "queued": N}`: N queued items, none of which the caller may take now. A dry run answers `would`,
+/// the one it would give, and `waiting`: that one and those after it, `waiting_total` in all.
 async fn next(
     State(st): State<AppState>,
     headers: axum::http::HeaderMap,
@@ -959,9 +1130,10 @@ async fn next(
         .into());
     }
     let profiles = st.store.list_profiles().await?;
-    let agent = routing::resolve(&profiles, &agent)
+    let mut agent = routing::resolve(&profiles, &agent)
         .map(|p| p.name.clone())
         .unwrap_or(agent);
+    st.own_name(&mut agent).await?;
     st.may_act_as(&agent).await?;
 
     let deadline = Instant::now() + Duration::from_secs(b.wait_secs.unwrap_or(0)).min(st.max_wait);
@@ -970,10 +1142,17 @@ async fn next(
     } else {
         Some(Wake::new(&st, b.repo.clone()).await?)
     };
+    let own_only = b.own && st.is_own(&agent).await?.is_some();
+    let (repo, waits) = (b.repo.as_deref(), wake.is_some());
+    let looking = crate::looking::of(&agent, repo, &b.session, waits, own_only);
     loop {
+        if let Some(who) = &looking {
+            st.saw_looking(who.clone());
+        }
         // profiles are read again on each look: one may change while an agent waits
         let profiles = st.store.list_profiles().await?;
-        let (mut choices, queued) = choose(&st, &agent, b.repo.as_deref(), &profiles).await?;
+        let (mut choices, queued) =
+            choose(&st, &agent, b.repo.as_deref(), &profiles, b.item).await?;
         if !b.take.is_empty() {
             choices.retain(|c| b.take.contains(&c.kind()));
         }
@@ -983,22 +1162,66 @@ async fn next(
         if !b.skip_tasks.is_empty() {
             choices.retain(|c| c.task_id().is_none_or(|t| !b.skip_tasks.contains(&t)));
         }
+        if let Some(item) = b.item {
+            choices.retain(|c| c.id() == item);
+        }
+        let mut authors = Authors {
+            st: &st,
+            own: HashMap::new(),
+        };
+        let mut others = 0;
+        if own_only {
+            let mut own = Vec::new();
+            for c in choices {
+                match authors.of(&c, &queued).await? {
+                    Some((_, true)) => own.push(c),
+                    _ => others += 1,
+                }
+            }
+            choices = own;
+        }
+        let told = |mut v: Value| {
+            if b.own {
+                v["own_only"] = json!(own_only);
+                v["others"] = json!(others);
+            }
+            v
+        };
         let (choices, full) = within_limit(&st, &agent, &profiles, choices).await?;
+        let wait = Duration::from_secs(b.overlap_wait_secs);
+        let (choices, waits) =
+            crate::overlap::order(&st, choices, (!wait.is_zero()).then_some(wait)).await?;
         let nothing = |key: &str| {
-            let mut v = json!({ key: null, "queued": queued });
+            let mut v = told(json!({ key: null, "queued": queued.len() }));
             if let Some((open, max)) = full {
                 v["at_capacity"] = json!({ "open": open, "max": max });
+            }
+            if !waits.is_empty() {
+                v["overlapping"] = json!(waits);
             }
             v
         };
         if b.dry_run {
-            return Ok(Json(match choices.first() {
-                Some(c) => json!({ "would": would(c) }),
+            let mut waiting = Vec::new();
+            for c in choices.iter().take(MAX_WAITING) {
+                let mut w = would(&st, c).await?;
+                if let Some((by, own)) = authors.of(c, &queued).await? {
+                    w["by"] = json!(by);
+                    w["own"] = json!(own);
+                }
+                waiting.push(w);
+            }
+            return Ok(Json(match waiting.first() {
+                Some(first) => told(json!({ "would": first, "waiting": waiting,
+                                 "waiting_total": choices.len() })),
                 None => nothing("would"),
             }));
         }
         let named = crate::task_file::names_owner(&ext, &headers);
         if let Some(v) = act(&st, &agent, &b, choices, named).await? {
+            if let Some(who) = &looking {
+                st.stopped_looking(who);
+            }
             // a claim or a resume named the owner as it handed out the file; a start from the
             // backlog names it now (no previous owner is in a new workspace)
             if named
@@ -1110,31 +1333,43 @@ async fn act(
     let mut first_err: Option<AvError> = None;
     for choice in choices {
         let made = match choice {
-            Choice::Review { task, approved } => offer_review(st, task, approved, agent),
-            Choice::Returned(item) => {
-                resume_as(st, TaskId(item.id), agent, b.budget, b.family, named)
-                    .await
-                    .map(|mut v| {
-                        v["from"] = json!("changes_requested");
-                        v["next"] = json!(RETURNED_TODO);
-                        v
-                    })
-            }
-            Choice::Handoff(item) => {
-                claim_as(st, TaskId(item.id), agent, b.budget, b.family, named)
-                    .await
-                    .map(|mut v| {
-                        v["from"] = json!("handoff");
-                        v
-                    })
-            }
+            Choice::Review { task, approved } => offer_review(st, task, approved, agent).await,
+            Choice::Returned(item) => resume_as(
+                st,
+                TaskId(item.id),
+                agent,
+                b.budget,
+                b.family,
+                named,
+                b.remote_checkout,
+            )
+            .await
+            .map(|mut v| {
+                v["from"] = json!("changes_requested");
+                v["next"] = json!(RETURNED_TODO);
+                v
+            }),
+            Choice::Handoff(item) => claim_as(
+                st,
+                TaskId(item.id),
+                agent,
+                b.budget,
+                b.family,
+                named,
+                b.remote_checkout,
+            )
+            .await
+            .map(|mut v| {
+                v["from"] = json!("handoff");
+                v
+            }),
             Choice::Abandoned(item) => {
                 let id = TaskId(item.id);
                 let own = st.store.get_task(id).await?.owner_agent == agent;
                 let taken = if own {
-                    resume_as(st, id, agent, b.budget, b.family, named).await
+                    resume_as(st, id, agent, b.budget, b.family, named, b.remote_checkout).await
                 } else {
-                    claim_as(st, id, agent, b.budget, b.family, named).await
+                    claim_as(st, id, agent, b.budget, b.family, named, b.remote_checkout).await
                 };
                 taken.map(|mut v| {
                     v["from"] = json!("abandoned");
@@ -1145,9 +1380,9 @@ async fn act(
                 let id = TaskId(item.id);
                 let own = st.store.get_task(id).await?.owner_agent == agent;
                 let taken = if own {
-                    resume_as(st, id, agent, b.budget, b.family, named).await
+                    resume_as(st, id, agent, b.budget, b.family, named, b.remote_checkout).await
                 } else {
-                    claim_as(st, id, agent, b.budget, b.family, named).await
+                    claim_as(st, id, agent, b.budget, b.family, named, b.remote_checkout).await
                 };
                 taken.map(|mut v| {
                     v["from"] = json!("conflicted");
@@ -1182,6 +1417,26 @@ async fn start_from_backlog(
     agent: &str,
     b: &NextBody,
 ) -> Result<Value> {
+    // an item posted before these checks (a key, a goal all private) would be refused at every
+    // start and offered again each time: it is dropped for good, and its text goes nowhere new.
+    // Checked as `create_task` will see it: `<private>` spans gone.
+    let refused = private::required("this backlog item's goal", &item.goal).and_then(|goal| {
+        st.pg.refuse_secret(
+            "this backlog item's title or goal",
+            margincode_core::secretscan::first_secret([&*private::strip(&item.title), &*goal]),
+        )
+    });
+    if let Err(AvError::Invalid(why)) = refused {
+        if let Err(e @ AvError::Store(_)) = st.store.drop_backlog(item.id).await {
+            return Err(e);
+        }
+        st.work_changed();
+        tracing::warn!(backlog_id = %item.id, "dropped a backlog item that cannot be started");
+        return Err(AvError::Invalid(format!(
+            "{why} Backlog item {} was dropped: it cannot be started.",
+            item.id
+        )));
+    }
     let turn = st
         .starts
         .clone()
@@ -1222,7 +1477,8 @@ async fn start_from_backlog(
         .map_err(|e| AvError::Store(format!("task start stopped: {e}")))??
     };
     crate::api::pause_before_pack(st).await;
-    let req = first_pack_request(task.id, b.budget, b.session.clone());
+    let req = first_pack_request(task.id, b.budget, b.session.clone(), b.remote_checkout);
     let (task, pack) = pack_for_task(st, task.id, req).await?;
+    let task = margincode_core::screen::shown_task(&*st.store, task).await?;
     Ok(json!({ "task": task, "pack": pack, "from": "backlog", "backlog_id": item.id }))
 }

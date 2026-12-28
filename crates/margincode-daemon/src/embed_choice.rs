@@ -16,6 +16,13 @@ pub enum EmbedChoice {
         base_url: String,
         api_key: Option<String>,
     },
+    /// An OpenAI-compatible `POST {base_url}/embeddings` asked for `model` (`AV_EMBED_PROVIDER=openai`
+    /// with `AV_EMBED_URL` and `AV_EMBED_MODEL`). `api_key` is sent as `Authorization: Bearer` when set.
+    OpenAi {
+        base_url: String,
+        model: String,
+        api_key: Option<String>,
+    },
 }
 
 /// Facts the selector needs. `models` is the error from `ollama list` when the CLI exists but the server did not answer.
@@ -30,8 +37,10 @@ pub struct EmbedDetect<'a> {
     pub named_model: Option<&'a str>,
     pub embed_url: Option<&'a str>,
     pub api_key: Option<&'a str>,
-    /// `None` is automatic. `ollama` or `api` forces that path (`AV_EMBED_PROVIDER`).
+    /// `None` is automatic. `ollama`, `api` or `openai` forces that path (`AV_EMBED_PROVIDER`).
     pub provider: Option<&'a str>,
+    /// `AV_EMBED_MODEL`: the model an `openai` embedder asks for.
+    pub embed_model: Option<&'a str>,
 }
 
 /// First column of `ollama list`. Skips the `NAME` header.
@@ -69,8 +78,9 @@ pub fn choose_embedder(detect: &EmbedDetect<'_>) -> Result<Option<EmbedChoice>> 
     match detect.provider.map(str::trim).filter(|p| !p.is_empty()) {
         Some("ollama") => ollama_choice(detect),
         Some("api") => api_choice(detect, true),
+        Some("openai") => openai_choice(detect),
         Some(other) => Err(AvError::Invalid(format!(
-            "AV_EMBED_PROVIDER must be ollama or api, got {other}"
+            "AV_EMBED_PROVIDER must be ollama, api or openai, got {other}"
         ))),
         None if detect.cli_installed => match ollama_choice(detect) {
             Ok(choice) => Ok(choice),
@@ -164,6 +174,31 @@ fn api_choice(detect: &EmbedDetect<'_>, required: bool) -> Result<Option<EmbedCh
     }
 }
 
+/// `AV_EMBED_PROVIDER=openai`: both the address and the model must be given. Nothing connects now.
+fn openai_choice(detect: &EmbedDetect<'_>) -> Result<Option<EmbedChoice>> {
+    let given = |v: Option<&str>| {
+        v.map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    let Some(url) = given(detect.embed_url) else {
+        return Err(AvError::Invalid(
+            "AV_EMBED_PROVIDER=openai but AV_EMBED_URL is empty (for example https://api.openai.com/v1)"
+                .into(),
+        ));
+    };
+    let Some(model) = given(detect.embed_model) else {
+        return Err(AvError::Invalid(
+            "AV_EMBED_PROVIDER=openai needs AV_EMBED_MODEL, the embedding model to ask for".into(),
+        ));
+    };
+    Ok(Some(EmbedChoice::OpenAi {
+        base_url: url.trim_end_matches('/').to_owned(),
+        model,
+        api_key: given(detect.api_key),
+    }))
+}
+
 pub fn detect_ollama() -> (bool, std::result::Result<Vec<String>, String>) {
     let version = std::process::Command::new("ollama")
         .arg("--version")
@@ -208,7 +243,44 @@ mod tests {
             embed_url: url,
             api_key: key,
             provider,
+            embed_model: None,
         }
+    }
+
+    #[test]
+    fn openai_needs_its_address_and_model() {
+        let models = Ok(vec![]);
+        let mut d = detect(
+            true,
+            &models,
+            Some(" https://api.openai.com/v1/ "),
+            Some("sk-x"),
+            Some("openai"),
+        );
+        d.embed_model = Some("text-embedding-3-small");
+        assert_eq!(
+            choose_embedder(&d).unwrap(),
+            Some(EmbedChoice::OpenAi {
+                base_url: "https://api.openai.com/v1".into(),
+                model: "text-embedding-3-small".into(),
+                api_key: Some("sk-x".into()),
+            })
+        );
+        d.embed_model = Some(" ");
+        assert!(
+            choose_embedder(&d)
+                .unwrap_err()
+                .to_string()
+                .contains("AV_EMBED_MODEL")
+        );
+        d.embed_model = Some("m");
+        d.embed_url = None;
+        assert!(
+            choose_embedder(&d)
+                .unwrap_err()
+                .to_string()
+                .contains("AV_EMBED_URL")
+        );
     }
 
     #[test]

@@ -4,15 +4,23 @@ The project website: a static page, no build step. Everything is in this folder.
 
 | File | What |
 |---|---|
-| `index.html` | The page (inline CSS and JS; fonts from Google Fonts). |
+| `index.html` | The first page: the promise, the install line, how it works in short, a few figures. |
+| `how-it-works.html`, `benchmarks.html` | What stands behind it: the brief and its budget, many agents on one repo; every benchmark and the comparison. Head, second menu and foot are the same in all three: change them together. |
+| `open.css`, `open.js` | The style and the moving parts of these three pages. |
+| `family.css`, `family.js` | The menu and footer that margincode.dev, this site and cloud.margincode.dev share. `family.css` is a copy of `front/public/family.css` in the Cloud's repository: change it there first, then here. |
+| `metro.css` | The look of every page here, light and dark: colours, type, section markers. |
+| `fonts/` | Overpass and JetBrains Mono (SIL Open Font License, `OFL.txt`), Latin only. |
 | `llms.txt` | The same story in Markdown for agents ([llmstxt.org](https://llmstxt.org)); the page's "agent view" shows it. |
 | `guides/` | Plain how-to pages aimed at search (handoffs between agents, agent memory). Use real commands and recorded output only. |
 | `demo.html` | `/demo`: plays back `demo-replay.json`, a recorded run of three agents on a toy repo. |
 | `demo-replay.json` | Written by `scripts/demo-replay.py` from a real daemon; do not edit by hand. |
+| `memory-demo.html` | `/memory-demo`: plays back `memory-replay.json`, memory without a task (`av init`, Claude Code's and Codex's session-start hooks). |
+| `memory-replay.json` | Written by `scripts/memory-replay.py` from the real `av` binaries and hooks; do not edit by hand. |
+| `replay.css`, `replay.js` | The player both replay pages share; a page names its recording in `<body data-replay>`. |
 | `404.html` | Served by Cloudflare Pages for unknown paths. |
 | `_headers` | Cloudflare Pages response headers (CSP, `text/markdown` for `llms.txt`). |
 | `og.png` | 1200×630 link preview, rendered from `scripts/og.html` (see "Link preview"). |
-| `img/demo-replay.png` | Screenshot of `/demo` under the hero: `docs/img/demo-replay.png` (which the README uses) with its top 10 px cropped off (a sliver of the page header). If you replace it, keep the `width`/`height` attributes of its `<img>` in `index.html` equal to the file's size. |
+| `img/demo-replay.png` | Screenshot of the player on `/demo`, step 8, dark, under the hero. If you replace it, keep the `width`/`height` attributes of its `<img>` in `index.html` equal to the file's size. |
 | `favicon.svg`, `robots.txt`, `sitemap.xml` | The usual. |
 
 Numbers on the page come from these result directories, and only these:
@@ -25,12 +33,12 @@ Numbers on the page come from these result directories, and only these:
 | End-to-end agents, the later tracker run (2026-11-20) | the openevaluations report [`docs/results/2026-11-20-tracker-haiku.md`](https://github.com/vinhqbui/openevaluations/blob/main/docs/results/2026-11-20-tracker-haiku.md) |
 | End-to-end agents, the tracker run on release 0.0.4 (2026-11-21) | the openevaluations report [`docs/results/2026-11-21-tracker-haiku-margincode-0.0.4.md`](https://github.com/vinhqbui/openevaluations/blob/main/docs/results/2026-11-21-tracker-haiku-margincode-0.0.4.md) |
 | Knowledge relay (E4) | `bench/results/2026-10-29-relay-lean/report.md`; the first run (MCP) `bench/results/2026-10-28-relay/report.md`; 500 notes `bench/results/2026-11-e4-scale/README.md` |
-| Hero figures | 500 notes `bench/results/2026-11-e4-scale/README.md`; wrong notes `bench/results/2026-11-14-m0/README.md`; one agent alone, the 2026-11-21 tracker report above |
+| Figures on the first page | 500 notes `bench/results/2026-11-e4-scale/README.md`; wrong notes `bench/results/2026-11-14-m0/README.md`; one agent alone, the 2026-11-21 tracker report above |
 | Wrong notes (M0) | `bench/results/2026-11-14-m0/README.md`; the DeepSeek run `bench/results/2026-11-wrong-lesson-3/README.md` |
 | How it compares | each project's own page, linked under the table, read 2026-11-28 |
 
-When a newer run replaces one, change this table, `index.html` and `llms.txt` in the same commit.
-A hero stat must be something av does that a plain file of notes does not.
+When a newer run replaces one, change this table, `benchmarks.html`, `index.html` and `llms.txt` in the same commit.
+A figure in the first page's row must be something av does that a plain file of notes does not.
 
 ## The replay demo
 
@@ -38,6 +46,18 @@ A hero stat must be something av does that a plain file of notes does not.
 API, start a daemon on an empty database and run `scripts/demo-replay.py` (see its docstring). The
 script stops if a caption's claim (say, "the pack leads with the dead end") no longer holds in the
 output; fix the caption or the story, not the check.
+
+`docs/img/demo.gif`, the animation under "A short story" in the repository's README, is ten states of `/demo`
+(steps 2 to 14: the task starts, Claude's decision and dead end, the handoff, Codex's claim and
+brief, review, merge) shot from the player at a 1000×700 viewport in the dark theme, about 23
+seconds, looping. After a re-recording, serve `site/` and run `node scripts/demo-gif.mjs` (needs
+Playwright and ffmpeg; its header says how); if the steps moved, change its `PLAN` first.
+
+`/memory-demo` and `docs/img/memory-demo.gif`, the README's top animation, are made the same way:
+`scripts/memory-replay.py` (see its docstring: it runs `av init`, which starts the daemon, in a
+throwaway HOME, and the session-start hooks `av init` wrote, with the payloads Claude Code and Codex
+send), then `node scripts/demo-gif.mjs <base> docs/img/memory-demo.gif memory-demo.html` (about 58
+seconds).
 
 ## Preview
 
@@ -48,8 +68,7 @@ python3 -m http.server -d site 8000   # then open http://localhost:8000
 ## Link preview
 
 `og.png` is a screenshot of `scripts/og.html`, which lives outside `site/` so it is not served.
-Edit the template, then render it with headless Chrome (the virtual-time budget gives Google Fonts
-time to load; without it the serif falls back to Georgia) and look at the result:
+Edit the template, then render it with headless Chrome and look at the result:
 
 ```bash
 chrome --headless=new --hide-scrollbars --force-device-scale-factor=1 --window-size=1200,630 \

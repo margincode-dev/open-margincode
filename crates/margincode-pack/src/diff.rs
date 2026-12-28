@@ -38,6 +38,16 @@ pub fn patch_signature(base: &str, head: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The definitions (`margincode_core::definitions`) of `path` whose lines differ between `base`
+/// and `head`, as `head` names them.
+pub fn changed_definitions(path: &str, base: &str, head: &str) -> Vec<String> {
+    let lines: Vec<_> = crate::assemble::line_ranges(base, head)
+        .into_iter()
+        .map(|(from, to)| from as usize..=to as usize)
+        .collect();
+    margincode_core::definitions::around(path, head, &lines)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,5 +75,14 @@ mod tests {
         assert_ne!(one, two);
         assert_eq!(two.len(), 2);
         assert_ne!(one, patch_signature("a\nb\nc\n", "a\nX\nc\n"));
+    }
+
+    #[test]
+    fn changed_definitions_names_what_was_edited_and_what_is_new() {
+        let base = "def a():\n    return 1\n\n\ndef b():\n    return 2\n";
+        let head = "def a():\n    return 3\n\n\ndef b():\n    return 2\n\n\ndef c():\n    pass\n";
+        assert_eq!(changed_definitions("x.py", base, head), ["a", "c"]);
+        assert!(changed_definitions("x.py", base, base).is_empty());
+        assert_eq!(changed_definitions("x.py", "", base), ["a", "b"]);
     }
 }

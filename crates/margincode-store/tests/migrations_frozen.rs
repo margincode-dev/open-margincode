@@ -149,6 +149,42 @@ const FROZEN: &[(&str, &str)] = &[
         "0036_question.sql",
         "48394650af1da73b2ddf24c9498cb153584980b69c7254763c6df7b99e31c685",
     ),
+    (
+        "0037_paused.sql",
+        "d84d9b317f35fc51701f0d65504e0a6330eb2a69dd25120899c31fc173b6ecda",
+    ),
+    (
+        "0038_draft.sql",
+        "2f6fa57ffc55d38d4615c6d7d1b9e9ae0776edd913ce0625f4ed6816be5f3295",
+    ),
+    (
+        "0039_agent_sessions.sql",
+        "c44560e0bd339e877674a4759d70c4bdafcfd5488cbf4fa17f927e3a8155fedc",
+    ),
+    (
+        "0040_held.sql",
+        "ae2cd35b8e8fc21b9708f1d9f21f040de8f6a95a418686872ec73314993a7c1a",
+    ),
+    (
+        "0041_events_kind.sql",
+        "93632574e0bc4b2a11d4d6470f3b20389d57d3991e8b61dcbab6db6817ddf8ee",
+    ),
+    (
+        "0042_provenance.sql",
+        "a1155666f994a170c86225ee4fc0858cd8beb0e29873c2efc5a4809451a86eb8",
+    ),
+    (
+        "0043_suspect.sql",
+        "0d12565ac2df1c9764f4af0011569a7c326236bf9b378fe5f92d081bcc5defdc",
+    ),
+    (
+        "0044_file_moves.sql",
+        "25be146978fd1f36aa4b7d6b84962aeddcdad56f12f2d86bc48c8dde2755824e",
+    ),
+    (
+        "0045_removed.sql",
+        "a6552b8269b423042798ba5b13d8ce57fbd6f33757467a958d955e2a417347ad",
+    ),
 ];
 
 #[test]

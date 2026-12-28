@@ -1,0 +1,173 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-13T00:49:19.491057+00:00",
+  "head_change": "1902cb9a0e88ba8b9415ef58d229bed6aaf1930a",
+  "id": "rcp:728ced73",
+  "items": [
+    {
+      "id": "task:relay-watch-events",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 116
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "full",
+      "tokens": 113
+    },
+    {
+      "id": "sym:1424",
+      "reason": "lexical",
+      "score": 0.5625,
+      "source": [
+        "tallyho/events.py",
+        11,
+        27
+      ],
+      "tier": "full",
+      "tokens": 21
+    },
+    {
+      "id": "sym:1427",
+      "reason": "lexical",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/events.py",
+        20,
+        22
+      ],
+      "tier": "full",
+      "tokens": 32
+    },
+    {
+      "id": "sym:1428",
+      "reason": "lexical",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/events.py",
+        24,
+        27
+      ],
+      "tier": "full",
+      "tokens": 34
+    },
+    {
+      "id": "sym:1550",
+      "reason": "lexical",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/workflow.py",
+        23,
+        50
+      ],
+      "tier": "full",
+      "tokens": 22
+    },
+    {
+      "id": "sym:1425",
+      "reason": "lexical",
+      "score": 0.5486538410186768,
+      "source": [
+        "tallyho/events.py",
+        12,
+        15
+      ],
+      "tier": "full",
+      "tokens": 30
+    },
+    {
+      "id": "sym:1426",
+      "reason": "lexical",
+      "score": 0.5454545617103577,
+      "source": [
+        "tallyho/events.py",
+        17,
+        18
+      ],
+      "tier": "full",
+      "tokens": 34
+    },
+    {
+      "id": "sym:1551",
+      "reason": "lexical",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/workflow.py",
+        24,
+        27
+      ],
+      "tier": "full",
+      "tokens": 52
+    },
+    {
+      "id": "sym:1549",
+      "reason": "lexical",
+      "score": 0.539338231086731,
+      "source": [
+        "tallyho/workflow.py",
+        14,
+        20
+      ],
+      "tier": "full",
+      "tokens": 26
+    },
+    {
+      "id": "sym:1473",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        49,
+        50
+      ],
+      "tier": "full",
+      "tokens": 37
+    },
+    {
+      "id": "sym:1514",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/store/base.py",
+        28,
+        29
+      ],
+      "tier": "full",
+      "tokens": 37
+    },
+    {
+      "id": "sym:1525",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/store/jsonfile.py",
+        56,
+        60
+      ],
+      "tier": "full",
+      "tokens": 39
+    },
+    {
+      "id": "sym:1531",
+      "reason": "hit-neighbor",
+      "score": 0.36666667461395264,
+      "source": [
+        "tallyho/store/memory.py",
+        28,
+        32
+      ],
+      "tier": "full",
+      "tokens": 37
+    }
+  ],
+  "omitted": [],
+  "packer_version": 18,
+  "session": "e55ebd15-def7-49ce-868e-314cfd810df7",
+  "task_id": "e359f664-97c3-4fa0-b129-69a106b43771",
+  "tokens": 649
+}

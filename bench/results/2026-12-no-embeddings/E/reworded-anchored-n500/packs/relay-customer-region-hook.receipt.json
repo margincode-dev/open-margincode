@@ -1,0 +1,187 @@
+{
+  "budget": 800,
+  "created_at": "2026-12-13T23:59:56.828055+00:00",
+  "head_change": "b41a10e2e025ae60c29a0096fbfaced5dd80033b",
+  "id": "rcp:9c48c762",
+  "items": [
+    {
+      "id": "task:relay-customer-region",
+      "reason": "task",
+      "score": 1.0,
+      "source": null,
+      "tier": "full",
+      "tokens": 101
+    },
+    {
+      "id": "map:tree",
+      "reason": "map",
+      "score": 0.30000001192092896,
+      "source": null,
+      "tier": "summary",
+      "tokens": 37
+    },
+    {
+      "id": "rec:f5741263",
+      "reason": "goal-lead",
+      "score": 2.032522439956665,
+      "source": null,
+      "tier": "summary",
+      "tokens": 64
+    },
+    {
+      "id": "rec:bbad88af",
+      "reason": "goal-lead",
+      "score": 2.0296425819396973,
+      "source": null,
+      "tier": "handle",
+      "tokens": 24
+    },
+    {
+      "id": "rec:09a2869b",
+      "reason": "semantic",
+      "score": 0.6604440212249756,
+      "source": null,
+      "tier": "handle",
+      "tokens": 26
+    },
+    {
+      "id": "rec:f9bccd9e",
+      "reason": "semantic",
+      "score": 0.6582747101783752,
+      "source": null,
+      "tier": "handle",
+      "tokens": 27
+    },
+    {
+      "id": "sym:8521",
+      "reason": "lexical",
+      "score": 0.7633116841316223,
+      "source": [
+        "tallyho/pricing/coupons.py",
+        15,
+        37
+      ],
+      "tier": "summary",
+      "tokens": 25
+    },
+    {
+      "id": "sym:8473",
+      "reason": "lexical",
+      "score": 0.5625,
+      "source": [
+        "tallyho/errors.py",
+        4,
+        5
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:8595",
+      "reason": "semantic",
+      "score": 0.5625,
+      "source": [
+        "tallyho/validate.py",
+        11,
+        11
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:8573",
+      "reason": "lexical",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/store/jsonfile.py",
+        20,
+        23
+      ],
+      "tier": "handle",
+      "tokens": 23
+    },
+    {
+      "id": "sym:8593",
+      "reason": "semantic",
+      "score": 0.5588709712028503,
+      "source": [
+        "tallyho/validate.py",
+        9,
+        9
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:8600",
+      "reason": "lexical",
+      "score": 0.5553571581840515,
+      "source": [
+        "tallyho/validate.py",
+        34,
+        42
+      ],
+      "tier": "handle",
+      "tokens": 19
+    },
+    {
+      "id": "sym:8491",
+      "reason": "semantic",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/models.py",
+        23,
+        35
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:8546",
+      "reason": "lexical",
+      "score": 0.551953136920929,
+      "source": [
+        "tallyho/report/csv_export.py",
+        18,
+        23
+      ],
+      "tier": "handle",
+      "tokens": 21
+    },
+    {
+      "id": "sym:8493",
+      "reason": "semantic",
+      "score": 0.5486538410186768,
+      "source": [
+        "tallyho/models.py",
+        39,
+        47
+      ],
+      "tier": "handle",
+      "tokens": 17
+    },
+    {
+      "id": "sym:8471",
+      "reason": "semantic",
+      "score": 0.5423507690429688,
+      "source": [
+        "tallyho/config.py",
+        15,
+        20
+      ],
+      "tier": "handle",
+      "tokens": 17
+    }
+  ],
+  "omitted": [
+    "- rec:c19edcdd attempt, open: Wrapping `CouponBook.add` in a bare try/except with a retry loop hid t…",
+    "- rec:0c689f64 attempt, open: Adding type: ignore comments around `Repository.product` to quiet the…",
+    "- rec:6fc2ee5d attempt, open: Adding type: ignore comments around `OrderStatus` to quiet the checker…",
+    "- rec:06108414 attempt, open: Adding type: ignore comments around `JsonFileStore` to quiet the check…",
+    "- rec:25e25cfd attempt, open: Tried calling `check_sku` twice to force a refresh; the second call re…"
+  ],
+  "packer_version": 18,
+  "session": "c560f274-fd5b-4781-aa1d-b14d6ca791f9",
+  "task_id": "85d68a9c-027a-4c63-9459-ced8e12b4aa9",
+  "tokens": 687
+}

@@ -1,0 +1,28 @@
+Bound the event history
+
+diff --git a/tallyho/events.py b/tallyho/events.py
+index 8805971..1fd9a9f 100644
+--- a/tallyho/events.py
++++ b/tallyho/events.py
+@@ -2,16 +2,19 @@
+ 
+ from __future__ import annotations
+ 
+-from collections import defaultdict
++from collections import defaultdict, deque
+ from collections.abc import Callable
+ 
+ Handler = Callable[[str, dict], None]
+ 
++#: How many of the latest events ``EventBus.history`` keeps.
++HISTORY_SIZE = 100
++
+ 
+ class EventBus:
+     def __init__(self) -> None:
+         self._handlers: dict[str, list[Handler]] = defaultdict(list)
+-        self.history: list[tuple[str, dict]] = []
++        self.history: deque[tuple[str, dict]] = deque(maxlen=HISTORY_SIZE)
+ 
+     def subscribe(self, event: str, handler: Handler) -> None:
+         self._handlers[event].append(handler)

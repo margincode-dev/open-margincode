@@ -1,43 +1,41 @@
 <!doctype html>
 <!-- Source of site/og.png (1200x630 link preview). Render with headless Chrome; the command is in
      site/README.md ("Link preview"). Not served: it lives outside site/. -->
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
-<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=block" rel="stylesheet">
+<style>@font-face { font-family: Overpass; font-weight: 400 700; src: url(../site/fonts/overpass.woff2); }</style>
+<link rel="stylesheet" href="../site/metro.css">
 <style>
-  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; }
-  body {
-    position: relative; color: #e9e7e1; font-family: Inter, system-ui, sans-serif;
-    background:
-      radial-gradient(520px 340px at 160px 110px, rgba(255, 107, 74, .22), transparent 70%),
-      radial-gradient(520px 320px at 1120px 560px, rgba(122, 162, 255, .10), transparent 70%),
-      #0c0d10;
-  }
-  .brand { position: absolute; left: 72px; top: 64px; display: flex; align-items: center; gap: 14px;
-    font: 600 29px/1 Inter, sans-serif; letter-spacing: -.01em; }
-  .mark { width: 50px; height: 50px; border-radius: 12px; background: #ff6b4a; color: #fff;
-    display: grid; place-items: center; font: italic 34px/1 "Instrument Serif", serif; padding-bottom: 4px; box-sizing: border-box; }
-  h1 { position: absolute; left: 72px; top: 150px; margin: 0; width: 1060px;
-    font: 400 92px/1.04 "Instrument Serif", serif; letter-spacing: -.015em; }
-  h1 em { color: #ff6b4a; }
-  .card { position: absolute; left: 752px; top: 350px; width: 370px; padding: 20px 22px 18px;
-    border: 1px solid #2c303a; border-radius: 12px; background: #15171d; transform: rotate(3deg);
-    box-shadow: 0 30px 60px -20px rgba(0, 0, 0, .7); }
-  .kind { font: 500 14px/1 "JetBrains Mono", monospace; color: #ff6b4a; letter-spacing: .08em; }
-  .card p { margin: 12px 0 14px; font: 400 17px/1.35 Inter, sans-serif; color: #e9e7e1; }
-  .anchor { font: 400 12.5px/1 "JetBrains Mono", monospace; color: #6b6e78; }
-  .foot { position: absolute; left: 72px; top: 538px; font: 400 20px/1 "JetBrains Mono", monospace; color: #9a9ca5; }
+:root { --ink: var(--text); --river: #d5e6ee; }
+body { width: 1200px; height: 630px; overflow: hidden; position: relative; }
+h1 { position: absolute; left: 60px; top: 150px; margin: 0; font-size: 82px; line-height: .98; }
+p { position: absolute; left: 62px; bottom: 64px; margin: 0; font-size: 28px; line-height: 1.3; font-weight: 600; }
+.map path{fill:none;stroke-linejoin:round}.map .river{stroke:var(--river);stroke-width:74}
+.map .line{stroke-width:15}
+.map .line.l1{stroke:var(--l1)}.map .line.l2{stroke:var(--l2)}.map .line.l3{stroke:var(--l3)}.map .line.l4{stroke:var(--l4)}.map .line.l5{stroke:var(--l5)}
+.map circle,.map rect{fill:var(--bg);stroke:var(--ink);stroke-width:5}.map rect{stroke-width:8}
+.map text{font:600 21px var(--sans);fill:var(--ink)}
+.map .hub{font-size:31px;font-weight:700;letter-spacing:-1px;text-anchor:middle;stroke:var(--bg);stroke-width:9;paint-order:stroke}
+.map { position: absolute; left: 545px; top: 10px; width: 745px; overflow: visible; }
 </style>
 </head>
 <body>
-  <div class="brand"><span class="mark">σ</span>Margincode</div>
-  <h1>Git remembers what changed.<br>Margincode remembers <em>why</em>.</h1>
-  <div class="card">
-    <div class="kind">■ ATTEMPT · DEAD END</div>
-    <p>Tried tenacity; not installed. Don't add the dependency.</p>
-    <div class="anchor">rec:3f9a12c4 → shared/text.py:embed</div>
-  </div>
-  <div class="foot">open-source version control for coding agents · open.margincode.dev</div>
+<h1>One memory<br>for all your<br>coding agents.</h1>
+<p>Free and open source<br>open.margincode.dev</p>
+<svg class="map" viewBox="0 0 760 620" aria-hidden="true">
+        <path class="river" d="M250 -80C300 60 700 40 690 250S420 470 520 760 600 900 560 1000"/>
+        <path class="line l1" d="M60 60H160L330 230H470L590 110H1500"/>
+        <path class="line l2" d="M60 150H210L330 270H510L590 190H1500"/>
+        <path class="line l3" d="M20 310H1500"/>
+        <path class="line l4" d="M60 470H210L330 350H510L590 430H1500"/>
+        <path class="line l5" d="M60 560H160L330 390H470L590 510H1500"/>
+        <circle cx="60" cy="60" r="9"/><circle cx="640" cy="110" r="9"/><text x="51" y="40">Claude Code</text>
+        <circle cx="60" cy="150" r="9"/><circle cx="700" cy="190" r="9"/><text x="51" y="130">Codex</text>
+        <circle cx="20" cy="310" r="9"/><circle cx="640" cy="310" r="9"/><text x="11" y="290">Cursor</text>
+        <circle cx="60" cy="470" r="9"/><circle cx="700" cy="430" r="9"/><text x="51" y="506">Gemini CLI</text>
+        <circle cx="60" cy="560" r="9"/><circle cx="640" cy="510" r="9"/><text x="51" y="596">OpenCode</text>
+        <rect x="384" y="210" width="32" height="200" rx="16"/><text class="hub" x="400" y="172">One memory</text>
+      </svg>
 </body>
 </html>

@@ -1,6 +1,6 @@
 //! The `.av-task` file the daemon writes into every workspace it hands out (start, claim, resume, and one re-created
 //! by an undo or revert), so hooks and `av` commands there find their task. Snapshots and patches leave it out
-//! (`AGENT_IGNORES` in `margincode-vcs`); a failed write is logged and never fails the hand-out.
+//! (`margincode_core::taskfile::AGENT_IGNORES`); a failed write is logged and never fails the hand-out.
 //!
 //! The file names its owner only when the agent named itself (`NamedByAgent`), with its profile's other names, in the
 //! same write that hands out the generation: a reader that saw the new generation has seen the name too, so no named

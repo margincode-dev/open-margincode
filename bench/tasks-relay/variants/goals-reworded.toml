@@ -1,0 +1,16 @@
+# The goals of bench/tasks-relay-reworded and bench/tasks-relay-reworded-unanchored, by relay pair:
+# the same job as tasks-relay's goal, in words that share no search word with the task's own
+# lesson (pool/notes.toml). make_sets.py writes them into the specs; the bench crate's test
+# relay_variants checks the rule. Not a task set: margincode-bench reads only the *.toml beside
+# the specs, and this file is one directory down.
+
+coupon-remove = """Shops need to withdraw discount vouchers. Give the voucher register a `remove(...)` method: afterwards looking that voucher up finds nothing, and withdrawing one it never held is a no-op."""
+customer-region = """Shopper locations are not checked, so typos such as "us-ca" end up in the database. When a shopper is created, verify its location code and refuse a bad one with the package's validation exception, naming the location attribute."""
+ledger-refund = """Money handed back to buyers must show in the books. Add a `Ledger` method with the arguments (on, purchase id, quote) that enters the repayment of a paid purchase whose takings went in through the ledger's existing method for takings."""
+line-taxes = """Receipts must show the levy on every item row. Give the priced basket a list attribute of (sku, levy) pairs, one for each levied row in sequence (exempt rows are left out), filled in where the price breakdown is computed."""
+money-plain = """Report tables want sums of cash shown bare. Add a `Money` method that gives the value as text with no ISO letters after it, for example "12.34" for 12.34 USD."""
+order-ids = """Add a `Repository` method that gives the identifier to hand out for the next purchase."""
+product-slug = """The web storefront needs URL-friendly handles for catalogue items. Give each catalogue item a read-only property that holds its handle."""
+quote-split = """Shoppers want to share a bill evenly between several payers. Give `Quote` a method that takes the number of payers and says what every payer owes, as a list of amounts in the bill's currency; refuse a payer count below 1 with the package's usual exception."""
+refund-event = """Support refunds. Add `Workflow.refund(...)`, taking a purchase and a date, for paid purchases only (ValidationError otherwise): it moves the purchase to a new REFUNDED status and announces the refund on the message bus with the sum refunded (the purchase's total), so the bookkeeping side can enter it."""
+store-count = """Give the persistence layer's abstract interface a method that tells how many entries a collection holds (0 for an unknown collection). Every implementation (the in-RAM one and the on-disk one) must support it."""

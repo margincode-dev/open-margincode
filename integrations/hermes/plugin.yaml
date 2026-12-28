@@ -1,0 +1,14 @@
+name: margincode
+version: 0.1.0
+description: "Shared memory of your code for every coding agent you use: Hermes starts with the decisions and dead ends earlier agents recorded about the repository, sees them again when it opens a file, and records its own."
+author: Margincode
+license: MIT
+homepage: https://github.com/margincode-dev/open-margincode
+requires_hermes: ">=1.1.0"
+provides_tools:
+  - av_record
+  - av_search
+provides_hooks:
+  - pre_llm_call
+  - pre_verify
+  - transform_tool_result

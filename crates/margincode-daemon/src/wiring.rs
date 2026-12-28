@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use margincode_core::{AvError, Result};
 use margincode_index::PgIndex;
-use margincode_semantic::{Embedder, OllamaEmbedder, QdrantIndex, TeiEmbedder};
+use margincode_semantic::{Embedder, OllamaEmbedder, OpenAiEmbedder, QdrantIndex, TeiEmbedder};
 use margincode_store::PgStore;
 use margincode_vcs::{ExecBit, JjVcs};
 
@@ -99,7 +99,8 @@ impl Config {
     /// Embedding: an `ollama` CLI with an `embeddinggemma-2` (else `qwen3-embedding`) model is used
     /// by default; `AV_OLLAMA_EMBED_MODEL` names the one model to use instead.
     /// With no CLI, `AV_EMBED_URL` plus an optional `AV_EMBED_API_KEY` is used.
-    /// `AV_EMBED_PROVIDER=api` forces the API path. `AV_OLLAMA_URL` defaults to `http://127.0.0.1:11434`.
+    /// `AV_EMBED_PROVIDER=api` forces the API path. `AV_EMBED_PROVIDER=openai` sends
+    /// `AV_EMBED_MODEL` to an OpenAI-compatible `AV_EMBED_URL` (`POST {url}/embeddings`). `AV_OLLAMA_URL` defaults to `http://127.0.0.1:11434`.
     /// `AV_EMBED_PROVIDER=ollama` with no CLI uses the Ollama server at `AV_OLLAMA_URL` (another
     /// container or host) with `AV_OLLAMA_EMBED_MODEL`, which it then requires.
     pub fn from_env() -> Result<Config> {
@@ -115,6 +116,7 @@ impl Config {
         };
         let embed_url = get("AV_EMBED_URL");
         let provider = get("AV_EMBED_PROVIDER");
+        let embed_model = get("AV_EMBED_MODEL");
         let (cli_installed, models) = detect_ollama();
         let embed = choose_embedder(&EmbedDetect {
             cli_installed,
@@ -125,6 +127,7 @@ impl Config {
             embed_url: embed_url.as_deref(),
             api_key: embed_api_key.as_deref(),
             provider: provider.as_deref(),
+            embed_model: embed_model.as_deref(),
         })?;
         let listen = get("AV_LISTEN").unwrap_or_else(|| DEFAULT_LISTEN.into());
         let token = normalize_secret(get("AV_TOKEN"));
@@ -140,7 +143,7 @@ impl Config {
             database_url: get("AV_DATABASE_URL"),
             pg_dir: get("AV_PG_DIR")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| av_home.join("pg")),
+                .unwrap_or_else(|| crate::embedded_pg::default_dir(&av_home)),
             pg_install_dir: get("AV_PG_INSTALL_DIR").map(PathBuf::from),
             store_root: PathBuf::from(get("AV_STORE_ROOT").unwrap_or_else(|| "./store".into())),
             ws_host_root: get("AV_WS_HOST_ROOT")
@@ -327,6 +330,41 @@ pub(crate) fn ask_level_from(value: Option<&str>) -> Result<margincode_core::que
     }
 }
 
+/// `AV_DREAM_SUSPECT_MAX`: a whole number, `crate::DREAM_SUSPECT_MAX` when unset or blank.
+pub(crate) fn suspect_max_from(value: Option<&str>) -> Result<u32> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(crate::DREAM_SUSPECT_MAX),
+        Some(v) => v.parse().map_err(|_| {
+            AvError::Invalid(format!(
+                "AV_DREAM_SUSPECT_MAX must be a whole number (0 holds none), got {v}"
+            ))
+        }),
+    }
+}
+
+/// `AV_TASK_RECORDS_MAX`: a whole number, `crate::TASK_RECORDS_MAX` when unset or blank.
+pub(crate) fn task_records_max_from(value: Option<&str>) -> Result<u32> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(crate::TASK_RECORDS_MAX),
+        Some(v) => v.parse().map_err(|_| {
+            AvError::Invalid(format!(
+                "AV_TASK_RECORDS_MAX must be a whole number (0: no cap), got {v}"
+            ))
+        }),
+    }
+}
+
+/// `AV_RECORD_SECRET_CHECK`: `refuse` (also when unset or blank) is `true`, `off` is `false`.
+pub(crate) fn record_secret_check_from(value: Option<&str>) -> Result<bool> {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("" | "refuse") => Ok(true),
+        Some("off") => Ok(false),
+        Some(v) => Err(AvError::Invalid(format!(
+            "AV_RECORD_SECRET_CHECK must be refuse or off, got {v}"
+        ))),
+    }
+}
+
 fn parse_switch(name: &str, value: Option<&str>) -> Result<bool> {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         None | Some("") | Some("on" | "1" | "true" | "yes") => Ok(true),
@@ -436,7 +474,16 @@ pub fn embed_authorization(api_key: Option<&str>) -> Option<String> {
 
 /// `database_url` is `cfg.database_url`, or the lite-mode server's when that is unset.
 pub async fn build_state(cfg: &Config, database_url: &str) -> Result<AppState> {
-    let store = Arc::new(PgStore::connect_with(database_url, cfg.pg_max_connections).await?);
+    // read here, not into `Config`, for the reason `AV_ALLOWED_HOSTS` is
+    let refuse_secrets =
+        record_secret_check_from(std::env::var("AV_RECORD_SECRET_CHECK").ok().as_deref())?;
+    let records_max = task_records_max_from(std::env::var("AV_TASK_RECORDS_MAX").ok().as_deref())?;
+    let store = Arc::new(
+        PgStore::connect_with(database_url, cfg.pg_max_connections)
+            .await?
+            .with_record_secret_check(refuse_secrets)
+            .with_task_records_max(records_max),
+    );
     let index = Arc::new(PgIndex::new(store.pool().clone()).with_max_fanout(cfg.index_max_fanout));
     let mut jj =
         JjVcs::new(cfg.store_root.clone(), cfg.ws_root.clone()).with_exec_bit(cfg.exec_bit);
@@ -463,6 +510,10 @@ pub async fn build_state(cfg: &Config, database_url: &str) -> Result<AppState> {
     // read here, not into `Config`, for the reason `AV_ALLOWED_HOSTS` is
     .with_ask_level(ask_level_from(
         std::env::var("AV_ASK_LEVEL").ok().as_deref(),
+    )?)
+    // read here, not into `Config`, for the reason `AV_ALLOWED_HOSTS` is
+    .with_dream_suspect_max(suspect_max_from(
+        std::env::var("AV_DREAM_SUSPECT_MAX").ok().as_deref(),
     )?)
     .with_disk_paths(
         Some(cfg.store_root.clone()),
@@ -491,6 +542,11 @@ pub async fn build_state(cfg: &Config, database_url: &str) -> Result<AppState> {
                 EmbedChoice::Api { base_url, api_key } => {
                     Arc::new(TeiEmbedder::with_api_key(base_url.clone(), api_key.clone()))
                 }
+                EmbedChoice::OpenAi {
+                    base_url,
+                    model,
+                    api_key,
+                } => Arc::new(OpenAiEmbedder::new(base_url, model, api_key.clone())),
             };
             state.with_index_backend(embedder, Arc::new(QdrantIndex::new(qdrant.clone())))
         }
@@ -501,6 +557,38 @@ pub async fn build_state(cfg: &Config, database_url: &str) -> Result<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_task_records_cap_is_two_hundred_unless_set_and_zero_is_none() {
+        assert_eq!(task_records_max_from(None).unwrap(), 200);
+        assert_eq!(task_records_max_from(Some("")).unwrap(), 200);
+        assert_eq!(task_records_max_from(Some("0")).unwrap(), 0);
+        assert_eq!(task_records_max_from(Some(" 50 ")).unwrap(), 50);
+        assert!(task_records_max_from(Some("-1")).is_err());
+        assert!(task_records_max_from(Some("lots")).is_err());
+    }
+
+    #[test]
+    fn the_dream_suspect_cap_is_five_unless_set_and_zero_holds_none() {
+        assert_eq!(suspect_max_from(None).unwrap(), 5);
+        assert_eq!(suspect_max_from(Some(" ")).unwrap(), 5);
+        assert_eq!(suspect_max_from(Some("0")).unwrap(), 0);
+        assert_eq!(suspect_max_from(Some(" 12 ")).unwrap(), 12);
+        assert!(suspect_max_from(Some("-1")).is_err());
+        assert!(suspect_max_from(Some("many")).is_err());
+    }
+
+    #[test]
+    fn the_record_secret_check_refuses_unless_turned_off() {
+        assert!(record_secret_check_from(None).unwrap());
+        assert!(record_secret_check_from(Some(" ")).unwrap());
+        assert!(record_secret_check_from(Some("refuse")).unwrap());
+        assert!(!record_secret_check_from(Some("OFF")).unwrap());
+        let err = record_secret_check_from(Some("warn"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("AV_RECORD_SECRET_CHECK"), "{err}");
+    }
 
     #[test]
     fn the_ask_level_is_balanced_unless_set_and_refused_unless_one_of_three() {

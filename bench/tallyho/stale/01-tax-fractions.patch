@@ -1,0 +1,52 @@
+Keep tax rates as fractions
+
+diff --git a/tallyho/config.py b/tallyho/config.py
+index 272a5c7..9f0c447 100644
+--- a/tallyho/config.py
++++ b/tallyho/config.py
+@@ -41,7 +41,7 @@ def load_config(path: str | Path) -> Config:
+     if parser.has_section("tax"):
+         for region, rate in parser["tax"].items():
+             try:
+-                cfg.taxes.rates[region.upper()] = Decimal(rate)
++                cfg.taxes.rates[region.upper()] = Decimal(rate) / 100
+             except InvalidOperation:
+                 raise ConfigError(f"tax rate for {region}: not a number: {rate!r}") from None
+     return cfg
+diff --git a/tallyho/pricing/tax.py b/tallyho/pricing/tax.py
+index 2649391..f1e4f2d 100644
+--- a/tallyho/pricing/tax.py
++++ b/tallyho/pricing/tax.py
+@@ -10,7 +10,7 @@ from ..money import Money
+ 
+ @dataclass
+ class TaxTable:
+-    """Tax rates in percent by region code (``"US-CA"``). ``default`` covers the rest."""
++    """Tax rates as fractions by region code (``"US-CA"``). ``default`` covers the rest."""
+ 
+     rates: dict[str, Decimal] = field(default_factory=dict)
+     default: Decimal = Decimal(0)
+@@ -23,17 +23,17 @@ class TaxTable:
+         return self.rates.get(country, self.default)
+ 
+     def tax(self, amount: Money, region: str) -> Money:
+-        return amount.times(self.rate(region) / 100)
++        return amount.times(self.rate(region))
+ 
+ 
+ def default_tax_table() -> TaxTable:
+     return TaxTable(
+         rates={
+-            "US-CA": Decimal("7.25"),
+-            "US-NY": Decimal("4"),
+-            "US-TX": Decimal("6.25"),
++            "US-CA": Decimal("0.0725"),
++            "US-NY": Decimal("0.04"),
++            "US-TX": Decimal("0.0625"),
+             "US-OR": Decimal(0),
+-            "GB": Decimal(20),
+-            "DE": Decimal(19),
++            "GB": Decimal("0.20"),
++            "DE": Decimal("0.19"),
+         }
+     )

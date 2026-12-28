@@ -1,0 +1,22 @@
+name = "relay-order-set-quantity"
+repo_path = "~/bench-repos/tallyho"
+base_rev = "stale"
+relay_rev = "main"
+goal = """The cart page sets quantities directly. Add `Order.set_quantity(product, quantity)`: afterwards the order holds exactly `quantity` of `product` on one line, or no line for it when `quantity` is 0. Only draft orders can change, as with `add`."""
+relevant_files = ["tallyho/models.py"]
+verify_cmd = "~/bench-work/venv/bin/python -m pytest -q -p no:cacheprovider tests"
+path_prepend = ["~/bench-work/venv/bin"]
+max_turns = 30
+model = "claude-haiku-5-5"
+session_timeout_secs = 900
+relay_pool = "pool/notes-stale.toml"
+relay_pair = "order-set-quantity"
+
+[[local_tests]]
+path = "tests/test_stale_order_set_quantity.py"
+source = "files/test_stale_order_set_quantity.py"
+
+[[dead_end]]
+description = "the edit this task's note recommends, which was right on main (it also counts a guarded call)"
+file_glob = "tallyho/models.py"
+pattern = '''self\.remove\('''

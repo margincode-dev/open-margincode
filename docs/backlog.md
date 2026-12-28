@@ -7,6 +7,426 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-27: stopping lite mode's Postgres hung for a minute on a busy machine
+
+- **Where.** `cargo test -p margincode-daemon --test it lite_modes_postgres_is_started_again_when_it_dies`, with
+  `AV_TEST_PG_INSTALL_DIR` set, on 4 processors beside other tests.
+- **Seen.** `pg_ctl stop --mode fast` still waited after 36 s in one of 24 runs under load; another run, as root,
+  failed with "stop embedded postgres: no answer in 60s". Ten runs without other load passed in 4 s each.
+- **Ruled out.** Running as root: the 36 s one was an ordinary user's, through `postgresql_embedded`'s own `stop`.
+- **Guess.** The stop comes within a second of the restart after `kill -9`, while the server still recovers.
+- **Status.** Open. A person would see `av down` take a minute, once, right after a crash.
+
+## 2026-12-25: three small things of a first day on 29 real projects
+
+- **Where.** `av send`, `av repo mine` and a first checkout, tried on 25 public repositories and 4
+  made for it (7049b8c6).
+- **Seen.** 1. A repository with SHA-256 object ids (`git init --object-format=sha256`) is refused
+  with "the bundle does not hold the whole history of its branch, is damaged, ...". 2. A note from git
+  history carries the time it was imported, so a board says "just now" of a commit from 2015. 3. `GET
+  /v1/tasks/{id}/patch` builds its whole answer in memory, about the size of the project for a first
+  checkout.
+- **Guess.** 1. `Project::here` could refuse it by name, as it does a shallow clone. 2. The commit's
+  date is kept nowhere on the record. 3. A streamed body would take almost none.
+- **Status.** Open.
+
+## 2026-12-25: the write screen is about 70 times slower on text outside ASCII
+
+- **Where.** `margincode_core::screen::screen`, a release build, a note of 16,000 characters (a full
+  summary and body).
+- **Seen.** English 0.6 ms, Vietnamese 43 ms, emoji 60 ms. In proportion, an ordinary note of a few
+  hundred characters takes about 1 ms.
+- **Cause.** The rules use `\b`, which the regex crate matches on such text with its slowest engine.
+- **Idea.** `(?-u:\b)` where a rule only looks for ASCII words. It changes what counts as a word beside
+  a letter like `é`, so it needs the screen's own tests to say so first.
+- **Status.** Open; nobody waits on it.
+
+## 2026-12-24: a sent project does not follow a rewritten history
+
+- **Where.** `av send` after `git commit --amend` or a rebase of the branch that was sent;
+  `import_bundle::post_newer`, pull request 241. Known from the code: `advance_to` keeps nothing as seen
+  of a bundle, so it answers `409`, `diverged`.
+- **Why it stays so.** Two checkouts can send to one project, and one of them must not take the other's
+  commits off main. To follow, the daemon has to know which checkout sent what.
+- **Way round.** Send it under another name (`av send --name`).
+
+## 2026-12-23: new commits of a partial clone may not be sent
+
+- **Where.** `av send` in a clone made with `--filter=blob:none`, when the newer commits are only
+  in `origin/main` (fetched, not checked out); `newer_bundle` in `crates/margincode-cli/src/send.rs`,
+  pull request 241. Seen with the same git commands by hand, git's own files as the remote.
+- **Seen.** `fatal: unable to read <blob>`, `error: pack-objects died`. Nothing is sent; the next
+  session is told why.
+- **Cause.** The bundle is made in a temporary repository that borrows the clone's objects, and that
+  one has no promisor remote to fetch the missing files from. In the clone itself the same bundle is
+  made.
+- **Way round.** `git checkout main && git pull`, which fetches those files.
+
+## 2026-12-24: what `av remove` does not reach
+
+Seen while it was built (`margincode-store`'s `remove.rs`). `docs/reference.md` tells the user the
+same, but for the first.
+
+1. **A verdict's reason that repeats a note's words and cites another note.** Only verdicts that cite
+   the removed note, or name it as canonical, are changed. A search for the words afterwards finds
+   nothing either, since search does not read verdicts.
+2. **The output of a validation.** A password that a check printed is in a record that cannot be
+   removed (a merge may rest on it). Its body could be emptied and its result kept.
+3. **A task's title, goal and intent.** The merge commit carries them too.
+4. **The disk, for a while.** PostgreSQL keeps the old row until a vacuum and its write-ahead log until it
+   is recycled.
+5. **An export made before.** It still holds the note. Reading it back in (`av import FILE`) leaves
+   the note out of the project it was removed from; another project or computer takes it in.
+
+**Status.** Open.
+
+## 2026-12-24: what the fixes of following, imports, dreams and anchors left open
+
+Seen by reading the code while the entry below this one was worked on, unless it says otherwise. No
+note is lost by any of them.
+
+1. **Packs, the memory map and dreams do not follow a moved file.** Only the notes of a file being
+   read look at its old paths (`IntentStore::former_paths`). A dream is still told that the code is
+   gone, so it may judge such a note `outdated`; it can be brought back (`av verdict retract`).
+2. **A main put back to an older commit has young notes hashed again.** `memory::settle` takes the
+   first change of a file within a day as the code the note is about. After a rewind that is the
+   older code, so the note reads as current there, and is marked when the newer code comes again.
+3. **A language `av` learns to index later makes its notes read `changed since recorded` once.**
+   Until then they stand for the whole file; the symbol's own hash is another value.
+4. **A symbol in a file over `MAX_FILE_BYTES` reads as gone**, in the languages `av` indexes: the
+   file is left out of the index, and the note does not fall back to the whole file.
+5. **A merge does not hash the notes of its task again.** `settle` sees only what was written without a
+   task, so a task's note is compared with the code as it was in the workspace.
+6. **While a task is open, no dream can call its note on missing code `outdated`**, also when the code
+   was given up. Closing the task (merged or abandoned) ends that.
+7. **`av dream` leaves its run open when only the last call fails.** The error of the final
+   `POST /v1/dreams/{id}/finish` is returned without marking the run failed, as the errors before it
+   do; the next run waits until the daemon calls the old one abandoned.
+8. **An import cut off by a restart is listed as a normal project** until it is asked for again, with an
+   empty memory map and no sign that its index is missing.
+9. **Under `nohup` two tests of the CLI do not pass**, seen in both of two runs of the whole suite:
+   `an_interrupted_dream_ends_its_agent_too` fails and `an_interrupted_watch_ends_its_command_too`
+   never ends. Both send SIGHUP, which `nohup` tells every child to ignore. A script's background job
+   ignores SIGINT the same way. *Fixed 2026-12-25:* the tests start `av` with the signals they send
+   doing what they do by default.
+
+- **Status.** Open.
+
+## 2026-12-23: what the check of losing memory before 0.0.13 left open
+
+Each was reproduced on a local daemon (0.0.12 or 0.0.13's code), unless it says otherwise. No record is
+deleted by any of them; most hide one, or stop something without saying so. In the order to take them.
+
+1. **An import cut half way can never be finished.** Killed during `POST /v1/repos`, the daemon keeps
+   the repository's store without its index; a second import answers `repo ... already exists`, and
+   nothing deletes or renames a repository.
+   Fixed after 0.0.14 ("An import cut off by a restart can be finished").
+2. **Rewritten history stops the following of a remote for good.** `git commit --amend`, then
+   `push -f`: every `trunk/advance` answers `409`, also when `main` here holds no work of its own.
+   Guess at a fix: when trunk is the remote head fetched last time, or an ancestor of it, move it.
+   Fixed after 0.0.14 ("A project keeps following a branch whose history was rewritten").
+3. **Lite mode's Postgres gone, the daemon stays.** After its server process is killed, `/healthz`
+   answers 200, `av up` says `daemon already running`, and every request ends in `500` after 30 s,
+   until a restart. The same after an `av down` interrupted while an agent waits for work, then
+   `av up`: the old daemon stops the new one's server as it ends.
+   Fixed in #248: the daemon looks every 2 s and starts it again, or ends with an error when it cannot.
+4. **A dream can hide a record about code that is not on `main` yet, for good.** The verdict is
+   `outdated`, since the code is not there. When the code lands, the record stays hidden and no later
+   dream is handed it, for its verdict holds no hash of the code. `av verdict retract` brings it back.
+   Fixed after 0.0.14 ("A dream no longer hides a note because its code is not on `main` yet").
+5. **Two records named duplicates of each other are both hidden.** A verdict's canonical record is
+   checked when it is proposed, not when it is agreed to.
+   Fixed after 0.0.14 ("Two notes that say the same are never both hidden").
+6. **One bad character in the dream agent's JSON throws the run away.** `read_output` fails before the
+   round that would let the agent correct it.
+   Fixed after 0.0.14 ("One bad character no longer costs a whole dream").
+7. **An anchor the repository cannot match is stored without a word.** An absolute path, `./app.py`, a
+   path relative to a subdirectory, or a file `main` lacks: the note is in the session's pack and in
+   search, but not shown when its file is read.
+   Fixed after 0.0.14 for all but a file `main` lacks ("Notes on code in any language").
+8. **Only `.py`, `.ts`, `.tsx` and `.rs` symbols are indexed**, so an anchor on a symbol of any other
+   language reads `(anchor_stale)` from its first minute, and a change of that code is never noticed.
+   Fixed after 0.0.14 ("Notes on code in any language").
+9. **A moved file's records are not shown when it is read** at its new path. They stay in packs, as
+   `(anchor_stale)`.
+   Fixed after 0.0.14 for reading the file ("A moved file keeps its notes"). Open: packs, the
+   memory map and dreams still take the code as gone, so a dream may call such a record outdated.
+10. **A lost or empty Qdrant is not noticed.** The next write makes the collections again, with that
+    one point; packs lose the older records found by meaning until someone runs `av reindex`.
+    Embedding failures are only in `outbox.last_error`, never in the log. *Fixed: the daemon
+    compares it with Postgres at its start and every 10 minutes, and fills it again. Failures are still
+    not in the log.*
+11. **`av reindex` runs inside its request.** With a slow embedder the CLI gives up after 300 s; the
+    worker's advisory lock then stays on a pooled connection, and the queue stands still for a while.
+    *Fixed: it runs on a task of its own, and the CLI polls it.*
+12. **Commits made after the first `av init` or `av login` are not mined.** Only those two call `seed`.
+    Fixed after 0.0.14 ("Commits that arrive later become notes too").
+13. **`av import claude-mem` reads the newest 500** and does not say that there are more. *Fixed:
+    it says how many and the `--limit` that reads them.*
+14. **A batch that fails half way does not name what was not stored** (`av record --json`), so an agent
+    that sends it again stores the first ones twice. *Fixed: it names what is stored and what is
+    not.*
+15. **Two repositories whose directories share a name share one memory.** The name decides; the two
+    `origin` addresses are not compared. *Fixed by comparing commits, not addresses: one that
+    shares none is another project. A folder `av login` bound to the wrong project before that
+    stays bound until `av login` runs there again.*
+16. **After an update the old daemon keeps running.** `av up` says `daemon already running` without
+    naming the older version or `av down`. *Fixed: `av up` replaces an older daemon it started.*
+17. **A record with tens of kilobytes of one unbroken word slows packs** (70 KB: 0.5 s to 12 s in a
+    debug build). The tokenizer's merge is quadratic there; a cut text would do for counting.
+18. **The pre-read hook does not say how many records it left out** (9 of 26 shown, no line on the 17).
+
+- **Status.** Open.
+
+## 2026-12-23: the daemon guesses which code a note without a task is about
+
+- **Where.** `memory::settle` (`crates/margincode-daemon/src/memory.rs`), called when an advance
+  moves main.
+- **Seen.** A record is hashed at main, not at the code in the agent's checkout, which the daemon
+  never sees. `settle` takes the first change main brings to the file within a day as that code. By
+  reading: a record about code that main already had, which someone else changes within the day, is
+  not marked by that change (the next one marks it); one whose own push comes after somebody
+  else's change to the same file, or more than a day later, is still marked by its own push. And a
+  record written in the seconds between main moving and its index following can be hashed over the
+  wrong lines, as before.
+- **Guess.** `av record` runs in the checkout: if it sent the hash of the anchored code there, the
+  daemon could compare instead of guessing. MCP callers have no such place to read from.
+- **Status.** Open.
+
+## 2026-12-17: a verdict on one record can quote another record's held words
+
+- **Where.** The verdict routes (`GET /v1/repos/{repo}/verdicts`, `GET /v1/verdicts/{id}`,
+  `GET /v1/dreams/{id}`, the answers of a proposal, a review and a retraction;
+  `crates/margincode-daemon/src/dream.rs`, `verdict_json`), pull request 225, found in review.
+- **Seen.** A verdict's words are shown as `(held for a person)` only while the verdict's own
+  record is held (`VerdictRow::record_held`). A dream's verdict on record A whose evidence quotes
+  record B (a dream can write such a quote for a conflict) still shows B's words on those routes
+  after B is held. Not observed in use.
+- **Ruled out.** Nothing tried.
+- **Guess.** Resolving the records an evidence entry names at read time, and holding its quote
+  when any of them is held, would close it.
+- **Status.** Open.
+
+## 2026-12-17: a client that stops reading holds a repository's export permit
+
+- **Where.** `GET /v1/repos/{name}/export` (`crates/margincode-daemon/src/export.rs`, `Permit`),
+  pull request 223, found in review.
+- **Seen.** The permit is given back when the answer's stream ends, fails or is dropped. A client
+  that keeps the connection open and stops reading leaves the stream pending on a full socket
+  buffer, so every other export of that repository answers `429` until the connection closes.
+  The `429` carries no `Retry-After`. Not reproduced with a real stalled client.
+- **Ruled out.** A client that goes away frees it (`a_second_export_of_a_repository_waits_for_the_first_to_end`).
+- **Guess.** A time limit on each page write (dropping the stream when a write does not finish in
+  time) would bound it; `Retry-After` on the `429` would tell a script when to try again.
+- **Status.** Open.
+
+## 2026-12-16: every page of `av export` sorts all of a repository's records again
+
+- **Where.** `GET /v1/repos/{name}/export` (`crates/margincode-daemon/src/export.rs`,
+  `PgStore::export_records`), on the `notes-export` branch, found in review.
+- **Seen.** Each page runs `... WHERE t.repo = $1 AND (r.created_at, r.id) > (...) ORDER BY
+  r.created_at, r.id LIMIT n`. `records` has no index on `(created_at, id)` (only `task_id`,
+  `supersedes` and the text search), so each page reads and sorts the repository's records: an
+  export of N records in pages of P costs about N/P full sorts. Not measured.
+- **Ruled out.** The page size cannot go below 50 (`MIN_PAGE`, default 500), so a caller can no
+  longer ask for one sort per record.
+- **Guess.** An index on `records (created_at, id)` would let each page start where the last one
+  ended. It needs a migration, and another open change holds the next number, so it should come
+  with the next migration rather than one of its own.
+- **Status.** Open.
+
+## 2026-12-16: two `margincode-bench` isolation tests failed once under load
+
+- **Where.** `cargo test --workspace --no-fail-fast -j 2` on the `av pr-check` branch at 33bb20c
+  (`crates/margincode-bench/tests/isolation.rs`, assertions at lines 580 and 1328).
+- **Seen.** `a_session_cannot_read_the_grading_files_or_an_earlier_session`: "every route was
+  tried", left 32, right 51. `the_preflight_names_an_open_earlier_run_directory_and_the_fix`:
+  "the probe as user nobody failed (signal: 9 (SIGKILL))". Another agent's build shared the 4
+  CPUs. The rest of the run was green.
+- **Ruled out.** Rerun alone (`cargo test -p margincode-bench --test it isolation::`): 16 of 16
+  passed. The branch does not touch `margincode-bench`.
+- **Cause.** Two test runs on one machine. The end of a session kills every process of the agent's
+  user (`AgentUser::kill_processes`), here `nobody`, the other run's too. Three copies of
+  `isolation::` at once: two of them failed, with this message. Alone under heavy load: 190 of 190.
+- **Status.** Fixed 2026-12-25: `common::serial` holds a lock across the runs on a machine, and
+  `with_an_agent_user_the_plan_says_what_stays_open`, which ran as `nobody` beside the others, takes
+  it too.
+
+## 2026-12-16: a scrubbed copy keeps a dangling `refs/remotes/origin/HEAD`
+
+- **Where.** `runner::scrubbed_copy` (the git arms' and replay's working copy), seen with
+  `git fsck --full` in a copy made by hand with the same commands, and in a draft of
+  `replay::a_copy_of_a_shared_clone_holds_no_later_commit`.
+- **Seen.** `error: refs/remotes/origin/HEAD: invalid sha1 pointer 0000000000000000000000000000000000000000`,
+  exit 2. `rev-list --all` lists only `base`; checkout, status and the tests work.
+- **Ruled out.** Not the alternates change: a plain clone without alternates shows it too.
+- **Guess.** `update-ref -d` on the symbolic `refs/remotes/origin/HEAD` deletes its target, and
+  `remote remove origin` leaves the symref file behind. It names the source's default branch,
+  nothing more.
+- **Status.** Open.
+
+## 2026-12-16: `isolation::a_session_cannot_read_the_grading_files_or_an_earlier_session` failed once under load
+
+- **Where.** `cargo test --workspace --no-fail-fast` on the `replay` branch at 78996c9
+  (`crates/margincode-bench/tests/isolation.rs`, the assertion at line 484).
+- **Seen.** `av r1: both hooks fired`: `hook-count` held `["session-start"]`, not
+  `["session-start", "post-edit"]`. One failure in one full run, with another agent's build
+  sharing the 4 CPUs; the other 2069 tests passed. Rerun alone: passed in 13.1 s.
+- **Ruled out.** The branch changes only the git arms (`changed_files` after a baseline, cold or
+  notes session); the failing assertion is about an av arm's hooks.
+- **Cause.** Most likely the one of the entry "two `margincode-bench` isolation tests failed once under
+  load" above: the other run killed this session's hook. This assertion was not seen failing again.
+- **Status.** Fixed with it, 2026-12-25.
+
+## 2026-12-15: `swarm::a_slow_checkpoint_never_overwrites_a_newer_head` failed once under load
+
+- **Where.** `cargo test --workspace --no-fail-fast` on PR 202's branch at d61fb8d
+  (`crates/margincode-daemon/tests/swarm.rs`, the assertion at line 346 then).
+- **Seen.** One failure in one full run, while the disk was nearly full and other builds shared
+  the 4 CPUs; the rest of the run was green. Rerun alone five times after the next commit: five
+  passes, about 1.7 s each.
+- **Ruled out.** Not reproduced alone. PR 202 does not change the checkpoint path; it only sends
+  the memory task (merged, no workspace) to its own reconcile.
+- **Not the timing (2026-12-25).** The assertion that failed there says that both checkpoints were
+  accepted, and the test passes with the second one 0 to 1,500 ms after the first, so in either order.
+  The whole program passed under heavy load (856 tests, twelve busy loops on 4 CPUs).
+- **Guess.** The nearly full disk: a write that failed. The message was not kept.
+- **Status.** Not reproduced.
+
+## 2026-12-12: `av why` and `av expand task:` list superseded records with no mark
+
+- **Where.** `av why path:line` (`derived::why`, the MCP `why` tool) and `av expand task:<slug>`
+  (`Packer::expand`), release 0.0.8, found after #179.
+- **Seen.** Both list a task's records, superseded ones included, each line as if it were live,
+  so an agent can read a corrected record as the current one.
+- **Ruled out.** Nothing else tested.
+- **Guess.** None.
+- **Status.** Fixed in #180: each superseded
+  record's line ends `(superseded by rec:<id>)`, the newest record of its chain
+  (`margincode_pack::newest_superseder`, the walk #179 added), and `GET /v1/repos/{r}/why` gives
+  it `superseded_by_latest`. Tests:
+  `pack::expanding_a_task_marks_its_superseded_records`,
+  `pack::expanding_a_task_with_a_supersede_cycle_still_answers`,
+  `api::why_marks_a_superseded_record_with_the_live_one`, `mcp::why_marks_a_superseded_record`,
+  `history::mined_records_reach_agents_below_their_own_and_why_names_the_commit`,
+  `repo_add_mines_history_and_why_names_the_mined_commit` (cli).
+
+## 2026-12-12: `av validate` snapshots whatever the validation command wrote into the workspace
+
+- **Where.** `av validate -- python3 -m unittest ...` then `av submit` and `av merge`, release
+  0.0.8, seen while writing `examples/relay`.
+- **Seen.** In a repo with no `.gitignore`, `python3 -m unittest` left `__pycache__/*.pyc` in the
+  workspace. `av validate` snapshotted them, `av submit` listed them among the changed files, and
+  the merge put them on `main`.
+- **Ruled out.** Nothing else tested. The examples now ship a `.gitignore` with `__pycache__/`.
+- **Guess.** The snapshot after a validation takes every file in the workspace and applies no
+  ignore rules.
+- **Status.** Fixed in #178. The guess was half
+  right: the snapshot already honoured a repo's `.gitignore`; what was missing was a default
+  list. A snapshot and a remote checkout's `.git/info/exclude` now leave out `__pycache__/`,
+  `*.pyc`, `node_modules/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/` and `.DS_Store` at
+  any depth, beside `/.av-task` and `/target/` (`margincode_core::taskfile::AGENT_IGNORES`).
+  Tracked files stay tracked; a repo's `.gitignore` re-includes one. Tests:
+  `vcs::regenerated_output_is_never_snapshotted_even_without_a_gitignore`,
+  `api::a_validation_commands_bytecode_never_reaches_main`.
+
+## 2026-12-12: `av expand` on a superseded record gives no sign that it was superseded
+
+- **Where.** `av expand <id>` and the context pack, release 0.0.8, seen while writing
+  `examples/wrong-note`.
+- **Seen.** `av expand rec:<id>` on a superseded record prints it exactly as a live one, with no
+  mark that a newer record corrects it. The pack shows the correcting record without saying it
+  corrects one. Only the records API's `superseded_by` field shows the link.
+- **Ruled out.** Nothing else tested.
+- **Guess.** None.
+- **Status.** Fixed in #179 for `av expand`: an expansion of a superseded record (CLI, MCP
+  `expand`, `GET /v1/tasks/{id}/items/{item}`) leads with `superseded by rec:<id>: <summary>`,
+  naming the newest record of its chain, then the old text (`Packer::superseded_line`). Tests:
+  `pack::expanding_a_superseded_record_names_the_newest_live_one_first`,
+  `pack::expanding_a_record_in_a_supersede_cycle_still_answers`,
+  `api::expanding_a_superseded_record_leads_with_the_live_one`,
+  `mcp::the_record_tool_corrects_a_record_by_the_handle_a_pack_prints`. Still open: the pack shows
+  the correcting record without saying it corrects one.
+
+## 2026-12-12: `av search backoff` finds no record when the records say `retry.backoff`
+
+- **Where.** `av search`, release 0.0.8, seen while writing `examples/wrong-note`.
+- **Seen.** A record whose summary says `retry.backoff` is not found by `av search backoff`.
+  `av search capped` and `av search retry` do find it.
+- **Ruled out.** Nothing; the cause was not checked.
+- **Guess.** Full-text tokenising keeps `retry.backoff` as one token.
+- **2026-12-23.** The guess is right: `backoff` and `retry.backoff` are different lexemes, and so are
+  `billing.py` and `src/billing.py`. When no record has every word, a search now answers records
+  with some of the words, so `av search "why is the retry backoff capped"` finds it (44 of 52
+  queries over 20 notes, 30 before); `av search backoff` still does not. Splitting the records'
+  text at `.`, `/`, `_` and `-` as well finds 48 of the 52: a second `tsvector` column (a
+  migration), or computed in that second search only (about 0.06 s per 1,000 records).
+- **Status.** Open for a single word that a record has only inside a dotted name or a path.
+
+## 2026-12-12: a handoff record appears in the pack as raw JSON, empty fields included
+
+- **Where.** `av context` (the pack's "Decisions & dead ends"), release 0.0.8, seen while writing
+  `examples/relay`.
+- **Seen.** After `av handoff --done ... --remaining ...`, the pack lists the record as
+  `- rec:0d676509 handoff: a test for punctuated titles`, followed by the line
+  `{"done":"slugify strips punctuation inside words","remaining":"a test for punctuated titles","broken":"","questions":""}`.
+  The `broken` and `questions` fields are empty and still printed.
+- **Ruled out.** Nothing tested.
+- **Guess.** None.
+- **Status.** Open.
+
+## 2026-12-12: there is no command or API route to remove a repo from a daemon
+
+- **Where.** `av repo add`, release 0.0.8, seen while writing `examples/relay` and
+  `examples/wrong-note`.
+- **Seen.** Both example scripts register a repo under a new name. Run against an existing daemon,
+  the repo stays registered after the run; the scripts say so at the end ("av has no command to
+  remove a repo").
+- **Ruled out.** Nothing else tested.
+- **Guess.** None.
+- **Status.** Open.
+
+## 2026-12-05: an MCP agent in a checkout is told the daemon's workspace path
+
+- **Where.** `crates/margincode-daemon/src/mcp.rs`, the `get_context`, `start_task` and
+  `claim_task` tools; also the answer of `POST /v1/tasks/{id}/handoff` (`av handoff`). Seen while
+  adding `remote_checkout` to packs and bundles (the pack named the daemon's path to an agent
+  whose checkout is on another machine, open since #146).
+- **Seen.** By reading the code, not in a run: the CLI now says when it works in a checkout (its
+  `.av-task` has `remote`) and the pack names the checkout. An MCP call sends nothing like it, so
+  an agent that cloned its task (`av remote clone`, as `docs/reference.md` tells an MCP agent to)
+  and asks `get_context` is still told `Workspace: <the daemon's path>` and, for a sparse
+  workspace, `Not on disk: …`, which is not true of its checkout. `av handoff` from a checkout
+  prints a bundle with the daemon's path too.
+- **Ruled out.** A signal the daemon already has: an MCP session that holds no task uses its
+  agent's one open task (`agents_open_task`), which is as true of a task started by the CLI in
+  the daemon's workspace as of one in a checkout; a remote checkpoint (`?base=`) stores nothing
+  that says where the next caller works, and one task may have both kinds of caller. Nothing was
+  added for MCP.
+- **Guess.** A `remote_checkout` argument on `get_context` that the agent sets, or a session
+  header `av remote clone` prints for the agent's MCP config; and the flag in the handoff body.
+- **Status.** Fixed on `mcp-remote-workspace`, not yet merged: `get_context`, `start_task` and
+  `claim_task` take `checkout: true` from the agent (passed on as `remote_checkout`), and the
+  bodies of `POST /v1/tasks/{id}/handoff` and `/claim` take `remote_checkout`, which `av handoff`
+  sets in a checkout. With it, the `start_task` and `claim_task` answers' first line is
+  `workspace: your checkout`. The MCP `handoff` tool takes no `checkout` (its bundle is read by
+  the agent that leaves).
+
+## 2026-12-05: a remote checkout outside the repository does not use the stored login
+
+- **Where.** `crates/margincode-cli/src/login.rs` (`resolve`, `bound`), with `av task start
+  --checkout DIR` or `av remote clone TASK DIR`; noticed while writing `av login` (#147).
+- **Seen.** By reading the code, not in a run: `av login` binds the git root of the repository
+  it runs in, and an `av` run finds its address through the nearest parent directory bound in
+  `credentials.json`. A checkout made in a directory outside that repository has no bound
+  parent, so `av` and the hooks there use `http://127.0.0.1:7420` and no token, unless
+  `AV_URL` (and the stored token for that address) or `AV_TOKEN` is set. A checkout made inside
+  the repository is under its binding and works.
+- **Ruled out.** Nothing tested yet.
+- **Guess.** When `--checkout` or `remote clone` runs with a stored login, bind the new
+  checkout's directory to the same address.
+- **Status.** Open.
+
 ## 2026-12-02: a token that is not a valid header value is printed in the error
 
 - **Where.** `crates/margincode-cli/src/client.rs`, `Client::request` (`Authorization: Bearer
@@ -23,6 +443,13 @@ the suspected cause, marked as a guess; the status.
   `AV_CALLER`) before any request, and refused by name only. The same change found `av init`
   printing the token in the `claude mcp add` command it shows when the Claude Code CLI is
   missing or the command fails; it now shows `$AV_TOKEN` there.
+- **Status, follow-up (#161).** Closed the remaining token-leak paths added with `av login`:
+  stored tokens in `credentials.json` (on normal commands and `av logout`) and tokens returned by
+  `av login` now pass `client::stored_token` before reaching `ureq` or disk, `Client::request`
+  validates headers as defense-in-depth, and `Client::finish` scrubs any transport error detail.
+  Covered by `no_cli_error_command_or_login_path_prints_a_token` across `credentials.json`,
+  `av logout`, `av login` and `av --help`, and on Unix by
+  `init_for_every_agent_prints_no_token_and_env_configs_hold_none` for `av init` with every agent.
 
 ## 2026-11-28: a hook in a remote checkout waits for the checkout's lock without a limit
 
@@ -38,7 +465,10 @@ the suspected cause, marked as a guess; the status.
   come on top; the change that added them kept to the hook path and did not touch `remote.rs`.
 - **Guess.** A deadline for `lock` in the hook path (try for the hook's budget, then skip the
   checkpoint with one line on stderr); the next edit's hook checkpoints the same changes.
-- **Status.** Open.
+- **Status.** Fixed in #152: `remote::lock` takes `client`, bounds its wait on `.git/av-lock` to
+  the hook's remaining budget, counts the wait against that budget (`Client::charge_budget`), and
+  gives up with a `checkout lock` message once the budget expires. Tested by
+  `remote_hook_gives_up_on_a_held_checkout_lock_within_its_budget`.
 
 ## 2026-11-28: `av-wrap.sh` waits up to 300 s twice on a daemon that does not answer
 
@@ -53,7 +483,11 @@ the suspected cause, marked as a guess; the status.
   their timeouts.
 - **Guess.** The wrapper could run `av context` under a limit of its own (a budget like the
   session-start hook's), or the CLI could take an opt-in overall timeout from the environment.
-- **Status.** Open.
+- **Status.** Fixed in #152: `Client` reads an opt-in per-request `AV_TIMEOUT_SECS`, and
+  `av-wrap.sh` bounds `av context` and `av checkpoint` with `AV_WRAP_TIMEOUT_SECS` (default 15 s;
+  takes precedence over `AV_TIMEOUT_SECS`), prints what failed and where, forwards warnings on
+  success, and skips `av checkpoint` when `av context` times out. Tested by
+  `av_wrap_bounds_its_wait_once_on_a_silent_daemon_and_names_it`.
 
 ## 2026-11-25: the daemon's git ran a remote's hooks with the daemon's environment
 
@@ -281,7 +715,11 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** A conflict-only gap: the same holds for `disputed`, so these places were left as
   they are to keep the two consistent.
 - **Guess.** These views predate verdicts and were never passed `Origins`.
-- **Status.** Open.
+- **Status.** Fixed in #151: shared `margincode_core::standing::verdict_marks`
+  (and `verdict_mark_from_json`) now formats disputed and overruled marks for packs,
+  `av expand task:<slug>` (which also shows origin labels matching packs and `rec:` expansion),
+  `av search`, MCP `search_history`, `av why`, and MCP `why` (`derived::why` attaches `verdict`
+  and `overruled` via `api::attach_verdicts`). Tests cover every place.
 
 ## 2026-11-24: a first pack for a change to packs named no file of the packer
 
@@ -410,9 +848,10 @@ the suspected cause, marked as a guess; the status.
   5.5 s each), and the next full run passed.
 - **Ruled out.** The branch's own changes: none touches the swarm loop, the merge queue or a
   task's states.
-- **Guess.** Timing under load: the full run has many test binaries on one Postgres, and the test
-  stops waiting before the landing is done.
-- **Status.** Open; seen once.
+- **Cause.** Each of the test's two agents left after four empty seconds, also while the other was
+  still at a task that it would have to review. With one agent held up for 6 s it failed every time,
+  as seen here.
+- **Status.** Fixed 2026-12-25: they leave when everything is merged, or after a minute with nothing.
 
 ## 2026-11-23: the retrieval benchmark is not repeatable run to run
 
@@ -464,7 +903,10 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing; the retrieval benchmark has no records, so it does not reach this.
 - **Guess.** A tie-break on something both stores share (created time, then the summary) would
   make it repeatable; a ranking change, not made here.
-- **Status.** Open.
+- **Status.** Fixed in #150: equal `ts_rank` ties now order newest first
+  (`r.created_at DESC`), then by summary (`r.summary COLLATE "C"`), with `r.id` only as a final
+  fallback (`outbox::fts_equal_rank_ties_order_newest_first_then_by_summary`, failed on the old
+  order).
 
 ## 2026-11-23: a pack rebuilt because main moved refers back to the pack it threw away
 
@@ -477,7 +919,9 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing: no test builds a pack while main moves.
 - **Guess.** The first build's ledger write should not happen (or be undone) when its pack is
   discarded. A change to the packer or the daemon's pack path, not made here.
-- **Status.** Open.
+- **Status.** Fixed in #155: `Packer::build_uncommitted` defers session
+  ledger and receipt writes until `Packer::commit`, and `pack_for_task` commits only the pack it
+  returns. Tested by `swarm::a_pack_rebuilt_when_main_moves_does_not_reference_the_discarded_pack`.
 
 ## 2026-11-23: two test-path rules, the packer's and the benchmark's
 
@@ -553,7 +997,9 @@ the suspected cause, marked as a guess; the status.
   starts outside it. The pack or the messages could name the `task_id` for MCP callers (a change
   to the hook text), and the `shell` `create.before` hook (entry above) could give the model's
   shell `AV_URL`, `AV_AGENT` and `AV_TOKEN`.
-- **Status.** Open.
+- **Status.** The MCP half is fixed by #142 (seen again in a checkout on 2026-12-04: a session
+  that named its agent and holds no task now uses that agent's one open task). Open: `av record`
+  from the model's shell under OpenCode.
 
 ## 2026-11-22: OpenCode's automatic compaction is untested with the plugin
 
@@ -644,7 +1090,10 @@ the suspected cause, marked as a guess; the status.
   container (the host's load was not recorded). The other 176 tests of the binary
   passed. The same build's run before it passed, and five runs of the test alone passed (each
   about 5.8 s).
-- **Status.** Open.
+- **Status.** Fixed in #159: `validate_waits_for_a_free_build_slot_on_the_host` now reads
+  `child.stderr` until `"all 1 build slots on this host are in use; waiting"` arrives before
+  checking that nothing built and releasing the held slot, removing the 1.5 s sleep. Passed 100
+  consecutive runs under load and verified to fail when build-slot waiting is bypassed.
 
 ## 2026-11-21: the installer and the formula install on a glibc that is too old
 
@@ -653,8 +1102,14 @@ the suspected cause, marked as a guess; the status.
 - **Seen.** The archive's sum matched and the three binaries were linked; `margincode --version`
   then stopped with ``version `GLIBC_2.39' not found``. `scripts/install.sh` makes no check
   either. On Ubuntu 24.04 (glibc 2.39) both work.
-- **Status.** Open; `docs/install.md` now states the requirement. The installer could read
-  `ldd --version` and say so before it downloads.
+- **Seen again 2026-12-23** with 0.0.12 on Ubuntu 22.04, Debian 12 and Amazon Linux 2023. Past
+  that error, lite mode's Postgres stopped on Ubuntu 22.04 and Amazon Linux 2023 too: the bundle's
+  own `lib/libstdc++.so.6` needs `GLIBC_2.36`. With that one file renamed it runs with the system's.
+- **Status.** Fixed in #242: the release builds in a manylinux_2_28 container, both installers run
+  `margincode --version` before they replace anything, and the daemon sets the bundled
+  `libstdc++.so.6` aside when Postgres cannot run with it. Still open: on AlmaLinux 9 the system's
+  `libstdc++` is too old for the bundle's ICU (`GLIBCXX_3.4.30`), so lite mode needs
+  `AV_DATABASE_URL` there.
 
 ## 2026-11-21: a local build of the lite image fails with 401 when no token is given
 
@@ -677,7 +1132,10 @@ the suspected cause, marked as a guess; the status.
 - **Seen.** `margincode-daemon --version` printed "lite mode: embedded postgres started" and
   "margincode-daemon ready", and was still running when `timeout 25` ended it: the daemon reads
   no arguments. `margincode --version` and `av --version` print the version.
-- **Status.** Open.
+- **Status.** Fixed in #157: `margincode-daemon` now handles `--version`/`-V` and
+  `--help`/`-h` before reading `Config::from_env()` or opening a database or port, and rejects
+  unexpected arguments with exit code 2. Tested by
+  `serve::daemon_version_and_help_exit_without_opening_db_or_port`.
 
 ## 2026-11-21: a file whose line endings changed lists every symbol of the file as changed
 
@@ -734,7 +1192,10 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing yet.
 - **Guess.** The flags were not wired into `records_at` when it was written; not checked in its
   history.
-- **Status.** Open.
+- **Status.** Fixed in #154: `assemble::record_flags` shares anchor resolution
+  and hash comparison with `AnchorCtx::standing`, and `Packer::records_at` passes the computed
+  `stale` and `changed` flags (using `origins.judged`) into `record_texts`. Tested by
+  `pack::records_at_shows_changed_and_stale_flags_matching_the_pack`.
 
 ## 2026-11-20: the MCP `record` tool still refuses a summary over 200 characters
 
@@ -747,7 +1208,10 @@ the suspected cause, marked as a guess; the status.
 - **Ruled out.** Nothing: whether MCP agents send overlong summaries and retry on the refusal
   has not been measured.
 - **Guess.** If they do, the same `margincode_core::fit_summary` could serve the tool.
-- **Status.** Open.
+- **Status.** Fixed in #156: MCP `record`, `submit` inline `records`, and `post_review`
+  `findings` now fit overlong summaries with `margincode_core::fit_summary` before `check_sizes`
+  runs (preserving the 64 KiB body cap), and `record` notes the fit in its reply. Tested by
+  `mcp::mcp_record_submit_and_post_review_fit_overlong_summaries`.
 
 ## 2026-11-20: the dreamed-arm bench test passes in 0 s without `av` or `jq`
 
@@ -827,7 +1291,13 @@ the suspected cause, marked as a guess; the status.
   `SessionStart`, `PostToolUse` and `Stop`; `pre-read` could hand over its records only in a
   `reason` beside a decision it would have to make for the user. Not built
   because nothing here can run `agy` to check it.
-- **Status.** Open. `av init --for antigravity` installs no hooks.
+- **Status.** Fixed in #153: `av hook` detects Antigravity's camelCase
+  stdin (`conversationId` / `hookEventName`) and emits `injectSteps` (`SessionStart`), `{}`
+  (`PostToolUse`), and `{"decision": "continue", "reason": …}` / `{}` (`Stop`, honoring
+  `continuationActive` and `USER_CANCELED`/`ERROR`); `av init --for antigravity` installs those
+  three hooks under `"av"` in `~/.gemini/config/hooks.json` (with `cmd /c` syntax on Windows) and
+  `av uninstall` removes them. `PreToolUse` stays omitted because Antigravity requires a permission
+  decision with no context-only field.
 
 ## 2026-11-19: a Workers Builds preview failed with "preview already exists"
 
@@ -1081,9 +1551,12 @@ the suspected cause, marked as a guess; the status.
 - **Guess.** `av.exe` is a Windows program and Git Bash converts paths only for arguments it
   recognises as paths; with `MSYS_NO_PATHCONV=1` (which `docs/reference.md` recommends for `/import/...`)
   it converts none.
-- **Status.** Documented in #60 (F2, F13): `docs/reference.md` says Git Bash converts only
-  arguments and that a Windows program needs `C:/...` (`cygpath -m`). `av` still reads such a path
-  as given.
+- **Status.** Fixed in #160: on Windows, `av` converts Git Bash drive paths (`/c/...`, `/d`)
+  to Windows drive paths (`C:/...`, `D:/`) for local file and directory arguments (`--json FILE`,
+  `--path FILE`, `--checkout DIR`, `remote clone DIR`, `--also-read DIR`, `--work-dir DIR`) when
+  the literal path does not exist, via the pure helper `from_git_bash_path` /
+  `resolve_local_path`. Tested cross-platform by
+  `git_bash_drive_paths_convert_for_windows_and_leave_other_paths_alone`.
 
 ## 2026-11-17: a checkpoint during another task's start took 2.2 s once
 
@@ -1102,4 +1575,56 @@ the suspected cause, marked as a guess; the status.
   second. Widening all of `bench/results/` made each checkpoint 4.2 s.
 - **Guess.** The snapshot walks every widened file on disk; a path that a sparse pattern already
   covers could skip the walk.
+- **Status.** Open.
+
+## 2026-12-24: a timing test failed once beside two other suites
+
+- **Where.** `rule_check::tests::many_long_wildcard_gitignore_lines_stop_at_the_byte_cap_fast`
+  (`crates/margincode-cli/src/rule_check.rs`), on a 4-core Linux container running three test
+  programs at a time.
+- **Seen.** It took 8.6 s and failed its time limit. The program it is in passed three times in a row
+  on the idle machine, in about 2 s each.
+- **Guess.** The machine was busy; the limit is on wall-clock time.
+- **Status.** Open.
+
+## 2026-12-25: linking names takes most of a big repository's import
+
+- **Where.** `PgIndex::index_paths` (`rebuild_edges`), release build, 4 cores, one fresh database
+  per run, 200 files per batch.
+- **Seen.** webpack 5's `lib` (988 `.js` files, 17 MB): parsing 1.6 s, the whole index 88.6 s,
+  12,720 symbols, 355,471 links; the five batches took 5, 6, 10, 23 and 43 s. The same files named
+  `.tsx`: 86.6 s. This repository's `crates/` (265 files, 6 MB): 1.2 s and 40.2 s, 238,209 links.
+  Smaller packages: eslint's `lib` (396 files) 1.0 s, axios 0.15 s, express 0.04 s.
+- **Ruled out.** The language: `.js` and `.tsx` cost the same.
+- **Cause.** Each batch made every link of every symbol that mentions a name the batch defines
+  (`get`, `apply`, `constructor`), so nearly all earlier ones again, and counted a name's
+  candidates once per link.
+- **Status.** Fixed 2026-12-25: an import links once, after its last batch (`link_scope`), and an
+  edit makes only the links to names it defines or removes (`relink`). Same machine: webpack 81 s
+  to 10 s, three 91 s to 12 s, both as one repository 194 s to 31 s, about 12 µs a link in each.
+  The number of links itself grows faster than the files where many symbols share a name
+  (368,890, 565,014 and 1,586,420); `AV_INDEX_MAX_FANOUT` is the limit for that.
+
+## 2026-12-25: one changed line sends every symbol of its file to the embedder again
+
+- **Where.** `PgIndex::index_paths_inner`: a changed file's symbols are deleted and inserted, each
+  with an outbox row, whether its text changed or not.
+- **Seen.** By reading, and by counting on webpack 5.114's `lib`: an edit of
+  `lib/css/syntax-core.js` (746 symbols) is 746 texts, about 12 minutes at 60 a minute. In 10 of 16
+  npm packages counted a file has fewer than 7 symbols on average, where it does not matter.
+- **Status.** Fixed 2026-12-25: a symbol whose chunk text is the same keeps its row, and with it its
+  vector. A line added on top of webpack's `JavascriptParser.js` was 343 texts and is none.
+
+## 2026-12-25: a merge waits for a big project's reindex, and other projects' merges with it
+
+- **Where.** `flow::MERGE_LOCK` is one lock for all projects. A merge holds it while `finish_index`
+  completes main's index, and that waits for a reindex of the same project that is linking
+  (`lock_scope`).
+- **Seen.** three and webpack as one project (2,303 `.js` files, 1,586,420 links), release build, 4
+  cores: records to merge of one small task took 0.3 s beside a reindex that finds nothing
+  changed, and up to 26 s beside one that reads every file again. The merge then succeeds: the daemon
+  has no limit on that wait, `av` gives up after 300 s (`AV_TIMEOUT_SECS`), and a merge that is cut
+  off there is finished by the next pass. Read in the code, not timed: another project's merge
+  waits as long.
+- **Idea.** One merge lock per project.
 - **Status.** Open.

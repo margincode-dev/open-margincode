@@ -39,7 +39,7 @@ impl OutboxWorker {
         }
     }
 
-    /// Claims up to 32 rows and applies them in ascending id. A run of consecutive upserts is
+    /// Claims up to 32 rows and applies them in the order claimed. A run of consecutive upserts is
     /// embedded in one call; if that call fails, each of its rows is retried alone so one bad
     /// row cannot hold back the others. A row's error is recorded on that row (it is retried
     /// later with backoff) and does not stop the batch.
@@ -178,7 +178,7 @@ impl OutboxWorker {
         Ok(())
     }
 
-    /// `None` when the entity no longer exists. Otherwise its current `superseded` flag, read
+    /// `None` when the entity no longer exists or was removed. Otherwise its current `superseded` flag, read
     /// from Postgres (never from the outbox row, which may be a stale redelivery).
     async fn live_state(&self, r: &OutboxRow) -> Result<Option<bool>> {
         let row = &r.row;
@@ -188,6 +188,7 @@ impl OutboxWorker {
                     return Ok(None);
                 };
                 match self.store.get_record(id).await {
+                    Ok(rec) if rec.removed_at.is_some() => Ok(None),
                     Ok(rec) => Ok(Some(rec.superseded_by.is_some())),
                     Err(AvError::NotFound(_)) => Ok(None),
                     Err(e) => Err(e),

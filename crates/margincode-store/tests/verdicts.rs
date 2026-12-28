@@ -38,6 +38,9 @@ async fn record(s: &PgStore, summary: &str) -> Record {
             path: "app/api/handler.py".into(),
             symbol: None,
         }],
+        draft: false,
+        source: None,
+        outside: None,
     })
     .await
     .unwrap()
@@ -449,6 +452,70 @@ async fn an_old_judged_record_reaches_a_scan_that_newer_judged_ones_would_fill()
     assert_eq!(ids, [old.id, newer[0].id]);
 }
 
+/// Agreed one after the other by an older daemon, or by two reviews at once.
+#[tokio::test]
+async fn a_ring_of_duplicates_never_hides_every_one_of_them() {
+    let (_db, s) = store().await;
+    let ring = async |n: usize| {
+        let mut said = vec![];
+        for i in 0..n {
+            said.push(record(&s, &format!("said {i} of {n}")).await);
+        }
+        for i in 0..n {
+            let dup = s
+                .insert_verdict(NewVerdict {
+                    canonical: Some(said[(i + 1) % n].id),
+                    ..verdict(&said[i], "duplicate", None)
+                })
+                .await
+                .unwrap();
+            agree(&s, &dup, true).await;
+        }
+        let mut shown = vec![];
+        for rec in &said {
+            shown.push(facts(&s, rec).await.verdict.is_none());
+        }
+        shown
+    };
+    assert_eq!(ring(2).await, [false, true], "the first verdict holds");
+    assert_eq!(ring(3).await, [true, true, true]);
+}
+
+/// A record an agreed `outdated` hides is handed over beside the scan: the caller looks at its
+/// code, and it takes no other record's place.
+#[tokio::test]
+async fn hidden_records_come_after_the_scan_and_take_no_place_in_it() {
+    let (_db, s) = store().await;
+    let judge = async |rec: &Record, kind: &str| {
+        let dream = run(&s).await;
+        let v = s
+            .insert_verdict(verdict(rec, kind, Some(dream)))
+            .await
+            .unwrap();
+        end(&s, dream).await;
+        agree(&s, &v, true).await;
+    };
+    let gone = record(&s, "about a file that is gone").await;
+    let gone_too = record(&s, "about another file that is gone").await;
+    let back = record(&s, "about a file that came back").await;
+    let first = record(&s, "judged first").await;
+    let second = record(&s, "judged second").await;
+    for rec in [&gone, &gone_too, &back] {
+        judge(rec, "outdated").await;
+    }
+    for rec in [&back, &first, &second] {
+        judge(rec, "confirmed").await;
+    }
+    let ids: Vec<RecordId> = s
+        .dream_candidates("demo", "", 2)
+        .await
+        .unwrap()
+        .iter()
+        .map(|c| c.record.id)
+        .collect();
+    assert_eq!(ids, [back.id, first.id, gone.id, gone_too.id]);
+}
+
 #[tokio::test]
 async fn one_conflict_per_record_and_rule_row_until_it_is_retracted() {
     let (_db, s) = store().await;
@@ -594,4 +661,36 @@ async fn a_rule_in_force_is_one_of_this_repository_or_the_organisation_by_its_ow
         ["org:1", "art:1"],
         "a convention covers only its paths"
     );
+}
+
+#[tokio::test]
+async fn a_verdict_whose_reason_or_rule_holds_a_key_is_refused() {
+    let (_db, s) = store().await;
+    let rec = record(&s, "the client reads its token from the environment").await;
+    let key = format!("{}_{}", "ghp", "aB3".repeat(12));
+    let reason = format!("it should use {key}");
+    let e = s
+        .insert_verdict(NewVerdict {
+            reason: &reason,
+            ..verdict(&rec, "disputed", None)
+        })
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("a GitHub token"), "{e}");
+    let e = s
+        .insert_verdict(NewVerdict {
+            convention: Some(margincode_store::Promoted {
+                text: format!("tokens look like {key}"),
+                scope_glob: "**".into(),
+            }),
+            ..verdict(&rec, "promote", None)
+        })
+        .await
+        .unwrap_err();
+    assert!(!e.to_string().contains(&key[..10]), "{e}");
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM record_verdicts")
+        .fetch_one(s.pool())
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
 }

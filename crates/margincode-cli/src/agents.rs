@@ -2,13 +2,15 @@
 //! gets hooks in `~/.claude/settings.json` (`local::install_claude_hooks`). Grok Build gets the
 //! same SessionStart and Stop hooks in `~/.grok/hooks/av.json` unless that settings file already
 //! loads them (Grok runs both). OpenCode gets all four hooks from a plugin in its config dir
-//! (`plugins/av.js`, [`install_opencode_plugin`]). Codex, Gemini CLI and Cursor Agent get the
-//! MCP server only, and their agent calls `start_task` and `context` itself (or runs under
-//! `integrations/generic/av-wrap.sh`); so does Antigravity. Antigravity's and OpenCode's files
-//! hold the token itself when there is one. `mcp-json` merges the same server into any JSON file
-//! that has an `mcpServers` object (`--path`). Each writer merges into the CLI's own config file,
-//! keeps everything else in it, replaces an earlier `av` entry, and keeps the previous file as
-//! `*.bak`.
+//! (`plugins/av.js`, [`install_opencode_plugin`]). Codex gets them in `$CODEX_HOME/hooks.json`
+//! (`local::install_codex_hooks`), Cursor three of them in `~/.cursor/hooks.json`
+//! (`local::install_cursor_hooks`). Gemini CLI gets the MCP server only, and its agent calls
+//! `start_task` and `context` itself (or runs under `integrations/generic/av-wrap.sh`).
+//! Antigravity's and OpenCode's files hold the token itself when there is one. `mcp-json` merges
+//! the same server into any JSON file that has an `mcpServers` object (`--path`). Each writer
+//! merges into the CLI's own config file, keeps everything else in it, replaces an earlier `av`
+//! entry, and keeps the file as it was before av as `*.bak` ([`write_with_backup`]). Each entry's `X-Av-Agent` header is the caller's agent name (`--agent`, `AV_AGENT`),
+//! else that CLI's own (`codex`, `grok` and so on).
 
 use std::path::{Path, PathBuf};
 
@@ -23,13 +25,14 @@ pub const SERVER: &str = "av";
 pub enum Agent {
     /// Claude Code: hooks in ~/.claude/settings.json, MCP through `claude mcp add`.
     Claude,
-    /// OpenAI Codex CLI: MCP in $CODEX_HOME/config.toml (default ~/.codex).
+    /// OpenAI Codex CLI: MCP in $CODEX_HOME/config.toml (default ~/.codex), hooks in hooks.json.
     Codex,
     /// xAI Grok Build: MCP in ~/.grok/config.toml.
     Grok,
     /// Google Gemini CLI: MCP in ~/.gemini/settings.json.
     Gemini,
-    /// Cursor Agent CLI (`cursor-agent`): MCP in ~/.cursor/mcp.json, shared with the Cursor editor.
+    /// Cursor Agent CLI (`cursor-agent`): MCP in ~/.cursor/mcp.json and hooks in hooks.json, shared
+    /// with the Cursor editor.
     Cursor,
     /// Google Antigravity CLI (`agy`): MCP in ~/.gemini/config/mcp_config.json.
     Antigravity,
@@ -50,6 +53,20 @@ impl Agent {
             Agent::Antigravity => "Antigravity",
             Agent::Opencode => "OpenCode",
             Agent::McpJson => "mcp-json",
+        }
+    }
+
+    /// The name its MCP session acts under, unless `av init` was given another.
+    pub fn session_name(self) -> Option<&'static str> {
+        match self {
+            Agent::Claude => Some("claude-code"),
+            Agent::Codex => Some("codex"),
+            Agent::Grok => Some("grok"),
+            Agent::Gemini => Some("gemini"),
+            Agent::Cursor => Some("cursor"),
+            Agent::Antigravity => Some("antigravity"),
+            Agent::Opencode => Some("opencode"),
+            Agent::McpJson => None,
         }
     }
 
@@ -84,18 +101,28 @@ fn local(m: impl Into<String>) -> CliError {
     CliError::Local(m.into())
 }
 
-/// Codex: `[mcp_servers.av] url = …` (streamable HTTP); with a token, Codex reads it from
-/// `AV_TOKEN` at start (`bearer_token_env_var`), so the file never holds the secret. Codex calls
-/// itself `codex-mcp-client` in `initialize`, so a static `http_headers` entry names it `codex`
+/// The token of an entry that names `AV_TOKEN` instead of holding its value: Grok Build and Gemini
+/// CLI expand it in a header, Codex has `bearer_token_env_var`. A login's token is in no agent's
+/// environment, so its entry holds the token and the file is then owner-only.
+pub const ENV_TOKEN: &str = "${AV_TOKEN}";
+
+fn held(token: Option<&str>) -> bool {
+    token.is_some_and(|t| t != ENV_TOKEN)
+}
+
+/// Codex: `[mcp_servers.av] url = …` (streamable HTTP). Codex calls itself `codex-mcp-client` in `initialize`, so a static `http_headers` entry names it `agent`
 /// for routing (checked against Codex CLI 0.166.0 on 2026-11-04, `integrations/codex/README.md`).
-pub fn install_codex(path: &Path, mcp_url: &str, token: bool) -> Result<()> {
-    edit_toml(path, |doc| {
+pub fn install_codex(path: &Path, mcp_url: &str, agent: &str, token: Option<&str>) -> Result<()> {
+    edit_toml(path, held(token), |doc| {
         let mut server = toml_edit::Table::new();
         server["url"] = toml_edit::value(mcp_url);
         let mut headers = toml_edit::InlineTable::new();
-        headers.insert("X-Av-Agent", "codex".into());
+        headers.insert("X-Av-Agent", agent.into());
+        if let Some(t) = token.filter(|t| *t != ENV_TOKEN) {
+            headers.insert("Authorization", format!("Bearer {t}").into());
+        }
         server["http_headers"] = toml_edit::value(headers);
-        if token {
+        if token == Some(ENV_TOKEN) {
             server["bearer_token_env_var"] = toml_edit::value("AV_TOKEN");
         }
         mcp_servers(doc)?.insert(SERVER, toml_edit::Item::Table(server));
@@ -103,55 +130,49 @@ pub fn install_codex(path: &Path, mcp_url: &str, token: bool) -> Result<()> {
     })
 }
 
-/// Grok Build: `[mcp_servers.av] url = …`; it expands `${AV_TOKEN}` in headers when it starts.
-pub fn install_grok(path: &Path, mcp_url: &str, token: bool) -> Result<()> {
-    edit_toml(path, |doc| {
+/// Grok Build: `[mcp_servers.av] url = …`; it expands [`ENV_TOKEN`] in headers when it starts.
+pub fn install_grok(path: &Path, mcp_url: &str, agent: &str, token: Option<&str>) -> Result<()> {
+    edit_toml(path, held(token), |doc| {
         let mut server = toml_edit::Table::new();
         server["url"] = toml_edit::value(mcp_url);
         // Grok sends `grok-shell-av` as its client name; the header names it for routing.
         let mut headers = toml_edit::InlineTable::new();
-        if token {
-            headers.insert("Authorization", "Bearer ${AV_TOKEN}".into());
+        if let Some(t) = token {
+            headers.insert("Authorization", format!("Bearer {t}").into());
         }
-        headers.insert("X-Av-Agent", "grok".into());
+        headers.insert("X-Av-Agent", agent.into());
         server["headers"] = toml_edit::value(headers);
         mcp_servers(doc)?.insert(SERVER, toml_edit::Item::Table(server));
         Ok(())
     })
 }
 
-/// Gemini CLI: `mcpServers.av.httpUrl` (streamable HTTP); it expands `${AV_TOKEN}` in headers.
-pub fn install_gemini(path: &Path, mcp_url: &str, token: bool) -> Result<()> {
-    let mut server = json!({ "httpUrl": mcp_url, "headers": { "X-Av-Agent": "gemini" } });
-    if token {
-        server["headers"]["Authorization"] = json!("Bearer ${AV_TOKEN}");
-    }
-    put_mcp_server(path, server)
-}
-
-/// Cursor Agent: `mcpServers.av.url` (streamable HTTP) in `~/.cursor/mcp.json`; Cursor expands
-/// `${env:AV_TOKEN}` in headers (cursor.com/docs/mcp, checked 2026-10-31 for CLI 2026.10.22).
-pub fn install_cursor(path: &Path, mcp_url: &str, token: bool) -> Result<()> {
-    let mut server = json!({ "url": mcp_url, "headers": { "X-Av-Agent": "cursor" } });
-    if token {
-        server["headers"]["Authorization"] = json!("Bearer ${env:AV_TOKEN}");
-    }
-    put_mcp_server(path, server)
-}
-
-/// Antigravity: `mcpServers.av.url` (streamable HTTP) with `headers` (`agy mcp add --header`, its
-/// `migrate-agent-settings` skill). Its docs give no environment-variable expansion there, so the
-/// token is the literal, as `claude mcp add --header` writes it, and the file is then owner-only.
-pub fn install_antigravity(path: &Path, mcp_url: &str, token: Option<&str>) -> Result<()> {
-    let mut server = json!({ "url": mcp_url, "headers": { "X-Av-Agent": "antigravity" } });
+/// Gemini CLI: `mcpServers.av.httpUrl` (streamable HTTP); it expands [`ENV_TOKEN`] in headers.
+pub fn install_gemini(path: &Path, mcp_url: &str, agent: &str, token: Option<&str>) -> Result<()> {
+    let mut server = json!({ "httpUrl": mcp_url, "headers": { "X-Av-Agent": agent } });
     if let Some(t) = token {
         server["headers"]["Authorization"] = json!(format!("Bearer {t}"));
     }
-    put_mcp_server(path, server)?;
-    if token.is_some() {
-        restrict_to_owner(path)?;
+    put_mcp_server(path, server, held(token))
+}
+
+/// Cursor and Antigravity: `mcpServers.av.url` (streamable HTTP) with `headers`, in
+/// `~/.cursor/mcp.json` or Antigravity's file (`agy mcp add --header`, its
+/// `migrate-agent-settings` skill). The token is the literal, as `claude mcp add --header` writes
+/// it, and the file is then owner-only: Antigravity's docs give no environment-variable expansion
+/// there, and Cursor expands `${env:…}` (cursor.com/docs/mcp) but, opened from the desktop, does
+/// not see a shell's `AV_TOKEN`.
+pub fn install_url_server(
+    path: &Path,
+    mcp_url: &str,
+    agent: &str,
+    token: Option<&str>,
+) -> Result<()> {
+    let mut server = json!({ "url": mcp_url, "headers": { "X-Av-Agent": agent } });
+    if let Some(t) = token {
+        server["headers"]["Authorization"] = json!(format!("Bearer {t}"));
     }
-    Ok(())
+    put_mcp_server(path, server, token.is_some())
 }
 
 /// OpenCode 2.x: `mcp.servers.av = {type: remote, url, headers}`, the shape
@@ -159,11 +180,16 @@ pub fn install_antigravity(path: &Path, mcp_url: &str, token: Option<&str>) -> R
 /// `{env:…}` in its server process, by default its background service, which does not see the
 /// shell's `AV_TOKEN`; so the token is the literal and the file is then owner-only (seen with
 /// OpenCode 2.3.2 on 2026-11-22, `integrations/opencode/README.md`).
-pub fn install_opencode(path: &Path, mcp_url: &str, token: Option<&str>) -> Result<()> {
+pub fn install_opencode(
+    path: &Path,
+    mcp_url: &str,
+    agent: &str,
+    token: Option<&str>,
+) -> Result<()> {
     let mut server = json!({
         "type": "remote",
         "url": mcp_url,
-        "headers": { "X-Av-Agent": "opencode" },
+        "headers": { "X-Av-Agent": agent },
     });
     if let Some(t) = token {
         server["headers"]["Authorization"] = json!(format!("Bearer {t}"));
@@ -174,7 +200,7 @@ pub fn install_opencode(path: &Path, mcp_url: &str, token: Option<&str>) -> Resu
              Add the entry by hand (integrations/opencode/README.md)"
         ))
     })?;
-    edit_json(path, |settings| {
+    edit_json(path, token.is_some(), |settings| {
         let mcp = settings
             .as_object_mut()
             .expect("checked by edit_json")
@@ -193,11 +219,7 @@ pub fn install_opencode(path: &Path, mcp_url: &str, token: Option<&str>) -> Resu
         }
         servers[SERVER] = server;
         Ok(())
-    })?;
-    if token.is_some() {
-        restrict_to_owner(path)?;
-    }
-    Ok(())
+    })
 }
 
 /// The OpenCode plugin that runs `av hook …` from OpenCode's plugin API.
@@ -228,24 +250,38 @@ pub fn install_opencode_plugin(config_dir: &Path, av_bin: &Path) -> Result<PathB
     Ok(path)
 }
 
-/// For a file that holds the token itself: `path` and its `.bak` become readable by the owner
-/// alone (Unix; elsewhere nothing changes).
+/// For a file that is about to hold the token itself: `path`, made empty if it is absent, and its
+/// `.bak` become readable by the owner alone (Unix; elsewhere nothing changes).
 fn restrict_to_owner(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mut bak = path.as_os_str().to_owned();
-        bak.push(".bak");
-        for p in [path.to_path_buf(), PathBuf::from(bak)] {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let failed =
+            |p: &Path, e: std::io::Error| local(format!("cannot restrict {}: {e}", p.display()));
+        if !path.exists() {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .mode(0o600)
+                .open(path)
+                .map_err(|e| failed(path, e))?;
+        }
+        for p in [backup_of(path).as_path(), path] {
             if p.exists() {
-                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))
-                    .map_err(|e| local(format!("cannot restrict {}: {e}", p.display())))?;
+                std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|e| failed(p, e))?;
             }
         }
     }
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+fn backup_of(path: &Path) -> PathBuf {
+    let mut bak = path.as_os_str().to_owned();
+    bak.push(".bak");
+    PathBuf::from(bak)
 }
 
 /// Any `mcpServers` JSON file: `mcpServers.av` is `{type: http, url, headers: {X-Av-Agent}}`.
@@ -260,12 +296,12 @@ pub fn install_mcp_json(path: &Path, mcp_url: &str, agent: &str, token: bool) ->
     if token {
         server["headers"]["Authorization"] = json!("Bearer ${AV_TOKEN}");
     }
-    put_mcp_server(path, server)
+    put_mcp_server(path, server, false)
 }
 
 /// Sets `mcpServers.av` in a JSON config file to `server`, keeping everything else.
-fn put_mcp_server(path: &Path, server: Value) -> Result<()> {
-    edit_json(path, |settings| {
+fn put_mcp_server(path: &Path, server: Value, private: bool) -> Result<()> {
+    edit_json(path, private, |settings| {
         let servers = settings
             .as_object_mut()
             .expect("checked by edit_json")
@@ -292,6 +328,7 @@ fn mcp_servers(doc: &mut toml_edit::DocumentMut) -> Result<&mut toml_edit::Table
 
 fn edit_toml(
     path: &Path,
+    private: bool,
     change: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
 ) -> Result<()> {
     let text = read_text(path)?;
@@ -302,7 +339,7 @@ fn edit_toml(
         ))
     })?;
     change(&mut doc).map_err(|e| local(format!("{}: {e}", path.display())))?;
-    write_with_backup(path, &doc.to_string())
+    write_config(path, &doc.to_string(), private)
 }
 
 /// `path`'s text; an absent file is empty. Any other read error is an error, so a file av cannot
@@ -339,13 +376,18 @@ pub fn read_json_object(path: &Path) -> Result<Value> {
     Ok(v)
 }
 
-/// Reads `path` with [`read_json_object`], changes it, writes it back.
-pub fn edit_json(path: &Path, change: impl FnOnce(&mut Value) -> Result<()>) -> Result<()> {
+/// Reads `path` with [`read_json_object`], changes it, writes it back ([`write_config`]).
+pub fn edit_json(
+    path: &Path,
+    private: bool,
+    change: impl FnOnce(&mut Value) -> Result<()>,
+) -> Result<()> {
     let mut v = read_json_object(path)?;
     change(&mut v)?;
-    write_with_backup(
+    write_config(
         path,
         &(serde_json::to_string_pretty(&v).expect("serializable") + "\n"),
+        private,
     )
 }
 
@@ -468,19 +510,40 @@ pub fn opencode_plugin_undo(config_dir: &Path) -> (PathBuf, Result<Undo>) {
     (path, undo)
 }
 
-/// Writes `text` to `path`, keeping the previous file as `<path>.bak`.
+/// Writes `text` to `path`, keeping the file as it was before av first wrote it as `<path>.bak`.
+/// So a `.bak` is made only from a file with nothing of av's in it ([`holds_avs`]), and an
+/// existing one is never written over: either way it would hold av's own output, and for a file
+/// av made from nothing there is no earlier version to keep.
 pub fn write_with_backup(path: &Path, text: &str) -> Result<()> {
+    write_config(path, text, false)
+}
+
+/// [`write_with_backup`]; with `private`, `text` holds a token, and the file is its owner's alone
+/// before the first byte is written.
+fn write_config(path: &Path, text: &str, private: bool) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|e| local(format!("cannot create {}: {e}", dir.display())))?;
     }
-    if path.exists() {
-        let mut bak = path.as_os_str().to_owned();
-        bak.push(".bak");
-        std::fs::copy(path, PathBuf::from(bak))
+    let bak = backup_of(path);
+    if !bak.exists()
+        && let Ok(before) = std::fs::read_to_string(path)
+        && !holds_avs(&before)
+    {
+        std::fs::copy(path, &bak)
             .map_err(|e| local(format!("cannot back up {}: {e}", path.display())))?;
     }
+    if private {
+        restrict_to_owner(path)?;
+    }
     std::fs::write(path, text).map_err(|e| local(format!("cannot write {}: {e}", path.display())))
+}
+
+/// Whether a config file's text already holds an entry av wrote: every hook av writes runs
+/// `av hook` (or a script in `av-hooks`, from `integrations/claude-code/install.sh`), and every
+/// MCP server entry sends `X-Av-Agent`.
+fn holds_avs(text: &str) -> bool {
+    text.contains("av hook ") || text.contains("av-hooks") || text.contains("X-Av-Agent")
 }
 
 #[cfg(test)]
@@ -502,8 +565,8 @@ mod tests {
             "model = \"gpt-5\" # mine\n\n[mcp_servers.other]\ncommand = \"x\"\n\n[mcp_servers.av]\nurl = \"http://old/mcp\"\n",
         )
         .unwrap();
-        install_codex(&path, URL, true).unwrap();
-        install_codex(&path, URL, true).unwrap();
+        install_codex(&path, URL, "codex", Some(ENV_TOKEN)).unwrap();
+        install_codex(&path, URL, "codex", Some(ENV_TOKEN)).unwrap();
         let text = read(&path);
         assert!(text.contains("model = \"gpt-5\" # mine"), "{text}");
         let doc: toml_edit::DocumentMut = text.parse().unwrap();
@@ -524,7 +587,7 @@ mod tests {
     fn codex_without_a_token_writes_the_url_and_names_itself() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("codex/config.toml");
-        install_codex(&path, URL, false).unwrap();
+        install_codex(&path, URL, "codex", None).unwrap();
         assert_eq!(
             read(&path),
             format!(
@@ -533,18 +596,72 @@ mod tests {
         );
     }
 
+    /// A login's token is in no environment, so the entry holds it, for Codex, Grok and Gemini.
+    #[test]
+    fn a_token_the_environment_lacks_is_written_into_a_file_only_its_owner_reads() {
+        type Install = fn(&Path, &str, &str, Option<&str>) -> Result<()>;
+        let each: [(&str, Install); 3] = [
+            ("config.toml", install_codex),
+            ("grok.toml", install_grok),
+            ("settings.json", install_gemini),
+        ];
+        for (file, install) in each {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(file);
+            install(&path, URL, "me", Some("t0k3n")).unwrap();
+            let text = read(&path);
+            assert!(text.contains("Bearer t0k3n"), "{text}");
+            assert!(!text.contains("AV_TOKEN"), "{text}");
+            assert!(!text.contains("bearer_token_env_var"), "{text}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600, "{file}");
+            }
+        }
+    }
+
+    /// A pipe holds the write up until someone reads it, so what is seen before that came first.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_its_owners_alone_before_a_token_is_written_into_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.unwrap().success());
+        for p in [&path, &backup_of(&path)] {
+            if p != &path {
+                std::fs::write(p, "").unwrap();
+            }
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let to = path.clone();
+        let writer = std::thread::spawn(move || write_config(&to, "Bearer t0k3n", true));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while mode(&path) != 0o600 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let before = (mode(&path), mode(&backup_of(&path)));
+        assert_eq!(read(&path), "Bearer t0k3n");
+        writer.join().unwrap().unwrap();
+        assert_eq!(before, (0o600, 0o600));
+    }
+
     #[test]
     fn codex_names_itself_in_a_static_header_with_or_without_a_token() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        for token in [false, true] {
-            install_codex(&path, URL, token).unwrap();
+        for token in [None, Some(ENV_TOKEN)] {
+            install_codex(&path, URL, "codex", token).unwrap();
             let doc: toml_edit::DocumentMut = read(&path).parse().unwrap();
             let av = &doc["mcp_servers"]["av"];
             assert_eq!(av["http_headers"]["X-Av-Agent"].as_str(), Some("codex"));
-            // the token travels through `bearer_token_env_var`, never as a header in the file
+            // the environment's token travels through `bearer_token_env_var`, not as a header
             assert!(av["http_headers"].get("Authorization").is_none());
-            assert_eq!(av.get("bearer_token_env_var").is_some(), token);
+            assert_eq!(av.get("bearer_token_env_var").is_some(), token.is_some());
         }
     }
 
@@ -552,7 +669,7 @@ mod tests {
     fn grok_puts_the_token_in_a_header_from_the_environment() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        install_grok(&path, URL, true).unwrap();
+        install_grok(&path, URL, "grok", Some(ENV_TOKEN)).unwrap();
         let doc: toml_edit::DocumentMut = read(&path).parse().unwrap();
         assert_eq!(doc["mcp_servers"]["av"]["url"].as_str(), Some(URL));
         assert_eq!(
@@ -570,7 +687,7 @@ mod tests {
             r#"{"theme":"dark","mcpServers":{"other":{"command":"x"}}}"#,
         )
         .unwrap();
-        install_gemini(&path, URL, false).unwrap();
+        install_gemini(&path, URL, "gemini", None).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         assert_eq!(v["theme"], "dark");
         assert_eq!(v["mcpServers"]["other"]["command"], "x");
@@ -585,12 +702,12 @@ mod tests {
     fn grok_names_itself_in_a_static_header_with_or_without_a_token() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        for token in [false, true] {
-            install_grok(&path, URL, token).unwrap();
+        for token in [None, Some(ENV_TOKEN)] {
+            install_grok(&path, URL, "grok", token).unwrap();
             let doc: toml_edit::DocumentMut = read(&path).parse().unwrap();
             let headers = &doc["mcp_servers"]["av"]["headers"];
             assert_eq!(headers["X-Av-Agent"].as_str(), Some("grok"));
-            assert_eq!(headers.get("Authorization").is_some(), token);
+            assert_eq!(headers.get("Authorization").is_some(), token.is_some());
         }
     }
 
@@ -598,12 +715,12 @@ mod tests {
     fn gemini_names_itself_in_a_header_with_or_without_a_token() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        for token in [false, true] {
-            install_gemini(&path, URL, token).unwrap();
+        for token in [None, Some(ENV_TOKEN)] {
+            install_gemini(&path, URL, "gemini", token).unwrap();
             let v: Value = serde_json::from_str(&read(&path)).unwrap();
             let headers = &v["mcpServers"]["av"]["headers"];
             assert_eq!(headers["X-Av-Agent"], "gemini");
-            assert_eq!(headers.get("Authorization").is_some(), token);
+            assert_eq!(headers.get("Authorization").is_some(), token.is_some());
         }
     }
 
@@ -616,7 +733,7 @@ mod tests {
             r#"{"mcpServers":{"other":{"command":"x"},"av":{"url":"http://old/mcp"}}}"#,
         )
         .unwrap();
-        install_cursor(&path, URL, false).unwrap();
+        install_url_server(&path, URL, "cursor", None).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         assert_eq!(v["mcpServers"]["other"]["command"], "x");
         assert_eq!(
@@ -626,17 +743,22 @@ mod tests {
         assert!(dir.path().join("mcp.json.bak").exists());
     }
 
-    /// Cursor interpolates `${env:NAME}` in headers (cursor.com/docs/mcp), so the file never holds
-    /// the token.
+    /// Cursor opened from the desktop has no `AV_TOKEN` to read.
     #[test]
-    fn cursor_reads_the_token_from_the_environment() {
+    fn cursor_gets_the_token_itself_in_a_file_only_its_owner_reads() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mcp.json");
-        install_cursor(&path, URL, true).unwrap();
+        install_url_server(&path, URL, "cursor", Some("t0k3n")).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         let headers = &v["mcpServers"]["av"]["headers"];
-        assert_eq!(headers["Authorization"], "Bearer ${env:AV_TOKEN}");
+        assert_eq!(headers["Authorization"], "Bearer t0k3n");
         assert_eq!(headers["X-Av-Agent"], "cursor");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[test]
@@ -648,7 +770,7 @@ mod tests {
             r#"{"mcpServers":{"other":{"command":"x"},"av":{"serverUrl":"http://old/mcp"}}}"#,
         )
         .unwrap();
-        install_antigravity(&path, URL, None).unwrap();
+        install_url_server(&path, URL, "antigravity", None).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         assert_eq!(v["mcpServers"]["other"]["command"], "x");
         assert_eq!(
@@ -664,7 +786,9 @@ mod tests {
     fn antigravity_writes_the_token_itself_only_when_there_is_one() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mcp_config.json");
-        install_antigravity(&path, URL, Some("t0k3n")).unwrap();
+        // a file from before av, so there is a `.bak`
+        std::fs::write(&path, "{}").unwrap();
+        install_url_server(&path, URL, "antigravity", Some("t0k3n")).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         assert_eq!(
             v["mcpServers"]["av"]["headers"],
@@ -675,13 +799,13 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             // as if something else had rewritten it: the `.bak` copies this mode
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-            install_antigravity(&path, URL, Some("t0k3n")).unwrap();
+            install_url_server(&path, URL, "antigravity", Some("t0k3n")).unwrap();
             for p in [path.clone(), dir.path().join("mcp_config.json.bak")] {
                 let mode = std::fs::metadata(&p).unwrap().permissions().mode();
                 assert_eq!(mode & 0o777, 0o600, "{}", p.display());
             }
         }
-        install_antigravity(&path, URL, None).unwrap();
+        install_url_server(&path, URL, "antigravity", None).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         assert!(
             v["mcpServers"]["av"]["headers"]
@@ -699,8 +823,8 @@ mod tests {
             r#"{"model":"x/y","mcp":{"av":{"type":"remote","url":"http://v1/mcp"},"servers":{"other":{"type":"local","command":["x"]},"av":{"type":"remote","url":"http://old/mcp"}}}}"#,
         )
         .unwrap();
-        install_opencode(&path, URL, None).unwrap();
-        install_opencode(&path, URL, None).unwrap();
+        install_opencode(&path, URL, "opencode", None).unwrap();
+        install_opencode(&path, URL, "opencode", None).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         assert_eq!(v["model"], "x/y");
         assert_eq!(v["mcp"]["av"]["url"], "http://v1/mcp");
@@ -718,7 +842,7 @@ mod tests {
         let path = dir.path().join("opencode.json");
         for text in [r#"{"mcp":[]}"#, r#"{"mcp":{"servers":"x"}}"#] {
             std::fs::write(&path, text).unwrap();
-            install_opencode(&path, URL, None).unwrap();
+            install_opencode(&path, URL, "opencode", None).unwrap();
             let v: Value = serde_json::from_str(&read(&path)).unwrap();
             assert_eq!(v["mcp"]["servers"]["av"]["url"], URL, "{text}");
         }
@@ -730,7 +854,8 @@ mod tests {
     fn opencode_writes_the_token_itself_only_when_there_is_one() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("opencode.json");
-        install_opencode(&path, URL, Some("t0k3n")).unwrap();
+        std::fs::write(&path, "{}").unwrap();
+        install_opencode(&path, URL, "opencode", Some("t0k3n")).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         assert_eq!(
             v["mcp"]["servers"]["av"]["headers"],
@@ -740,13 +865,13 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-            install_opencode(&path, URL, Some("t0k3n")).unwrap();
+            install_opencode(&path, URL, "opencode", Some("t0k3n")).unwrap();
             for p in [path.clone(), dir.path().join("opencode.json.bak")] {
                 let mode = std::fs::metadata(&p).unwrap().permissions().mode();
                 assert_eq!(mode & 0o777, 0o600, "{}", p.display());
             }
         }
-        install_opencode(&path, URL, None).unwrap();
+        install_opencode(&path, URL, "opencode", None).unwrap();
         let v: Value = serde_json::from_str(&read(&path)).unwrap();
         assert!(
             v["mcp"]["servers"]["av"]["headers"]
@@ -761,7 +886,9 @@ mod tests {
         let path = dir.path().join("opencode.json");
         let text = "{\n  // mine\n  \"model\": \"x/y\",\n}\n";
         std::fs::write(&path, text).unwrap();
-        let e = install_opencode(&path, URL, None).unwrap_err().to_string();
+        let e = install_opencode(&path, URL, "opencode", None)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("nothing changed"), "{e}");
         assert!(e.contains("comments"), "{e}");
         assert_eq!(read(&path), text);
@@ -859,9 +986,9 @@ mod tests {
     /// Antigravity ships `~/.gemini/config/mcp_config.json` as a 0-byte file.
     #[test]
     fn an_empty_or_blank_config_file_is_read_as_an_empty_object() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("mcp_config.json");
         for blank in ["", " \n\t\r\n"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("mcp_config.json");
             std::fs::write(&path, blank).unwrap();
             install_mcp_json(&path, URL, "agent", false).unwrap();
             let v: Value = serde_json::from_str(&read(&path)).unwrap();
@@ -875,14 +1002,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let toml = dir.path().join("config.toml");
         std::fs::write(&toml, "[[[ nope").unwrap();
-        assert!(install_codex(&toml, URL, false).is_err());
+        assert!(install_codex(&toml, URL, "codex", None).is_err());
         assert_eq!(read(&toml), "[[[ nope");
         let json = dir.path().join("settings.json");
         std::fs::write(&json, "{ nope").unwrap();
-        assert!(install_gemini(&json, URL, false).is_err());
-        assert!(install_cursor(&json, URL, false).is_err());
-        assert!(install_antigravity(&json, URL, None).is_err());
-        assert!(install_opencode(&json, URL, None).is_err());
+        assert!(install_gemini(&json, URL, "gemini", None).is_err());
+        assert!(install_url_server(&json, URL, "cursor", None).is_err());
+        assert!(install_url_server(&json, URL, "antigravity", None).is_err());
+        assert!(install_opencode(&json, URL, "opencode", None).is_err());
         assert!(install_mcp_json(&json, URL, "muse", false).is_err());
         assert_eq!(read(&json), "{ nope");
     }
@@ -916,6 +1043,37 @@ mod tests {
         );
     }
 
+    /// The `.bak` is the file as it was before av: made from a person's file on av's first
+    /// write and kept after, and never made from a file that holds av's entry already.
+    #[test]
+    fn a_backup_is_made_only_from_a_file_that_existed_before_av() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = dir.path().join("mine/mcp.json");
+        std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+        std::fs::write(&mine, r#"{"mcpServers":{"other":{"url":"x"}}}"#).unwrap();
+        install_url_server(&mine, URL, "cursor", None).unwrap();
+        install_url_server(&mine, URL, "cur sor", None).unwrap();
+        assert_eq!(
+            read(&dir.path().join("mine/mcp.json.bak")),
+            r#"{"mcpServers":{"other":{"url":"x"}}}"#
+        );
+        // av made it from nothing: no .bak on the first write or any later one
+        let fresh = dir.path().join("fresh/mcp.json");
+        install_url_server(&fresh, URL, "cursor", None).unwrap();
+        install_url_server(&fresh, URL, "cursor", Some("t0k3n")).unwrap();
+        assert!(!dir.path().join("fresh/mcp.json.bak").exists());
+        let toml = dir.path().join("fresh/config.toml");
+        install_codex(&toml, URL, "codex", None).unwrap();
+        install_codex(&toml, URL, "codex", Some(ENV_TOKEN)).unwrap();
+        assert!(!dir.path().join("fresh/config.toml.bak").exists());
+        // the person's entries added later beside av's do not make it a file from before av
+        let mut v: Value = serde_json::from_str(&read(&fresh)).unwrap();
+        v["mcpServers"]["mine"] = json!({"url": "y"});
+        std::fs::write(&fresh, v.to_string()).unwrap();
+        install_url_server(&fresh, URL, "cursor", None).unwrap();
+        assert!(!dir.path().join("fresh/mcp.json.bak").exists());
+    }
+
     /// A directory stands for any config that exists but cannot be read; as root too.
     #[test]
     fn a_config_that_cannot_be_read_is_an_error_and_is_not_written_over() {
@@ -928,9 +1086,9 @@ mod tests {
         assert!(e.contains("cannot read"), "{e}");
         assert!(json_without_server(&json, &["mcpServers"]).is_err());
         assert!(toml_without_server(&toml).is_err());
-        assert!(install_gemini(&json, URL, false).is_err());
-        assert!(install_opencode(&json, URL, None).is_err());
-        assert!(install_codex(&toml, URL, false).is_err());
+        assert!(install_gemini(&json, URL, "gemini", None).is_err());
+        assert!(install_opencode(&json, URL, "opencode", None).is_err());
+        assert!(install_codex(&toml, URL, "codex", None).is_err());
         assert!(json.is_dir() && toml.is_dir());
         assert!(!dir.path().join("settings.json.bak").exists());
     }

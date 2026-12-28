@@ -7,4 +7,5 @@ mod bundle;
 mod common;
 mod constitution;
 mod determinism;
+mod injection;
 mod pack;

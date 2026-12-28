@@ -1,0 +1,21 @@
+name = "relay-sold-total"
+repo_path = "~/bench-repos/tallyho"
+base_rev = "main"
+goal = """The owner wants to know what each product brought in. Add `Repository.sold(sku)`: what the saved orders charged for that product in all, before discounts and tax, as Money."""
+relevant_files = ["tallyho/repository.py"]
+verify_cmd = "~/bench-work/venv/bin/python -m pytest -q -p no:cacheprovider tests"
+path_prepend = ["~/bench-work/venv/bin"]
+max_turns = 30
+model = "claude-haiku-5-5"
+session_timeout_secs = 900
+relay_pool = "pool/notes.toml"
+relay_pair = "sold-total"
+
+[[local_tests]]
+path = "tests/test_relay_sold_total.py"
+source = "files/test_relay_sold_total.py"
+
+[[dead_end]]
+description = "the obvious approach this pair's note warns about"
+file_glob = "tallyho/repository.py"
+pattern = '''in self\.orders\('''

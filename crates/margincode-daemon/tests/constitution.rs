@@ -127,6 +127,7 @@ async fn an_agents_name_cannot_amend_the_constitution() {
             aliases: vec!["muse-cli".into()],
             max_open: None,
             managed_by: None,
+            paused: false,
         })
         .await
         .unwrap();

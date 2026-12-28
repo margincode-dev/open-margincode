@@ -20,12 +20,13 @@ Check which agent CLIs are installed: `command -v claude codex gemini grok curso
 Connect each one the user wants, from inside the repository:
 
 ```bash
-av init --for claude --for codex --for gemini --for grok --for cursor --for antigravity --for opencode   # only the ones installed
+av init --claude-plugin --for claude --for codex --for gemini --for grok --for cursor --for antigravity --for opencode   # only the ones installed
 av --agent NAME init --for mcp-json --path FILE   # any other client with an mcpServers JSON file
 ```
 
 Each command keeps a `*.bak` copy of every config file it changes. Tell the user that before you
-run it.
+run it. `--claude-plugin` leaves Claude Code's hooks to this plugin, so `av init` writes none into
+`~/.claude/settings.json` (and takes out ones an earlier run left there).
 
 ## 3. Describe each agent
 
@@ -52,9 +53,11 @@ agent.
 
 ## 4. Agents without hooks need instructions
 
-Claude Code and Grok Build get hooks, so they know to keep taking jobs. Codex, Gemini CLI and
-Cursor Agent do not have hooks. For those, offer to add the block under "Instructions for agents
-without hooks" from
+Claude Code (through this plugin), Grok Build, Codex (once the user trusts the hooks in `/hooks`)
+and Cursor Agent get hooks, so they know to keep taking jobs. Cursor ends a turn after 5
+follow-ups, and Cursor's hooks have not been run in a real Cursor session yet. Gemini CLI does not
+have hooks. For Gemini, and for Codex or Cursor when the user wants the loop written down too,
+offer to add the block under "Instructions for agents without hooks" from
 https://raw.githubusercontent.com/margincode-dev/open-margincode/main/integrations/agents-instructions.md
 to the repository's `AGENTS.md` (Codex, Cursor) or `GEMINI.md` (Gemini). Ask before you
 edit those files.
@@ -85,6 +88,8 @@ av --agent cursor watch -- cursor-agent -p --approve-mcps --trust "take your nex
 ```
 
 For Codex and Gemini, use the same pattern with that CLI's own non-interactive command.
+When the user wants only their own Claude Code or Codex to do the tasks and to review the results
+themselves, `av watch` in the project's folder is enough: it needs no command and no profile.
 `--agent` must match the profile name from step 3.
 
 Tell the user to watch the work at `http://localhost:7420/ui`. The Teams panel shows each agent's

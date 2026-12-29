@@ -1036,6 +1036,10 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
             "Stop",
             vec![json!({ "hooks": [claude_hook("stop"), idle_hook()] })],
         ),
+        (
+            "SessionEnd",
+            vec![json!({ "hooks": [claude_hook("session-end")] })],
+        ),
     ];
     let hooks = settings
         .as_object_mut()
@@ -1069,7 +1073,7 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
 }
 
 /// Claude Code's settings at `path` turn on a plugin named `margincode`, from any marketplace
-/// (`enabledPlugins`, keyed `plugin@marketplace`); that plugin carries av's four hooks.
+/// (`enabledPlugins`, keyed `plugin@marketplace`); that plugin carries av's hooks.
 pub fn claude_plugin_enabled(path: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(path) else {
         return false;
@@ -1182,7 +1186,7 @@ fn antigravity_hooks_without_ours(path: &Path) -> Result<agents::Undo> {
     Ok(agents::json_undo(&v))
 }
 
-/// av's four hooks in `hooks.json` of Codex's config dir (`$CODEX_HOME`, default `~/.codex`),
+/// av's hooks in `hooks.json` of Codex's config dir (`$CODEX_HOME`, default `~/.codex`),
 /// beside other tools' hooks, with a `.bak`. Codex runs `command` with `$SHELL -lc` and
 /// `commandWindows` with `cmd /C`. It reads files through its shell tool, so the pre-read hook
 /// sees only the files of an `apply_patch` (an edit), not a read. Codex runs none of them until
@@ -1209,6 +1213,10 @@ pub fn install_codex_hooks(codex_dir: &Path) -> Result<PathBuf> {
             json!({ "matcher": "apply_patch", "hooks": [codex_hook("post-edit")] }),
         ),
         ("Stop", json!({ "hooks": [codex_hook("stop")] })),
+        (
+            "SessionEnd",
+            json!({ "hooks": [codex_hook("session-end")] }),
+        ),
     ];
     merge_hook_entries(&path, &add)?;
     Ok(path)
@@ -1218,7 +1226,7 @@ pub fn install_codex_hooks(codex_dir: &Path) -> Result<PathBuf> {
 /// repository's `.cursor` for `av init --cursor-project`; Cursor runs both), beside
 /// other hooks and keys, with a `.bak` (cursor.com/docs/hooks, read 2026-12-12): `sessionStart`
 /// (the pack, as `additional_context`), `postToolUse` on `Write|Delete` (a checkpoint, notices as
-/// `additional_context`) and `stop` (`followup_message`). Cursor's entries are flat, its file
+/// `additional_context`), `stop` (`followup_message`) and `sessionEnd`. Cursor's entries are flat, its file
 /// has `version: 1`, and it runs a user hook in `~/.cursor`, so the hook finds its task from the
 /// payload's `cwd` or `workspace_roots`. `AV_AGENT` gives the hook the name the MCP entry gives
 /// the session. There is no pre-read: no Cursor event both names the file read and passes text
@@ -1241,6 +1249,7 @@ pub fn install_cursor_hooks(cursor_dir: &Path, agent: &str, shared: bool) -> Res
         ("sessionStart", entry("session-start")),
         ("postToolUse", post),
         ("stop", entry("stop")),
+        ("sessionEnd", entry("session-end")),
     ];
     let mut doc = agents::read_json_object(&path)?;
     let obj = doc.as_object_mut().expect("checked above");
@@ -1419,12 +1428,13 @@ fn hooks_without_ours(path: &Path) -> Result<agents::Undo> {
 }
 
 /// The scripts `integrations/claude-code/install.sh` copies into `~/.claude/av-hooks/`.
-const INSTALL_SH_HOOKS: [&str; 6] = [
+const INSTALL_SH_HOOKS: [&str; 7] = [
     "session-start.sh",
     "pre-read.sh",
     "post-edit.sh",
     "outside.sh",
     "stop.sh",
+    "session-end.sh",
     "idle.sh",
 ];
 
@@ -2304,6 +2314,7 @@ mod tests {
                 "pre-read" => json!(10),
                 "post-edit" => json!(30),
                 "outside" => json!(10),
+                "session-end" => json!(3),
                 "idle" => json!(3060),
                 _ => json!(default_wait),
             };
@@ -2975,7 +2986,7 @@ mod tests {
             &json!({ "model": "x", "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": command }] }] } })
                 .to_string(),
         );
-        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 8);
+        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 9);
         assert!(!dir.exists());
         same_config(&settings, r#"{"model":"x"}"#);
 
@@ -3110,7 +3121,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_hooks_are_the_four_moments_kept_beside_others_and_a_second_write_changes_nothing() {
+    fn codex_hooks_are_the_five_moments_kept_beside_others_and_a_second_write_changes_nothing() {
         let codex_home = tempfile::tempdir().unwrap();
         let path = codex_home.path().join("hooks.json");
         write(&path, OTHER_CODEX_HOOKS);
@@ -3135,6 +3146,7 @@ mod tests {
             ("PreToolUse", "pre-read"),
             ("PostToolUse", "post-edit"),
             ("Stop", "stop"),
+            ("SessionEnd", "session-end"),
         ] {
             let mine: Vec<&Value> = v["hooks"][event]
                 .as_array()
@@ -3171,6 +3183,7 @@ mod tests {
             ("SessionStart", "session-start"),
             ("PreToolUse", "pre-read"),
             ("PostToolUse", "post-edit"),
+            ("SessionEnd", "session-end"),
         ] {
             let last = v["hooks"][event].as_array().unwrap().last().unwrap();
             assert_eq!(
@@ -3247,7 +3260,7 @@ mod tests {
             OTHER_CURSOR_HOOKS
         );
         let (u, p) = (read_json(&user), read_json(&project));
-        for event in ["sessionStart", "postToolUse", "stop"] {
+        for event in ["sessionStart", "postToolUse", "stop", "sessionEnd"] {
             let ours = |v: &Value| {
                 v["hooks"][event]
                     .as_array()
@@ -3304,7 +3317,7 @@ mod tests {
     const OTHER_CURSOR_HOOKS: &str = r#"{"version":1,"team":"x","hooks":{"afterFileEdit":[{"command":"./hooks/format.sh"}],"stop":[{"command":"./audit.sh","loop_limit":10}]}}"#;
 
     #[test]
-    fn cursor_hooks_are_three_events_beside_others_and_a_second_write_changes_nothing() {
+    fn cursor_hooks_are_four_events_beside_others_and_a_second_write_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hooks.json");
         write(&path, OTHER_CURSOR_HOOKS);
@@ -3361,6 +3374,7 @@ mod tests {
             events,
             [
                 ("postToolUse", "post-edit"),
+                ("sessionEnd", "session-end"),
                 ("sessionStart", "session-start"),
                 ("stop", "stop")
             ]

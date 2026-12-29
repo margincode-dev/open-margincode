@@ -1,5 +1,5 @@
 {
-  "description": "Margincode: av's pack at session start, other tasks' records when a file is opened, checkpoints after edits, a note when outside content was read (also after a failed tool call), the record check at stop, a question in an idle window when a task was added",
+  "description": "Margincode: av's pack at session start, other tasks' records when a file is opened, checkpoints after edits, a note when outside content was read (also after a failed tool call), the record check at stop, a question in an idle window when a task was added, and word to av that a session ended",
   "hooks": {
     "SessionStart": [
       {
@@ -87,6 +87,18 @@
             "shell": "bash",
             "async": true,
             "asyncRewake": true
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v av >/dev/null 2>&1 && av hook session-end; exit 0",
+            "timeout": 3,
+            "shell": "bash"
           }
         ]
       }

@@ -900,6 +900,9 @@ pub(crate) struct RecordsAtQuery {
     /// Without a task: which agent asks and in which checkout (`live::EditsBody`).
     pub(crate) by: Option<String>,
     pub(crate) checkout: Option<String>,
+    /// The file has no uncommitted change there.
+    #[serde(default)]
+    pub(crate) clean: bool,
 }
 
 /// What other tasks recorded about one file: for a hook to show an agent as it opens the file, so the why

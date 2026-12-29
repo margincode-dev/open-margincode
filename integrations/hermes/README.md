@@ -21,6 +21,7 @@ Needs Hermes 1.1.0 or later. For an older one, see [MCP only](#mcp-only).
 | `transform_tool_result` on `read_file` | `pre-read` | what was recorded about the file comes with the file, each record once per session |
 | `transform_tool_result` on `write_file` and `patch` | `post-edit` | in an `av` task, a checkpoint |
 | `pre_verify` | `stop` | after a turn that changed files and recorded nothing, Hermes is asked once to record its decisions and dead ends |
+| `on_session_finalize` | `session-end` | the next session is not told that this one is still changing the files it edited |
 
 It also has two tools, `av_record` and `av_search`, and the skill `margincode:setup`.
 

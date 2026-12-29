@@ -64,8 +64,14 @@ async fn opens(e: &Env, t: &Value, path: &str, session: &str) -> String {
 
 /// The same for a session without a task, in the folder `checkout`.
 async fn plain_opens(e: &Env, by: &str, checkout: &str) -> String {
+    plain_opens_as(e, by, checkout, false).await
+}
+
+/// `clean`: git has no uncommitted change of the file in that folder.
+async fn plain_opens_as(e: &Env, by: &str, checkout: &str, clean: bool) -> String {
     let uri = format!(
-        "/v1/repos/demo/records/at?path={GREETER}&session=memory-{by}&by={by}&checkout={checkout}"
+        "/v1/repos/demo/records/at?path={GREETER}&session=memory-{by}&by={by}&checkout={checkout}\
+         &clean={clean}"
     );
     let (status, body) = call(&e.app, "GET", &uri, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -303,6 +309,58 @@ async fn sessions_in_one_folder_hear_of_each_other() {
     assert!(late[0].contains("this same folder"), "{late:?}");
 }
 
+async fn ends(e: &Env, by: &str) {
+    let body = json!({"by": by});
+    let (status, body) = call(&e.app, "POST", "/v1/repos/demo/edits/end", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_ended_is_changing_nothing_and_one_beside_it_still_is() {
+    let e = env().await;
+    let hello = || json!(["Greeter.hello"]);
+    for by in ["s1", "s1/sent", "s12"] {
+        plain_edits(&e, by, "here", hello()).await;
+    }
+    ends(&e, "s1").await;
+    let told = plain_opens(&e, "s2", "here").await;
+    assert_eq!(told.matches("this same folder").count(), 1, "s12: {told}");
+    ends(&e, "s12").await;
+    assert_eq!(plain_opens(&e, "s3", "here").await, "");
+    assert!(plain_edits(&e, "s4", "there", hello()).await.is_empty());
+
+    // resumed, it is at work again once it edits
+    plain_edits(&e, "s1", "here", hello()).await;
+    let told = plain_opens(&e, "s5", "here").await;
+    assert!(told.contains("do not revert"), "{told}");
+
+    let (status, _) = call(
+        &e.app,
+        "POST",
+        "/v1/repos/demo/edits/end",
+        Some(json!({"by": " "})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lines_that_are_committed_are_nobodys_half_done_work_in_that_folder() {
+    let e = env().await;
+    let hello = || json!(["Greeter.hello"]);
+    plain_edits(&e, "s1", "here", hello()).await;
+    assert_eq!(plain_opens_as(&e, "s2", "here", true).await, "");
+    let late = plain_edits(&e, "s2", "here", hello()).await;
+    assert!(late.is_empty(), "nor after its own edit: {late:?}");
+    // not merged yet, so a session in another folder still meets it
+    let told = plain_opens_as(&e, "s3", "there", true).await;
+    assert_eq!(told.matches("another checkout").count(), 2, "{told}");
+
+    plain_edits(&e, "s1", "here", hello()).await;
+    let told = plain_opens(&e, "s2", "here").await;
+    assert!(told.contains("this same folder"), "it goes on: {told}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sessions_in_other_checkouts_hear_only_of_the_same_function() {
     let e = env().await;
@@ -529,6 +587,11 @@ async fn sessions_without_a_task_hear_of_a_number_that_is_taken() {
             .await
             .is_empty()
     );
+
+    // the file is still there when its session is over
+    ends(&e, "s1").await;
+    let told = plain_adds(&e, "s4", "there", "db/0003_users.sql").await;
+    assert!(told[0].contains("`db/0003_orders.sql`"), "{told:?}");
 
     let on_main = plain_adds(&e, "s3", "there", "db/0002_plans.sql").await;
     assert!(on_main[0].contains("on main"), "{on_main:?}");

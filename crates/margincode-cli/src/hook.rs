@@ -33,6 +33,9 @@ const POST_EDIT_SECS: u64 = 5;
 /// One small write the daemon answers at once; a mark not sent costs a record its `outside`, not
 /// the agent its time.
 const OUTSIDE_SECS: u64 = 2;
+/// The hosts give a session's end little time: 1.5 s in Claude Code unless the entry asks for more,
+/// 1 s in Codex, which allows no more than 3.
+const SESSION_END_SECS: u64 = 2;
 /// Before the wait for work, and again for each later look at the backlog. Within
 /// `STOP_TIMEOUT_MARGIN` with the footprint scans (`AV_FOOTPRINT_SECS`, twice).
 const STOP_SECS: u64 = 10;
@@ -1258,6 +1261,19 @@ fn dirty(root: &Path) -> Option<String> {
     Some(format!("{:x}", hash.finalize()))
 }
 
+/// Whether git has nothing uncommitted for `file`, not even as an ignored file.
+fn committed(root: &Path, file: &Path) -> bool {
+    std::process::Command::new("git")
+        .current_dir(root)
+        .args(["--no-optional-locks", "--literal-pathspecs"])
+        .args(["status", "--porcelain", "--ignored", "--"])
+        .arg(file)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success() && o.stdout.is_empty())
+}
+
 /// `git <args>` in `dir`, its first line; `None` when git fails.
 fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
     let out = std::process::Command::new("git")
@@ -1843,7 +1859,9 @@ fn pre_read_in(client: &Client) {
         return;
     };
     // in a task, its records route and its session; else the repo's memory and the host's session
-    let (dir, route, session) = match taskfile::find(&start) {
+    let task = taskfile::find(&start);
+    let in_task = task.is_some();
+    let (dir, route, session) = match task {
         Some((dir, tf)) => (dir, format!("/v1/tasks/{}/records/at", tf.task), tf.session),
         None => {
             let Some(session) = session_id_of(&input) else {
@@ -1871,6 +1889,10 @@ fn pre_read_in(client: &Client) {
             ("by", by.as_str()),
             ("checkout", checkout.as_str()),
         ];
+        // nobody is half done with a file that is committed here
+        if !in_task && client.given_up().is_none() && committed(&dir, &file) {
+            query.push(("clean", "true"));
+        }
         who.add_to(&mut query);
         match client.get(&route, &query) {
             Ok(r) => {
@@ -2310,6 +2332,34 @@ fn report_edits(client: &Client, input: &Value, start: &Path) -> Option<String> 
     notices_text(&json!({ "notices": notices }))
 }
 
+/// Tells the daemon that a conversation ended, so that the next one here is not told of its edits
+/// as work in progress (`live.rs`). A new conversation in the same window (`/clear`) ends the one
+/// before it too. Nothing is said to anyone: the session is over.
+pub fn session_end(client: &Client) {
+    budgeted(
+        client,
+        "AV_HOOK_SESSION_END_SECS",
+        SESSION_END_SECS,
+        true,
+        |client| {
+            let input = hook_input();
+            if host_of(&input) != Host::Claude {
+                println!("{{}}");
+            }
+            let (Some(session), Some(dir)) = (session_id_of(&input), start_dir(&input)) else {
+                return;
+            };
+            let Ok(Some((_, repo))) = crate::local::known_repo(client, &dir) else {
+                return;
+            };
+            let route = format!("/v1/repos/{}/edits/end", crate::urlencode(&repo));
+            if let Err(e) = client.post(&route, &json!({"by": session})) {
+                eprintln!("av: hook session-end: {e}");
+            }
+        },
+    );
+}
+
 /// Which agent this is among those that edit without a task: the conversation, with the agent
 /// behind it for one that conversation sent (Claude Code's `agent_id`).
 fn by(input: &Value) -> Option<String> {
@@ -2421,6 +2471,7 @@ pub fn timeout_secs(sub: &str) -> u64 {
         "pre-read" => env_number("AV_HOOK_PRE_READ_SECS", PRE_READ_SECS).saturating_add(7),
         "post-edit" => env_number("AV_HOOK_POST_EDIT_SECS", POST_EDIT_SECS).saturating_add(25),
         "outside" => env_number("AV_HOOK_OUTSIDE_SECS", OUTSIDE_SECS).saturating_add(8),
+        "session-end" => env_number("AV_HOOK_SESSION_END_SECS", SESSION_END_SECS).saturating_add(1),
         "idle" => stop_timeout_for(env_number("AV_HOOK_IDLE_SECS", IDLE_SECS)),
         _ => stop_timeout_secs(),
     }
@@ -3362,7 +3413,7 @@ mod tests {
         assert!(!first_copy_in(dir.path(), "stop", &cursor_stop));
     }
 
-    /// `av init --for cursor --cursor-project` puts the same three hooks in the repository's
+    /// `av init --for cursor --cursor-project` puts the same hooks in the repository's
     /// `.cursor/hooks.json` and in `~/.cursor/hooks.json`; Cursor runs both copies of each with
     /// one payload, so each event does its work once.
     #[test]

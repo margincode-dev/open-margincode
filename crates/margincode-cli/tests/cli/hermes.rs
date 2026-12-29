@@ -293,6 +293,29 @@ fn hermes_edit_in_a_task_is_checkpointed() {
 }
 
 #[test]
+fn hermes_session_that_closed_is_changing_nothing() {
+    let Some(h) = hermes_or_skip("hermes_session_that_closed_is_changing_nothing") else {
+        return;
+    };
+    let (d, _scratch) = memory_only();
+    let (one, two) = (new_session(&d.src), new_session(&d.src));
+    std::fs::write(d.src.join("app/greeter.py"), "class Greeter:\n    pass\n").unwrap();
+    let write = json!({"path": "app/greeter.py", "content": "x"});
+    let wrote = tool_result(&one, "write_file", write, "ok");
+    h.play(&d.url, one.clone(), std::slice::from_ref(&wrote));
+    let told = h.play(&d.url, two.clone(), &[read(&two, "app/greeter.py")]);
+    let told = told[0].as_str().unwrap();
+    assert!(told.contains("being changed by another agent"), "{told}");
+    let close = json!({"hook": "on_session_finalize", "event": {
+        "session_id": one["session_id"], "platform": "cli", "reason": "shutdown",
+    }});
+    h.play(&d.url, one.clone(), &[wrote, close]);
+    let three = new_session(&d.src);
+    let told = h.play(&d.url, three.clone(), &[read(&three, "app/greeter.py")]);
+    assert_eq!(told[0], Value::Null);
+}
+
+#[test]
 fn hermes_turn_that_changed_code_is_asked_once_for_records() {
     let Some(h) = hermes_or_skip("hermes_turn_that_changed_code_is_asked_once_for_records") else {
         return;

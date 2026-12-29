@@ -1175,6 +1175,9 @@ enum HookCmd {
     /// then, if av has work that fits this agent, keep it going (waits up to AV_HOOK_WAIT_SECS,
     /// default 600, 0 = off; at most AV_HOOK_MAX_CONTINUES, default 20, continues per session).
     Stop,
+    /// Tell the daemon that the conversation ended (Claude Code `SessionEnd`), so that the next one
+    /// in this folder is not told that another agent is changing the files it edited.
+    SessionEnd,
     /// In the background of an idle Claude Code window without a task: when a task is added to its
     /// project, wake the agent so that it asks whether to do it. Once per task on this computer;
     /// it uses your model for that one question. For up to AV_HOOK_IDLE_SECS (default 3000, 240
@@ -4310,6 +4313,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
             HookCmd::PreRead => hook::pre_read(&client),
             HookCmd::Outside => hook::outside(&client),
             HookCmd::Stop => hook::stop(&client, &hook::hook_agent(&cli.agent)),
+            HookCmd::SessionEnd => hook::session_end(&client),
             HookCmd::Idle { off: true, .. } => {
                 hook::idle_switch(false).map_err(|e| CliError::Local(e.to_string()))?;
                 println!(

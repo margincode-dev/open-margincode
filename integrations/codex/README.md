@@ -22,7 +22,7 @@ server's own instructions, so for Codex the file is not optional.
 
 ## Hooks
 
-`av init --for codex` also merges four hooks into `hooks.json` beside that `config.toml`
+`av init --for codex` also merges five hooks into `hooks.json` beside that `config.toml`
 (`$CODEX_HOME/hooks.json`), keeping other tools' hooks and the file as it was before av as
 `hooks.json.bak` (written once, never over an existing one):
 
@@ -32,12 +32,13 @@ server's own instructions, so for Codex the file is not optional.
 | `PreToolUse` | `apply_patch` | `pre-read` | what other tasks recorded about each file the patch adds, updates or deletes (`additionalContext`) |
 | `PostToolUse` | `apply_patch` | `post-edit` | a checkpoint; notices about other tasks changing the same files (`additionalContext`) |
 | `Stop` | (all) | `stop` | the stop check: `{"decision": "block", "reason": ...}` asks for records, or hands it the next task |
+| `SessionEnd` | (all) | `session-end` | nothing: it tells `av` that the session ended, so that the next one is not told of its edits as another agent's. Codex before 0.166.0 may not have the event |
 
 Each command is `command -v av >/dev/null 2>&1 && av hook NAME; exit 0`, after an
 `export PATH="$PATH":'<directory of av>';` for a Codex started without it (Codex runs it with
 `$SHELL -lc`), and `commandWindows` is `where av >nul 2>&1 && av hook NAME || exit /b 0` (run with
 `cmd /C`), so a machine without `av` gets nothing and no error. Each has a timeout:
-`SessionStart` 65 s, `PreToolUse` 10 s, `PostToolUse` 30 s, and `Stop` `AV_HOOK_WAIT_SECS` + 60 s
+`SessionStart` 65 s, `PreToolUse` 10 s, `PostToolUse` 30 s, `SessionEnd` 3 s (the most Codex allows), and `Stop` `AV_HOOK_WAIT_SECS` + 60 s
 (660 s by default), because it may wait for work (the reasons are in
 [`../README.md`](../README.md), "Hook timeouts").
 

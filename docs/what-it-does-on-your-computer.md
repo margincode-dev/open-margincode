@@ -91,6 +91,7 @@ your computer:
 - there too: **the names of the functions your agent changed**, an id for the conversation and a hash that stands
   for the folder, so that two agents on the same code can be told of each other, and that id once more when the
   conversation ends;
+- there too: when your agent opens or is about to edit a file with nothing uncommitted, a mark that says so;
 - in a task: the code changes, and the draft note described above;
 - in a task: **the checks your agent runs with `av validate`**, which is how it shows that its tests pass: the
   command as it was typed, whether it passed, and the last 20 lines it printed. The same goes for the checks your

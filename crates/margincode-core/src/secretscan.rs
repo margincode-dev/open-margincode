@@ -168,7 +168,7 @@ static STANDS_FOR: LazyLock<Regex> = LazyLock::new(|| {
             | \A(?:sha|md|aes|utf|base|hs|rs|es|ed|x)-?[0-9]+\z
             | \A(?:argon2|pbkdf2|oauth2|uuid|bcrypt|scrypt)[a-z0-9_-]*\z
             | \Av?[0-9][0-9.,_]*[a-z%]{0,3}\z
-            | \A(?:min|max)[0-9]+[a-z]*\z
+            | \A(?:min|max)[0-9]+(?:chars?|characters?|len|bytes?)\z
             | \A[a-z_][a-z0-9_]*(?:(?:\.|::|->)[a-z_][a-z0-9_]*)+\z",
     )
     .unwrap()
@@ -433,6 +433,8 @@ mod tests {
     fn a_written_out_password_or_token_is_found() {
         for text in [
             "password=hunter2",
+            "password=Max2024",
+            "password: max123456",
             "the staging login is password=hunter2.",
             "`password=hunter2` works",
             "password = hunter2",

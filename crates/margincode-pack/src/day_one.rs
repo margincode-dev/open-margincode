@@ -1,6 +1,7 @@
 //! What leads the pack of a session with no task while a project's agents have written almost
 //! nothing: from what its import brought, the commits that undid another or say why, and the rule
-//! files' notes. A commit's title alone is what `git log` shows.
+//! files' notes. A commit's title alone is what `git log` shows, so it is no part of that pack at
+//! all, lead or not (`keep_telling`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,26 +26,47 @@ fn quoted<'a>(subject: &'a str, verb: &str) -> Option<&'a str> {
     rest.strip_suffix('"')
 }
 
-/// `imported` is newest first (`IntentStore::imported_records`).
-pub(crate) fn leads(imported: &[Record]) -> HashMap<RecordId, Lead> {
-    let (mined, rest): (Vec<&Record>, Vec<&Record>) = imported
-        .iter()
-        .partition(|r| history::is_mined(&r.author_agent));
+/// Of the commits' notes in `records`, keeps those that undid another commit or say why and are
+/// about a file that is still one of the project's `files` (empty when they are not known).
+pub(crate) fn keep_telling(records: &mut Vec<Record>, files: &[String]) {
+    let mined = |r: &Record| history::is_mined(&r.author_agent);
     // what came back is neither a dead end nor news
-    let back: HashSet<&str> = mined
+    let back: HashSet<String> = records
         .iter()
+        .filter(|r| mined(r))
         .filter_map(|r| {
             quoted(&r.summary, "Reapply")
                 .or_else(|| quoted(quoted(&r.summary, "Revert")?, "Revert"))
         })
+        .map(str::to_owned)
         .collect();
+    let undid = |r: &Record| {
+        history::undoes(&r.summary)
+            && quoted(&r.summary, "Revert").is_none_or(|x| !back.contains(x) && !history::undoes(x))
+    };
+    let files: HashSet<&str> = files.iter().map(String::as_str).collect();
+    let there = |r: &Record| {
+        files.is_empty()
+            || r.anchors.is_empty()
+            || r.anchors.iter().any(|a| files.contains(a.path.as_str()))
+    };
+    records.retain(|r| !mined(r) || (there(r) && (undid(r) || tells_why(r))));
+}
+
+fn tells_why(r: &Record) -> bool {
+    !history::undoes(&r.summary) && history::reason(&r.body).is_some()
+}
+
+/// `imported` is newest first (`IntentStore::imported_records`), without what `keep_telling` leaves
+/// out.
+pub(crate) fn leads(imported: &[Record]) -> HashMap<RecordId, Lead> {
+    let (mined, rest): (Vec<&Record>, Vec<&Record>) = imported
+        .iter()
+        .partition(|r| history::is_mined(&r.author_agent));
     let (undone, others): (Vec<&Record>, Vec<&Record>) =
         mined.into_iter().partition(|r| history::undoes(&r.summary));
     let undone = undone
         .into_iter()
-        .filter(|r| {
-            quoted(&r.summary, "Revert").is_none_or(|x| !back.contains(x) && !history::undoes(x))
-        })
         .map(|r| (r, why(&r.body).unwrap_or_default()))
         .take(UNDONE);
     let reasoned = others.into_iter().filter_map(|r| Some((r, why(&r.body)?)));

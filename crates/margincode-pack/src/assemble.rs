@@ -797,7 +797,12 @@ pub(crate) async fn gather(
     // a failed search is no answer: something may be known
     let searched = !parts.gathered.degraded.iter().any(|d| d == "semantic");
     if searched && budget >= score::NOTHING_KNOWN_MIN_BUDGET {
-        say_when_nothing_is_known(&mut parts.gathered.items);
+        let line = if own_checkout && focus.is_none() {
+            NOTHING_LEARNED
+        } else {
+            NOTHING_KNOWN
+        };
+        say_when_nothing_is_known(line, &mut parts.gathered.items);
     }
     favour_named_files(&lexical::named_files(&task.goal), &mut parts.gathered.items);
     mark_off_disk(&parts.off_disk, &mut parts.gathered.items);
@@ -967,16 +972,19 @@ fn leave_out_weak_records(query: Option<&str>, parts: &mut Structural) {
 
 pub(crate) const NOTHING_KNOWN: &str =
     "- Nothing known here: no recorded decision or dead end fits this task.";
+/// For a session with no task.
+const NOTHING_LEARNED: &str =
+    "- Nothing learned yet: no decision or dead end is recorded for this project.";
 
 /// When no record is left for History or Conflicts, the pack says so in one line rather than
 /// leaving an agent to wonder whether memory was searched.
-fn say_when_nothing_is_known(items: &mut Vec<Item>) {
+fn say_when_nothing_is_known(line: &str, items: &mut Vec<Item>) {
     let any = items.iter().any(|i| {
         i.section == Section::History
             || (i.section == Section::Conflicts && i.id.starts_with("rec:"))
     });
     if !any {
-        let line = NOTHING_KNOWN.to_owned();
+        let line = line.to_owned();
         items.push(
             item(
                 "nothing-known".into(),
@@ -1439,7 +1447,7 @@ async fn gather_structural(
     let about: Vec<String> = seed_paths.union(&named_paths).cloned().collect();
     let anchored = d.store.records_anchored_to(repo, &about, &qnames).await?;
     // a repo's memory with no focus has no code to anchor on: what the repo learned last
-    let recent = if own_checkout && focus.is_none() {
+    let mut recent = if own_checkout && focus.is_none() {
         d.store
             .recent_records(repo, score::record_hit_limit(limit))
             .await?
@@ -1450,11 +1458,14 @@ async fn gather_structural(
         .iter()
         .filter(|r| !r.draft && !history::is_mined(&r.author_agent))
         .count();
-    let imported = if own_checkout && focus.is_none() && written <= score::NEWEST_LEADS {
+    let mut imported = if own_checkout && focus.is_none() && written <= score::NEWEST_LEADS {
         d.store.imported_records(repo, score::DAY_ONE_SCAN).await?
     } else {
         vec![]
     };
+    for records in [&mut recent, &mut imported] {
+        crate::day_one::keep_telling(records, files.as_deref().unwrap_or_default());
+    }
     let day_one = crate::day_one::leads(&imported);
     let imported = imported.into_iter().filter(|r| day_one.contains_key(&r.id));
     let mut records: BTreeMap<String, Record> = BTreeMap::new();

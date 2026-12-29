@@ -6,7 +6,7 @@ use axum::{body::Body, http::Request};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use crate::common::{Env, call, edit_greeter, env, id, record_decision, start_task, submit};
+use crate::common::{Env, call, edit_greeter, env, git, id, record_decision, start_task, submit};
 
 /// A fake token made at run time, so no key-shaped literal is in the repository.
 fn fake_key() -> String {
@@ -57,6 +57,61 @@ async fn the_record_route_refuses_a_key_in_any_field_and_writes_nothing() {
     }
     assert_eq!(records(&e, &t).await.len(), before);
     assert!(!events(&e).await.contains(&key[10..30]));
+}
+
+/// A password has no shape of its own, only the name it is written after.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_written_out_password_is_refused_on_every_way_into_a_repos_memory() {
+    let e = env().await;
+    let secret = "password=hunter2";
+    let note = json!({"kind": "note", "summary": format!("staging: {secret}"), "agent": "claude"});
+    let route = "/v1/repos/demo/records";
+    let (status, said) = call(&e.app, "POST", route, Some(note)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+    assert!(said.to_string().contains("password"), "{said}");
+    assert!(!said.to_string().contains("hunter2"), "{said}");
+
+    let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "claude", "version": "1"}}});
+    let session = mcp(&e, None, init).await.0.unwrap();
+    let args = json!({"repo": "demo", "kind": "note", "summary": "staging", "body": secret});
+    let record = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                        "params": {"name": "record", "arguments": args}});
+    let (_, reply) = mcp(&e, Some(&session), record).await;
+    assert_eq!(reply["error"]["code"], -32602, "{reply}");
+
+    let items = json!({"source": "claude-mem", "items": [
+        {"key": "claude-mem:demo:1", "summary": "staging", "body": secret, "paths": []}]});
+    let (_, r) = call(&e.app, "POST", "/v1/repos/demo/import/notes", Some(items)).await;
+    assert_eq!(r["imported"], 0, "{r}");
+
+    std::fs::write(
+        e.src_path.join("CLAUDE.md"),
+        format!("# Staging\n\nLog in with {secret}\n"),
+    )
+    .unwrap();
+    git(&e.src_path, &["add", "-A"]);
+    git(
+        &e.src_path,
+        &["commit", "-qm", &format!("Log in to staging with {secret}")],
+    );
+    let src = e.src_path.to_str().unwrap();
+    let advance = "/v1/repos/demo/trunk/advance";
+    let (status, r) = call(&e.app, "POST", advance, Some(json!({"remote": src}))).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let seed = json!({"mine": 5});
+    let (_, r) = call(&e.app, "POST", "/v1/repos/demo/seed", Some(seed)).await;
+    assert_eq!(r["notes"], 0, "{r}");
+    assert_eq!(r["refused"].as_array().map(Vec::len), Some(1), "{r}");
+    assert_eq!(r["mined"]["records"], 0, "{r}");
+    assert!(!r.to_string().contains("hunter2"), "{r}");
+
+    // what names a password, and tells none, is kept
+    let note = json!({"kind": "note", "agent": "claude",
+                      "summary": "password = input() here; CI sets token=$TOKEN"});
+    let (status, said) = call(&e.app, "POST", route, Some(note)).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

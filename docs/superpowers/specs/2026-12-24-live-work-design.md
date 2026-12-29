@@ -100,6 +100,8 @@ not told of a number only a session without a task has. Numbers inside one file 
 
 - Edits made by shell commands in a plain session are not seen. A task's are, at its checkpoint.
 - A restarted daemon forgets plain sessions' edits and what it said; it says it once more.
+- A plain session's edits are told until it ends or commits them. One that was killed, or whose host
+  tells no end (OpenCode, Antigravity), is still named for the 30 minutes.
 - Hosts with no hook before an edit (Cursor) hear of it after the edit.
 - Whether queued work overlaps is read from its goal's words, so it can be missed.
 - The merge is tried on text. Two changes that merge and are wrong together are for tests to find.

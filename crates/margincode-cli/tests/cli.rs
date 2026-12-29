@@ -16210,6 +16210,44 @@ fn hook_stop_outside_a_task_asks_once_for_records_when_the_checkout_changed() {
     assert_eq!(asked["decision"], "block", "{asked}");
 }
 
+/// What the user had uncommitted before the session is not the session's to explain.
+#[test]
+fn hook_stop_outside_a_task_asks_only_for_changes_since_the_session_started() {
+    let (d, _scratch) = memory_only();
+    let greeter = d.src.join("app/greeter.py");
+    std::fs::write(&greeter, "print('the user')\n").unwrap();
+    std::fs::remove_file(d.src.join("README.md")).unwrap();
+    let run = uuid::Uuid::new_v4().simple().to_string();
+    let hook = |sub: &str, name: &str| {
+        let input = serde_json::json!({"session_id": format!("{name}-{run}"), "cwd": d.src,
+                                       "source": "startup"});
+        ok(av_stdin(&d, &d.src, &["hook", sub], &input.to_string()))
+    };
+    for name in ["dirty", "beside", "back"] {
+        hook("session-start", name);
+    }
+    assert_eq!(hook("stop", "dirty"), "", "the session changed nothing");
+    git(&d.src, &["add", "-A"]);
+    assert_eq!(hook("stop", "dirty"), "", "staging changes no file");
+
+    let asks = |name: &str| {
+        let said = hook("stop", name);
+        assert!(said.contains("av record"), "{name}: {said:?}");
+    };
+    std::fs::write(&greeter, "print('the session')\n").unwrap();
+    asks("dirty");
+    std::fs::create_dir_all(d.src.join("drafts")).unwrap();
+    std::fs::write(d.src.join("drafts/a.md"), "mine\n").unwrap();
+    hook("session-start", "new");
+    assert_eq!(hook("stop", "new"), "");
+    std::fs::write(d.src.join("drafts/b.md"), "a file beside the user's\n").unwrap();
+    asks("new");
+    asks("beside");
+    git(&d.src, &["reset", "-q", "--hard"]);
+    git(&d.src, &["clean", "-fdq"]);
+    asks("back");
+}
+
 #[test]
 fn hook_stop_outside_a_task_counts_the_memory_when_a_task_took_its_slug() {
     let (d, scratch) = memory_only();

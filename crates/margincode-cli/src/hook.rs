@@ -1196,9 +1196,10 @@ fn prune_session_files() {
 }
 
 /// What the Stop hook of a session with no task compares against (`memory_nudge`): the
-/// checkout's HEAD and how many records the repo's memory held when the session started (at its
-/// first read, when the daemon did not answer the start). Kept over a compaction, `/clear` or a
-/// resume, so their changes still count.
+/// checkout's HEAD, its uncommitted files (`dirty`) and how many records the repo's memory held
+/// when the session started. When the daemon did not answer the start this is taken at the first
+/// read (`source` is `None`), without the files: some may be the session's own by then. Kept over
+/// a compaction or a resume, so their changes still count.
 fn remember_memory_start(
     client: &Client,
     session: &str,
@@ -1213,7 +1214,8 @@ fn remember_memory_start(
     let Some(records) = memory_records(client, repo) else {
         return;
     };
-    let start = json!({"head": git_line(root, &["rev-parse", "HEAD"]), "records": records});
+    let start = json!({"head": git_line(root, &["rev-parse", "HEAD"]), "records": records,
+                       "dirty": source.and_then(|_| dirty(root))});
     let saved = file
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -1231,6 +1233,29 @@ fn remember_memory_start(
 fn memory_records(client: &Client, repo: &str) -> Option<u64> {
     let route = format!("/v1/repos/{}/records", crate::urlencode(repo));
     client.get(&route, &[]).ok()?["records"].as_u64()
+}
+
+/// The uncommitted files of `root`, each with its size and time, as one hash: another value means
+/// that a file changed. `None` when git fails.
+fn dirty(root: &Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["--no-optional-locks", "status", "--porcelain", "-z"])
+        .args(["--no-renames", "--untracked-files=all"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let listed = String::from_utf8_lossy(&out.stdout);
+    let mut hash = Sha256::new();
+    // `XY path`; not the letters, which `git add` changes too
+    for path in listed.split('\0').filter_map(|entry| entry.get(3..)) {
+        let now = std::fs::symlink_metadata(root.join(path)).ok();
+        let now = now.map(|m| (m.len(), m.modified().ok()));
+        hash.update(format!("{path}\0{now:?}\0"));
+    }
+    Some(format!("{:x}", hash.finalize()))
 }
 
 /// `git <args>` in `dir`, its first line; `None` when git fails.
@@ -1251,9 +1276,9 @@ const MEMORY_NUDGE: &str = "av: you changed this checkout and recorded nothing: 
                             decision, attempt, note; in body, where each fact lives and how \
                             to check it), or reply that there are none.";
 
-/// Stop with no task, in a repo the daemon has: blocks once per session when the checkout has
-/// uncommitted changes or a commit since the session started and the repo's memory gained no
-/// record since then (another session's record counts too). `AV_HOOK_MEMORY_NUDGE=0` turns it
+/// Stop with no task, in a repo the daemon has: blocks once per session when a file or HEAD of the
+/// checkout changed since the session started and the repo's memory gained no record since then
+/// (another session's record counts too). What was uncommitted before is not the session's. `AV_HOOK_MEMORY_NUDGE=0` turns it
 /// off; without the daemon, or the session-start file, it never blocks.
 fn memory_nudge(client: &Client, input: &Value, host: Host) -> bool {
     if std::env::var("AV_HOOK_MEMORY_NUDGE").is_ok_and(|v| v == "0") {
@@ -1279,7 +1304,11 @@ fn memory_nudge(client: &Client, input: &Value, host: Host) -> bool {
     };
     let began = Instant::now();
     // git that does not answer changed nothing: any failure allows the stop
-    let changed = git_line(&root, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty())
+    let edited = match start["dirty"].as_str() {
+        Some(before) => dirty(&root).is_some_and(|now| now != before),
+        None => git_line(&root, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty()),
+    };
+    let changed = edited
         || git_line(&root, &["rev-parse", "HEAD"])
             .is_some_and(|h| start["head"].as_str() != Some(h.as_str()));
     client.charge_budget(began.elapsed());

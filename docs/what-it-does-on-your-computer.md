@@ -78,6 +78,7 @@ in to. We found that while writing this page and fixed it.
 address and when, so that `av doctor` can tell you when an agent gets none. It is never sent. When an agent's own
 av tools use another key than your login, a starting session asks the server that key is for, once a day, whether it
 still takes the key, so that it can tell you when it does not; `~/.margincode/key-asked.json` keeps when it last asked.
+To find that key it reads the tool's own settings file, such as `~/.claude.json`.
 
 ## If you connect to Margincode Cloud
 

@@ -168,15 +168,20 @@ static STANDS_FOR: LazyLock<Regex> = LazyLock::new(|| {
             | \A(?:sha|md|aes|utf|base|hs|rs|es|ed|x)-?[0-9]+\z
             | \A(?:argon2|pbkdf2|oauth2|uuid|bcrypt|scrypt)[a-z0-9_-]*\z
             | \Av?[0-9][0-9.,_]*[a-z%]{0,3}\z
+            | \A(?:min|max)[0-9]+[a-z]*\z
             | \A[a-z_][a-z0-9_]*(?:(?:\.|::|->)[a-z_][a-z0-9_]*)+\z",
     )
     .unwrap()
 });
 
+/// The shortest unquoted value that counts after a name which is not a password's.
+const BARE_MIN: usize = 10;
+
 /// The values written out after a name such as `password`, `DB_PASSWORD` or `api_key`, by their
 /// byte ranges. A value without a digit may be a variable or a word, so it counts only for a
 /// password, quoted or as a shell sets one (`PASSWORD=...`); a bare one after a colon or a space
-/// may be prose, so it too counts only for a password.
+/// may be prose, so it too counts only for a password. A token, secret or key also names page
+/// cursors and the like, so for those a value without quotes counts only from `BARE_MIN` on.
 fn assigned(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     ASSIGNMENT.captures_iter(text).filter_map(|c| {
         let (name, op) = (&c["name"], &c["op"]);
@@ -191,7 +196,7 @@ fn assigned(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
         let mixed = value.bytes().any(|b| b.is_ascii_digit())
             && value.bytes().any(|b| b.is_ascii_alphabetic());
         let written = if mixed {
-            password || quoted.is_some() || op == "="
+            password || quoted.is_some() || op == "=" && value.len() >= BARE_MIN
         } else {
             password && (quoted.is_some() || shell)
         };
@@ -476,6 +481,9 @@ mod tests {
             "password: \"see the vault, item 7\"",
             "PASSWORD=\"{{ vault1.db }}\"",
             "docker run -e POSTGRES_PASSWORD=postgres postgres:16",
+            "csrf_token=abc123def and id_token: abc123def",
+            "next_page_token=CAESBg4, pageToken=CAESBg4 and continuation_token=CAESBg4",
+            "password: min8chars, password: max64chars",
         ] {
             assert_eq!(secret_like(text), None, "{text}");
         }

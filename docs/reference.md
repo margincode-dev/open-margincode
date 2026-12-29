@@ -3695,10 +3695,11 @@ Refused too is a value written out for a name that ends in `password`, `passwd`,
 or `api_key` (`password=hunter2`, `DB_PASSWORD: "…"`): one word of 6 or more characters. With a
 letter and a digit it counts after `=` with no space, in quotes, and for a password also after `:`
 or spaces; without a digit only for a password, in quotes or given to a name in capitals
-(`DB_PASSWORD=…`). Not a value: a variable or a placeholder (`$TOKEN`, `<your-password>`,
+(`DB_PASSWORD=…`). A name that is not a password's also names page cursors and the like, so without
+quotes its value counts only from 10 characters (`csrf_token=abc123def` passes). Not a value: a variable or a placeholder (`$TOKEN`, `<your-password>`,
 `changeme`, anything that says `pass`, `secret`, `token` or `key` itself), a call or a name in code
 (`input()`, `settings.password`), a path or an address, an algorithm (`sha256`), an amount
-(`30min`). So `password=swordfish`, `--password hunter2` and the password in an address
+(`30min`, `min8chars`). So `password=swordfish`, `--password hunter2` and the password in an address
 (`user:pw@host`) are not seen. There is no entropy guess. The key formats are the vendors' own: [Slack](https://docs.slack.dev/authentication/tokens)
 and [its token rotation](https://docs.slack.dev/authentication/using-token-rotation),
 [Hugging Face](https://huggingface.co/docs/hub/security-tokens),

@@ -46,7 +46,7 @@ starts where Claude stopped.
 For one agent on a small project, a `NOTES.md` you keep yourself is simpler, and in [our tests](#does-it-help) it
 solved more tasks. Margincode does what a file does not:
 
-- **Each note is tied to the code**, and marked after that code changes.
+- **Each note is tied to the code**, and marked once a change to that code is committed and a new session starts.
 - **The brief is cut to a token budget.** With 500 unrelated notes beside the 10 that matter, a task it got right cost
   39.9 % less than with a flat `NOTES.md` (DeepSeek Flash; both got 30 of 30 right).
 - **Dead ends show up on the pull request.** `av pr-check` comments what the memory says about the files a change touches.

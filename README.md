@@ -41,6 +41,17 @@ starts where Claude stopped.
 
 > Git remembers **what** changed. Margincode also remembers **why**, and **what didn't work**.
 
+## Why not just a `NOTES.md`?
+
+For one agent on a small project, a `NOTES.md` you keep yourself is simpler, and in [our tests](#does-it-help) it
+solved more tasks. Margincode does what a file does not:
+
+- **Each note is tied to the code**, and marked once a change to that code is committed and a new session starts.
+- **The brief is cut to a token budget.** With 500 unrelated notes beside the 10 that matter, a task it got right cost
+  39.9 % less than with a flat `NOTES.md` (DeepSeek Flash; both got 30 of 30 right).
+- **Dead ends show up on the pull request.** `av pr-check` comments what the memory says about the files a change touches.
+- **Agents are warned** when another one is changing the same function.
+
 ## Quick start
 
 In your repository:
@@ -158,7 +169,7 @@ could still be chance.
 
 The first test did not show that Margincode helps: its lead over no notes could be chance. We then changed the line
 Margincode puts above the notes and tried ten new tasks. There it clearly beat no notes on both models. That line is
-newer than release 0.0.16, and we did not test old against new, so we can't say it made the difference.
+in release 0.0.17. We did not test old against new, so we can't say it made the difference.
 
 These are small tasks in one small library, written so that an earlier note matters. They don't show how often real work
 is like that. Runs: [first](bench/results/2026-12-27-own-notes/), [second](bench/results/2026-12-27-own-notes-2/).

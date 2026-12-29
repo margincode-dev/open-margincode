@@ -59,8 +59,8 @@ changed by `av`. When a server on another machine holds the project, a task's co
 **What it reads.** Your repository's committed files and its commit messages. Files git ignores, such as
 `.env`, are not copied. If your agent starts a task, its changes in that task's folder are saved too.
 
-**What its hooks see.** Your agent runs `av` when a session starts, when it opens or edits a file, and when
-it finishes. `av` then learns which file it was. When your agent uses the web, downloads something with a shell
+**What its hooks see.** Your agent runs `av` when a session starts, when it opens or edits a file, when
+it finishes, and when the session ends. `av` then learns which file it was. When your agent uses the web, downloads something with a shell
 command or uses another tool server (MCP), the hook notes only that it did, and the name of that server's tool: not
 the address, the command or the result. A check run with `av validate` is different, see
 [below](#if-you-connect-to-margincode-cloud). If a task changed code and
@@ -89,7 +89,9 @@ your computer:
 - for the project you connect: the path of each file your agent opens or edits, which agent and model it is, and
   the notes it writes;
 - there too: **the names of the functions your agent changed**, an id for the conversation and a hash that stands
-  for the folder, so that two agents on the same code can be told of each other;
+  for the folder, so that two agents on the same code can be told of each other, and that id once more when the
+  conversation ends;
+- there too: when your agent opens or is about to edit a file with nothing uncommitted, a mark that says so;
 - in a task: the code changes, and the draft note described above;
 - in a task: **the checks your agent runs with `av validate`**, which is how it shows that its tests pass: the
   command as it was typed, whether it passed, and the last 20 lines it printed. The same goes for the checks your

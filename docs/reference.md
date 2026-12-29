@@ -656,7 +656,7 @@ machine's repository to such a daemon, [send it](#sending-a-project-av-send).
 no hook runs twice; the MCP server is still added. It is the default when
 `~/.claude/settings.json` turns on a `margincode@…` plugin (`enabledPlugins`). See
 [Agent integrations](#agent-integrations) and [Many agents at once](#many-agents-at-once).
-`--cursor-project` (with `--for cursor`, off by default) also writes Cursor's three hooks into
+`--cursor-project` (with `--for cursor`, off by default) also writes Cursor's hooks into
 this repository's `.cursor/hooks.json`, by the same rules as `~/.cursor/hooks.json`; that file is
 usually committed, so they reach everyone who clones the repository. Without it, `av init` prints
 one line naming it for `cursor-agent` users (`integrations/cursor/README.md`, "Project hooks").
@@ -2330,7 +2330,10 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   ranks it, its Workspace line `your own checkout`. Without `--focus` its candidates are the
   repo's newest decisions, dead ends and notes from anywhere (this memory, merged and open tasks,
   notes mined from git history, imported drafts marked unchecked; as many as a pack's word lookup
-  takes), superseded ones left out and hidden or disputed ones as in a task's pack. The 3 newest
+  takes), superseded ones left out and hidden or disputed ones as in a task's pack. A commit's note is
+  one of them only when the commit undid another one (which did not come back) or its message says
+  why, and a file it is about is still in the project; `av search` finds the others. With none of all
+  these the pack says `Nothing learned yet`. The 3 newest
   an agent or a person wrote come first, whatever their kind (not mined notes, imports, rule-file
   notes or drafts, nor a disputed record or one of abandoned or reverted work), and when the list
   of what did not fit is cut, its last line names `av search`. While agents and people have written
@@ -2351,8 +2354,9 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   agent should know before its final message; the `pre-read` hook shows what was recorded about
   the file being opened, each record once per conversation. Both send everything again after a
   compaction or `/clear`. The `stop` hook asks once per session, with one line, for the session's
-  decisions and dead ends when the checkout has uncommitted changes or a commit since the session
-  started and the repo's memory gained no record since then (another session's counts too); never
+  decisions and dead ends when a file of the checkout changed or a commit was made since the session
+  started (what you had uncommitted before does not count, a further change to it does; by each
+  uncommitted file's size and time, so your own edits meanwhile count too) and the repo's memory gained no record since then (another session's counts too); never
   twice, never when the daemon is down or git does not answer, never on a stop another Stop hook
   blocked (`stop_hook_active`), off with `AV_HOOK_MEMORY_NUDGE=0`. `post-edit` reports which
   functions the session changed, so another session in that code hears of it (see "Two agents on
@@ -2911,7 +2915,15 @@ locked and nothing is refused; it is a line of text to the agent.
   random id kept in `$AV_HOME/machine`, hashed with the folder's path). No code, no prompt. Another
   session in the same folder is told those lines are not its own, so it does not revert, reformat or
   commit them, and that the other's tests may fail until it is done; one in another checkout hears
-  only of the same function. These are kept in memory for 30 minutes.
+  only of the same function. An edit is told until its session ends, or until git has nothing
+  uncommitted for the file in that folder (the `pre-read` hook looks, for the sessions in it; one in
+  another checkout still hears of it), and for 30 minutes at most, in memory. The `session-end` hook
+  tells the end (`POST /v1/repos/{name}/edits/end`, the conversation's id), also of the agents the
+  session sent; `/clear` is an end too, so the next session is not told of your own edits as another
+  agent's. No end is told by OpenCode and Antigravity, by a tool that was killed, by Codex while the
+  hook is not trusted in `/hooks`, or in an install from before the hook (`av init` adds it): what such a
+  session left uncommitted is named for the 30 minutes. A stop is not an end: a window
+  that waits for its person may go on.
 
 - **After writing a file with a number that is taken**, such as a second `0042_...` in a folder of
   migrations: git merges the two without a conflict, and what goes by the numbers breaks later. The
@@ -3677,8 +3689,18 @@ letters and digits), a Google API key (`AIza`), a Stripe live secret or restrict
 `rk_live_`), a private key block (`-----BEGIN ... PRIVATE KEY-----` followed by key data), and a
 JSON web token (three dot-separated parts, the first two starting `eyJ`). A prefix followed by a
 placeholder (`xxxx...`, one case of letters only) or by an ellipsis is not a key, and neither
-is a name that only starts like one (`hf_hub_download`, `npm_config_cache`, `xapp-token`). There
-is no entropy guess and no `password=` matching. The formats are the vendors' own: [Slack](https://docs.slack.dev/authentication/tokens)
+is a name that only starts like one (`hf_hub_download`, `npm_config_cache`, `xapp-token`).
+
+Refused too is a value written out for a name that ends in `password`, `passwd`, `secret`, `token`
+or `api_key` (`password=hunter2`, `DB_PASSWORD: "…"`): one word of 6 or more characters. With a
+letter and a digit it counts after `=` with no space, in quotes, and for a password also after `:`
+or spaces; without a digit only for a password, in quotes or given to a name in capitals
+(`DB_PASSWORD=…`). A name that is not a password's also names page cursors and the like, so without
+quotes its value counts only from 10 characters (`csrf_token=abc123def` passes). Not a value: a variable or a placeholder (`$TOKEN`, `<your-password>`,
+`changeme`, anything that says `pass`, `secret`, `token` or `key` itself), a call or a name in code
+(`input()`, `settings.password`), a path or an address, an algorithm (`sha256`), an amount
+(`30min`, `min8chars`). So `password=swordfish`, `--password hunter2` and the password in an address
+(`user:pw@host`) are not seen. There is no entropy guess. The key formats are the vendors' own: [Slack](https://docs.slack.dev/authentication/tokens)
 and [its token rotation](https://docs.slack.dev/authentication/using-token-rotation),
 [Hugging Face](https://huggingface.co/docs/hub/security-tokens),
 [npm](https://github.blog/changelog/2021-09-23-npm-has-a-new-access-token-format),
@@ -4162,11 +4184,11 @@ opens with a warning naming the culprit merge.
   agent's under the same claim. A retry in another session, or after a daemon restart, does not
   find it: the task waits for its lease to run out, as before.
 - **Claude Code, through the plugin**: `margincode@margincode` (this repository's
-  `.claude-plugin/marketplace.json`) runs the same four hooks as below from its
+  `.claude-plugin/marketplace.json`) runs the same hooks as below from its
   `hooks/hooks.json`, with `av init`'s matchers, timeouts and `"shell": "bash"` (a test keeps
   the two in step), each a no-op when `av` is not on `PATH`. Its timeouts are fixed at the
   defaults (session start 65 s, pre-read 10 s, post-edit 30 s, stop 660 s, the default wait plus
-  60 s); with a longer `AV_HOOK_WAIT_SECS` or budget, Claude Code cancels the hook first.
+  60 s, session end 3 s, of which Claude Code gives a plugin's hook 1.5 s); with a longer `AV_HOOK_WAIT_SECS` or budget, Claude Code cancels the hook first.
   `"shell": "bash"` runs the command in sh on macOS and Linux and in Git Bash on Windows, where
   Claude Code would otherwise use PowerShell without Git Bash. When the plugin and
   `settings.json` both hold av's hooks, Claude Code runs both copies of a hook at once; the first
@@ -4216,8 +4238,9 @@ opens with a warning naming the culprit merge.
   every 2 s, and `PostToolUse` on `^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$` tells the daemon the
   session read outside content (session and kind only; see [Where a record came from](#where-a-record-came-from-source-and-outside-content)). `Stop` checkpoints and, when changed symbols have no record of the task anchored to them (what
   `submit` would list, `GET /v1/tasks/{id}/unrecorded`), blocks the stop once per agent session and asks for the
-  decisions and dead ends behind them in one call, then a one-line end without a recap. All five are silent outside a task and never fail the agent
-  (`margincode hook session-start`, `margincode hook pre-read`, `margincode hook post-edit`, `margincode hook outside`, `margincode hook stop`).
+  decisions and dead ends behind them in one call, then a one-line end without a recap. `SessionEnd` says that the conversation ended (see
+  [Two agents on the same code](#two-agents-on-the-same-code)). None of them fails the agent
+  (`margincode hook session-start`, `margincode hook pre-read`, `margincode hook post-edit`, `margincode hook outside`, `margincode hook stop`, `margincode hook session-end`).
 
   **Disk.** In a task, `SessionStart` also creates a scratch dir and exports it to the session's Bash
   commands as `$AV_SCRATCH` (through `$CLAUDE_ENV_FILE`); it is removed with the task. Task or not, it
@@ -4258,8 +4281,8 @@ opens with a warning naming the culprit merge.
   **When the daemon does not answer.** Each hook waits on the daemon for at most its budget, all its
   requests together: `session-start` 15 s, or 35 s for a daemon on another machine, which may be a
   workspace that has to wake up (`AV_HOOK_SESSION_START_SECS`), `pre-read` 3 s
-  (`AV_HOOK_PRE_READ_SECS`), `post-edit` 5 s (`AV_HOOK_POST_EDIT_SECS`) and `stop` 10 s
-  (`AV_HOOK_STOP_SECS`), whole seconds; `0` makes the hook ask the daemon nothing. Within the
+  (`AV_HOOK_PRE_READ_SECS`), `post-edit` 5 s (`AV_HOOK_POST_EDIT_SECS`), `session-end` 2 s
+  (`AV_HOOK_SESSION_END_SECS`) and `stop` 10 s (`AV_HOOK_STOP_SECS`), whole seconds; `0` makes the hook ask the daemon nothing. Within the
   budget, connecting is still capped at 5 s, as for every command, but the 300 s per request of
   other commands and the 2 s of the health check do not apply. The budget is the time its
   requests take (connecting, sending, the answer and its body); local work between them, such as
@@ -4341,7 +4364,7 @@ opens with a warning naming the culprit merge.
   when the token changes. A file with comments or trailing commas is left unchanged with a message,
   and `av init` warns when an `opencode.jsonc` beside it could override the entry. A running
   OpenCode server picks up the change by itself. It also writes the plugin `plugins/av.js` beside
-  that file (and prints `OpenCode plugin: <path>`), which runs the four hooks: on a session's first
+  that file (and prints `OpenCode plugin: <path>`), which runs four hooks: on a session's first
   prompt (and the first after a compaction) `session-start` puts the pack as the session's
   instruction entry `av-pack` (outside a task, the repository's memory); after `read` OpenCode hands
   the model the records about the file with it (`pre-read`); after `edit`, `write` and `patch` it checkpoints (`post-edit`); when the session
@@ -4354,10 +4377,10 @@ opens with a warning naming the culprit merge.
   sets `AV_AGENT`; the entry's `X-Av-Agent` names the MCP session only. Checked against OpenCode 2.3.2 with a free model
   (`integrations/opencode/README.md`).
 - **Hermes Agent** (1.1 or later): `hermes plugins install margincode-dev/open-margincode/integrations/hermes --enable`
-  installs a plugin that runs the four hooks: a session's first message carries the pack (again only
+  installs a plugin that runs the hooks: a session's first message carries the pack (again only
   after a compaction that dropped it), `read_file` brings the records about the file (`pre-read`),
   `write_file` and `patch` checkpoint (`post-edit`), and a turn that changed files and recorded nothing
-  is asked for its records once (`stop`). It adds the tools `av_record` and `av_search` and the skill
+  is asked for its records once (`stop`); a closed session is told (`session-end`). It adds the tools `av_record` and `av_search` and the skill
   `margincode:setup`, works beside any Hermes memory provider, and needs no MCP entry and no
   `av init --for`; the repository itself is added with `av init --no-claude`. Checked against Hermes
   1.1.0 with a scripted model (`integrations/hermes/README.md`).

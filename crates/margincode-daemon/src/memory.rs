@@ -182,6 +182,9 @@ pub(crate) async fn records_at(
     let mut answer = st.packer.memory_records_at(task.id, path, session).await?;
     if let (Some(session), Some(by)) = (session, q.by.as_deref()) {
         let checkout = q.checkout.as_deref().unwrap_or_default();
+        if q.clean {
+            crate::live::settled(&st, &repo, path, checkout);
+        }
         let reader = crate::live::Reader::Session { by, checkout };
         crate::live::before_edit(&st, &repo, path, reader, session, &mut answer).await;
     }

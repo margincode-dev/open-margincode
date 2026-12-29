@@ -1,7 +1,7 @@
 //! Key-shaped strings in text that is about to become a record. Records are append-only and
-//! shared with every agent, so a pasted credential would leak for good. Only prefix-anchored
-//! shapes are matched, never entropy or `password=`: a false refusal costs an agent a retry, and
-//! a scanner that cries wolf gets switched off.
+//! shared with every agent, so a pasted credential would leak for good. Matched are shapes with a
+//! known prefix and a value written out after a name such as `password=` ([`assigned`]), never
+//! entropy: a false refusal costs an agent a retry, and a scanner that cries wolf gets switched off.
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -25,6 +25,7 @@ pub enum SecretKind {
     StripeLive,
     PrivateKey,
     Jwt,
+    Assigned,
 }
 
 impl SecretKind {
@@ -43,6 +44,7 @@ impl SecretKind {
             Self::StripeLive => "a Stripe live secret key",
             Self::PrivateKey => "a private key block",
             Self::Jwt => "a JSON web token",
+            Self::Assigned => "a written-out password, secret, token or API key",
         }
     }
 
@@ -147,10 +149,72 @@ fn tail_fits(tail: Tail, t: &str) -> bool {
     }
 }
 
+static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)\b(?P<name>[\w-]*(?:password|passwd|secret(?:[_-]?(?:access[_-]?)?key)?|token|api[_-]?key))\\?["']?(?P<op>[ \t]*(?:=>|:=|=|:)[ \t]*)(?:\\?"(?P<dq>[^"\\\n]+)|\\?'(?P<sq>[^'\\\n]+)|(?P<bare>[^\s"'`,;&|()\[\]{}<>=\\]+))"#,
+    )
+    .unwrap()
+});
+
+/// What a value says when it stands for one, or is no secret: a placeholder, the name of another
+/// one, an algorithm, a version or a quantity.
+static STANDS_FOR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?ix) \A[$%@*/~.\[({<] | \$\{ | \{ | \.\.\. | …
+            | pass | secret | token | key | xxx | \*\*\*
+            | \Apostgres\z | your | example | sample | dummy | fake | placeholder | change.?me | redacted | value
+            | \Atest | \A(?:foo|bar|abc|none|null|true|false|string|undefined)\b
+            | \Ahttps?://
+            | \A(?:sha|md|aes|utf|base|hs|rs|es|ed|x)-?[0-9]+\z
+            | \A(?:argon2|pbkdf2|oauth2|uuid|bcrypt|scrypt)[a-z0-9_-]*\z
+            | \Av?[0-9][0-9.,_]*[a-z%]{0,3}\z
+            | \A(?:min|max)[0-9]+(?:chars?|characters?|len|bytes?)\z
+            | \A[a-z_][a-z0-9_]*(?:(?:\.|::|->)[a-z_][a-z0-9_]*)+\z",
+    )
+    .unwrap()
+});
+
+/// The shortest unquoted value that counts after a name which is not a password's.
+const BARE_MIN: usize = 10;
+
+/// The values written out after a name such as `password`, `DB_PASSWORD` or `api_key`, by their
+/// byte ranges. A value without a digit may be a variable or a word, so it counts only for a
+/// password, quoted or as a shell sets one (`PASSWORD=...`); a bare one after a colon or a space
+/// may be prose, so it too counts only for a password. A token, secret or key also names page
+/// cursors and the like, so for those a value without quotes counts only from `BARE_MIN` on.
+fn assigned(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    ASSIGNMENT.captures_iter(text).filter_map(|c| {
+        let (name, op) = (&c["name"], &c["op"]);
+        let quoted = c.name("dq").or_else(|| c.name("sq"));
+        let m = quoted.or_else(|| c.name("bare"))?;
+        let value = match quoted {
+            Some(q) => q.as_str(),
+            None => m.as_str().trim_end_matches(['.', ':', '!', '?', '*']),
+        };
+        let password = name.to_ascii_lowercase().contains("pass");
+        let shell = op == "=" && !name.bytes().any(|b| b.is_ascii_lowercase());
+        let mixed = value.bytes().any(|b| b.is_ascii_digit())
+            && value.bytes().any(|b| b.is_ascii_alphabetic());
+        let written = if mixed {
+            password || quoted.is_some() || op == "=" && value.len() >= BARE_MIN
+        } else {
+            password && (quoted.is_some() || shell)
+        };
+        let called = quoted.is_none() && text[m.end()..].starts_with(['(', '[', '{', '<']);
+        let one_word = !value.contains(char::is_whitespace);
+        (written
+            && one_word
+            && !called
+            && value.chars().count() >= 6
+            && !STANDS_FOR.is_match(value))
+        .then(|| (m.start(), m.start() + value.len()))
+    })
+}
+
 /// The kind of the first credential-shaped string in `text`, if any. The match itself is never
 /// returned, so it cannot reach an error, a log line or an event.
 pub fn secret_like(text: &str) -> Option<SecretKind> {
-    SHAPES.iter().find_map(|(kind, re, tail)| {
+    let shaped = SHAPES.iter().find_map(|(kind, re, tail)| {
         re.captures_iter(text)
             .any(|c| {
                 let t = c
@@ -160,7 +224,8 @@ pub fn secret_like(text: &str) -> Option<SecretKind> {
                 tail_fits(*tail, t)
             })
             .then_some(*kind)
-    })
+    });
+    shaped.or_else(|| assigned(text).next().map(|_| SecretKind::Assigned))
 }
 
 /// The rest of a private key block after the part `SHAPES` matched: its other key lines and its
@@ -192,6 +257,8 @@ fn matches(text: &str) -> Vec<(usize, usize, SecretKind)> {
             found.push((m.start(), end, *kind));
         }
     }
+    // after the shapes: one that is the whole value names it
+    found.extend(assigned(text).map(|(start, end)| (start, end, SecretKind::Assigned)));
     found.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
     found
 }
@@ -360,6 +427,77 @@ mod tests {
             assert_eq!(secret_like(text), None, "{text}");
         }
         assert_eq!(secret_like(""), None);
+    }
+
+    #[test]
+    fn a_written_out_password_or_token_is_found() {
+        for text in [
+            "password=hunter2",
+            "password=Max2024",
+            "password: max123456",
+            "the staging login is password=hunter2.",
+            "`password=hunter2` works",
+            "password = hunter2",
+            "password: hunter2",
+            "passwd: 'correct-horse'",
+            "DB_PASSWORD=swordfish",
+            "connect(user='x', password=\"swordfish\")",
+            "{\"password\": \"hunter2\"}",
+            "{\\\"password\\\": \\\"hunter2\\\"}",
+            "dbPassword := \"hunter2\"",
+            ":password => 'hunter2'",
+            "--token=9f8e7d6c5b",
+            "https://host/x?token=9f8e7d6c5b&page=2",
+            "api_key=9f8e7d6c5b",
+            "apiKey: \"9f8e7d6c5b\"",
+            "X-API-KEY: '9f8e7d6c5b'",
+            "client_secret=9f8e7d6c5b",
+            "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG",
+        ] {
+            assert_eq!(secret_like(text), Some(SecretKind::Assigned), "{text}");
+        }
+    }
+
+    #[test]
+    fn prose_and_references_about_passwords_are_not_secrets() {
+        for text in [
+            "password = input()",
+            "password = getpass2()",
+            "token=$TOKEN and token=${TOKEN1}",
+            "TOKEN=\"$(cat token1.txt)\"",
+            "password=<your-password> or password=YOUR_PASSWORD1",
+            "password=... , password=xxxxxx1, password=\"********\", PASSWORD=changeme1",
+            "password=password, token=token2, api_key=api_key_2, secret=args.secret1",
+            "token = tokens[0]; token = lexer1.next(); token = parser.tok1",
+            "token=os.environ[\"API1\"]",
+            "if password == \"hunter2\" then",
+            "password: hashed with argon2id; password: sha256, password: 1Password",
+            "token: base64 of the id; token: 800ms; token=12345678; token=v1.2.3",
+            "secret: rotate it in week42 of the year",
+            "token: string, password: String, api_key: Option<String>",
+            "password must be at least 12 characters",
+            "max_tokens=4096k5 and token_count=abc123",
+            "token = \"identifier\" in the lexer",
+            "password=[^ ]+ and token=\\S+9",
+            "token=/run/secrets/token1 and PASSWORD_FILE=/etc/pw1",
+            "password: \"see the vault, item 7\"",
+            "PASSWORD=\"{{ vault1.db }}\"",
+            "docker run -e POSTGRES_PASSWORD=postgres postgres:16",
+            "csrf_token=abc123def and id_token: abc123def",
+            "next_page_token=CAESBg4, pageToken=CAESBg4 and continuation_token=CAESBg4",
+            "password: min8chars, password: max64chars",
+        ] {
+            assert_eq!(secret_like(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn redact_blanks_the_value_and_keeps_its_name() {
+        let removed = "[removed: looks like a written-out password, secret, token or API key]";
+        assert_eq!(
+            redact("login(password='hunter2') failed\nTOKEN=9f8e7d6c5b."),
+            format!("login(password='{removed}') failed\nTOKEN={removed}.")
+        );
     }
 
     fn fake_jwt() -> String {

@@ -1,7 +1,7 @@
 # Cursor Agent (CLI and editor)
 
 `av init --for cursor` (in the git repository to add) writes the `av` MCP server into
-`~/.cursor/mcp.json` and three hooks into `~/.cursor/hooks.json`, keeping the rest of each file.
+`~/.cursor/mcp.json` and four hooks into `~/.cursor/hooks.json`, keeping the rest of each file.
 When a file was there before av, the first `av init` that changes it keeps it as `*.bak`; a later
 run leaves the `.bak` alone, so it stays the file as it was before av. A file av made from nothing
 (or one that already holds av's entries) gets no `.bak`, since there is no earlier version to keep.
@@ -56,6 +56,9 @@ redirects to docs.grok.com/build/agents-window/hooks, and cursor.com/docs/refere
     ],
     "stop": [
       { "command": "command -v av >/dev/null 2>&1 && AV_AGENT='cursor' av hook stop; exit 0", "timeout": 660 }
+    ],
+    "sessionEnd": [
+      { "command": "command -v av >/dev/null 2>&1 && AV_AGENT='cursor' av hook session-end; exit 0", "timeout": 3 }
     ]
   }
 }
@@ -66,6 +69,7 @@ redirects to docs.grok.com/build/agents-window/hooks, and cursor.com/docs/refere
 | `session-start` | `sessionStart` | the start pack as `additional_context`, which Cursor adds to the conversation's initial system context; a fresh pack session per conversation |
 | `post-edit` | `postToolUse`, matcher `Write\|Delete` | a checkpoint of the task; notices about other tasks changing the same files as `additional_context`, which Cursor injects after the tool result |
 | `stop` | `stop` | the stop check as `followup_message`, which Cursor submits as the next user message: once per session it asks for the records of changes no record explains, then, when av has work that fits, hands it the next task. Stops with `status` `aborted` or `error` are left alone, and a follow-up's own stop (`loop_count` above 0) is not asked again for records |
+| `session-end` | `sessionEnd` | nothing: it tells `av` that the conversation ended, so that the next one is not told of its edits as another agent's. Cursor may send it only when the window closes |
 | `pre-read` | **not available in Cursor** | other tasks' records about a file when it is opened. `beforeReadFile` names the file but may only allow or deny; `preToolUse` may only allow, deny or rewrite the input; `postToolUse` passes text to the agent, but Cursor documents no `tool_input` fields for `Read`. No event both names the file read and gives text to the agent, so av installs none. The agent can still ask for them with the `why` and `get_context` MCP tools |
 
 What av relies on, from that documentation:
@@ -109,7 +113,7 @@ without a `sh` to run them, they do nothing: the command fails, and Cursor goes 
 
 ## Project hooks
 
-`av init --for cursor --cursor-project` writes the same three hooks into the repository's
+`av init --for cursor --cursor-project` writes the same four hooks into the repository's
 `.cursor/hooks.json` as well as into `~/.cursor/hooks.json`, by the same rules: other keys and
 hooks kept, an earlier entry of av's replaced (so a second run changes nothing), a `.bak` only of
 a file from before av, the same fail-open commands and timeouts, without this machine's path to `av` (below). It is off by default because that

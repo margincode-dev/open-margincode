@@ -9,6 +9,7 @@ provides_tools:
   - av_record
   - av_search
 provides_hooks:
+  - on_session_finalize
   - pre_llm_call
   - pre_verify
   - transform_tool_result

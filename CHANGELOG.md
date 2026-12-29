@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+Four things a first-time user ran into. Run `av init` in your project once after the update: it adds one hook, for
+the end of a session (Codex asks you to trust it in `/hooks`; the Claude Code plugin and the Hermes plugin bring it
+with their own update).
+
+**What leaves your computer.** One thing is new, only when you use Margincode Cloud: when a session ends, `av` sends
+the conversation's id, so that others stop hearing of its edits.
+
+- **A new session is no longer told that your own earlier edits are another agent's.** After `/clear` or in a new
+  session, a file you had just changed was "being changed by another agent now" for 30 minutes, also after you had
+  committed it. An edit now counts as work in progress until its session ends or the file is committed in that folder.
+  An agent that works beside you in the same folder, or on the same function in another checkout, is still named. A
+  tool that was killed, or that does not say when a session ends (OpenCode, Antigravity), can still be named for up
+  to 30 minutes, while the file is not committed.
+- **The first brief shows a commit only when it says something.** Bare commit titles ("Fix typos") filled the rest
+  of the list, also of files that are long gone. A commit is now in it only when its message gives a reason or it
+  undid another one, and a file it touched is still there. When nothing is known, the brief says
+  `Nothing learned yet`.
+- **A session that changed nothing is not asked what it changed.** Work you had not committed before the session
+  started made the Stop hook ask for notes. It now compares with the files as they were at the start; a change to a
+  file that was already changed counts.
+- **A password written out in a note is refused.** Keys with a known shape were; `password=hunter2` was stored. Now
+  a value given to a name such as `password`, `secret`, `token` or `api_key` is refused too, and blanked in the
+  output of checks. Prose, `password = input()`, `token=$TOKEN` and `<your-password>` pass, and so does a lower-case
+  word without a digit, as in `password=required`. `AV_RECORD_SECRET_CHECK=off` turns the check off, as before.
+
 ## 0.0.17 (2026-12-28)
 
 The first minutes with `av` are easier: it sets up as root in a container, says what to do next, and its first

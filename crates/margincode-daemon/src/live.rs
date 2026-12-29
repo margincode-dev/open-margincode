@@ -1,7 +1,8 @@
 //! Live work: who is changing which function now, told to the agent that is about to change it
 //! too, or just did (`docs/superpowers/specs/2026-12-24-live-work-design.md`). Unmerged tasks come
 //! from the store. Sessions without a task report their edits (`POST /v1/repos/{name}/edits`),
-//! kept in memory for `WINDOW`. Nothing is locked and nothing is refused, and all of it is best
+//! kept in memory for `WINDOW`, or until the session ends or the file has no uncommitted change left
+//! in its folder. Nothing is locked and nothing is refused, and all of it is best
 //! effort: a failure is logged and the read or checkpoint it rides on answers as if nobody else
 //! worked.
 
@@ -26,7 +27,9 @@ use crate::AppState;
 use crate::error::ApiResult;
 
 pub(crate) fn routes() -> Router<AppState> {
-    Router::new().route("/v1/repos/{name}/edits", post(post_edits))
+    Router::new()
+        .route("/v1/repos/{name}/edits", post(post_edits))
+        .route("/v1/repos/{name}/edits/end", post(post_end))
 }
 
 /// How long an edit without a task counts as being worked on.
@@ -66,6 +69,18 @@ struct Edit {
     tool: Option<String>,
     functions: BTreeSet<String>,
     at: Instant,
+    /// Its session ended: nobody is changing this now. What it wrote is still there, so a number it
+    /// took stays taken.
+    ended: bool,
+    /// The file had no uncommitted change in `checkout` since: no half-done lines are left there.
+    settled: bool,
+}
+
+/// Whether the agent `other` is `by`, or one that `by` sent.
+fn same_agent(by: &str, other: &str) -> bool {
+    other
+        .strip_prefix(by)
+        .is_some_and(|sent| sent.is_empty() || sent.starts_with('/'))
 }
 
 impl Live {
@@ -80,8 +95,22 @@ impl Live {
         if let Some(e) = self.edits.iter_mut().find(same) {
             e.functions.extend(edit.functions);
             e.at = now;
+            (e.ended, e.settled) = (false, false);
         } else if self.edits.len() < MAX_EDITS {
             self.edits.push(edit);
+        }
+    }
+
+    /// The session `by` ended, and with it the agents it sent.
+    fn end(&mut self, repo: &str, by: &str) {
+        for e in &mut self.edits {
+            e.ended |= e.repo == repo && same_agent(by, &e.by);
+        }
+    }
+
+    fn settle(&mut self, repo: &str, path: &str, checkout: &str) {
+        for e in &mut self.edits {
+            e.settled |= (&*e.repo, &*e.path, &*e.checkout) == (repo, path, checkout);
         }
     }
 
@@ -254,10 +283,7 @@ impl Reader<'_> {
     fn made(&self, e: &Edit) -> bool {
         match self {
             Reader::Task(_) => false,
-            Reader::Session { by, .. } => {
-                e.by.strip_prefix(by)
-                    .is_some_and(|sent| sent.is_empty() || sent.starts_with('/'))
-            }
+            Reader::Session { by, .. } => same_agent(by, &e.by),
         }
     }
 }
@@ -279,22 +305,23 @@ fn session(e: &Edit, reader: Reader<'_>) -> (String, bool) {
     )
 }
 
-/// The sessions without a task that changed `path` within `WINDOW`, the reader's own and those
-/// of the agents it sent left out.
+/// The sessions without a task that are changing `path`: changed it within `WINDOW` and did not end,
+/// nor are their lines in the reader's folder committed or gone. The reader's own and those of the
+/// agents it sent are left out.
 fn sessions_at(st: &AppState, repo: &str, path: &str, reader: Reader<'_>) -> Vec<Other> {
     live(st)
         .edits_in(repo)
-        .filter(|e| e.path == path && !reader.made(e))
-        .map(|e| {
+        .filter(|e| e.path == path && !e.ended && !reader.made(e))
+        .filter_map(|e| {
             let (who, same_folder) = session(e, reader);
-            Other {
+            (!same_folder || !e.settled).then(|| Other {
                 key: e.by.clone(),
                 who,
                 title: None,
                 functions: e.functions.iter().cloned().collect(),
                 see: None,
                 same_folder,
-            }
+            })
         })
         .collect()
 }
@@ -326,8 +353,8 @@ fn tell(path: &str, others: &[Other]) -> String {
     }
     if others.iter().any(|o| o.same_folder) {
         out.push_str(
-            "\nIts lines in this folder are not yours: do not revert, reformat or commit them. Its \
-             tests may fail until it is done.",
+            "\nUnless you were asked to go on with that session's work, its lines in this folder are \
+             not yours: do not revert, reformat or commit them. Its tests may fail until it is done.",
         );
     }
     out.push_str(
@@ -381,6 +408,33 @@ struct EditsBody {
     functions: Vec<String>,
 }
 
+/// `path` has no uncommitted change in the folder `checkout`.
+pub(crate) fn settled(st: &AppState, repo: &str, path: &str, checkout: &str) {
+    if !checkout.is_empty() {
+        live(st).settle(repo, path, checkout);
+    }
+}
+
+#[derive(Deserialize)]
+struct EndBody {
+    /// As in `EditsBody`, of the session itself.
+    by: String,
+}
+
+/// From the host's session-end hook.
+async fn post_end(
+    State(st): State<AppState>,
+    Path(repo): Path<String>,
+    Json(b): Json<EndBody>,
+) -> ApiResult<Value> {
+    st.vcs.trunk(&repo).await?;
+    if b.by.trim().is_empty() {
+        return Err(AvError::Invalid("the end of a session names it (by)".into()).into());
+    }
+    live(&st).end(&repo, &b.by);
+    Ok(Json(json!({})))
+}
+
 /// Another agent will read it, so it holds no sentence: letters, digits and what names are
 /// written with.
 fn is_name(s: &str) -> bool {
@@ -426,6 +480,8 @@ async fn post_edits(
         tool: b.tool.filter(|t| is_name(t)),
         functions: functions.clone(),
         at: Instant::now(),
+        ended: false,
+        settled: false,
     });
     let mut others = others_at(&st, &repo, path, reader).await?;
     others.retain(|o| {
@@ -834,6 +890,8 @@ mod tests {
             tool: None,
             functions: functions.iter().map(|f| (*f).to_owned()).collect(),
             at,
+            ended: false,
+            settled: false,
         }
     }
 

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from .hooks import AddContext, ContinueTurn, Hook, ReplaceResult
 
+session = SimpleNamespace(close=Hook("on_session_finalize"))
 tool = SimpleNamespace(transform_result=Hook("transform_tool_result", ReplaceResult))
 turn = SimpleNamespace(
     before_start=Hook("pre_llm_call", AddContext),

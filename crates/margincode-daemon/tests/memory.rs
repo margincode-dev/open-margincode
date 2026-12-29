@@ -541,7 +541,7 @@ async fn the_memory_pack_brings_the_repos_other_records_without_a_focus() {
             task_id: mined.id,
             kind: margincode_core::RecordKind::Note,
             summary: "greetings were once cached per request".into(),
-            body: String::new(),
+            body: "They went stale because a rename did not clear them.".into(),
             change_id: None,
             supersedes: None,
             author_agent: margincode_core::history::MINED_AUTHOR.into(),

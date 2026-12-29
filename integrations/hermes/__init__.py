@@ -11,9 +11,10 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal, NotRequired, TypedDict
 
-from hermes_sdk import HookContext, Plugin, ToolCall, ToolError, tool, turn
+from hermes_sdk import HookContext, Plugin, ToolCall, ToolError, session, tool, turn
 from hermes_sdk.hooks import AddContext, ContinueTurn, ReplaceResult
 
 LIMIT_SECS = 25  # Hermes gives up on a hook after 30 s
@@ -28,6 +29,7 @@ SETUP = (
 log = logging.getLogger(__name__)
 plugin = Plugin()
 plugin.skill("setup", "skills/setup/SKILL.md")
+edited_in: dict[str, str] = {}  # the folder of each open session that edited
 
 
 def program() -> str | None:
@@ -53,10 +55,10 @@ def run(args: list[str], cwd: str, stdin: str, env: dict[str, str]) -> subproces
     )
 
 
-def av_hook(name: str, ctx: HookContext, **payload: object) -> str:
+def av_hook(name: str, chat, **payload: object) -> str:
     """What `margincode hook NAME` prints, "" on any failure: Hermes withholds a tool's result
     when the callback on it raises."""
-    payload |= {"session_id": ctx.session.session_id, "cwd": ctx.session.cwd}
+    payload |= {"session_id": chat.session_id, "cwd": chat.cwd}
     env = {
         "AV_HOOK_TOOL": "hermes",
         "AV_HOOK_SESSION_START_SECS": "20",
@@ -65,7 +67,7 @@ def av_hook(name: str, ctx: HookContext, **payload: object) -> str:
         "AV_FOOTPRINT": "off",
     }
     try:
-        done = run(["hook", name], ctx.session.cwd, json.dumps(payload), env)
+        done = run(["hook", name], chat.cwd, json.dumps(payload), env)
     except (OSError, subprocess.SubprocessError) as e:
         log.warning("margincode hook %s: %s", name, e)
         return ""
@@ -96,7 +98,7 @@ def give_memory(ctx, event):
         cwd = Path(ctx.session.cwd)
         in_repo = any((folder / ".git").exists() for folder in (cwd, *cwd.parents))
         return AddContext(f"{LABEL}\n{SETUP}") if in_repo else None
-    text = av_hook("session-start", ctx, source="startup" if event.is_first_turn else "compact")
+    text = av_hook("session-start", ctx.session, source="startup" if event.is_first_turn else "compact")
     return AddContext(f"{LABEL}\n{text}") if text else None
 
 
@@ -107,7 +109,9 @@ def add_what_is_known_about_the_file(ctx, event):
         return None
     path = event.args.get("path")
     tool_input = {"file_path": os.path.join(ctx.session.cwd, os.path.expanduser(path))} if path else {}
-    out = answer(av_hook(hook, ctx, tool_use_id=event.tool_call_id, tool_input=tool_input))
+    if hook == "post-edit":
+        edited_in[ctx.session.session_id] = ctx.session.cwd
+    out = answer(av_hook(hook, ctx.session, tool_use_id=event.tool_call_id, tool_input=tool_input))
     known = out.get("hookSpecificOutput", {}).get("additionalContext")
     if not known:
         return None
@@ -119,8 +123,16 @@ def add_what_is_known_about_the_file(ctx, event):
 def ask_for_records(ctx, event):
     if not is_main(ctx) or not installed():
         return None
-    out = answer(av_hook("stop", ctx, stop_hook_active=event.attempt > 0))
+    out = answer(av_hook("stop", ctx.session, stop_hook_active=event.attempt > 0))
     return ContinueTurn(out["reason"]) if out.get("decision") == "block" else None
+
+
+@plugin.on(session.close)
+def end_its_edits(ctx, event):
+    # outside a turn, ctx.session.cwd need not be the folder the session worked in
+    cwd = edited_in.pop(str(event.session_id), None)
+    if cwd is not None and installed():
+        av_hook("session-end", SimpleNamespace(session_id=str(event.session_id), cwd=cwd))
 
 
 class Record(TypedDict):

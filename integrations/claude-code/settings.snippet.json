@@ -49,6 +49,11 @@
           }
         ]
       }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [{ "type": "command", "command": "__AV_HOOKS__/session-end.sh", "timeout": 3 }]
+      }
     ]
   }
 }

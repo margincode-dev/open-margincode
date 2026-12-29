@@ -4754,6 +4754,7 @@ async fn the_first_brief_of_a_project_leads_with_what_was_undone_and_why() {
         "{md}"
     );
     assert!(!md.contains("Revert \"Cache"), "it came back: {md}");
+    assert!(!md.contains("Add a button"), "a title says nothing: {md}");
     assert!(!md.contains("## Map") && !md.contains("repo map"), "{md}");
 
     // what an agent wrote goes first, and with some of it the import leads no more
@@ -4768,6 +4769,58 @@ async fn the_first_brief_of_a_project_leads_with_what_was_undone_and_why() {
     }
     let md = session_start(&fx, &memory, 800, "third").await;
     assert!(!md.contains(". Why: "), "{md}");
+    assert!(!md.contains("Add a button"), "{md}");
+}
+
+#[tokio::test]
+async fn a_first_brief_with_only_commit_titles_says_that_nothing_is_learned_yet() {
+    let fx = fixture().await;
+    let memory = week_old_memory(&fx, 0).await;
+    let head = ChangeId("head".into());
+    fx.store.set_head(memory.id, &head, &[]).await.unwrap();
+    imported(&fx, &[(GIT, "Fix typos in the page", "It is blue.")]).await;
+    let git = fx.store.create_task(new_task("Old history")).await.unwrap();
+    let why = "It failed on the first call.";
+    for (summary, path) in [
+        ("Retry the old export", "src/gone.py"),
+        ("Revert \"Old cache\"", "src/gone.py"),
+    ] {
+        let mut r = record(
+            git.id,
+            RecordKind::Note,
+            summary,
+            why,
+            vec![anchor(path, None)],
+        );
+        r.author_agent = GIT.into();
+        fx.store.add_record(r).await.unwrap();
+    }
+    let md = session_start(&fx, &memory, 800, "first").await;
+    assert_eq!(history_lines(&md), Vec::<&str>::new(), "{md}");
+    assert!(md.contains("Nothing learned yet"), "{md}");
+
+    let mut r = record(git.id, RecordKind::Note, "Retry the page", why, vec![]);
+    r.anchors = vec![anchor("src/gone.py", None), anchor("app/greeter.py", None)];
+    r.author_agent = GIT.into();
+    fx.store.add_record(r).await.unwrap();
+    let own = "Page numbers start at 1";
+    let theirs = record(
+        memory.id,
+        RecordKind::Decision,
+        own,
+        "",
+        vec![anchor("src/gone.py", None)],
+    );
+    fx.store.add_record(theirs).await.unwrap();
+    let md = session_start(&fx, &memory, 800, "second").await;
+    let shown = history_lines(&md);
+    assert_eq!(shown.len(), 2, "{md}");
+    assert!(shown[0].contains(own), "an agent's note stays: {md}");
+    assert!(
+        shown[1].contains("Retry the page"),
+        "one file is there: {md}"
+    );
+    assert!(!md.contains("Nothing learned yet"), "{md}");
 }
 
 #[tokio::test]

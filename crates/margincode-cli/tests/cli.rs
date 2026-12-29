@@ -2772,7 +2772,7 @@ fn init_leaves_the_hooks_to_the_claude_code_plugin() {
     std::fs::write(&settings, older(r#"{"margincode@margincode":false}"#)).unwrap();
     let shown = ok(av_env(&url, repo.path(), &env, &["init", "--name", "demo"]));
     assert!(!shown.contains("margincode plugin"), "{shown}");
-    assert_eq!(av_hooks(&read()), 8, "{}", read());
+    assert_eq!(av_hooks(&read()), 9, "{}", read());
 }
 
 /// The plugin's SessionStart hook, run as Claude Code runs it: one line when `av` is missing or
@@ -3133,6 +3133,7 @@ fn every_integration_script_parses() {
         "integrations/claude-code/hooks/session-start.sh",
         "integrations/claude-code/hooks/post-edit.sh",
         "integrations/claude-code/hooks/outside.sh",
+        "integrations/claude-code/hooks/session-end.sh",
         "integrations/generic/av-wrap.sh",
     ] {
         let o = Command::new("bash")
@@ -4022,6 +4023,33 @@ fn hooks_outside_a_task_tell_two_sessions_in_one_folder_of_each_other() {
     // no hook before the edit (Cursor): told after it
     let late = hook("post-edit", "three", None, "Edit", edit);
     assert!(late.contains("this same folder"), "{late}");
+
+    // a conversation that ended is changing nothing, with the agents it sent; one that did not,
+    // still is
+    let end = |session: &str| {
+        let input = serde_json::json!({"session_id": session, "cwd": d.src, "reason": "clear",
+                                       "hook_event_name": "SessionEnd"});
+        ok(av_stdin(
+            &d,
+            &d.src,
+            &["hook", "session-end"],
+            &input.to_string(),
+        ))
+    };
+    assert_eq!(end("one"), "");
+    let told = hook("pre-read", "four", None, "Read", read());
+    assert!(told.contains("Greeter.hello"), "three is open: {told}");
+    assert_eq!(end("three"), "");
+    assert_eq!(hook("pre-read", "five", None, "Read", read()), "");
+
+    // committed lines are nobody's half-done work, whoever is still open
+    std::fs::write(&file, new.replace("Dear", "Hi")).unwrap();
+    let edit = serde_json::json!({"file_path": file, "old_string": "Dear", "new_string": "Hi"});
+    hook("post-edit", "six", None, "Edit", edit);
+    let told = hook("pre-read", "seven", None, "Read", read());
+    assert!(told.contains("Greeter.hello"), "{told}");
+    git(&d.src, &["commit", "-qam", "Greet"]);
+    assert_eq!(hook("pre-read", "eight", None, "Read", read()), "");
 
     // nothing for a file outside the repository, or a folder the daemon does not know
     let elsewhere = TempDir::new().unwrap();
@@ -6344,7 +6372,7 @@ fn hooks_find_av_when_the_agents_path_lacks_it() {
     assert_eq!(first, commands, "a second install changes nothing");
     assert_eq!(
         commands.iter().map(Vec::len).collect::<Vec<_>>(),
-        [8, 4, 3, 3],
+        [9, 5, 4, 3],
         "0.0.12's entries are replaced: {commands:?}"
     );
     let shared = read(&repo.join(".cursor/hooks.json"));
@@ -6548,7 +6576,13 @@ fn init_wires_codex_grok_and_gemini_through_mcp() {
     );
     assert!(!home.path().join(".claude").exists());
     let hooks = std::fs::read_to_string(home.path().join(".codex/hooks.json")).unwrap();
-    for sub in ["session-start", "pre-read", "post-edit", "stop"] {
+    for sub in [
+        "session-start",
+        "pre-read",
+        "post-edit",
+        "stop",
+        "session-end",
+    ] {
         assert!(hooks.contains(&format!("av hook {sub}")), "{hooks}");
     }
     let said = out
@@ -6575,6 +6609,7 @@ fn init_wires_codex_grok_and_gemini_through_mcp() {
         ("sessionStart", "session-start"),
         ("postToolUse", "post-edit"),
         ("stop", "stop"),
+        ("sessionEnd", "session-end"),
     ] {
         let command = cursor_hooks["hooks"][event][0]["command"].as_str().unwrap();
         assert!(
@@ -6637,6 +6672,7 @@ fn init_cursor_project_writes_repo_hooks_only_uninstall_cursor_project_removes()
         ("sessionStart", "session-start"),
         ("postToolUse", "post-edit"),
         ("stop", "stop"),
+        ("sessionEnd", "session-end"),
     ] {
         let list = v["hooks"][event].as_array().unwrap();
         assert_eq!(list.len(), 1, "idempotent: {v}");
@@ -13854,6 +13890,30 @@ fn hooks_give_up_on_a_daemon_that_sends_headers_and_then_hangs() {
 }
 
 #[test]
+fn the_end_of_a_session_waits_for_no_daemon() {
+    let fixture = hook_fixture();
+    let ws = fixture.path().join("ws");
+    git(&ws, &["init", "-q"]);
+    let ended = |input: serde_json::Value, url: &str| {
+        let env = [("AV_HOOK_SESSION_END_SECS", "1")];
+        run_hook_with(url, fixture.path(), "session-end", &input.to_string(), &env)
+    };
+    let claude = serde_json::json!({"hook_event_name": "SessionEnd", "session_id": "cc-1",
+                                    "reason": "other", "cwd": ws});
+    for url in [
+        refused_url(),
+        fake_daemon(Fake::Status(500)),
+        fake_daemon(Fake::Hang),
+    ] {
+        assert_let_through("session-end", &ended(claude.clone(), &url));
+    }
+    let cursor = serde_json::json!({"hook_event_name": "sessionEnd", "cursor_version": "2.4.0",
+                                    "session_id": "c-1", "workspace_roots": [ws]});
+    let o = ended(cursor, &refused_url());
+    assert_eq!((o.status.code(), out(&o).trim()), (Some(0), "{}"));
+}
+
+#[test]
 fn a_hooks_requests_share_its_budget() {
     // the pack, then the task lookup, 4 s each in a 6 s budget: the pack is answered with 2 s to
     // spare, and the lookup, left 2 s, runs out of the budget (with 6 s of its own it would be
@@ -16208,6 +16268,44 @@ fn hook_stop_outside_a_task_asks_once_for_records_when_the_checkout_changed() {
     git(&d.src, &["commit", "-qam", "hi"]);
     let asked: serde_json::Value = serde_json::from_str(&stop(&claude("commit"))).unwrap();
     assert_eq!(asked["decision"], "block", "{asked}");
+}
+
+/// What the user had uncommitted before the session is not the session's to explain.
+#[test]
+fn hook_stop_outside_a_task_asks_only_for_changes_since_the_session_started() {
+    let (d, _scratch) = memory_only();
+    let greeter = d.src.join("app/greeter.py");
+    std::fs::write(&greeter, "print('the user')\n").unwrap();
+    std::fs::remove_file(d.src.join("README.md")).unwrap();
+    let run = uuid::Uuid::new_v4().simple().to_string();
+    let hook = |sub: &str, name: &str| {
+        let input = serde_json::json!({"session_id": format!("{name}-{run}"), "cwd": d.src,
+                                       "source": "startup"});
+        ok(av_stdin(&d, &d.src, &["hook", sub], &input.to_string()))
+    };
+    for name in ["dirty", "beside", "back"] {
+        hook("session-start", name);
+    }
+    assert_eq!(hook("stop", "dirty"), "", "the session changed nothing");
+    git(&d.src, &["add", "-A"]);
+    assert_eq!(hook("stop", "dirty"), "", "staging changes no file");
+
+    let asks = |name: &str| {
+        let said = hook("stop", name);
+        assert!(said.contains("av record"), "{name}: {said:?}");
+    };
+    std::fs::write(&greeter, "print('the session')\n").unwrap();
+    asks("dirty");
+    std::fs::create_dir_all(d.src.join("drafts")).unwrap();
+    std::fs::write(d.src.join("drafts/a.md"), "mine\n").unwrap();
+    hook("session-start", "new");
+    assert_eq!(hook("stop", "new"), "");
+    std::fs::write(d.src.join("drafts/b.md"), "a file beside the user's\n").unwrap();
+    asks("new");
+    asks("beside");
+    git(&d.src, &["reset", "-q", "--hard"]);
+    git(&d.src, &["clean", "-fdq"]);
+    asks("back");
 }
 
 #[test]

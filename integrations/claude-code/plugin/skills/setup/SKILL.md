@@ -56,7 +56,7 @@ Before you run `av init`, tell the user what it changes:
 - It adds this repository to Margincode. Margincode keeps its own copy; the user's checkout is not
   changed.
 - It registers the `av` MCP server with `claude mcp add` (user scope). The hooks
-  (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`) are this plugin's, so `av init
+  (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, `SessionEnd`) are this plugin's, so `av init
   --claude-plugin` writes none into `~/.claude/settings.json`. If an earlier `av init` put av's
   hooks there, it takes them out, so no hook runs twice, and keeps the file as it was before av
   first changed it as `settings.json.bak` (an existing `.bak` is never written over).

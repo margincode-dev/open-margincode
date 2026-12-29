@@ -1,9 +1,9 @@
 //! `av init --for NAME`: wires an agent CLI to the daemon's MCP server (`/mcp`). Claude Code
 //! gets hooks in `~/.claude/settings.json` (`local::install_claude_hooks`). Grok Build gets the
 //! same SessionStart and Stop hooks in `~/.grok/hooks/av.json` unless that settings file already
-//! loads them (Grok runs both). OpenCode gets all four hooks from a plugin in its config dir
+//! loads them (Grok runs both). OpenCode gets four from a plugin in its config dir
 //! (`plugins/av.js`, [`install_opencode_plugin`]). Codex gets them in `$CODEX_HOME/hooks.json`
-//! (`local::install_codex_hooks`), Cursor three of them in `~/.cursor/hooks.json`
+//! (`local::install_codex_hooks`), Cursor four of them in `~/.cursor/hooks.json`
 //! (`local::install_cursor_hooks`). Gemini CLI gets the MCP server only, and its agent calls
 //! `start_task` and `context` itself (or runs under `integrations/generic/av-wrap.sh`).
 //! Antigravity's and OpenCode's files hold the token itself when there is one. `mcp-json` merges

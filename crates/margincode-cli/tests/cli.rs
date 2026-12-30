@@ -4698,6 +4698,45 @@ fn an_agent_that_records_after_the_nudge_gets_no_draft() {
     assert!(drafts_of(&d, &ws).is_empty());
 }
 
+/// A limit on the size of a file stands in for a full disk: the closing words do not fit.
+#[cfg(unix)]
+#[test]
+fn a_disk_that_is_full_leaves_the_workspace_its_task() {
+    use std::os::unix::process::CommandExt;
+    let (d, ws, _scratch) = started();
+    shout(&ws);
+    let before = task_file(&ws)["task"].clone();
+    let said = "The greeter upper-cases the name now, as the reviewers asked. ".repeat(60);
+    let mut cmd = av_command(&d.url, &ws);
+    cmd.args(["hook", "stop"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    // SAFETY: both only set how this child process is run
+    unsafe {
+        cmd.pre_exec(|| {
+            let most = libc::rlimit {
+                rlim_cur: 1024,
+                rlim_max: 1024,
+            };
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            libc::setrlimit(libc::RLIMIT_FSIZE, &most);
+            Ok(())
+        });
+    }
+    let mut hook = cmd.spawn().unwrap();
+    let input = stop_said(&ws, "dr-8", false, &said);
+    std::io::Write::write_all(&mut hook.stdin.take().unwrap(), input.as_bytes()).unwrap();
+    let o = hook.wait_with_output().unwrap();
+    assert!(
+        err(&o).contains("cannot update .av-task"),
+        "{} {}",
+        out(&o),
+        err(&o)
+    );
+    assert_eq!(task_file(&ws)["task"], before);
+}
+
 #[test]
 fn a_drafted_note_loses_the_password_in_it_and_not_the_rest() {
     let (d, ws, _scratch) = started();

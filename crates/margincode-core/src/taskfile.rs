@@ -2,7 +2,7 @@
 //! task. The daemon and the CLI share this one definition.
 
 use std::fs::File;
-use std::io::{Read as _, Seek as _, Write as _};
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -203,10 +203,17 @@ pub fn write(dir: &Path, tf: &TaskFile) -> std::io::Result<()> {
     put(&mut file, tf)
 }
 
-/// Over what is there, then cut to length: emptied first, a full disk would leave it empty. Not
-/// through a file beside it, which a snapshot could take.
+/// Over what is there, then cut to length: emptied first, a full disk would leave it empty. A
+/// longer text gets its room first, as spaces, which JSON allows after its end. Not through a file
+/// beside it, which a snapshot could take.
 fn put(file: &mut File, tf: &TaskFile) -> std::io::Result<()> {
     let text = serde_json::to_string(tf).expect("serializable");
+    let had = file.seek(SeekFrom::End(0))?;
+    let more = (text.len() as u64).saturating_sub(had);
+    if let Err(e) = std::io::copy(&mut std::io::repeat(b' ').take(more), file) {
+        let _ = file.set_len(had);
+        return Err(e);
+    }
     file.rewind()?;
     file.write_all(text.as_bytes())?;
     file.set_len(text.len() as u64)

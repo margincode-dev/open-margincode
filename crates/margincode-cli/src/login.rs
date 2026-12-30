@@ -625,11 +625,17 @@ fn working_login(
     }
     let only = logins.len() == 1;
     let (url, login) = logins.into_iter().find(|(url, login)| {
-        let repos = crate::client::stored_token(&login.token, "the stored token")
-            .and_then(|token| Client::new(url, Some(token), None).get("/v1/repos", &[]));
-        repos.is_ok_and(|r| only || root.is_some_and(|root| local::repo_in(&r, root).is_some()))
+        projects(url, login)
+            .is_some_and(|r| only || root.is_some_and(|root| local::repo_in(&r, root).is_some()))
     })?;
     Some((url.clone(), login.clone()))
+}
+
+/// The projects at `url`, when the token of `login` still works there.
+fn projects(url: &str, login: &Login) -> Option<serde_json::Value> {
+    let token = crate::client::stored_token(&login.token, "the stored token").ok()?;
+    let client = Client::new(url, Some(token), None);
+    client.get("/v1/repos", &[]).ok()
 }
 
 /// Checks what a sign-in at `base` answered and adds it to `creds`: the address `av` uses and
@@ -737,6 +743,15 @@ fn used_up() -> CliError {
     )
 }
 
+/// The login this computer has already for what `granted` is for, if its token still works: the
+/// agents of other projects here hold it.
+fn login_kept(creds: &Credentials, base: &str, granted: &Granted) -> Option<(String, Login)> {
+    let url = same_address(&granted.url);
+    let login = creds.logins.get(url)?;
+    let same = login.issuer == base && login.account == granted.account;
+    (same && projects(url, login).is_some()).then(|| (url.to_owned(), login.clone()))
+}
+
 /// Signs in with `code`, which ends it, and binds the git root `root` to the login: the address
 /// `av` uses and the login.
 pub fn redeem(
@@ -749,7 +764,7 @@ pub fn redeem(
     let file = path();
     let mut creds = load(&file)?.unwrap_or_default();
     let body = json!({ "device_code": code, "name": machine_name() });
-    let granted = match Client::new(base, None, None).post("/auth/cli/token", &body) {
+    let granted: Granted = match Client::new(base, None, None).post("/auth/cli/token", &body) {
         Ok(v) => serde_json::from_value(v)
             .map_err(|e| local(format!("the sign-in answered badly: {e}")))?,
         Err(CliError::Api {
@@ -764,7 +779,16 @@ pub fn redeem(
         }
         Err(e) => return Err(e),
     };
-    let (url, login) = keep(&mut creds, base, granted)?;
+    let (url, login) = match login_kept(&creds, base, &granted) {
+        Some(kept) => {
+            // a person may have a few keys only: the new one goes back
+            if let Ok(token) = crate::client::stored_token(&granted.token, "the new token") {
+                let _ = Client::new(base, Some(token), None).delete("/auth/cli/token");
+            }
+            kept
+        }
+        None => keep(&mut creds, base, granted)?,
+    };
     give_to(&mut creds, &url, &[agent], agent_name);
     bind(&mut creds, &real(root).unwrap_or_else(|| root.into()), &url);
     save(&file, &creds)?;

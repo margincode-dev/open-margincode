@@ -982,3 +982,38 @@ fn gains_after_pull(home: &Path, repo: &Path, file: &str) {
     commit(repo, file);
     ok(av_signed(home, repo, &[], &["send"]));
 }
+
+#[test]
+fn a_second_line_adds_no_second_key_for_this_computer() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (status, reply) = granted(&d.url);
+    let other = |token: &str| (status, reply.replace(FAKE_LOGIN_TOKEN, token));
+    let s = login_server(vec![
+        granted(&d.url),
+        other("second-key"),
+        other("third-key"),
+    ]);
+    let home = TempDir::new().unwrap();
+    let start = |repo: &TempDir| {
+        let line = ["start", &s.url, CODE, "--yes", "--no-launch"];
+        av_signed(home.path(), repo.path(), &[], &line)
+    };
+    let stored = || credentials(home.path()).unwrap()["logins"][&d.url]["token"].clone();
+    let (one, two) = (git_repo(), git_repo());
+    ok(start(&one));
+    assert!(s.seen("DELETE /auth/cli/token").is_empty());
+
+    ok(start(&two));
+    assert_eq!(stored(), FAKE_LOGIN_TOKEN);
+    assert!(repo_names(&d, home.path(), two.path()).contains(&name_of(&two)));
+    let given_back = s.seen("DELETE /auth/cli/token");
+    assert_eq!(given_back, ["DELETE /auth/cli/token Bearer second-key "]);
+
+    // one that is refused makes room for the new one
+    let file = home.path().join("av/credentials.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace(FAKE_LOGIN_TOKEN, "ended-key")).unwrap();
+    assert!(!start(&two).status.success(), "the daemon takes one key");
+    assert_eq!(stored(), "third-key");
+    assert_eq!(s.seen("DELETE /auth/cli/token").len(), 1);
+}

@@ -747,9 +747,26 @@ impl Packer {
             // The answer is measured whole: rows joined cost more than the sum of each alone
             // (their line breaks), which over twenty short rows is more than a row.
             lines.push(texts[Tier::Summary as usize].clone());
-            if estimate_tokens(&answer(&lines, hint_due), AgentFamily::default())
-                > RECORDS_AT_TOKENS
-            {
+            let over = |lines: &[String]| {
+                estimate_tokens(&answer(lines, hint_due), AgentFamily::default())
+                    > RECORDS_AT_TOKENS
+            };
+            if lines.len() == 1 && over(&lines) {
+                // too long for an answer of its own: left out, it would keep every record behind
+                // it out of each read of the file too
+                let files = match rec.anchors.len() {
+                    1 => path.to_owned(),
+                    n => format!("{path} and {} more", n - 1),
+                };
+                for tier in [Tier::Summary, Tier::Handle] {
+                    let first = texts[tier as usize].lines().next().unwrap_or_default();
+                    lines = vec![format!("{first}\n  anchors: {files}")];
+                    if !over(&lines) {
+                        break;
+                    }
+                }
+            }
+            if over(&lines) {
                 lines.pop();
                 for r in recs[i..]
                     .iter()

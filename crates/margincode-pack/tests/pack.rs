@@ -3758,6 +3758,57 @@ async fn records_at_keeps_no_room_for_a_line_no_record_there_can_use() {
     );
 }
 
+/// A note too long for an answer of its own was left out of every read of its files, and so were
+/// all the notes behind it.
+#[tokio::test]
+async fn a_record_too_long_for_one_answer_is_cut_and_keeps_none_behind_it() {
+    let fx = fixture().await;
+    let behind = earlier_record(
+        &fx,
+        RecordKind::Note,
+        "format_name is shared with goodbye",
+        "app/util.py",
+    )
+    .await;
+    let other = fx.store.create_task(new_task("Wide work")).await.unwrap();
+    let mut files: Vec<String> = (0..40)
+        .map(|i| format!("services/billing/invoices/handlers/step_{i}.py"))
+        .collect();
+    files.push("app/util.py".into());
+    let wide = "every handler returns its errors as Result, none panics";
+    let long = "請求書の金額は常に整数の銭で保存し、浮動小数点では決して計算しない。".repeat(5);
+    let anchors = files.iter().map(|f| anchor(f, None)).collect();
+    let mut sent = vec![];
+    for (summary, anchors) in [
+        (long.as_str(), vec![anchor("app/util.py", None)]),
+        (wide, anchors),
+    ] {
+        let new = record(other.id, RecordKind::Decision, summary, "", anchors);
+        sent.push(fx.store.add_record(new).await.unwrap().id);
+    }
+    let mut read = vec![];
+    for _ in 0..3 {
+        let at = fx.packer.records_at(fx.task.id, "app/util.py", Some("s"));
+        read.push(at.await.unwrap());
+    }
+    let text: Vec<&str> = read.iter().map(|at| at.markdown.as_str()).collect();
+    for (at, md) in read.iter().zip(&text) {
+        assert!(!at.records.is_empty() || at.left_out.is_empty(), "{at:?}");
+        assert!(
+            estimate_tokens(md, AgentFamily::default()) <= margincode_pack::RECORDS_AT_TOKENS,
+            "{md}"
+        );
+    }
+    assert!(text[0].contains(wide), "{}", text[0]);
+    assert!(
+        text[0].contains("\n  anchors: app/util.py and 40 more"),
+        "{}",
+        text[0]
+    );
+    let shown: Vec<_> = read.iter().flat_map(|at| at.shown.clone()).collect();
+    assert_eq!(shown, [sent[1], sent[0], behind.id]);
+}
+
 /// Another task with one decision anchored on `Greeter.hello`, left in `status` (through a
 /// merge and its revert for `reverted`).
 async fn decision_of_task(fx: &Fx, title: &str, summary: &str, origin: &str) -> Record {

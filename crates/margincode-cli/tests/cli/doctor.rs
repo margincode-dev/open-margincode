@@ -109,6 +109,42 @@ fn a_codex_start_which_does_not_name_itself_counts_as_codex() {
     assert!(about(&said, "Codex").contains("last got notes"), "{said}");
 }
 
+/// Hermes gets av from its own plugin, which `av init` neither writes nor names.
+#[test]
+fn hermes_with_its_plugin_is_an_agent_that_is_connected() {
+    let (_d, home, _dir, repo) = connected();
+    let none = "no agent on this computer is connected";
+    std::fs::create_dir_all(home.path().join(".hermes/plugins")).unwrap();
+    let said = out(&doctor(home.path(), &repo));
+    assert!(said.contains(none), "{said}");
+    let hermes = about(&said, "Hermes Agent");
+    assert!(
+        hermes.starts_with("--") && hermes.contains("hermes plugins install"),
+        "{said}"
+    );
+
+    let plugin = home.path().join(".hermes/plugins/margincode");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(plugin.join("plugin.yaml"), "name: margincode\n").unwrap();
+    let said = ok(doctor(home.path(), &repo));
+    assert!(!said.contains(none), "{said}");
+    let hermes = about(&said, "Hermes Agent");
+    assert!(
+        hermes.starts_with("--") && hermes.contains("hermes plugins enable margincode"),
+        "{said}"
+    );
+
+    let start = serde_json::json!({"session_id": "h-1", "source": "startup", "cwd": repo});
+    let env = [("AV_HOOK_TOOL", "hermes")];
+    signed_hook(home.path(), &repo, &env, "session-start", start);
+    let said = ok(doctor(home.path(), &repo));
+    let hermes = about(&said, "Hermes Agent");
+    assert!(
+        hermes.starts_with("ok") && hermes.contains("last got notes"),
+        "{said}"
+    );
+}
+
 /// What `av login` wrote for Codex up to 0.0.14: a login sets no `AV_TOKEN`.
 #[test]
 fn an_entry_which_reads_its_key_from_av_token_is_written_again_by_a_login() {

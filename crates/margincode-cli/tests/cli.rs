@@ -261,13 +261,14 @@ fn without_tool(cmd: &mut Command) {
         "ANTIGRAVITY_AGENT",
         "ANTIGRAVITY_CONVERSATION_ID",
         "OPENCODE",
+        "HERMES_AGENT",
     ] {
         cmd.env_remove(name);
     }
 }
 
 /// What each agent CLI sets in the shell of its commands, and the name its MCP session has.
-const TOOL_SHELLS: [(&str, &str); 10] = [
+const TOOL_SHELLS: [(&str, &str); 11] = [
     ("CLAUDE_CODE_CHILD_SESSION", "claude-code"),
     ("CODEX_THREAD_ID", "codex"),
     ("CURSOR_AGENT", "cursor"),
@@ -278,6 +279,7 @@ const TOOL_SHELLS: [(&str, &str); 10] = [
     ("ANTIGRAVITY_AGENT", "antigravity"),
     ("ANTIGRAVITY_CONVERSATION_ID", "antigravity"),
     ("OPENCODE", "opencode"),
+    ("HERMES_AGENT", "hermes"),
 ];
 
 fn av(d: &Daemon, cwd: &Path, args: &[&str]) -> Output {

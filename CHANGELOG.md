@@ -42,6 +42,9 @@ the conversation's id, so that others stop hearing of its edits.
 - **Gemini CLI starts with the project's notes and is asked for its own.** `av init --for gemini` connected the av
   tools and no hooks, so a new session knew nothing of the project and was never asked what it learned. Run
   `av init --for gemini` once more; `av doctor` says so too.
+- **Hermes Agent counts as itself.** What it saved with `av record` in its terminal was signed `agent`, and `av doctor`
+  said "no agent on this computer is connected" while its plugin worked. Notes are now signed `hermes`, and
+  `av doctor` says when Hermes last got notes.
 
 ## 0.0.17 (2026-12-28)
 

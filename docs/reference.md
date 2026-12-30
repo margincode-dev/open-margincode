@@ -713,7 +713,8 @@ ok  Claude Code: last got notes 3 hours ago
 
 It checks that the daemon answers, takes the key and has this folder's project; then, for each
 agent `av init` can wire, that its hooks and its `av` MCP server are in its config, that the hooks
-can still find `av`, and that the server's address and key are the ones this folder uses. `--`
+can still find `av`, and that the server's address and key are the ones this folder uses. For Hermes
+Agent it looks for the plugin. `--`
 is not a fault: an agent that is on this computer and not connected, Claude Code's hooks written
 by `av init` on a computer without Claude Code (no `claude` command and no `~/.claude.json`), or one that no session has
 started with notes yet (Codex runs new hooks only once you trust them, in `/hooks`). It changes
@@ -2370,7 +2371,7 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   Code 2.1.172 on), `codex` (`CODEX_THREAD_ID`), `cursor` (`CURSOR_AGENT` or
   `CURSOR_CONVERSATION_ID`), `gemini` (`GEMINI_CLI`), `grok` (`GROK_AGENT`; `GROK_SESSION_ID` in its
   hooks), `antigravity` (`ANTIGRAVITY_AGENT` or `ANTIGRAVITY_CONVERSATION_ID`), `opencode`
-  (`OPENCODE`). Elsewhere, and when two of these are set (one tool started the other), it is
+  (`OPENCODE`), `hermes` (`HERMES_AGENT`). Elsewhere, and when two of these are set (one tool started the other), it is
   `agent`. `av next`, `av task start` and `av claim` take a task under the same name; where the shell
   names no tool, under the one the login in use was made for (`av login --for`, `av start --for`), when
   that is one tool. Such a command is still unnamed for a task's claim: in the task's workspace it

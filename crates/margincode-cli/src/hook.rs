@@ -3053,8 +3053,8 @@ fn gemini_hook() -> bool {
 /// The agent CLI whose shell runs this command, by the name its MCP session has, from what each
 /// sets there and in no other terminal: Claude Code (code.claude.com/docs/en/env-vars; 2.1.172 on),
 /// Codex (`shell_environment.rs`), Cursor (its CLI of 2026.12.23 names the conversation), Gemini CLI (docs/tools/shell.md), Grok (its shell has
-/// `GROK_AGENT`, its hooks the other two), Antigravity (1.6.4 names the conversation) and
-/// OpenCode. `None` when two do: one started the other, and nothing says which.
+/// `GROK_AGENT`, its hooks the other two), Antigravity (1.6.4 names the conversation), OpenCode
+/// and Hermes (`hermes_cli/main.py`, 1.1.0). `None` when two do: one started the other, and nothing says which.
 fn shell_agent() -> Option<&'static str> {
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     let mut found = [
@@ -3071,6 +3071,7 @@ fn shell_agent() -> Option<&'static str> {
             "antigravity",
         ),
         (set("OPENCODE"), "opencode"),
+        (set("HERMES_AGENT"), "hermes"),
     ]
     .into_iter()
     .filter_map(|(here, name)| here.then_some(name));

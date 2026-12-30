@@ -1167,6 +1167,10 @@ enum HookCmd {
     /// Print what other tasks recorded about the file being opened (Claude Code `PreToolUse` on
     /// reads and edits), each record once per session.
     PreRead,
+    /// Outside a task, print what is recorded about the message the person just sent (Claude Code
+    /// and Codex `UserPromptSubmit`), at most three records, each once per session. The message
+    /// goes to your av daemon, which does not store it.
+    Prompt,
     /// Tell the daemon the session read outside content (Claude Code `PostToolUse` on web fetch
     /// and search, other MCP servers' tools and shell commands): only the session, the kind and
     /// an MCP tool's name are sent, never a URL, a query, arguments or content.
@@ -4317,6 +4321,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
             ),
             HookCmd::PostEdit => hook::post_edit(&client, &hook::hook_agent(&cli.agent)),
             HookCmd::PreRead => hook::pre_read(&client),
+            HookCmd::Prompt => hook::prompt(&client),
             HookCmd::Outside => hook::outside(&client),
             HookCmd::Stop => hook::stop(&client, &hook::hook_agent(&cli.agent)),
             HookCmd::SessionEnd => hook::session_end(&client),

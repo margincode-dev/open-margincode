@@ -3809,6 +3809,40 @@ async fn a_record_too_long_for_one_answer_is_cut_and_keeps_none_behind_it() {
     assert_eq!(shown, [sent[1], sent[0], behind.id]);
 }
 
+/// The same for what is recorded about a request, where a note may name no file.
+#[tokio::test]
+async fn a_record_about_a_request_is_cut_too_and_keeps_none_behind_it() {
+    let fx = fixture().await;
+    let other = fx.store.create_task(new_task("Billing")).await.unwrap();
+    let long = format!("invoice totals {}", "𒀀".repeat(180));
+    let mut ids = vec![];
+    for (summary, anchors) in [
+        ("invoice totals are printed twice", vec![]),
+        (long.as_str(), vec![]),
+        (long.as_str(), vec![anchor("app/util.py", None)]),
+    ] {
+        let new = record(other.id, RecordKind::Note, summary, "", anchors);
+        ids.push(fx.store.add_record(new).await.unwrap().id);
+    }
+    let terms = margincode_pack::request_terms("invoice totals").unwrap();
+    let (mut shown, mut said) = (vec![], String::new());
+    for _ in 0..3 {
+        let about = fx
+            .packer
+            .memory_records_about(fx.task.id, &terms, Some("s"))
+            .await
+            .unwrap();
+        let tokens = estimate_tokens(&about.markdown, AgentFamily::default());
+        assert!(tokens <= margincode_pack::RECORDS_AT_TOKENS, "{about:?}");
+        shown.extend(about.shown);
+        said += &about.markdown;
+    }
+    shown.sort_by_key(|r| r.0);
+    ids.sort_by_key(|r| r.0);
+    assert_eq!(shown, ids, "{said}");
+    assert_eq!(said.matches("anchors: app/util.py").count(), 1, "{said}");
+}
+
 /// Another task with one decision anchored on `Greeter.hello`, left in `status` (through a
 /// merge and its revert for `reverted`).
 async fn decision_of_task(fx: &Fx, title: &str, summary: &str, origin: &str) -> Record {

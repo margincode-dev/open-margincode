@@ -90,6 +90,36 @@ pub(crate) fn word_matches(goal: &str, texts: &[String]) -> Vec<bool> {
         .collect()
 }
 
+/// Fewer of a request's words than this say nothing about what a text is about.
+const ABOUT_WORDS: usize = 2;
+
+/// The search words of what a person asked an agent; `None` when they are too few to tell what
+/// it is about ("yes, go on").
+pub fn request_terms(request: &str) -> Option<Vec<String>> {
+    let mut terms = lexical::goal_terms(request);
+    terms.truncate(lexical::MAX_TERMS);
+    (terms.len() >= ABOUT_WORDS).then_some(terms)
+}
+
+/// Whether each text is about the request with these search words (`request_terms`): it
+/// holds at least two of them and at least a quarter. One shared word is common between any two
+/// texts of one project; a long request shares two with most of them.
+pub(crate) fn about(terms: &[String], texts: &[String]) -> Vec<bool> {
+    let terms: HashSet<&str> = terms.iter().map(|t| fold(t)).collect();
+    texts
+        .iter()
+        .map(|t| {
+            let words = lexical::words(t);
+            let held: HashSet<&str> = words
+                .iter()
+                .map(|w| fold(w))
+                .filter(|w| terms.contains(w))
+                .collect();
+            held.len() >= ABOUT_WORDS && held.len() * 4 >= terms.len()
+        })
+        .collect()
+}
+
 /// Reciprocal rank fusion of `words[i]` (BM25, 0.0 = no match) and `similarity[i]` (`None` = not a hit).
 /// Tied items share the mean of their ranks: thirty records matching one common word are not thirty best matches.
 pub(crate) fn fuse(words: &[f32], similarity: &[Option<f32>]) -> Vec<f32> {
@@ -204,6 +234,21 @@ mod tests {
             ),
             vec![true, true, false]
         );
+    }
+
+    #[test]
+    fn a_text_is_about_a_request_with_two_of_its_words_and_a_quarter() {
+        let about = |request: &str, text: &str| {
+            about(&lexical::goal_terms(request), &texts(&[text])) == vec![true]
+        };
+        let note = "Refund totals round half up to whole cents.";
+        assert!(about("Show the refund total in cents", note));
+        assert!(about("refund totals", note));
+        assert!(!about("refund the refunds", note), "one word, twice");
+        assert!(!about("Move the refund helper to its own module", note));
+        let long = "Total the refund rows, sort customers by country, export a table with \
+                    headers, link every page and mail the finished report";
+        assert!(!about(long, note), "two words of a dozen");
     }
 
     #[test]

@@ -2361,7 +2361,16 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   such as `because` or `instead of`, in English only), and 2 notes from the rule files. The list of
   the project's top folders is not in this pack: the agent stands in them. `--focus` steers the pack like a
   task's. `--fresh` starts a new session, `--session`/`AV_SESSION` or not.
-- `av expand <id>` shows a `rec:` or `sym:` id the memory pack or the `pre-read` hook named.
+- `av expand <id>` shows a `rec:` or `sym:` id the memory pack, the `prompt` or the `pre-read` hook named.
+- The pack at session start is made before anyone has asked for anything, so the `prompt` hook looks again at
+  each message (`POST /v1/repos/{name}/records/about` with `text`, `session`, `tool` and `model`; the same
+  answer as `records/at`). It adds at most 3 records not sent yet and 400 tokens, agents' records before notes from git and
+  unchecked drafts, best match first by words, and by meaning too when the semantic layer answers. A record is
+  about a message when it holds at least two of the message's first 16 search words and at least a quarter of
+  them, so "yes, go on" and a message about something else add nothing. In a task the hook is silent: the
+  task's pack is made for its goal. The first 2,000 characters of the message go to the daemon, which uses them
+  for this answer only and stores none of them; with a semantic layer, up to 16 of its words also go to the
+  embedder, as a search does. `AV_HOOK_PROMPT_SECS=0` turns the hook off.
 - `av search` searches the repo's records for every word of the query, also inside a path or a dotted
   name (`nginx` finds `deploy/nginx.conf`). When no record has them all, it says so and shows the (at most 5) best of those with some of the words, where a word like
   `config/flags.yaml` also counts by its parts; the route (`GET /v1/repos/{name}/search`) then
@@ -2369,8 +2378,9 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   `(git history)`, `(rule file)` or `(claude-mem import)` for those merged holding tasks (the
   route's `home` field), else `(task <id>)`.
 - The `session-start` hook prints that pack and one line asking the agent to record what the next
-  agent should know before its final message; the `pre-read` hook shows what was recorded about
-  the file being opened, each record once per conversation. Both send everything again after a
+  agent should know before its final message; the `prompt` hook (Claude Code, Codex) adds what was
+  recorded about the message you just sent; the `pre-read` hook shows what was recorded about
+  the file being opened, each record once per conversation. All three send everything again after a
   compaction or `/clear`. The `stop` hook asks once per session, with one line, for the session's
   decisions and dead ends when a file of the checkout changed or a commit was made since the session
   started (what you had uncommitted before does not count, a further change to it does; by each
@@ -2423,7 +2433,8 @@ task's context route), `GET /v1/repos/{name}/records` (`{"task", "records"}`: th
 id, or null before it has one, and how many records it holds; it makes no task; `notes` is how
 many decisions, dead ends and notes of every task are not held, removed or superseded, and
 `from_git` how many of those came from the git history),
-`GET /v1/repos/{name}/records/at?path=…&session=…` and `GET
+`GET /v1/repos/{name}/records/at?path=…&session=…`, `POST /v1/repos/{name}/records/about`
+(`{"text", "session"}`: the records about a message) and `GET
 /v1/repos/{name}/items/{id}?session=…` (as a task's `items` route). An unknown repo is 404. When
 the daemon does not answer, `av record`, `av context` and `av expand` say so (the hooks stay
 silent).
@@ -4205,7 +4216,7 @@ opens with a warning naming the culprit merge.
   `.claude-plugin/marketplace.json`) runs the same hooks as below from its
   `hooks/hooks.json`, with `av init`'s matchers, timeouts and `"shell": "bash"` (a test keeps
   the two in step), each a no-op when `av` is not on `PATH`. Its timeouts are fixed at the
-  defaults (session start 65 s, pre-read 10 s, post-edit 30 s, stop 660 s, the default wait plus
+  defaults (session start 65 s, prompt and pre-read 10 s, post-edit 30 s, stop 660 s, the default wait plus
   60 s, session end 3 s, of which Claude Code gives a plugin's hook 1.5 s); with a longer `AV_HOOK_WAIT_SECS` or budget, Claude Code cancels the hook first.
   `"shell": "bash"` runs the command in sh on macOS and Linux and in Git Bash on Windows, where
   Claude Code would otherwise use PowerShell without Git Bash. When the plugin and
@@ -4248,7 +4259,8 @@ opens with a warning naming the culprit merge.
   it again. Its code items show path, lines and signature, not bodies (`--code full` adds them):
   Claude Code must read a file before it edits it, so a body in the pack is paid for twice (bench/README.md,
   "Haiku runs"). `--no-map` leaves out the repo layout and `--max-code N` keeps the N best code items (each
-  item named is a file the agent may open; `GET /v1/tasks/{id}/context?map=false&max_code=N`). `PreToolUse` on `Read|Edit|MultiEdit|NotebookEdit` adds what other tasks recorded about that file (decisions, dead
+  item named is a file the agent may open; `GET /v1/tasks/{id}/context?map=false&max_code=N`). `UserPromptSubmit`
+  adds, outside a task, what is recorded about the message you sent ([Memory without a task](#memory-without-a-task)). `PreToolUse` on `Read|Edit|MultiEdit|NotebookEdit` adds what other tasks recorded about that file (decisions, dead
   ends, notes; at most 400 tokens, each record once per session and never one the pack already sent; once per
   session it ends with how a wrong one is corrected, `av record --supersedes <id>`) as
   `additionalContext`, so the why arrives when the file is opened instead of up front
@@ -4258,7 +4270,7 @@ opens with a warning naming the culprit merge.
   `submit` would list, `GET /v1/tasks/{id}/unrecorded`), blocks the stop once per agent session and asks for the
   decisions and dead ends behind them in one call, then a one-line end without a recap. `SessionEnd` says that the conversation ended (see
   [Two agents on the same code](#two-agents-on-the-same-code)). None of them fails the agent
-  (`margincode hook session-start`, `margincode hook pre-read`, `margincode hook post-edit`, `margincode hook outside`, `margincode hook stop`, `margincode hook session-end`).
+  (`margincode hook session-start`, `margincode hook prompt`, `margincode hook pre-read`, `margincode hook post-edit`, `margincode hook outside`, `margincode hook stop`, `margincode hook session-end`).
 
   **Disk.** In a task, `SessionStart` also creates a scratch dir and exports it to the session's Bash
   commands as `$AV_SCRATCH` (through `$CLAUDE_ENV_FILE`); it is removed with the task. Task or not, it
@@ -4298,8 +4310,8 @@ opens with a warning naming the culprit merge.
 
   **When the daemon does not answer.** Each hook waits on the daemon for at most its budget, all its
   requests together: `session-start` 15 s, or 35 s for a daemon on another machine, which may be a
-  workspace that has to wake up (`AV_HOOK_SESSION_START_SECS`), `pre-read` 3 s
-  (`AV_HOOK_PRE_READ_SECS`), `post-edit` 5 s (`AV_HOOK_POST_EDIT_SECS`), `session-end` 2 s
+  workspace that has to wake up (`AV_HOOK_SESSION_START_SECS`), `prompt` 3 s (`AV_HOOK_PROMPT_SECS`),
+  `pre-read` 3 s (`AV_HOOK_PRE_READ_SECS`), `post-edit` 5 s (`AV_HOOK_POST_EDIT_SECS`), `session-end` 2 s
   (`AV_HOOK_SESSION_END_SECS`) and `stop` 10 s (`AV_HOOK_STOP_SECS`), whole seconds; `0` makes the hook ask the daemon nothing. Within the
   budget, connecting is still capped at 5 s, as for every command, but the 300 s per request of
   other commands and the 2 s of the health check do not apply. The budget is the time its
@@ -4318,7 +4330,7 @@ opens with a warning naming the culprit merge.
   not connected, when a workspace you are signed in to has one (it asks each for its list of
   projects, 3 s at most in all). In any other folder it says nothing. A hook that gave up
   because the daemon did not answer in time writes `hooks-unreachable.json` (the daemon's URL and
-  the time) into av's home: for the next 30 s the `pre-read` and `post-edit` hooks of every session
+  the time) into av's home: for the next 30 s the `prompt`, `pre-read` and `post-edit` hooks of every session
   on the machine send that daemon nothing, so a hung daemon costs one budget per 30 s instead of
   one per tool call. `session-start` and `stop` always ask (a pack skipped is not sent again). The
   mark ends by itself; a daemon that is back is used again within 30 s. A refused connection
@@ -4353,7 +4365,7 @@ opens with a warning naming the culprit merge.
   prints `{}` when it has nothing to say. `--cursor-project` writes the same hooks into the
   repository's `.cursor/hooks.json` too; Cursor runs both, and each event's work is done once.
   Checked against Cursor's hooks documentation on
-  2026-12-12, not run in a Cursor session (`integrations/cursor/README.md`). Codex gets `SessionStart`, `PreToolUse` and `PostToolUse` (matcher
+  2026-12-12, not run in a Cursor session (`integrations/cursor/README.md`). Codex gets `SessionStart`, `UserPromptSubmit`, `PreToolUse` and `PostToolUse` (matcher
   `apply_patch`) and `Stop` in `hooks.json` beside its `config.toml`, merged with other tools'
   hooks, previous file as `hooks.json.bak`; Codex runs them only after the person trusts them in
   `/hooks`, and `av init` says so. Codex reads files through its shell tool, so `pre-read` adds

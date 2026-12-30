@@ -131,6 +131,26 @@ pub struct RecordsAtItem {
 
 /// Most tokens `records_at` returns: it rides along with a file read, so it stays a few lines.
 pub const RECORDS_AT_TOKENS: u32 = 400;
+/// At most this many records answer a request (`memory_records_about`). On 41 requests to one small
+/// project with 71 notes, five places found the note that mattered no more often than three, and
+/// every other line is one the agent has to weigh.
+const RECORDS_ABOUT: usize = 3;
+/// How many records with a word of the request are weighed for it.
+const RECORDS_ABOUT_SEARCH: usize = 200;
+
+/// Whether a record of this kind tells an agent something about code it opens or work it is
+/// asked for.
+fn shown_beside_work(kind: margincode_core::RecordKind) -> bool {
+    use margincode_core::RecordKind::{Intent, Question, Validation};
+    !matches!(kind, Intent | Validation | Question)
+}
+
+/// What a record says, for matching it with words.
+fn record_words(recs: &[margincode_core::Record]) -> Vec<String> {
+    recs.iter()
+        .map(|r| format!("{} {}", r.summary, r.body))
+        .collect()
+}
 
 /// Last line of a `records_at` answer, once per session: what to do with them, `CORRECT_HINT` in short.
 const RECORDS_AT_HINT: &str = "Follow them unless the code or your task shows they are wrong; \
@@ -645,49 +665,75 @@ impl Packer {
         recs.retain(|r| {
             r.anchors.iter().any(|a| a.path == path)
                 && r.task_id != reader
-                && !matches!(
-                    r.kind,
-                    margincode_core::RecordKind::Intent
-                        | margincode_core::RecordKind::Validation
-                        | margincode_core::RecordKind::Question
-                )
+                && shown_beside_work(r.kind)
         });
         let origins =
             crate::assemble::Origins::load(&*self.store, recs.iter(), self.plain_records).await?;
         recs.retain(|r| !origins.hidden(r, reader));
-        // agents' records first, then what was mined from git history and unchecked drafts;
-        // within each, what matches the reading task's goal best, then the stronger kind, then
-        // the newer record
-        let relevance = if memory {
-            vec![0.0; recs.len()]
+        let (goal, by) = if memory {
+            ("", "earlier sessions and tasks")
         } else {
-            self.goal_relevance(&task, &recs).await
+            (task.goal.as_str(), "other tasks")
         };
-        let second = |r: &margincode_core::Record| {
-            history::is_mined(&r.author_agent) || origins.unchecked_draft(r, reader)
-        };
-        let mut order: Vec<usize> = (0..recs.len()).collect();
-        order.sort_by(|&i, &j| {
-            let (a, b) = (&recs[i], &recs[j]);
-            second(a)
-                .cmp(&second(b))
-                .then_with(|| relevance[j].total_cmp(&relevance[i]))
-                .then_with(|| {
-                    crate::score::kind_priority(b.kind)
-                        .total_cmp(&crate::score::kind_priority(a.kind))
-                        .then_with(|| b.created_at.cmp(&a.created_at))
-                        .then_with(|| a.id.0.cmp(&b.id.0))
-                })
-        });
-        let recs: Vec<&margincode_core::Record> = order.into_iter().map(|i| &recs[i]).collect();
+        let recs = self
+            .best_first(&task.repo, goal, recs, &origins, reader)
+            .await;
+        let head = format!("**av: recorded about `{path}`** (by {by})");
+        let at = Some(path);
+        self.show_records(&task, reader, head, at, recs, usize::MAX, &origins, session)
+            .await
+    }
+
+    /// The records a session with no task is shown for what a person just asked an agent, in
+    /// search words (`relevance::request_terms`), as `records_at` shows them for a file: the
+    /// `RECORDS_ABOUT` best not yet sent that are about it (`relevance::about`).
+    pub async fn memory_records_about(
+        &self,
+        memory_task: TaskId,
+        terms: &[String],
+        session: Option<&str>,
+    ) -> Result<RecordsAt> {
+        let task = self.store.get_task(memory_task).await?;
+        let reader = TaskId(uuid::Uuid::nil());
+        let mut recs = self
+            .store
+            .search_records_any_word(&task.repo, reader, terms, RECORDS_ABOUT_SEARCH)
+            .await?;
+        recs.retain(|r| shown_beside_work(r.kind));
+        let origins =
+            crate::assemble::Origins::load(&*self.store, recs.iter(), self.plain_records).await?;
+        recs.retain(|r| !origins.hidden(r, reader));
+        // ordered among all that share a word with it: which words are rare shows only there
+        let recs = self
+            .best_first(&task.repo, &terms.join(" "), recs, &origins, reader)
+            .await;
+        let about = crate::relevance::about(terms, &record_words(&recs));
+        let recs = (recs.into_iter().zip(about))
+            .filter_map(|(r, about)| about.then_some(r))
+            .collect();
+        let head = "**av: recorded about this request** (by earlier sessions and tasks)".to_owned();
+        let most = RECORDS_ABOUT;
+        self.show_records(&task, reader, head, None, recs, most, &origins, session)
+            .await
+    }
+
+    /// The first `most` of `recs` that `session` was not sent yet, as the answer under the line
+    /// `head`: whole summaries up to `RECORDS_AT_TOKENS`. `at` is the file they were asked for by.
+    #[allow(clippy::too_many_arguments)]
+    async fn show_records(
+        &self,
+        task: &margincode_core::Task,
+        reader: TaskId,
+        head: String,
+        at: Option<&str>,
+        mut recs: Vec<margincode_core::Record>,
+        most: usize,
+        origins: &crate::assemble::Origins,
+        session: Option<&str>,
+    ) -> Result<RecordsAt> {
         let sent = match session {
             Some(s) => self.store.ledger_get(s).await?,
             None => Default::default(),
-        };
-        let head = if memory {
-            format!("**av: recorded about `{path}`** (by earlier sessions and tasks)")
-        } else {
-            format!("**av: recorded about `{path}`** (by other tasks)")
         };
         let foot = "Full text: `av expand <id>`.";
         let answer = |lines: &[String], hint: bool| {
@@ -699,10 +745,11 @@ impl Packer {
             md
         };
         // a handle (a clipped summary) does not count as sent
-        let is_sent = |id: &str| {
-            sent.get(id)
-                .is_some_and(|t| *t as usize >= Tier::Summary as usize)
-        };
+        recs.retain(|r| {
+            (sent.get(&short_id("rec", &r.id.0)))
+                .is_none_or(|t| (*t as usize) < Tier::Summary as usize)
+        });
+        recs.truncate(most);
         let correctable = |rec: &margincode_core::Record| {
             !self.plain_records
                 && margincode_core::supersede_refusal(
@@ -717,25 +764,18 @@ impl Packer {
         // file with nothing but review findings and handoffs gives all its room to them. When
         // the records that can be superseded are then the ones that do not fit, the room was
         // kept for nothing (about 20 tokens of records fewer in this answer, never over the cap).
-        let hint_due = !sent.contains_key(RECORDS_AT_HINT_ID)
-            && recs
-                .iter()
-                .any(|&r| correctable(r) && !is_sent(&short_id("rec", &r.id.0)));
-        let head = (!task.head_change.0.is_empty()).then_some(&task.head_change);
+        let hint_due = !sent.contains_key(RECORDS_AT_HINT_ID) && recs.iter().any(correctable);
+        let judged_at = (!task.head_change.0.is_empty()).then_some(&task.head_change);
         let (mut lines, mut ids, mut shown, mut items) = (vec![], vec![], vec![], vec![]);
         let mut shows_correctable = false;
         let mut left_out = BTreeMap::new();
-        for (i, &rec) in recs.iter().enumerate() {
-            let id = short_id("rec", &rec.id.0);
-            if is_sent(&id) {
-                continue;
-            }
+        for (i, rec) in recs.iter().enumerate() {
             let (stale, changed) = crate::assemble::record_flags(
                 &*self.index,
                 &*self.vcs,
                 &task.repo,
                 &task.slug,
-                head,
+                judged_at,
                 &origins.judged(rec, reader),
             )
             .await?;
@@ -761,14 +801,16 @@ impl Packer {
             };
             if lines.len() == 1 && over(&lines) {
                 // too long for an answer of its own: left out, it would keep every record behind
-                // it out of each read of the file too
-                let files = match rec.anchors.len() {
-                    1 => path.to_owned(),
-                    n => format!("{path} and {} more", n - 1),
+                // it out of each later answer too
+                let file = at.or(rec.anchors.first().map(|a| a.path.as_str()));
+                let anchors = match (file, rec.anchors.len()) {
+                    (None, _) => String::new(),
+                    (Some(file), 0 | 1) => format!("\n  anchors: {file}"),
+                    (Some(file), n) => format!("\n  anchors: {file} and {} more", n - 1),
                 };
                 for tier in [Tier::Summary, Tier::Handle] {
                     let first = texts[tier as usize].lines().next().unwrap_or_default();
-                    lines = vec![format!("{first}\n  anchors: {files}")];
+                    lines = vec![format!("{first}{anchors}")];
                     if !over(&lines) {
                         break;
                     }
@@ -776,10 +818,7 @@ impl Packer {
             }
             if over(&lines) {
                 lines.pop();
-                for r in recs[i..]
-                    .iter()
-                    .filter(|r| !is_sent(&short_id("rec", &r.id.0)))
-                {
+                for r in &recs[i..] {
                     *left_out.entry(r.kind.as_str().to_owned()).or_default() += 1;
                 }
                 break;
@@ -826,26 +865,51 @@ impl Packer {
         })
     }
 
-    /// How well each of `recs` matches the goal of `task`, for ordering them: its words, and
-    /// embedding similarity when the semantic layer answers within `SEMANTIC_TIMEOUT` (a timeout
-    /// or failure only leaves the words). All 0.0 for a task without a goal.
+    /// `recs` in the order to show them: agents' records first, then what was mined from git
+    /// history and unchecked drafts; within each, what matches `goal` best, then the stronger
+    /// kind, then the newer record.
+    async fn best_first(
+        &self,
+        repo: &str,
+        goal: &str,
+        recs: Vec<margincode_core::Record>,
+        origins: &crate::assemble::Origins,
+        reader: TaskId,
+    ) -> Vec<margincode_core::Record> {
+        let relevance = self.goal_relevance(repo, goal, &recs).await;
+        let mut ranked: Vec<_> = recs.into_iter().zip(relevance).collect();
+        ranked.sort_by(|(a, x), (b, y)| {
+            (origins.comes_second(a, reader))
+                .cmp(&origins.comes_second(b, reader))
+                .then_with(|| y.total_cmp(x))
+                .then_with(|| {
+                    crate::score::kind_priority(b.kind)
+                        .total_cmp(&crate::score::kind_priority(a.kind))
+                })
+                .then_with(|| b.created_at.cmp(&a.created_at))
+                .then_with(|| a.id.0.cmp(&b.id.0))
+        });
+        ranked.into_iter().map(|(r, _)| r).collect()
+    }
+
+    /// How well each of `recs` matches `goal`, for ordering them: its words, and embedding
+    /// similarity when the semantic layer answers within `SEMANTIC_TIMEOUT` (a timeout or failure
+    /// only leaves the words). All 0.0 without a goal.
     async fn goal_relevance(
         &self,
-        task: &margincode_core::Task,
+        repo: &str,
+        goal: &str,
         recs: &[margincode_core::Record],
     ) -> Vec<f32> {
-        let goal = task.goal.trim();
+        let goal = goal.trim();
         if goal.is_empty() || recs.len() < 2 {
             return vec![0.0; recs.len()];
         }
-        let texts: Vec<String> = recs
-            .iter()
-            .map(|r| format!("{} {}", r.summary, r.body))
-            .collect();
+        let texts = record_words(recs);
         let words = crate::relevance::word_scores(goal, &texts);
         let mut similarity = vec![None; recs.len()];
         if let Some(sem) = &self.semantic {
-            let search = sem.search_with(&task.repo, goal, 0, crate::score::RECORD_HITS);
+            let search = sem.search_with(repo, goal, 0, crate::score::RECORD_HITS);
             if let Ok(Ok(hits)) = tokio::time::timeout(crate::score::SEMANTIC_TIMEOUT, search).await
             {
                 for hit in hits.iter().filter(|h| !h.superseded) {

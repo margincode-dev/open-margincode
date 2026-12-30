@@ -247,6 +247,34 @@ async fn rebase_writes_markers_then_a_fix_merges() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_folder_replaced_by_a_file_can_be_settled_by_writing_the_file() {
+    let e = env().await;
+    let h1 = e
+        .task("t1", &[("pkg/b.py", "def b():\n    return 3\n")])
+        .await;
+    e.vcs.create_workspace("demo", "t2").await.unwrap();
+    let pkg = e.ws.path().join("demo/t2/pkg");
+    std::fs::remove_dir_all(&pkg).unwrap();
+    e.write("t2", "pkg", "one file now\n");
+    e.vcs.snapshot("demo", "t2").await.unwrap();
+    merged(e.merge("t1", &h1).await);
+
+    let rebased = e.vcs.rebase_workspace("demo", "t2").await.unwrap();
+    assert_eq!(rebased.conflicts, vec!["pkg"]);
+    // nothing written yet: what the workspace says about the conflict is not a file's text
+    let again = e.vcs.rebase_workspace("demo", "t2").await.unwrap();
+    assert_eq!(again.conflicts, vec!["pkg"]);
+
+    e.write("t2", "pkg", "one file, 3 kept\n");
+    let fixed = e.vcs.rebase_workspace("demo", "t2").await.unwrap();
+    assert!(fixed.conflicts.is_empty(), "{:?}", fixed.conflicts);
+    e.write("t2", "pkg", "one file, 4 now\n");
+    let head = e.vcs.snapshot("demo", "t2").await.unwrap();
+    merged(e.merge("t2", &head).await);
+    assert_eq!(e.main_file("pkg").await, "one file, 4 now\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_conflicted_head_reads_as_its_workspace_holds_it() {
     let e = env().await;
     let h1 = e

@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use futures::{AsyncReadExt as _, StreamExt as _};
-use jj_lib::backend::{CommitId, MergedTreeValue, MergedTreeValueExt as _, TreeValue};
+use jj_lib::backend::{CommitId, CopyId, MergedTreeValue, MergedTreeValueExt as _, TreeValue};
 use jj_lib::commit::Commit;
 use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
 use jj_lib::conflict_labels::ConflictLabels;
@@ -39,6 +39,7 @@ use jj_lib::gitignore::GitIgnoreFile;
 use jj_lib::matchers::{EverythingMatcher, Matcher, NothingMatcher, Visit};
 use jj_lib::merge::Merge;
 use jj_lib::merged_tree::MergedTree;
+use jj_lib::merged_tree_builder::MergedTreeBuilder;
 use jj_lib::object_id::{HexPrefix, ObjectId as _, PrefixResolution};
 use jj_lib::op_store::RefTarget;
 use jj_lib::ref_name::{RefName, WorkspaceNameBuf};
@@ -845,7 +846,10 @@ impl Inner {
             force_tracking_matcher: &NothingMatcher,
             max_new_file_size: MAX_NEW_FILE_SIZE,
         };
-        let (new_tree, _stats) = block_on(locked.locked_wc().snapshot(&options)).map_err(verr)?;
+        let (snapshot, _stats) = block_on(locked.locked_wc().snapshot(&options)).map_err(verr)?;
+        let settled = settled_by_a_file(&snapshot, &dir)?;
+        let by_hand = settled.is_some();
+        let new_tree = settled.unwrap_or(snapshot);
         let ro = if new_tree.tree_ids() != wc_commit.tree().tree_ids() {
             let mut tx = ro.start_transaction();
             let new_commit = block_on(
@@ -855,6 +859,9 @@ impl Inner {
                     .write(),
             )
             .map_err(verr)?;
+            if by_hand {
+                block_on(locked.locked_wc().reset(&new_commit)).map_err(verr)?;
+            }
             tx.repo_mut()
                 .set_wc_commit(name.clone(), new_commit.id().clone())
                 .map_err(verr)?;
@@ -1290,6 +1297,39 @@ fn refresh_sparse(
         block_on(locked.set_sparse_patterns(want)).map_err(verr)?;
     }
     Ok(())
+}
+
+/// `tree` with each conflict that is not between plain files (a file against a folder or a
+/// symlink) settled by the file written at its path; `None` when there is none. jj keeps such a
+/// conflict whatever the file says: it has no markers to read back.
+fn settled_by_a_file(tree: &MergedTree, dir: &Path) -> Result<Option<MergedTree>> {
+    let mut settled = MergedTreeBuilder::new(tree.clone());
+    let mut any = false;
+    for (path, value) in tree.conflicts() {
+        let value = value.map_err(verr)?;
+        let file = dir.join(path.as_internal_file_string());
+        let meta = match std::fs::symlink_metadata(&file) {
+            Ok(m) if m.is_file() && value.to_file_merge().is_none() => m,
+            _ => continue,
+        };
+        let bytes = std::fs::read(&file).map_err(verr)?;
+        // jj's own description of the conflict (`Merge::describe`), so nobody wrote here yet
+        if bytes.starts_with(b"Conflict:\n") {
+            continue;
+        }
+        let id = block_on(tree.store().write_file(&path, &mut bytes.as_slice())).map_err(verr)?;
+        let value = TreeValue::File {
+            id,
+            executable: is_executable(&meta),
+            copy_id: CopyId::placeholder(),
+        };
+        settled.set_or_remove(path, Merge::normal(value));
+        any = true;
+    }
+    if !any {
+        return Ok(None);
+    }
+    block_on(settled.write_tree()).map(Some).map_err(verr)
 }
 
 fn conflict_paths(tree: &MergedTree) -> Vec<String> {

@@ -2772,7 +2772,7 @@ fn init_leaves_the_hooks_to_the_claude_code_plugin() {
     std::fs::write(&settings, older(r#"{"margincode@margincode":false}"#)).unwrap();
     let shown = ok(av_env(&url, repo.path(), &env, &["init", "--name", "demo"]));
     assert!(!shown.contains("margincode plugin"), "{shown}");
-    assert_eq!(av_hooks(&read()), 9, "{}", read());
+    assert_eq!(av_hooks(&read()), 10, "{}", read());
 }
 
 /// The plugin's SessionStart hook, run as Claude Code runs it: one line when `av` is missing or
@@ -3824,6 +3824,78 @@ fn a_linked_worktree_has_the_memory_of_its_main_checkout() {
     let stop = serde_json::json!({"session_id": session, "cwd": wt}).to_string();
     let asked = ok(av_stdin(&d, &wt, &["hook", "stop"], &stop));
     assert!(asked.contains("av record"), "{asked}");
+}
+
+#[test]
+fn hook_prompt_outside_a_task_answers_a_request_with_the_notes_about_it() {
+    let (d, _scratch) = memory_only();
+    ok(av(
+        &d,
+        &d.src,
+        &[
+            "record",
+            "--kind",
+            "decision",
+            "--summary",
+            "refund totals round half up to whole cents",
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+    let ask = |session: &str, prompt: &str| {
+        let input = serde_json::json!({
+            "session_id": session, "hook_event_name": "UserPromptSubmit",
+            "prompt": prompt, "cwd": d.src,
+        });
+        ok(av_stdin(
+            &d,
+            &d.src,
+            &["hook", "prompt"],
+            &input.to_string(),
+        ))
+    };
+    assert_eq!(ask("cc-7", "yes, go on"), "");
+    let first = ask("cc-7", "Show the refund totals in cents");
+    let v: serde_json::Value = serde_json::from_str(&first).unwrap();
+    let out = &v["hookSpecificOutput"];
+    assert_eq!(out["hookEventName"], "UserPromptSubmit", "{v}");
+    let ctx = out["additionalContext"].as_str().unwrap();
+    assert!(ctx.contains("half up to whole cents"), "{ctx}");
+    assert_eq!(ask("cc-7", "Now show refund totals in cents twice"), "");
+    assert!(ask("cc-8", "Show the refund totals in cents").contains("half up"));
+    // opening the file does not repeat it
+    let read = serde_json::json!({
+        "session_id": "cc-7", "hook_event_name": "PreToolUse", "tool_name": "Read",
+        "tool_input": {"file_path": d.src.join("app/greeter.py")}, "cwd": d.src,
+    });
+    let shown = ok(av_stdin(
+        &d,
+        &d.src,
+        &["hook", "pre-read"],
+        &read.to_string(),
+    ));
+    assert!(!shown.contains("half up"), "{shown}");
+}
+
+#[test]
+fn hook_prompt_is_silent_in_a_task_elsewhere_and_when_the_daemon_is_down() {
+    let ask = |ws: &Path| {
+        serde_json::json!({
+            "session_id": "cc-1", "hook_event_name": "UserPromptSubmit",
+            "prompt": "Show the refund totals in cents", "cwd": ws,
+        })
+        .to_string()
+    };
+    // a task's pack was made for its goal; and nothing is asked of a daemon that is not there
+    let fixture = hook_fixture();
+    let ws = fixture.path().join("ws");
+    let o = run_hook_with(&refused_url(), fixture.path(), "prompt", &ask(&ws), &[]);
+    assert_let_through("prompt", &o);
+    assert_eq!(out(&o), "");
+    std::fs::remove_file(ws.join(".av-task")).unwrap();
+    let o = run_hook_with(&refused_url(), fixture.path(), "prompt", &ask(&ws), &[]);
+    assert_let_through("prompt", &o);
+    assert_eq!(out(&o), "");
 }
 
 #[test]
@@ -6372,7 +6444,7 @@ fn hooks_find_av_when_the_agents_path_lacks_it() {
     assert_eq!(first, commands, "a second install changes nothing");
     assert_eq!(
         commands.iter().map(Vec::len).collect::<Vec<_>>(),
-        [9, 5, 4, 3],
+        [10, 6, 4, 3],
         "0.0.12's entries are replaced: {commands:?}"
     );
     let shared = read(&repo.join(".cursor/hooks.json"));
@@ -6578,6 +6650,7 @@ fn init_wires_codex_grok_and_gemini_through_mcp() {
     let hooks = std::fs::read_to_string(home.path().join(".codex/hooks.json")).unwrap();
     for sub in [
         "session-start",
+        "prompt",
         "pre-read",
         "post-edit",
         "stop",

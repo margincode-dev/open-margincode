@@ -193,6 +193,10 @@ pub(crate) fn routes() -> Router<AppState> {
             "/v1/repos/{name}/records/at",
             get(crate::memory::records_at),
         )
+        .route(
+            "/v1/repos/{name}/records/about",
+            post(crate::memory::records_about),
+        )
         .route("/v1/repos/{name}/context", get(crate::memory::context))
         .route("/v1/repos/{name}/sessions", get(crate::sessions::list))
         .route(

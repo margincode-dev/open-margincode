@@ -29,6 +29,11 @@ const SESSION_START_AWAY_SECS: u64 = 35;
 /// For a look at a workspace that may have nothing to do with this folder.
 const LOOK_SECS: u64 = 3;
 const PRE_READ_SECS: u64 = 3;
+/// It holds back every message the person sends.
+const PROMPT_SECS: u64 = 3;
+/// The first characters of a message that are sent to the daemon: enough for the words it is
+/// searched by, not a pasted log.
+const PROMPT_CHARS: usize = 2_000;
 const POST_EDIT_SECS: u64 = 5;
 /// One small write the daemon answers at once; a mark not sent costs a record its `outside`, not
 /// the agent its time.
@@ -313,8 +318,8 @@ const ONCE_SECS: u64 = 10;
 /// What identifies one event to the copies of one hook, or `None` when its payload does not
 /// carry enough to tell two events apart: then the hook is not guarded. A tool call has its
 /// `tool_use_id`. Cursor's `sessionStart` fires once per conversation and its `stop` has the
-/// generation and loop count. Claude Code's `SessionStart` has its `source`, and its `Stop` the
-/// prompt and the final message.
+/// generation and loop count. Claude Code's `SessionStart` has its `source`, its
+/// `UserPromptSubmit` the message, and its `Stop` the prompt and the final message.
 fn once_key(sub: &str, input: &Value) -> Option<String> {
     let event = input["hook_event_name"].as_str()?.to_ascii_lowercase();
     let session = input["session_id"]
@@ -332,6 +337,7 @@ fn once_key(sub: &str, input: &Value) -> Option<String> {
     } else {
         match event.as_str() {
             "sessionstart" => field("source")?,
+            "userpromptsubmit" => field("prompt")?,
             "stop" => format!(
                 "{}/{}/{}",
                 field("prompt_id").unwrap_or_default(),
@@ -1917,6 +1923,54 @@ fn pre_read_in(client: &Client) {
     }
 }
 
+/// What is recorded about the message the person just sent, as `additionalContext` beside it, each
+/// record once per session. Outside a task only: a task's pack is made for its goal, while the
+/// memory pack at session start is made before anyone has asked for anything. Silent when no
+/// record is about the message, and never a reason to hold the message back.
+pub fn prompt(client: &Client) {
+    budgeted(client, "AV_HOOK_PROMPT_SECS", PROMPT_SECS, true, prompt_in);
+}
+
+fn prompt_in(client: &Client) {
+    let input = hook_input();
+    if is_antigravity(&input) {
+        println!("{{}}");
+        return;
+    }
+    let text: String = (input["prompt"].as_str().unwrap_or_default().trim())
+        .chars()
+        .take(PROMPT_CHARS)
+        .collect();
+    let (Some(start), Some(session)) = (start_dir(&input), session_id_of(&input)) else {
+        return;
+    };
+    if text.is_empty() || taskfile::find(&start).is_some() || !first_copy("prompt", &input) {
+        return;
+    }
+    let Ok(Some((_, repo))) = crate::local::known_repo(client, &start) else {
+        return;
+    };
+    let who = Who::of(&input);
+    let body = json!({
+        "text": text, "session": memory_ledger(&session, None), "tool": who.tool, "model": who.model,
+    });
+    let route = format!("/v1/repos/{}/records/about", crate::urlencode(&repo));
+    match client.post(&route, &body) {
+        Ok(r) => {
+            let md = r["markdown"].as_str().unwrap_or_default();
+            if !md.is_empty() {
+                println!(
+                    "{}",
+                    json!({"hookSpecificOutput": {
+                        "hookEventName": "UserPromptSubmit", "additionalContext": md,
+                    }})
+                );
+            }
+        }
+        Err(e) => eprintln!("av: hook prompt: {e}"),
+    }
+}
+
 /// After a tool that reads outside the repository, tells the daemon so for the task's session
 /// (`POST /v1/tasks/{id}/outside`): its later records are stored with the kind. Silent to the
 /// agent.
@@ -2462,13 +2516,14 @@ pub fn stop_timeout_secs() -> u64 {
 /// does on this machine besides, so the host never cancels a hook that is still within its
 /// budget (a cancelled hook's output is lost) and a hung one stops the agent for less than the
 /// hosts' default 600 s. Session start adds the footprint snapshot (`AV_FOOTPRINT_SECS`);
-/// post-edit a remote checkout's git steps; pre-read starting up.
+/// post-edit a remote checkout's git steps; pre-read and prompt starting up.
 pub fn timeout_secs(sub: &str) -> u64 {
     match sub {
         "session-start" => env_number("AV_HOOK_SESSION_START_SECS", SESSION_START_AWAY_SECS)
             .saturating_add(env_number("AV_FOOTPRINT_SECS", 20))
             .saturating_add(10),
         "pre-read" => env_number("AV_HOOK_PRE_READ_SECS", PRE_READ_SECS).saturating_add(7),
+        "prompt" => env_number("AV_HOOK_PROMPT_SECS", PROMPT_SECS).saturating_add(7),
         "post-edit" => env_number("AV_HOOK_POST_EDIT_SECS", POST_EDIT_SECS).saturating_add(25),
         "outside" => env_number("AV_HOOK_OUTSIDE_SECS", OUTSIDE_SECS).saturating_add(8),
         "session-end" => env_number("AV_HOOK_SESSION_END_SECS", SESSION_END_SECS).saturating_add(1),

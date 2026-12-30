@@ -21,6 +21,18 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v av >/dev/null 2>&1 && av hook prompt; exit 0",
+            "timeout": 10,
+            "shell": "bash"
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Read|Edit|MultiEdit",

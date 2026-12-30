@@ -14,6 +14,11 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [{ "type": "command", "command": "__AV_HOOKS__/prompt.sh", "timeout": 10 }]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Read|Edit|MultiEdit",

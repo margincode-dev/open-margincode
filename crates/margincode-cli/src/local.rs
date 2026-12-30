@@ -1020,6 +1020,10 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
             vec![json!({ "hooks": [claude_hook("session-start --outside-hook"), idle_hook()] })],
         ),
         (
+            "UserPromptSubmit",
+            vec![json!({ "hooks": [claude_hook("prompt")] })],
+        ),
+        (
             "PostToolUse",
             vec![
                 json!({ "matcher": "Edit|Write|MultiEdit", "hooks": [claude_hook("post-edit")] }),
@@ -1203,6 +1207,10 @@ pub fn install_codex_hooks(codex_dir: &Path) -> Result<PathBuf> {
         (
             "SessionStart",
             json!({ "hooks": [codex_hook("session-start")] }),
+        ),
+        (
+            "UserPromptSubmit",
+            json!({ "hooks": [codex_hook("prompt")] }),
         ),
         (
             "PreToolUse",
@@ -1428,8 +1436,9 @@ fn hooks_without_ours(path: &Path) -> Result<agents::Undo> {
 }
 
 /// The scripts `integrations/claude-code/install.sh` copies into `~/.claude/av-hooks/`.
-const INSTALL_SH_HOOKS: [&str; 7] = [
+const INSTALL_SH_HOOKS: [&str; 8] = [
     "session-start.sh",
+    "prompt.sh",
     "pre-read.sh",
     "post-edit.sh",
     "outside.sh",
@@ -2311,7 +2320,7 @@ mod tests {
         for hook in &mut expected {
             hook.3 = match hook.2.as_str() {
                 "session-start" => json!(65),
-                "pre-read" => json!(10),
+                "pre-read" | "prompt" => json!(10),
                 "post-edit" => json!(30),
                 "outside" => json!(10),
                 "session-end" => json!(3),
@@ -2986,7 +2995,7 @@ mod tests {
             &json!({ "model": "x", "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": command }] }] } })
                 .to_string(),
         );
-        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 9);
+        assert_eq!(uninstall_in(home.path(), &[Agent::Claude], false), 10);
         assert!(!dir.exists());
         same_config(&settings, r#"{"model":"x"}"#);
 
@@ -3143,6 +3152,7 @@ mod tests {
         assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], ".*");
         for (event, sub) in [
             ("SessionStart", "session-start"),
+            ("UserPromptSubmit", "prompt"),
             ("PreToolUse", "pre-read"),
             ("PostToolUse", "post-edit"),
             ("Stop", "stop"),
@@ -3181,6 +3191,7 @@ mod tests {
         );
         for (event, sub) in [
             ("SessionStart", "session-start"),
+            ("UserPromptSubmit", "prompt"),
             ("PreToolUse", "pre-read"),
             ("PostToolUse", "post-edit"),
             ("SessionEnd", "session-end"),

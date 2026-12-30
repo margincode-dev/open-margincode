@@ -93,6 +93,11 @@ impl Origins {
         unchecked_draft(self.verdict(rec, reader), rec.draft)
     }
 
+    /// Whether it is listed after agents' records: mined from git history, or an unchecked draft.
+    pub(crate) fn comes_second(&self, rec: &Record, reader: TaskId) -> bool {
+        history::is_mined(&rec.author_agent) || self.unchecked_draft(rec, reader)
+    }
+
     /// `rec` as its anchors are judged: under a `confirmed` verdict, "changed since recorded"
     /// is reckoned from the code that verdict saw, so the mark is cleared until the code
     /// changes again.

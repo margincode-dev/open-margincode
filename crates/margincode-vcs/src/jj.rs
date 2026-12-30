@@ -893,7 +893,8 @@ impl Inner {
             return Err(AvError::NotFound(format!("workspace {slug}")));
         }
         let off_disk = self.off_disk(repo, &dir)?;
-        let applied = patch::apply(patch, |path| match read_ws_file(&dir, path)? {
+        let deleted = patch::deleted(patch)?;
+        let applied = patch::apply(patch, |path| match read_ws_file(&dir, path, &deleted)? {
             None => match &off_disk {
                 Some(o) if !o.covers(path) => o.blob(path),
                 _ => Ok(None),
@@ -1116,8 +1117,9 @@ async fn blob_of(
 
 /// The file `path` of the workspace at `dir` for `patch::apply`: `None` when absent. A symlink,
 /// a directory, or a parent that is not a plain directory is refused, so a patch never writes
-/// outside the workspace.
-fn read_ws_file(dir: &Path, path: &str) -> Result<Option<Blob>> {
+/// outside the workspace; but a file, or a directory of files, that the patch deletes (`deleted`)
+/// makes room for what the patch puts there.
+fn read_ws_file(dir: &Path, path: &str, deleted: &HashSet<String>) -> Result<Option<Blob>> {
     let refuse = |why: String| AvError::Invalid(format!("patch: {path}: {why}"));
     let parts: Vec<&str> = path.split('/').collect();
     let mut at = dir.to_path_buf();
@@ -1132,13 +1134,17 @@ fn read_ws_file(dir: &Path, path: &str) -> Result<Option<Blob>> {
             return Err(refuse(format!("{} is a symlink", parts[..=i].join("/"))));
         }
         if i + 1 < parts.len() {
+            let parent = parts[..=i].join("/");
+            if meta.is_file() && deleted.contains(&parent) {
+                return Ok(None);
+            }
             if !meta.is_dir() {
-                return Err(refuse(format!(
-                    "{} is not a directory",
-                    parts[..=i].join("/")
-                )));
+                return Err(refuse(format!("{parent} is not a directory")));
             }
             continue;
+        }
+        if meta.is_dir() && emptied(&at, path, deleted) {
+            return Ok(None);
         }
         if !meta.is_file() {
             return Err(refuse("is not a file".into()));
@@ -1153,6 +1159,26 @@ fn read_ws_file(dir: &Path, path: &str) -> Result<Option<Blob>> {
         }));
     }
     Ok(None)
+}
+
+/// Whether nothing is left of the directory `path` (at `dir`) once the files of `deleted` are gone
+/// and `prune_empty_dirs` ran for each.
+fn emptied(dir: &Path, path: &str, deleted: &HashSet<String>) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir).and_then(|d| d.collect::<std::io::Result<Vec<_>>>())
+    else {
+        return false;
+    };
+    !entries.is_empty()
+        && entries.iter().all(|e| {
+            let Some(inner) = e.file_name().to_str().map(|n| format!("{path}/{n}")) else {
+                return false;
+            };
+            match e.file_type() {
+                Ok(t) if t.is_dir() => emptied(&e.path(), &inner, deleted),
+                Ok(_) => deleted.contains(&inner),
+                Err(_) => false,
+            }
+        })
 }
 
 #[cfg(unix)]

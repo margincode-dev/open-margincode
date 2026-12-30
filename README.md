@@ -191,14 +191,15 @@ Large repositories are not measured yet.
 | | Margincode | Claude Code memory | claude-mem | Beads | `NOTES.md` |
 |---|:-:|:-:|:-:|:-:|:-:|
 | Shared across agents from different vendors | ✅ | ⚠️ via `AGENTS.md` | ✅ | ✅ | ⚠️ if told to |
-| Notes anchored to code, flagged when it changes | ✅ | ⚠️ path globs | — | — | ❌ |
+| Notes anchored to code, flagged when it changes | ✅ | ⚠️ path globs | ⚠️ off by default | — | ❌ |
 | Wrong notes corrected or retired | ✅ | ✅ by editing | — | ✅ | ✅ by editing |
 | Brief cut to a token budget, no model call | ✅ | ⚠️ first 200 lines | ❌ | — | ❌ |
 | Works with no daemon | ❌ | ✅ | ❌ | ✅ | ✅ |
 
 <sub>✅ yes · ⚠️ partly · ❌ no · — not stated on the project's own page (read 2026-11-28:
 <a href="https://code.claude.com/docs/en/memory">Claude Code memory</a>,
-<a href="https://github.com/thedotmack/claude-mem">claude-mem</a>,
+<a href="https://github.com/thedotmack/claude-mem">claude-mem</a> and, read 2026-12-30, its
+<a href="https://docs.claude-mem.ai/file-read-gate#line-anchors">line anchors</a>,
 <a href="https://github.com/gastownhall/beads">Beads</a>). The full table, with Entire, is in the
 <a href="docs/reference.md#how-it-compares-full-table">reference</a>.</sub>
 

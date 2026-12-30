@@ -6377,7 +6377,7 @@ fn hooks_find_av_when_the_agents_path_lacks_it() {
     );
     let shared = read(&repo.join(".cursor/hooks.json"));
     assert!(
-        shared.iter().all(|c| c.starts_with("command -v av ")),
+        shared.iter().all(|c| c.starts_with("av hook ")),
         "no path of this machine in the repository: {shared:?}"
     );
 
@@ -6676,12 +6676,10 @@ fn init_cursor_project_writes_repo_hooks_only_uninstall_cursor_project_removes()
     ] {
         let list = v["hooks"][event].as_array().unwrap();
         assert_eq!(list.len(), 1, "idempotent: {v}");
-        assert!(
-            list[0]["command"]
-                .as_str()
-                .unwrap()
-                .contains(&format!("AV_AGENT='cursor' av hook {sub}; exit 0")),
-            "{v}"
+        // for everyone who clones it, on any system
+        assert_eq!(
+            list[0]["command"],
+            format!("av hook {sub} --agent 'cursor'; exit 0")
         );
     }
     assert_eq!(

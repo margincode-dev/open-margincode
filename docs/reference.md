@@ -671,6 +671,11 @@ On macOS and Linux the hook commands `av init` writes put the directory of this 
 started without it, for example from the desktop. The repository's `.cursor/hooks.json` gets no
 such path, and on Windows the installer sets the user's `PATH`.
 
+On Windows each tool runs hooks in a shell of its own, and `av init` writes for that one: Claude Code asks for
+Git Bash (`"shell": "bash"`), Codex and Antigravity use `cmd`, Cursor and Grok Build PowerShell. Grok Build cannot run
+Claude Code's hooks there, so it always gets its own. A command for PowerShell runs in Windows PowerShell 5.1 and in PowerShell 7. The repository's `.cursor/hooks.json` has one
+command for every system (`av hook stop --agent 'cursor'; exit 0`), since people on different ones share it.
+
 `av uninstall [--for AGENT]... [--cursor-project] [--path FILE] [--dry-run]` undoes the agent wiring of `av init`
 (and of `integrations/claude-code/install.sh`), entry by entry, with no daemon: the hook entries
 whose command is av's (another command in the same entry stays), the MCP server named `av`
@@ -882,7 +887,8 @@ Each installs the binaries, then runs `av start` with the same arguments (with `
 1. It checks this machine first and sends nothing but where it stopped until that passes: the address is `https://` (or
    this machine's own), `git` is installed, and the agent CLI (`--for`, default Claude Code) is installed, when it is only a command
    (Claude Code, Codex, Gemini CLI, Grok Build): if not, it prints the maker's line to install it. For
-   Claude Code it asks whether to run that line now, and goes on when it is installed.
+   Claude Code it asks whether to run that line now, and goes on when it is installed. On Windows it then adds
+   `%USERPROFILE%\.local\bin` to the user's `PATH`, which that installer does not (`MARGINCODE_NO_MODIFY_PATH=1`: it only says so).
 2. It asks the address what the code is for and finds the project's folder ("Which folder", below).
    A folder that is already a git repository needs a commit and its whole history (no shallow
    clone). Then it prints the account, the project, what is sent, which
@@ -903,7 +909,11 @@ Each installs the binaries, then runs `av start` with the same arguments (with `
 2. a folder of the project that this machine is signed in for;
 3. a git repository of the project's name in the current directory (beside the current repository, when
    that is another project);
-4. a new folder there with the project's name. It gets the main branch with its whole history from the
+4. the project's folder where people keep theirs, such as `~/Documents/GitHub` or `~/code`
+   ([the whole list](what-it-does-on-your-computer.md#what-it-changes), "Where it looks"): it has the project's name and its `origin` is
+   the project's own address, the name alone is not enough. When there are several, `av start` names them and stops: go to the
+   right one and paste the line again;
+5. a new folder there with the project's name. It gets the main branch with its whole history from the
    workspace, so it needs no sign-in to GitHub or another host, also for a private project. When the
    project came from an `https://` address, that is the new folder's `origin`, and `git push` signs in there
    as always. Files in Git LFS stay pointers until `git lfs pull`; submodules stay empty.
@@ -4329,8 +4339,8 @@ opens with a warning naming the culprit merge.
   `get_context` itself. Cursor gets `sessionStart` (the pack as `additional_context`),
   `postToolUse` on `Write|Delete` (a checkpoint; notices as `additional_context`) and `stop` (the
   stop check as `followup_message`; `aborted` and `error` stops are let go) in `~/.cursor/hooks.json`
-  (`version: 1`, flat entries, other keys and hooks kept), each command `AV_AGENT=<name> av hook
-  …` so the hook acts under the MCP entry's name. No `pre-read`: no Cursor event both names the
+  (`version: 1`, flat entries, other keys and hooks kept), each command with `AV_AGENT=<name>`
+  so the hook acts under the MCP entry's name. No `pre-read`: no Cursor event both names the
   file read and passes text to the agent. `av hook` knows Cursor's payload by `cursor_version`,
   finds the task from `cwd` or `workspace_roots[0]` (Cursor runs a user hook in `~/.cursor`) and
   prints `{}` when it has nothing to say. `--cursor-project` writes the same hooks into the

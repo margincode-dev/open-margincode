@@ -37,7 +37,7 @@ Your coding agent (Claude Code, Codex and so on) keeps its own connections. Thos
 |---|---|
 | Install | `margincode`, `av` and `margincode-daemon` in `~/.local/bin`, and one line in the start-up file of zsh or bash (`~/.zshrc`, `~/.bashrc` or, on a Mac, bash's login file) when a new terminal would not find `av`. `MARGINCODE_NO_MODIFY_PATH=1` leaves that file alone |
 | `av init` | `~/.margincode` (its database, its log and a copy of your repository's committed files), `~/ws` (where tasks get their own copy of the code), and the settings of the agents you name |
-| `av start`, with a line from a website you signed in to | the same settings, and, when the line is for a project this computer doesn't have, a new folder with that project and its whole history. It shows the folder and asks first, and it never writes into a folder that has files in it. When Claude Code is missing, it offers to run Claude Code's own installer (`https://claude.ai/install.sh`, on Windows `https://claude.ai/install.ps1`), and only after your yes |
+| `av start`, with a line from a website you signed in to | the same settings, and, when the line is for a project this computer doesn't have, a new folder with that project and its whole history. Before that it looks for a copy you have (see "Where it looks"). It shows the folder and asks first, and it never writes into a folder that has files in it. When Claude Code is missing, it offers to run Claude Code's own installer (`https://claude.ai/install.sh`, on Windows `https://claude.ai/install.ps1`), and only after your yes. That installer leaves its folder out of the `PATH` on Windows, so `av` then adds `%USERPROFILE%\.local\bin` at the end of your user `PATH`, unless `MARGINCODE_NO_MODIFY_PATH=1`, and says so. `av uninstall` leaves that entry: it is Claude Code's |
 | Working | more in those two folders, and edits your agent makes itself |
 
 The agents' settings, and only for the agents you choose with `--for`:
@@ -73,6 +73,13 @@ your containers. That is how it warns your agent about leftovers. The list stays
 `AV_FOOTPRINT=off` stops it. Up to version 0.0.13 this also listed file names across the home folder,
 `~/.ssh` included, without opening them, and sent the list of build folders to the server you were signed
 in to. We found that while writing this page and fixed it.
+
+When the line of `av start` is for a project from GitHub or another address, and the folder you are in is not it,
+`av` looks for your copy: a folder with the project's name, and the same address in its git settings, right in your
+home folder or in `Documents`, `Documents/GitHub`, `GitHub`, `Desktop`, `projects`, `Projects`, `code`, `Code`,
+`dev`, `src`, `repos`, `git`, `source/repos`, and in OneDrive's `Documents`, `Documents/GitHub` and `Desktop`. It asks
+for that one name and lists none of these folders. A Mac may still ask whether your terminal may look into
+Documents or Desktop: if you say no, `av` takes it that no copy is there. What it finds is not sent.
 
 **What it remembers for itself.** `~/.margincode/last-notes.json` says which agent last got its notes, from which
 address and when, so that `av doctor` can tell you when an agent gets none. It is never sent. When an agent's own

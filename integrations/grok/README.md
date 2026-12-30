@@ -40,6 +40,11 @@ Grok also loads `~/.claude/settings.json`. If that file already contains the av 
 the hook does not run twice. Installing Claude's hooks later deletes that file when it is the one
 `av init` wrote.
 
+**Windows.** Grok runs hooks through PowerShell there (Git Bash only with `GROK_SHELL=bash`) and ignores the
+`"shell": "bash"` of Claude Code's, so those fail, which Grok shows and goes on. `av init --for grok` therefore
+always writes `~/.grok/hooks/av.json` on Windows, with commands for PowerShell (`av hook stop; exit 0`). Seen on
+2026-12-30 with Grok 2.0.31 on Windows and in its own guide.
+
 Grok caps a turn at **8 continuations**. Each Stop block counts, and after 8 the turn ends even
 if av still has work. The next prompt starts that counter over, so a long backlog spans turns.
 The hook's own cap is `AV_HOOK_MAX_CONTINUES` (default 20 continues per session, counted in

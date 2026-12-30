@@ -818,7 +818,13 @@ pub fn login(args: LoginArgs) -> Result<()> {
     }
     let file = path();
     let mut creds = load(&file)?.unwrap_or_default();
-    let root = local::git_root().ok().and_then(|r| real(&r));
+    let found = local::find_git_root();
+    let root = found
+        .as_ref()
+        .ok()
+        .cloned()
+        .flatten()
+        .and_then(|r| real(&r));
     let (url, login) = match working_login(&creds, &base, args.workspace, root.as_deref()) {
         Some(found) => {
             println!("already signed in at {base}");
@@ -878,6 +884,7 @@ pub fn login(args: LoginArgs) -> Result<()> {
     }
     let Some(root) = root else {
         save(&file, &creds)?;
+        found?;
         println!("Run `av login {base}` in a git repository to use this login there.");
         return Ok(());
     };

@@ -651,6 +651,30 @@ fn send_finds_the_default_branch_after_it_was_renamed_on_the_web() {
 }
 
 #[test]
+fn a_repository_git_refuses_is_not_called_none() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let s = setup_server(&d);
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    // git's own switch for a folder that belongs to another user
+    let env = [("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")];
+    for args in [
+        &["login", &s.url, "--no-claude"][..],
+        &["start", &s.url, CODE, "--yes", "--no-launch"],
+        &["send"],
+    ] {
+        let o = av_signed(home.path(), repo.path(), &env, args);
+        let said = err(&o);
+        assert!(!o.status.success(), "{args:?}: {}", out(&o));
+        assert!(
+            said.contains("safe.directory") && !said.contains("git init"),
+            "{args:?}: {said}"
+        );
+    }
+    let creds = credentials(home.path()).unwrap();
+    assert_eq!(creds["logins"][&d.url]["account"], "ana@example.com");
+}
+
+#[test]
 fn send_does_not_mix_two_projects_of_one_name() {
     let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
     let (home, repo) = (TempDir::new().unwrap(), git_repo());

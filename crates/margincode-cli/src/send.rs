@@ -35,13 +35,7 @@ pub struct Project {
 impl Project {
     /// `notes_only`: a shallow clone will do, as nothing of it is sent.
     pub fn here(name: Option<&str>, notes_only: bool) -> Result<Project> {
-        let root = local::git_root().map_err(|e| match e {
-            CliError::Local(_) => fail(
-                "this directory is not in a git repository: go to your project's directory, \
-                 or make it one with `git init` and a first commit",
-            ),
-            e => e,
-        })?;
+        let root = local::git_root()?;
         let git = |args: &[&str]| git(&root, args);
         if git(&["rev-parse", "--verify", "--quiet", "HEAD"]).is_none() {
             return Err(fail(

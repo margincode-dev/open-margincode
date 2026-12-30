@@ -903,20 +903,32 @@ fn add_repo(
 }
 
 pub fn git_root() -> Result<PathBuf> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .map_err(|e| local(format!("cannot run git: {e}")))?;
-    if !out.status.success() {
-        return Err(local(
+    find_git_root()?.ok_or_else(|| {
+        local(
             "this folder is not inside a git repository. Go to your project's folder (cd) and run \
              this again. If the project is not in git yet, run `git init` there and commit its files \
              first",
-        ));
+        )
+    })
+}
+
+/// The git root this folder is in, if any. The error is git's own for one it refuses, such as a
+/// folder of another user.
+pub fn find_git_root() -> Result<Option<PathBuf>> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|e| local(format!("cannot run git: {e}")))?;
+    if out.status.success() {
+        let root = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        return Ok(Some(root.into()));
     }
-    Ok(PathBuf::from(
-        String::from_utf8_lossy(&out.stdout).trim().to_owned(),
-    ))
+    let why = String::from_utf8_lossy(&out.stderr);
+    if why.contains("not a git repository (or any") {
+        return Ok(None);
+    }
+    Err(local(format!("git refuses this folder: {}", why.trim())))
 }
 
 fn has_commit(root: &Path) -> bool {

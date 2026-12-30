@@ -75,6 +75,9 @@ jobs:
           key: ${{ matrix.target }}-${{ matrix.container }}
       - name: Build
         shell: bash
+        env:
+          # Else av.exe needs VCRUNTIME140.dll, which Windows does not bring, and ends without a word.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
         run: |
           if [ "${{ matrix.cli_only }}" = true ]; then
             cargo build --release --locked --target ${{ matrix.target }} -p margincode-cli

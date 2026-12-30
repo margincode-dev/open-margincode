@@ -110,16 +110,31 @@ fn start_signs_in_sends_the_project_and_starts_the_tool_with_the_job() {
 
 #[cfg(unix)]
 #[test]
-fn start_opens_antigravity_and_cursor_with_the_job_when_their_command_is_here() {
+fn start_opens_antigravity_cursor_and_opencode_with_the_job_when_their_command_is_here() {
     let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
     for (tool, program, given) in [
         ("antigravity", "agy", format!("[-i][{JOB}]")),
         ("cursor", "cursor-agent", format!("[{JOB}]")),
+        ("opencode", "opencode", format!("[--prompt][{JOB}]")),
+        // an OpenCode 2 whose help does not name --prompt
+        (
+            "opencode",
+            "opencode",
+            format!("paste its first job:\n  {JOB}\n"),
+        ),
     ] {
         let s = setup_server(&d);
         let (home, bin, repo) = (TempDir::new().unwrap(), TempDir::new().unwrap(), git_repo());
-        let script = "#!/bin/sh\nfor a; do printf '[%s]' \"$a\"; done\n";
-        write_script(&bin.path().join(program), script);
+        let help = if given.starts_with("[--prompt]") {
+            "  --prompt, -p string     Prompt to use"
+        } else {
+            ""
+        };
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = --help ] && echo '{help}' && exit\n\
+             for a; do printf '[%s]' \"$a\"; done\n"
+        );
+        write_script(&bin.path().join(program), &script);
         let path = format!(
             "{}:{}",
             bin.path().display(),
@@ -219,7 +234,7 @@ fn start_checks_this_machine_before_it_asks_the_server_anything() {
         let said = err(&o);
         assert!(said.contains("Codex is not installed"), "{said}");
         assert!(
-            said.contains("\n    npm install -g @openai/codex\n"),
+            said.contains("\n    curl -fsSL https://chatgpt.com/codex/install.sh | sh\n"),
             "{said}"
         );
         let no_git = TempDir::new().unwrap();
@@ -484,6 +499,51 @@ fn start_in_the_projects_own_folder_makes_no_other() {
         assert!(told.starts_with("shop is there"), "{told}");
     }
     assert!(!code.path().join("shop").exists());
+}
+
+/// A terminal opens in the home folder, and GitHub Desktop keeps projects in `Documents/GitHub`.
+#[cfg(unix)]
+#[test]
+fn start_in_the_home_folder_finds_the_project_where_people_keep_theirs() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (_there, theirs) = shop_there(&d);
+    let (s, dir) = (setup_server(&d), TempDir::new().unwrap());
+    let home = dir.path().canonicalize().unwrap();
+    let clone = |place: &str, origin: &str| {
+        let to = home.join(place).join("shop");
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        let from = theirs.to_str().unwrap();
+        git(
+            &home,
+            &["clone", "-q", "--no-local", from, to.to_str().unwrap()],
+        );
+        git(&to, &["remote", "set-url", "origin", origin]);
+        std::fs::write(to.join(".env"), "KEY=1").unwrap();
+        to
+    };
+    let same = "git@git.example.com:ana/shop.git";
+    // another project of that name is not it
+    clone("Desktop", "https://git.example.com/bo/shop.git");
+    let desktop = clone("Documents/GitHub", same);
+    let twice = clone("code", same);
+
+    let o = start_shop(&s, &home, &home);
+    let said = err(&o);
+    assert!(!o.status.success(), "{}", out(&o));
+    for folder in [&desktop, &twice] {
+        assert!(said.contains(folder.to_str().unwrap()), "{said}");
+    }
+    assert!(!said.contains("Desktop/shop"), "{said}");
+    assert!(s.seen("POST /auth/cli/token").is_empty(), "code still good");
+
+    // one folder under two names is one
+    std::fs::remove_dir_all(home.join("code")).unwrap();
+    std::os::unix::fs::symlink(home.join("Documents/GitHub"), home.join("code")).unwrap();
+    let said = ok(start_shop(&s, &home, &home));
+    let shown = format!("shop ({})", desktop.display());
+    assert!(said.contains(&shown), "{said}");
+    assert!(!home.join("shop").exists());
+    assert_eq!(std::fs::read(desktop.join(".env")).unwrap(), b"KEY=1");
 }
 
 /// Nothing half made stays: the next line finds the place free.

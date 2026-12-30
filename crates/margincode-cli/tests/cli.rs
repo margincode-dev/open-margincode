@@ -33,6 +33,8 @@ mod ready;
 mod show;
 #[path = "cli/start.rs"]
 mod start;
+#[path = "cli/tools.rs"]
+mod tools;
 #[path = "cli/waiting.rs"]
 mod waiting;
 
@@ -259,13 +261,14 @@ fn without_tool(cmd: &mut Command) {
         "ANTIGRAVITY_AGENT",
         "ANTIGRAVITY_CONVERSATION_ID",
         "OPENCODE",
+        "HERMES_AGENT",
     ] {
         cmd.env_remove(name);
     }
 }
 
 /// What each agent CLI sets in the shell of its commands, and the name its MCP session has.
-const TOOL_SHELLS: [(&str, &str); 10] = [
+const TOOL_SHELLS: [(&str, &str); 11] = [
     ("CLAUDE_CODE_CHILD_SESSION", "claude-code"),
     ("CODEX_THREAD_ID", "codex"),
     ("CURSOR_AGENT", "cursor"),
@@ -276,6 +279,7 @@ const TOOL_SHELLS: [(&str, &str); 10] = [
     ("ANTIGRAVITY_AGENT", "antigravity"),
     ("ANTIGRAVITY_CONVERSATION_ID", "antigravity"),
     ("OPENCODE", "opencode"),
+    ("HERMES_AGENT", "hermes"),
 ];
 
 fn av(d: &Daemon, cwd: &Path, args: &[&str]) -> Output {
@@ -3163,7 +3167,7 @@ fn install_sh_merges_both_hooks_and_is_idempotent() {
     let post = settings["hooks"]["PostToolUse"].as_array().unwrap();
     assert_eq!(post.len(), 3, "theirs plus ours, once: {settings}");
     assert_eq!(post[0]["hooks"][0]["command"], "echo mine");
-    assert_eq!(post[1]["matcher"], "Edit|Write|MultiEdit");
+    assert_eq!(post[1]["matcher"], "Edit|Write|MultiEdit|NotebookEdit");
     assert_eq!(
         post[2]["matcher"], "^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$",
         "{settings}"
@@ -6689,7 +6693,7 @@ fn hooks_find_av_when_the_agents_path_lacks_it() {
     );
     let shared = read(&repo.join(".cursor/hooks.json"));
     assert!(
-        shared.iter().all(|c| c.starts_with("command -v av ")),
+        shared.iter().all(|c| c.starts_with("av hook ")),
         "no path of this machine in the repository: {shared:?}"
     );
 
@@ -6988,12 +6992,10 @@ fn init_cursor_project_writes_repo_hooks_only_uninstall_cursor_project_removes()
     ] {
         let list = v["hooks"][event].as_array().unwrap();
         assert_eq!(list.len(), 1, "idempotent: {v}");
-        assert!(
-            list[0]["command"]
-                .as_str()
-                .unwrap()
-                .contains(&format!("AV_AGENT='cursor' av hook {sub}; exit 0")),
-            "{v}"
+        // for everyone who clones it, on any system
+        assert_eq!(
+            list[0]["command"],
+            format!("av hook {sub} --agent 'cursor'; exit 0")
         );
     }
     assert_eq!(
@@ -7090,21 +7092,21 @@ fn init_installs_grok_hooks_unless_claude_settings_already_load_them() {
     let read = |path: &Path| -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     };
+    assert!(!out.contains("errors"), "no other tool's hooks here: {out}");
     let v = read(&hooks_path);
-    assert!(
-        v["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap()
-            .contains("av hook session-start"),
-        "{v}"
-    );
+    let brief = |v: &serde_json::Value| {
+        let entry = &v["hooks"]["PreToolUse"][0];
+        let command = entry["hooks"][0]["command"].as_str().unwrap_or_default();
+        command.contains("av hook session-start") && entry.get("matcher").is_none()
+    };
+    assert!(brief(&v), "{v}");
     let stop = &v["hooks"]["Stop"][0]["hooks"][0];
     assert!(
         stop["command"].as_str().unwrap().contains("av hook stop"),
         "{stop}"
     );
     assert_eq!(stop["timeout"], 72, "wait 12 plus the 60s margin");
-    assert!(v["hooks"].get("PreToolUse").is_none(), "{v}");
+    assert!(v["hooks"].get("SessionStart").is_none(), "{v}");
     assert!(v["hooks"].get("PostToolUse").is_none(), "{v}");
     ok(av_env(
         &d.url,
@@ -7115,7 +7117,7 @@ fn init_installs_grok_hooks_unless_claude_settings_already_load_them() {
     let again = read(&hooks_path);
     assert_eq!(again["hooks"]["Stop"].as_array().unwrap().len(), 1);
 
-    // Claude settings already load the hook: do not write a second copy Grok would also run.
+    // Claude settings already load Stop: do not write a second copy Grok would also run.
     let home2 = TempDir::new().unwrap();
     let settings = home2.path().join(".claude/settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
@@ -7134,8 +7136,12 @@ fn init_installs_grok_hooks_unless_claude_settings_already_load_them() {
         &env2,
         &["init", "--name", "demo", "--for", "grok", "--no-claude"],
     ));
-    assert!(skipped.contains("already reachable"), "{skipped}");
-    assert!(!home2.path().join(".grok/hooks/av.json").exists());
+    assert!(
+        skipped.contains("reads the others from") && skipped.contains("harmless"),
+        "{skipped}"
+    );
+    let v = read(&home2.path().join(".grok/hooks/av.json"));
+    assert!(brief(&v) && v["hooks"].get("Stop").is_none(), "{v}");
     assert!(
         std::fs::read_to_string(home2.path().join(".grok/config.toml"))
             .unwrap()
@@ -7145,8 +7151,15 @@ fn init_installs_grok_hooks_unless_claude_settings_already_load_them() {
     let claude = ok(av_env(&d.url, &d.src, &env, &["init", "--name", "demo"]));
     assert!(claude.contains("Claude Code hooks:"), "{claude}");
     assert!(claude.contains("AV_HOOK_WAIT_SECS=0"), "{claude}");
-    assert!(!hooks_path.exists(), "both files would fire the Stop hook");
+    let v = read(&hooks_path);
+    assert!(v["hooks"].get("Stop").is_none(), "both files would fire it");
+    assert!(brief(&v), "{v}");
     let installed = read(&home.path().join(".claude/settings.json"));
+    assert_eq!(
+        installed.to_string().contains("\"shell\""),
+        cfg!(windows),
+        "Grok counts the field as an error in each hook: {installed}"
+    );
     assert!(
         installed["hooks"]["Stop"][0]["hooks"][0]["command"]
             .as_str()

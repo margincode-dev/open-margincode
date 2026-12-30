@@ -23,6 +23,23 @@ the suspected cause, marked as a guess; the status.
      misses it (`PgStore::unhold`).
 - **Status.** Open, all of them.
 
+## 2026-12-30: what the run of the real tools on Linux left open
+
+Each tool ran against a stand-in for its model, so what a real model makes of av's texts was not seen.
+
+- **A changed notebook in a task is not asked about.** Claude Code's `NotebookEdit` on an `.ipynb` in a
+  task: `av status` says `changed (1)`, `av hook stop` says nothing with no record of the task, since
+  a notebook has no symbols av knows. Outside a task the question comes, from `git status`.
+- **Gemini CLI 0.74.1 calls av's question a failure.** On `AfterAgent`'s `block` it prints "Agent execution
+  blocked: " with av's text, which says that it is no error, and then "This request failed. Press F12 for
+  diagnostics". The second line is Gemini's own and cannot be changed from a hook.
+- **Grok Build still counts errors in others' hooks** (8 with 1.0.122): `async` and `asyncRewake` of
+  `av hook idle` in Claude Code's settings (two entries), and Cursor's four entries. The Stop hook's
+  `statusMessage` came after that count.
+- **Gemini's hook command on Windows** is PowerShell and ran in PowerShell 7.4 on Linux with a stand-in for
+  `av`; Gemini on Windows was not tried.
+- **Status.** Open.
+
 ## 2026-12-27: stopping lite mode's Postgres hung for a minute on a busy machine
 
 - **Where.** `cargo test -p margincode-daemon --test it lite_modes_postgres_is_started_again_when_it_dies`, with

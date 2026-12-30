@@ -33,6 +33,7 @@ pub fn run(target: &Target, caller: Option<String>, cwd: &Path) -> Result<()> {
     let (connected, others): (Vec<_>, Vec<_>) = Agent::value_variants()
         .iter()
         .filter_map(|&agent| tool(agent, target, cwd, reached))
+        .chain(hermes(&target.url))
         .partition(|(connected, _)| *connected);
     if connected.is_empty() {
         checks.push(Check::Broken(
@@ -284,6 +285,7 @@ fn tool(agent: Agent, target: &Target, cwd: &Path, reached: bool) -> Option<(boo
             }
             Ok(Undo::Unchanged) => {}
             Ok(_) if step.what == local::MCP_SERVER => {}
+            Ok(_) if agent == Agent::Gemini && !local::has_hooks(&step.path) => {}
             Ok(_) => {
                 hooks = true;
                 gone = gone.or_else(|| av_gone(&step.path));
@@ -322,7 +324,7 @@ fn tool(agent: Agent, target: &Target, cwd: &Path, reached: bool) -> Option<(boo
             ),
         ));
     }
-    if !hooks && agent != Agent::Gemini {
+    if !hooks {
         return broken("its hooks are missing, so it starts without the notes".into());
     }
     if let Some(dir) = gone {
@@ -360,15 +362,15 @@ fn tool(agent: Agent, target: &Target, cwd: &Path, reached: bool) -> Option<(boo
         }
         Some(_) => {}
     }
+    if agent == Agent::Grok && !local::grok_gets_brief(&home) {
+        return broken("its hooks are an older av's, so it starts without the notes".into());
+    }
     let tool = match agent {
         Agent::Claude => "claude-code".to_owned(),
         _ => value_name(agent),
     };
     let check = match hook::last_notes(&tool, &target.url) {
         Some(ago) => Check::Fine(format!("{name}: last got notes {}", said_ago(ago))),
-        None if agent == Agent::Gemini => Check::Fine(format!(
-            "{name}: connected. It has no hooks, so it gets notes when it asks for them"
-        )),
         None => {
             let trust = match agent {
                 Agent::Codex => " If Codex asks about hooks, trust av's (or type /hooks).",
@@ -381,6 +383,31 @@ fn tool(agent: Agent, target: &Target, cwd: &Path, reached: bool) -> Option<(boo
         }
     };
     Some((true, check))
+}
+
+/// Hermes Agent, whose plugin (`integrations/hermes`) brings its hooks and av tools: `hermes
+/// plugins` puts it there, not `av init`.
+fn hermes(url: &str) -> Option<(bool, Check)> {
+    let home =
+        local::env_path("HERMES_HOME").or_else(|| Some(local::home_dir()?.join(".hermes")))?;
+    if home.join("plugins/margincode/plugin.yaml").exists() {
+        let check = match hook::last_notes("hermes", url) {
+            Some(ago) => Check::Fine(format!("Hermes Agent: last got notes {}", said_ago(ago))),
+            None => Check::Note(
+                "Hermes Agent: connected, but no session has got notes yet".into(),
+                "Start one in this folder, then run `av doctor` again. If it still has none: \
+                 hermes plugins enable margincode"
+                    .into(),
+            ),
+        };
+        return Some((true, check));
+    }
+    home.is_dir().then(|| {
+        let repair =
+            "hermes plugins install margincode-dev/open-margincode/integrations/hermes --enable";
+        let what = "Hermes Agent: on this computer, not connected";
+        (false, Check::Note(what.into(), repair.into()))
+    })
 }
 
 /// The directory av's hooks in `file` look in, when there is no `av` there any more: a package

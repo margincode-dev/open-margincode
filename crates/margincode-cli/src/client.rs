@@ -26,6 +26,15 @@ pub enum CliError {
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            // EPERM, and what Windows says for it: the system refused, the daemon was not asked
+            CliError::Unreachable { url, detail }
+                if detail.contains("(os error 1)") || detail.contains("(os error 10013)") =>
+            {
+                write!(
+                    f,
+                    "cannot reach the Margincode daemon at {url}: a sandbox blocks this command's connections ({detail}). The daemon may well be running. Use av's MCP tools instead (`record`, `get_context`, `search_history`), or allow this command to run outside the sandbox."
+                )
+            }
             CliError::Unreachable { url, detail } => {
                 // another machine's daemon is not started from here: `av up` would start a second,
                 // empty memory beside it
@@ -724,5 +733,23 @@ mod tests {
         let hosted = said("https://av.example.com/o/lamps");
         assert!(!hosted.contains("av up"), "{hosted}");
         assert!(hosted.contains("try again in a minute"), "{hosted}");
+    }
+
+    #[test]
+    fn a_connection_a_sandbox_blocks_is_not_a_daemon_to_start() {
+        let said = |detail: &str| {
+            let url = "http://127.0.0.1:7420".to_owned();
+            let detail = detail.to_owned();
+            CliError::Unreachable { url, detail }.to_string()
+        };
+        // what Codex 0.180.0's sandbox gives on Linux
+        let blocked = said("Connect error: Operation not permitted (os error 1)");
+        assert!(
+            blocked.contains("a sandbox blocks") && blocked.contains("`record`"),
+            "{blocked}"
+        );
+        assert!(!blocked.contains("av up"), "{blocked}");
+        let refused = said("Connect error: Connection refused (os error 111)");
+        assert!(refused.contains("Start one with `av up`"), "{refused}");
     }
 }

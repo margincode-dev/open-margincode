@@ -88,7 +88,7 @@ Before Claude Code 2.1.275: `claude plugin marketplace add margincode-dev/open-m
 
 ```bash
 curl -fsSL https://open.margincode.dev/install.sh | sh     # no Node or Rust needed
-brew tap margincode-dev/open-margincode https://github.com/margincode-dev/open-margincode && brew install margincode
+brew tap margincode-dev/open-margincode https://github.com/margincode-dev/open-margincode && brew trust margincode-dev/open-margincode && brew install margincode
 cargo binstall --git https://github.com/margincode-dev/open-margincode margincode-cli margincode-daemon
 cargo install --git https://github.com/margincode-dev/open-margincode margincode-cli margincode-daemon  # from source
 docker run -d -p 127.0.0.1:7420:7420 -e AV_LISTEN_OPEN=1 -v margincode:/data ghcr.io/margincode-dev/open-margincode

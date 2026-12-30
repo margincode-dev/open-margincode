@@ -107,22 +107,30 @@ Timeouts: `sessionStart` 65 s (its budget on the daemon, up to 35 s, the 20 s fo
 `AV_AGENT` names the hook as the MCP entry names the session: `cursor`, or the `--agent` name
 `av init` was given.
 
-**Windows.** The commands are POSIX `sh` (`command -v`, `VAR=value cmd`, `; exit 0`). On Windows
-without a `sh` to run them, they do nothing: the command fails, and Cursor goes on without it
-(fail open). Nothing else about Windows is checked.
+**Windows.** Cursor runs hooks through PowerShell there and pipes the payload into the command, so on Windows
+`av init` writes
+
+```powershell
+$env:AV_AGENT = 'cursor'; $OutputEncoding = [System.Text.UTF8Encoding]::new($false); $input | av hook session-start; exit 0
+```
+
+It works in Windows PowerShell 5.1 (no `&&` there, and without `$OutputEncoding` a `José` in a path
+becomes `Jos?`) and in PowerShell 7. Checked on 2026-12-30 with both ways `cursor-agent` 2026.12.29 pipes the
+payload in, in PowerShell 7 on Linux; not in a Cursor session on Windows.
 
 ## Project hooks
 
 `av init --for cursor --cursor-project` writes the same four hooks into the repository's
 `.cursor/hooks.json` as well as into `~/.cursor/hooks.json`, by the same rules: other keys and
 hooks kept, an earlier entry of av's replaced (so a second run changes nothing), a `.bak` only of
-a file from before av, the same fail-open commands and timeouts, without this machine's path to `av` (below). It is off by default because that
+a file from before av, the same timeouts. Its commands are the same on every system, without this machine's path to
+`av`: `av hook stop --agent 'cursor'; exit 0` works in `sh` and in PowerShell. It is off by default because that
 file is usually committed, so it reaches everyone who clones the repository; a teammate without
 `av` on `PATH` gets hooks that do nothing. `av init` names each file it wrote; when it wrote only
 the user file it prints one line naming this option. Once the file is committed, `av init` keeps
 no `.bak` beside it: git holds the earlier version.
 
-Each committed command carries `AV_AGENT='<name>'`, the `--agent` name `av init` ran with
+Each committed command carries `--agent '<name>'`, the `--agent` name `av init` ran with
 (default `cursor`), so a custom name travels to every teammate. When the user file and the
 project file carry different names, which copy does an event's work is not determined (the first
 to claim it, below), so the name that event acts under is not either.

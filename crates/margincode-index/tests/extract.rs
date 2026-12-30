@@ -315,3 +315,18 @@ fn javascript_written_by_a_tool_is_not_read() {
     );
     assert_eq!(count("dist/app.ts", one), 1);
 }
+
+#[test]
+fn an_expression_of_many_thousand_terms_is_read_to_its_end() {
+    let sum = "first + ".repeat(60_000) + "last";
+    for (path, text) in [
+        ("a.py", format!("TOTAL = {sum}\n")),
+        ("a.ts", format!("export const TOTAL = {sum};\n")),
+        ("a.rs", format!("const TOTAL: u64 = {sum};\n")),
+        // with a slip in its first term
+        ("b.py", format!("TOTAL = (first $ first) + {sum}\n")),
+    ] {
+        let syms = extract(path, text.as_bytes()).unwrap();
+        assert_eq!(syms[0].refs, ["first", "last"], "{path}");
+    }
+}

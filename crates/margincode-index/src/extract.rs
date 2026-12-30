@@ -150,16 +150,18 @@ pub fn extract(path: &str, bytes: &[u8]) -> Result<Vec<Symbol>> {
     Ok(w.out)
 }
 
-/// Bytes covered by outermost ERROR / MISSING nodes.
-fn error_bytes(node: Node) -> usize {
-    if node.is_error() || node.is_missing() {
-        return node.end_byte() - node.start_byte();
+/// Bytes covered by outermost ERROR / MISSING nodes. A list of what is left, as in `collect_refs`.
+fn error_bytes(root: Node) -> usize {
+    let (mut bytes, mut left) = (0, vec![root]);
+    while let Some(node) = left.pop() {
+        if node.is_error() || node.is_missing() {
+            bytes += node.end_byte() - node.start_byte();
+        } else if node.has_error() {
+            let mut cursor = node.walk();
+            left.extend(node.children(&mut cursor));
+        }
     }
-    if !node.has_error() {
-        return 0;
-    }
-    let mut cursor = node.walk();
-    node.children(&mut cursor).map(error_bytes).sum()
+    bytes
 }
 
 struct Walker<'a> {
@@ -219,16 +221,19 @@ impl<'a> Walker<'a> {
         });
     }
 
-    fn collect_refs(&self, node: Node, until: usize, out: &mut BTreeSet<String>) {
-        if node.start_byte() >= until {
-            return;
-        }
-        if self.lang.ref_kinds().contains(&node.kind()) {
-            out.insert(self.text(node).to_owned());
-        }
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            self.collect_refs(child, until, out);
+    /// Not recursive: a sum of 5,000 terms is a tree 5,000 deep, and a thread that runs out of
+    /// stack ends the whole process.
+    fn collect_refs(&self, root: Node, until: usize, out: &mut BTreeSet<String>) {
+        let mut left = vec![root];
+        while let Some(node) = left.pop() {
+            if node.start_byte() >= until {
+                continue;
+            }
+            if self.lang.ref_kinds().contains(&node.kind()) {
+                out.insert(self.text(node).to_owned());
+            }
+            let mut cursor = node.walk();
+            left.extend(node.children(&mut cursor));
         }
     }
 

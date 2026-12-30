@@ -152,7 +152,7 @@ async fn the_text_of_a_removed_note_is_in_no_table() {
     let left = json!({"left_out": [{"record": handle(&note), "reason": "is zanzibar9 current?"}]});
     let run = d["dream"]["id"].as_str().unwrap();
     post(&e, &format!("/v1/dreams/{run}/finish"), left).await;
-    // a pack too small for it, which lists it
+    // a pack too small for it, which lists it: the size varies by a few tokens with the random ids
     let reader = start_task(&e, "Reader").await;
     edit_greeter(&e, &reader);
     post(
@@ -161,7 +161,7 @@ async fn the_text_of_a_removed_note_is_in_no_table() {
         json!({}),
     )
     .await;
-    for budget in [300, 500, 800, 1200] {
+    for budget in [300, 350, 400, 800] {
         let path = format!(
             "/v1/tasks/{}/context?budget={budget}&session=s{budget}",
             id(&reader)

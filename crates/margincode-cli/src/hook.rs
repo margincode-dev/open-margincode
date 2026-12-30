@@ -591,13 +591,12 @@ fn session_start_in(
                 let ledger = session
                     .as_deref()
                     .map(|s| memory_ledger(s, input["source"].as_str()));
-                let who = Who::of(&input);
                 let pack = PackArgs {
                     budget,
                     code,
                     map,
                     max_code,
-                    who: &who,
+                    input: &input,
                 };
                 got_notes = collect_memory_pack(client, &repo, ledger.as_deref(), pack, &mut lines);
                 if let Some(session) = &session {
@@ -703,8 +702,14 @@ fn refused_key(client: &Client, input: &Value, dir: &Path) -> Option<(String, St
         "Margincode: {name}'s key was refused, so its av tools save nothing it learns. Repair: \
          `{repair}`, then start {name} again."
     );
+    let allowed = if saves_with_tool(input) {
+        ", once it may run outside the sandbox"
+    } else {
+        ""
+    };
     let agent = format!(
-        "{person} Tell the user. Until then, save with `av record` in the shell: it has its own key."
+        "{person} Tell the user. Until then, save with `av record` in the shell{allowed}: it has \
+         its own key."
     );
     Some((person, agent))
 }
@@ -1067,7 +1072,7 @@ fn collect_pack(
     match client.get(&format!("/v1/tasks/{}/context", tf.task), &query) {
         Ok(pack) => {
             lines.push(pack["markdown"].as_str().unwrap_or_default().to_owned());
-            lines.push(record_first());
+            lines.push(record_first(input, &tf.task));
             if !agent_named() {
                 lines.push(KEEP_RULE.to_owned());
             }
@@ -1086,7 +1091,7 @@ struct PackArgs<'a> {
     code: &'a str,
     map: bool,
     max_code: Option<usize>,
-    who: &'a Who,
+    input: &'a Value,
 }
 
 /// Outside a task: the memory pack of the repo `repo` and what to record. True when the daemon
@@ -1108,18 +1113,19 @@ fn collect_memory_pack(
     if let Some(ledger) = ledger {
         query.push(("session", ledger));
     }
-    pack.who.add_to(&mut query);
+    let who = Who::of(pack.input);
+    who.add_to(&mut query);
     let max_code = pack.max_code.map(|n| n.to_string());
     if let Some(n) = &max_code {
         query.push(("max_code", n.as_str()));
     }
     let path = format!("/v1/repos/{}/context", crate::urlencode(repo));
     match client.get(&path, &query) {
-        Ok(pack) => {
-            let md = pack["markdown"].as_str().unwrap_or_default();
+        Ok(answer) => {
+            let md = answer["markdown"].as_str().unwrap_or_default();
             if !md.is_empty() {
                 lines.push(md.to_owned());
-                lines.push(record_learned());
+                lines.push(record_learned(pack.input, repo));
                 lines.push(KEEP_RULE.to_owned());
             }
             true
@@ -1287,10 +1293,18 @@ fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-const MEMORY_NUDGE: &str = "av: you changed this checkout and recorded nothing: record this \
-                            session's decisions and dead ends with `av record --json -` (kinds \
-                            decision, attempt, note; in body, where each fact lives and how \
-                            to check it), or reply that there are none.";
+fn memory_question(input: &Value, repo: &str) -> String {
+    let with = if saves_with_tool(input) {
+        format!("av's MCP tool `record` (\"repo\": \"{repo}\"; kinds")
+    } else {
+        "`av record --json -` (kinds".to_owned()
+    };
+    format!(
+        "av: you changed this checkout and recorded nothing: record this session's decisions and \
+         dead ends with {with} decision, attempt, note; in body, where each fact lives and how to \
+         check it), or reply that there are none."
+    )
+}
 
 /// Stop with no task, in a repo the daemon has: blocks once per session when a file or HEAD of the
 /// checkout changed since the session started and the repo's memory gained no record since then
@@ -1341,7 +1355,7 @@ fn memory_nudge(client: &Client, input: &Value, host: Host) -> bool {
         eprintln!("av: hook stop: cannot update {}: {e}", file.display());
         return false;
     }
-    print_stop_continue(host, MEMORY_NUDGE);
+    print_stop_continue(host, &memory_question(input, &repo));
     true
 }
 
@@ -1359,14 +1373,39 @@ const KEEP_RULE: &str = "av: when the person states a rule for all later work (\
                          changes a rule under Constitution, run `av rule amend N` with the same \
                          arguments instead.";
 
-/// `record_first` for a session with no task: its stop blocks at most once, by `memory_nudge`.
-fn record_learned() -> String {
+/// Codex's shell has no network by default, this computer's own addresses included, so there
+/// `av record` reaches no daemon. Its MCP tools run outside that sandbox.
+fn saves_with_tool(input: &Value) -> bool {
+    starting_tool(input).as_deref() == Some("codex")
+}
+
+/// How the session saves a record, with an example of one. `place` is the MCP argument that says
+/// where it goes: `("repo", name)` or `("task_id", id)`.
+fn record_call(input: &Value, place: (&str, &str)) -> String {
+    if saves_with_tool(input) {
+        let (key, value) = place;
+        return format!(
+            "with av's MCP tool `record`, one call for each (your shell's sandbox blocks \
+             `av record`): {{\"{key}\": \"{value}\", \"kind\": \"decision\", \"summary\": \"why, \
+             ≤ {MAX_SUMMARY_CHARS} chars\", \"body\": \"{CHECK_EXAMPLE}\", \"anchors\": \
+             [{{\"path\": \"src/app.py\", \"symbol\": \"changed_fn\"}}, {{\"path\": \
+             \"src/app.py\"}}]}}"
+        );
+    }
     format!(
-        "av: before your final message, record what the next agent should know in one call: \
-         `av record --json -` with [{{\"kind\": \"decision\", \"summary\": \"why, ≤ \
+        "in one call: `av record --json -` with [{{\"kind\": \"decision\", \"summary\": \"why, ≤ \
          {MAX_SUMMARY_CHARS} chars\", \"body\": \"{CHECK_EXAMPLE}\", \"anchors\": \
-         [\"src/app.py:changed_fn\", \"src/app.py\"]}}]. Kinds: decision, note, attempt (dead \
-         end). Anchor each symbol it is about plus its file's bare path."
+         [\"src/app.py:changed_fn\", \"src/app.py\"]}}]"
+    )
+}
+
+/// `record_first` for a session with no task: its stop blocks at most once, by `memory_nudge`.
+fn record_learned(input: &Value, repo: &str) -> String {
+    format!(
+        "av: before your final message, record what the next agent should know {}. Kinds: \
+         decision, note, attempt (dead end). Anchor each symbol it is about plus its file's bare \
+         path.",
+        record_call(input, ("repo", repo))
     )
 }
 
@@ -1375,14 +1414,12 @@ fn record_learned() -> String {
 /// anchors: the symbol ranks the record for a later task on it, and the file's path satisfies
 /// the Stop check for the rest of the file (`flow::coverage`), which a symbol alone missed (a
 /// changed constant).
-fn record_first() -> String {
+fn record_first(input: &Value, task: &str) -> String {
     format!(
-        "av: before your final message, record why you changed code in one call: \
-         `av record --json -` with [{{\"kind\": \"decision\", \"summary\": \"why, ≤ \
-         {MAX_SUMMARY_CHARS} chars\", \"body\": \"{CHECK_EXAMPLE}\", \"anchors\": \
-         [\"src/app.py:changed_fn\", \"src/app.py\"]}}]. Kinds: decision, note, attempt (dead \
-         end). Anchor each symbol you changed plus its file's bare path (it covers the rest). \
-         Otherwise your stop is blocked to ask for it."
+        "av: before your final message, record why you changed code {}. Kinds: decision, note, \
+         attempt (dead end). Anchor each symbol you changed plus its file's bare path (it covers \
+         the rest). Otherwise your stop is blocked to ask for it.",
+        record_call(input, ("task_id", task))
     )
 }
 
@@ -2643,12 +2680,25 @@ fn nudge_to_record(
         names.push_str(&format!(" and {} more", syms.len() - NUDGE_SYMBOLS));
     }
     let mut reason = notices.map(|n| n + "\n").unwrap_or_default();
+    let (record, submit) = if saves_with_tool(input) {
+        (
+            format!(
+                "av's MCP tool `record` with {{\"task_id\": \"{}\", kind, summary, anchors}}",
+                tf.task
+            ),
+            "its tool `submit` with `records`",
+        )
+    } else {
+        (
+            "`av record --json -` with [{kind, summary, anchors}]".to_owned(),
+            "`av submit --record \"decision: ... @ path:Symbol\"`",
+        )
+    };
     reason.push_str(&format!(
         "av: no record explains your changes to {names}. Record why in one call so the next \
-         agent does not redo or undo it: `av record --json -` with [{{kind, summary, anchors}}] \
-         (summary ≤ {MAX_SUMMARY_CHARS} chars, rest in body: {CHECK_ASK}; kind attempt for a dead end), or \
-         `av submit --record \"decision: ... @ path:Symbol\"` if done. Then end your turn in a \
-         line; do not recap. If nothing is worth recording, say so and stop."
+         agent does not redo or undo it: {record} (summary ≤ {MAX_SUMMARY_CHARS} chars, rest in \
+         body: {CHECK_ASK}; kind attempt for a dead end), or {submit} if done. Then end your turn \
+         in a line; do not recap. If nothing is worth recording, say so and stop."
     ));
     print_stop_continue(host, &reason);
     true

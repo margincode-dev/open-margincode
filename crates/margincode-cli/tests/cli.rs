@@ -33,6 +33,8 @@ mod ready;
 mod show;
 #[path = "cli/start.rs"]
 mod start;
+#[path = "cli/tools.rs"]
+mod tools;
 #[path = "cli/waiting.rs"]
 mod waiting;
 

@@ -30,6 +30,9 @@ the conversation's id, so that others stop hearing of its edits.
   a value given to a name such as `password`, `secret`, `token` or `api_key` is refused too, and blanked in the
   output of checks. Prose, `password = input()`, `token=$TOKEN` and `<your-password>` pass, and so does a lower-case
   word without a digit, as in `password=required`. `AV_RECORD_SECRET_CHECK=off` turns the check off, as before.
+- **Codex can save what it learned.** av asked it to run `av record` in its shell, and Codex's sandbox blocks that:
+  `cannot reach the Margincode daemon … Operation not permitted … Start one with av up`, with the daemon running. A
+  Codex session is now asked to use av's own tool, which works there, and that error says that a sandbox is in the way.
 
 ## 0.0.17 (2026-12-28)
 

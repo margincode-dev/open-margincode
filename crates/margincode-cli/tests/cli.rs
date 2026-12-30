@@ -4234,6 +4234,21 @@ fn a_hook_reads_a_payload_with_half_an_emoji_in_it() {
     }
 }
 
+/// `av … | head`: the reader closes the pipe before `av` has printed all.
+#[test]
+fn a_reader_that_stops_early_is_told_of_no_crash() {
+    let (d, _scratch) = memory_only();
+    let mut av = av_command(&d.url, &d.src)
+        .args(["repo", "list"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(av.stdout.take());
+    let ended = av.wait_with_output().unwrap();
+    assert_eq!(err(&ended), "");
+}
+
 /// Claude Code runs the hooks of an agent that the conversation sent under the conversation's
 /// `session_id`, with an `agent_id`; what one of the two is shown the other does not see.
 #[test]

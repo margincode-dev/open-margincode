@@ -716,17 +716,27 @@ pub(crate) fn wire(
                 let home_dir = home();
                 let hooks_path = home_dir.join(".grok/hooks/av.json");
                 let claude_hooks = agents.contains(&Agent::Claude).then_some(!claude_plugin);
-                if install_grok_hooks(&home_dir, claude_hooks)? {
-                    println!("Grok Build hooks: {}", hooks_path.display());
+                let more = if install_grok_hooks(&home_dir, claude_hooks)? {
+                    String::new()
                 } else {
+                    let settings = home_dir.join(".claude/settings.json");
+                    format!(" (it reads the others from {})", settings.display())
+                };
+                println!("Grok Build hooks: {}{more}", hooks_path.display());
+                let cursor = home_dir.join(".cursor/hooks.json");
+                if !more.is_empty() || agents.contains(&Agent::Cursor) || cursor.exists() {
                     println!(
-                        "Grok Build hooks: skipped, already reachable from {}",
-                        home_dir.join(".claude/settings.json").display()
+                        "  Grok may say \"Hooks loaded with … errors\" when it starts: it also reads \
+                         the hooks of Claude Code and Cursor and does not run all of them. That is \
+                         harmless"
                     );
                 }
             }
             Agent::Gemini => {
-                agents::install_gemini(&path, &mcp_url, named.unwrap_or("gemini"), entry_token)?
+                let name = named.unwrap_or("gemini");
+                install_gemini_hooks(&path, name)?;
+                println!("Gemini CLI hooks: {}", path.display());
+                agents::install_gemini(&path, &mcp_url, name, entry_token)?
             }
             Agent::Cursor => {
                 let name = named.unwrap_or("cursor");
@@ -983,11 +993,14 @@ fn hook(sub: &str) -> Value {
     })
 }
 
-/// Claude Code runs a `"shell": "bash"` command in sh on macOS and Linux and in Git Bash on
-/// Windows; left out, Windows without Git Bash would hand this sh command to PowerShell.
+/// `"shell": "bash"` is for Windows, where Claude Code would hand this sh command to PowerShell
+/// without it when there is no Git Bash. Elsewhere it changes nothing, and Grok Build, which reads
+/// this file too, counts it as an error in each hook.
 fn claude_hook(sub: &str) -> Value {
     let mut h = hook(sub);
-    h["shell"] = json!("bash");
+    if cfg!(windows) {
+        h["shell"] = json!("bash");
+    }
     h
 }
 
@@ -1022,7 +1035,7 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
         (
             "PostToolUse",
             vec![
-                json!({ "matcher": "Edit|Write|MultiEdit", "hooks": [claude_hook("post-edit")] }),
+                json!({ "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [claude_hook("post-edit")] }),
                 outside(),
             ],
         ),
@@ -1030,7 +1043,9 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
         ("PostToolUseFailure", vec![outside()]),
         (
             "PreToolUse",
-            vec![json!({ "matcher": "Read|Edit|MultiEdit", "hooks": [claude_hook("pre-read")] })],
+            vec![
+                json!({ "matcher": "Read|Edit|MultiEdit|NotebookEdit", "hooks": [claude_hook("pre-read")] }),
+            ],
         ),
         (
             "Stop",
@@ -1064,12 +1079,17 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
     }
     let text = serde_json::to_string_pretty(&settings).expect("serializable") + "\n";
     agents::write_with_backup(path, &text)?;
-    // Grok reads this file and ~/.grok/hooks/*.json. Drop the copy `av init --for grok` wrote
-    // so the same hook does not fire twice. Not on Windows, where Grok cannot run these.
+    // Grok reads this file too: what `av init --for grok` wrote keeps only what is not in it.
+    // Not on Windows, where Grok cannot run these.
     if !cfg!(windows)
         && let Some(home_dir) = claude_config_home(path)
     {
-        strip_our_hooks_file(&home_dir.join(".grok/hooks/av.json"))?;
+        let grok = home_dir.join(".grok/hooks/av.json");
+        let had = has_hooks(&grok);
+        strip_our_hooks_file(&grok)?;
+        if had {
+            install_grok_hooks(&home_dir, Some(true))?;
+        }
     }
     Ok(())
 }
@@ -1186,6 +1206,44 @@ fn antigravity_hooks_without_ours(path: &Path) -> Result<agents::Undo> {
     }
     obj.retain(|k, _| k != agents::SERVER);
     Ok(agents::json_undo(&v))
+}
+
+/// av's hooks in Gemini CLI's `settings.json`, beside other hooks and keys, with a `.bak`:
+/// `SessionStart` (the pack) and `AfterAgent`, its end of a turn, which takes Claude Code's `Stop`
+/// answer (its docs/hooks/reference.md). Its timeouts are in milliseconds, and it shows the `name`
+/// while a hook runs. `AV_AGENT` gives the hook the name the MCP entry gives the session.
+pub fn install_gemini_hooks(path: &Path, agent: &str) -> Result<()> {
+    let entry = |sub: &str| {
+        json!({ "hooks": [{
+            "type": "command",
+            "name": format!("av {sub}"),
+            "command": gemini_hook_cmd(sub, agent, cfg!(windows)),
+            "timeout": crate::hook::timeout_secs(sub).saturating_mul(1000),
+        }] })
+    };
+    merge_hook_entries(
+        path,
+        &[
+            ("SessionStart", entry("session-start")),
+            ("AfterAgent", entry("stop")),
+        ],
+    )
+}
+
+/// Gemini CLI runs a hook with `bash -c`, and on Windows with PowerShell. It puts in the variables
+/// a command names (`$PATH`) itself, so the other has no `$env:…`.
+fn gemini_hook_cmd(sub: &str, agent: &str, win: bool) -> String {
+    if win {
+        return format!(
+            "if (Get-Command av -ErrorAction SilentlyContinue) {{ Set-Item env:AV_AGENT '{}'; av hook \
+             {sub} }}; exit 0",
+            agent.replace('\'', "''")
+        );
+    }
+    finding_av(format!(
+        "command -v av >/dev/null 2>&1 && AV_AGENT={} av hook {sub}; exit 0",
+        crate::hook::sh_quote(agent)
+    ))
 }
 
 /// av's hooks in `hooks.json` of Codex's config dir (`$CODEX_HOME`, default `~/.codex`),
@@ -1365,9 +1423,10 @@ fn cursor_hooks_without_ours(path: &Path) -> Result<agents::Undo> {
     Ok(agents::json_undo(&doc))
 }
 
-/// Writes SessionStart (the pack) and Stop into `~/.grok/hooks/av.json`. Returns false, and
-/// removes a previous copy of that file, when Claude's settings will load the av hooks:
-/// `claude_hooks` when this `av init` decides it (it wires Claude Code), else as they are now.
+/// Writes into `~/.grok/hooks/av.json` the brief at a session's first tool call (`starts_here` in
+/// `hook.rs`) and Stop. Returns false, and leaves Stop out, when Claude's settings will load av's
+/// hooks, which Grok runs too: `claude_hooks` when this `av init` decides it (it wires Claude
+/// Code), else as they are now.
 pub fn install_grok_hooks(home_dir: &Path, claude_hooks: Option<bool>) -> Result<bool> {
     write_grok_hooks(home_dir, claude_hooks, cfg!(windows))
 }
@@ -1385,16 +1444,26 @@ fn write_grok_hooks(home_dir: &Path, claude_hooks: Option<bool>, windows: bool) 
         }
         h
     };
-    if !windows && claude_hooks.unwrap_or_else(|| claude_settings_have_ours(&settings)) {
-        strip_our_hooks_file(&path)?;
-        return Ok(false);
+    let own_stop =
+        windows || !claude_hooks.unwrap_or_else(|| claude_settings_have_ours(&settings));
+    let mut add = vec![("PreToolUse", json!({ "hooks": [hook("session-start")] }))];
+    if own_stop {
+        add.push(("Stop", json!({ "hooks": [hook("stop")] })));
     }
-    let add = [
-        ("SessionStart", json!({ "hooks": [hook("session-start")] })),
-        ("Stop", json!({ "hooks": [hook("stop")] })),
-    ];
+    // an earlier av wrote other events
+    strip_our_hooks_file(&path)?;
     merge_hook_entries(&path, &add)?;
-    Ok(true)
+    Ok(own_stop)
+}
+
+/// Whether Grok Build has the hook that gives its sessions the brief.
+pub(crate) fn grok_gets_brief(home_dir: &Path) -> bool {
+    let hooks = agents::read_json_object(&home_dir.join(".grok/hooks/av.json"));
+    hooks.is_ok_and(|v| {
+        v["hooks"]["PreToolUse"]
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(ours))
+    })
 }
 
 fn merge_hook_entries(path: &Path, add: &[(&str, Value)]) -> Result<()> {
@@ -1438,12 +1507,35 @@ fn strip_our_hooks_file(path: &Path) -> Result<()> {
     agents::apply_undo(path, &hooks_without_ours(path)?)
 }
 
-/// Without our hook commands: an entry, event list or `hooks` object left empty by that goes
-/// too, and the file when nothing else is left. Another command in an entry of ours stays.
+/// Without our hook commands ([`take_our_hooks`]), and no file when nothing else is left.
 fn hooks_without_ours(path: &Path) -> Result<agents::Undo> {
     let mut settings = agents::read_json_object(path)?;
-    let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
+    if !take_our_hooks(&mut settings) {
         return Ok(agents::Undo::Unchanged);
+    }
+    Ok(agents::json_undo(&settings))
+}
+
+/// Gemini CLI has its hooks and its MCP servers in one file.
+fn gemini_without_ours(path: &Path) -> Result<agents::Undo> {
+    let mut settings = agents::read_json_object(path)?;
+    let hooks = take_our_hooks(&mut settings);
+    if !agents::remove_server(&mut settings, &["mcpServers"]) && !hooks {
+        return Ok(agents::Undo::Unchanged);
+    }
+    Ok(agents::json_undo(&settings))
+}
+
+/// Whether the settings file at `path` runs a hook of av's.
+pub(crate) fn has_hooks(path: &Path) -> bool {
+    agents::read_json_object(path).is_ok_and(|mut settings| take_our_hooks(&mut settings))
+}
+
+/// Takes our hook commands out of `settings`: an entry, event list or `hooks` object left empty
+/// by that goes too. Another command in an entry of ours stays. Returns whether there was one.
+fn take_our_hooks(settings: &mut Value) -> bool {
+    let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return false;
     };
     let mut changed = false;
     hooks.retain(|_, list| {
@@ -1465,16 +1557,13 @@ fn hooks_without_ours(path: &Path) -> Result<agents::Undo> {
         });
         before == entries.len() || !entries.is_empty()
     });
-    if !changed {
-        return Ok(agents::Undo::Unchanged);
-    }
-    if hooks.is_empty() {
+    if changed && hooks.is_empty() {
         settings
             .as_object_mut()
             .expect("an object")
             .retain(|k, _| k != "hooks");
     }
-    Ok(agents::json_undo(&settings))
+    changed
 }
 
 /// The scripts `integrations/claude-code/install.sh` copies into `~/.claude/av-hooks/`.
@@ -1558,7 +1647,15 @@ pub fn plan_uninstall(
                     });
                 }
             }
-            Agent::Gemini | Agent::Cursor | Agent::McpJson => {
+            Agent::Gemini => {
+                let undo = gemini_without_ours(&path);
+                steps.push(Step {
+                    path,
+                    what: "av's hooks and MCP server `av`",
+                    undo,
+                });
+            }
+            Agent::Cursor | Agent::McpJson => {
                 if agent == Agent::Cursor {
                     let hooks_path = path
                         .parent()
@@ -2230,11 +2327,11 @@ mod tests {
         assert_eq!(crate::hook::stop_timeout_for(600), 660);
         assert!(timeout > 60);
         let pre = &v["hooks"]["PreToolUse"][0];
-        assert_eq!(pre["matcher"], "Read|Edit|MultiEdit");
+        assert_eq!(pre["matcher"], "Read|Edit|MultiEdit|NotebookEdit");
         assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
         assert_eq!(
             v["hooks"]["PostToolUse"][0]["matcher"],
-            "Edit|Write|MultiEdit"
+            "Edit|Write|MultiEdit|NotebookEdit"
         );
         // it held av's hooks (install.sh's) already, so it is not the file as it was before av
         assert!(!path.with_extension("json.bak").exists());
@@ -2272,7 +2369,7 @@ mod tests {
             .collect();
         assert_eq!(shape.len(), 3, "{shape:?}");
         assert_eq!(shape[0], ("Bash", "echo mine"));
-        assert_eq!(shape[1].0, "Edit|Write|MultiEdit");
+        assert_eq!(shape[1].0, "Edit|Write|MultiEdit|NotebookEdit");
         assert!(shape[1].1.contains("av hook post-edit"), "{shape:?}");
         assert_eq!(shape[2].0, OUTSIDE_MATCHER);
         assert!(shape[2].1.contains("av hook outside"), "{shape:?}");
@@ -2368,7 +2465,10 @@ mod tests {
                 "idle" => json!(3060),
                 _ => json!(default_wait),
             };
-            assert_eq!(hook.4, "bash", "{hook:?}");
+            // the plugin's one file is for Windows too; Grok, which counts the field as an error,
+            // does not read it
+            assert_eq!(hook.4 == "bash", cfg!(windows), "{hook:?}");
+            hook.4 = json!("bash");
         }
         assert_eq!(
             hook_shape(&plugin["hooks"]),
@@ -2496,14 +2596,22 @@ mod tests {
     }
 
     #[test]
-    fn grok_hooks_file_is_session_start_and_stop_and_a_second_write_does_not_duplicate() {
+    fn grok_hooks_file_is_the_brief_and_stop_and_a_second_write_does_not_duplicate() {
         let dir = tempfile::tempdir().unwrap();
+        // as av 0.0.17 wrote it
+        write(
+            &dir.path().join(".grok/hooks/av.json"),
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"av hook session-start"}]}]}}"#,
+        );
+        assert!(!grok_gets_brief(dir.path()));
         assert!(install_grok_hooks(dir.path(), None).unwrap());
         assert!(install_grok_hooks(dir.path(), None).unwrap());
+        assert!(grok_gets_brief(dir.path()));
         let v = grok_hooks(dir.path());
-        let start = v["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap();
+        let brief = v["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(brief.len(), 1, "{v}");
+        assert!(brief[0].get("matcher").is_none(), "any first call: {v}");
+        let start = brief[0]["hooks"][0]["command"].as_str().unwrap();
         assert!(start.contains("av hook session-start"), "{start}");
         let stop = &v["hooks"]["Stop"][0]["hooks"][0];
         assert!(
@@ -2512,7 +2620,7 @@ mod tests {
         );
         assert_eq!(stop["timeout"], json!(crate::hook::stop_timeout_secs()));
         assert_eq!(crate::hook::stop_timeout_for(600), 660);
-        assert!(v["hooks"].get("PreToolUse").is_none(), "{v}");
+        assert!(v["hooks"].get("SessionStart").is_none(), "{v}");
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
         let path = dir.path().join(".grok/hooks/av.json");
         let mut edited = v.clone();
@@ -2529,7 +2637,7 @@ mod tests {
     }
 
     #[test]
-    fn grok_hooks_are_left_out_when_claude_settings_already_load_them() {
+    fn groks_stop_is_left_out_when_claude_settings_already_load_it() {
         let dir = tempfile::tempdir().unwrap();
         assert!(install_grok_hooks(dir.path(), None).unwrap());
         let settings = dir.path().join(".claude/settings.json");
@@ -2541,9 +2649,10 @@ mod tests {
         .unwrap();
         assert!(!install_grok_hooks(dir.path(), None).unwrap());
         assert!(
-            !dir.path().join(".grok/hooks/av.json").exists(),
+            grok_hooks(dir.path())["hooks"].get("Stop").is_none(),
             "a second copy would fire twice"
         );
+        assert!(grok_gets_brief(dir.path()));
         assert!(
             std::fs::read_to_string(&settings)
                 .unwrap()
@@ -2551,10 +2660,10 @@ mod tests {
         );
         let bare = tempfile::tempdir().unwrap();
         assert!(!install_grok_hooks(bare.path(), Some(true)).unwrap());
-        assert!(!bare.path().join(".grok/hooks/av.json").exists());
+        assert!(grok_hooks(bare.path())["hooks"].get("Stop").is_none());
         // Claude Code takes them from its plugin, which Grok does not load
         assert!(install_grok_hooks(dir.path(), Some(false)).unwrap());
-        assert!(dir.path().join(".grok/hooks/av.json").exists());
+        assert!(grok_hooks(dir.path())["hooks"]["Stop"].is_array());
     }
 
     #[test]
@@ -2565,7 +2674,7 @@ mod tests {
             assert!(write_grok_hooks(dir.path(), claude_hooks, true).unwrap());
         }
         let v = grok_hooks(dir.path());
-        for (event, sub) in [("SessionStart", "session-start"), ("Stop", "stop")] {
+        for (event, sub) in [("PreToolUse", "session-start"), ("Stop", "stop")] {
             let list = v["hooks"][event].as_array().unwrap();
             assert_eq!(list.len(), 1, "{v}");
             let command = &list[0]["hooks"][0]["command"];
@@ -2612,7 +2721,10 @@ mod tests {
                 // false, and no hooks file, when Claude's settings already load av's hooks
                 install_grok_hooks(home, None).unwrap();
             }
-            Agent::Gemini => agents::install_gemini(&path, URL, "gemini", Some("t0k3n")).unwrap(),
+            Agent::Gemini => {
+                install_gemini_hooks(&path, "gemini").unwrap();
+                agents::install_gemini(&path, URL, "gemini", Some("t0k3n")).unwrap();
+            }
             Agent::Cursor => {
                 agents::install_url_server(&path, URL, "cursor", Some("t0k3n")).unwrap();
                 install_cursor_hooks(path.parent().unwrap(), "cursor", false).unwrap();
@@ -2894,7 +3006,7 @@ mod tests {
     }
 
     #[test]
-    fn dropping_groks_copy_keeps_a_command_the_person_added_to_it() {
+    fn dropping_groks_stop_keeps_a_command_the_person_added_to_it() {
         let home = tempfile::tempdir().unwrap();
         assert!(install_grok_hooks(home.path(), None).unwrap());
         let grok = home.path().join(".grok/hooks/av.json");
@@ -2905,11 +3017,14 @@ mod tests {
             .push(json!({ "type": "command", "command": "say bye" }));
         std::fs::write(&grok, v.to_string()).unwrap();
         install_claude_hooks(&home.path().join(".claude/settings.json")).unwrap();
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&grok).unwrap()).unwrap();
-        assert_eq!(
-            v,
-            json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say bye" }] }] } })
-        );
+        let bye = json!([{ "hooks": [{ "type": "command", "command": "say bye" }] }]);
+        assert_eq!(grok_hooks(home.path())["hooks"]["Stop"], bye);
+        assert!(grok_gets_brief(home.path()));
+
+        // Grok without av's hooks gets none from Claude Code's `av init`
+        write(&grok, &json!({ "hooks": { "Stop": bye } }).to_string());
+        install_claude_hooks(&home.path().join(".claude/settings.json")).unwrap();
+        assert_eq!(read_json(&grok), json!({ "hooks": { "Stop": bye } }));
     }
 
     #[test]
@@ -3129,12 +3244,13 @@ mod tests {
     }
 
     #[test]
-    fn installing_claude_hooks_removes_the_grok_copy() {
+    fn installing_claude_hooks_removes_groks_own_stop() {
         let dir = tempfile::tempdir().unwrap();
         assert!(install_grok_hooks(dir.path(), None).unwrap());
         let settings = dir.path().join(".claude/settings.json");
         install_claude_hooks(&settings).unwrap();
-        assert!(!dir.path().join(".grok/hooks/av.json").exists());
+        assert!(grok_hooks(dir.path())["hooks"].get("Stop").is_none());
+        assert!(grok_gets_brief(dir.path()));
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
         assert!(
             v["hooks"]["Stop"][0]["hooks"][0]["command"]
@@ -3179,6 +3295,42 @@ mod tests {
         assert!(after.get("av").is_none(), "{after}");
         assert!(after["other"]["Stop"].is_array(), "{after}");
         assert_eq!(uninstall_in(home.path(), &[Agent::Antigravity], false), 0);
+    }
+
+    #[test]
+    fn gemini_hooks_are_in_its_settings_with_timeouts_in_milliseconds() {
+        let home = tempfile::tempdir().unwrap();
+        let path = config(home.path(), Agent::Gemini);
+        let before = json!({"theme": "dark", "hooks": {"SessionStart": [{"hooks": [
+            {"type": "command", "command": "echo hi", "timeout": 5000}]}]}});
+        write(&path, &before.to_string());
+        assert!(!has_hooks(&path));
+        for _ in 0..2 {
+            init_files(home.path(), Agent::Gemini);
+            let v = read_json(&path);
+            assert_eq!(v["theme"], "dark");
+            assert!(v["mcpServers"]["av"].is_object(), "{v}");
+            let start = v["hooks"]["SessionStart"].as_array().unwrap();
+            assert_eq!(start.len(), 2, "the other hook, and av's once: {v}");
+            let ours = &start[1]["hooks"][0];
+            let command = ours["command"].as_str().unwrap();
+            assert!(command.contains("av hook session-start"), "{command}");
+            assert_eq!(ours["timeout"], 65_000);
+            let stop = &v["hooks"]["AfterAgent"][0]["hooks"][0];
+            assert!(stop["command"].as_str().unwrap().contains("av hook stop"));
+            assert_eq!(stop["timeout"], crate::hook::stop_timeout_secs() * 1000);
+        }
+        assert!(
+            gemini_hook_cmd("stop", "gemini", false).contains("AV_AGENT='gemini' av hook stop")
+        );
+        assert_eq!(
+            gemini_hook_cmd("stop", "ann's", true),
+            "if (Get-Command av -ErrorAction SilentlyContinue) { Set-Item env:AV_AGENT 'ann''s'; \
+             av hook stop }; exit 0"
+        );
+        assert!(has_hooks(&path));
+        assert_eq!(uninstall_in(home.path(), &[Agent::Gemini], false), 1);
+        assert_eq!(read_json(&path), before);
     }
 
     /// Another tool's hooks in Codex's hooks file, as a memory plugin installs them.

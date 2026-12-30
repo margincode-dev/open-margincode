@@ -140,7 +140,7 @@ av repo add myrepo /import/myrepo                              # path inside the
 
 | | Margincode | Claude Code memory | claude-mem | Beads | Entire | `NOTES.md` by hand |
 |---|---|---|---|---|---|---|
-| Agents from other vendors share it | yes: an MCP server for any client; hooks for Claude Code, Codex, Grok Build and Cursor, a hooks plugin for OpenCode and Hermes Agent; MCP only for Gemini CLI and Antigravity | `CLAUDE.md` can be an `AGENTS.md` other agents read; auto memory is Claude Code's and machine-local | yes: Claude Code, Codex, Cursor, OpenCode and more | yes: `bd setup` for Codex, Claude, Cursor and more | records Claude Code, Codex, Cursor and more; resuming in another agent not stated | yes, if each agent is told to read it |
+| Agents from other vendors share it | yes: an MCP server for any client; hooks for Claude Code, Codex, Grok Build, Cursor, Gemini CLI and Antigravity, a hooks plugin for OpenCode and Hermes Agent | `CLAUDE.md` can be an `AGENTS.md` other agents read; auto memory is Claude Code's and machine-local | yes: Claude Code, Codex, Cursor, OpenCode and more | yes: `bd setup` for Codex, Claude, Cursor and more | records Claude Code, Codex, Cursor and more; resuming in another agent not stated | yes, if each agent is told to read it |
 | Notes anchored to code | yes: a path or `path:Symbol`, marked when that code changes | rules scoped by path glob; auto memory not stated | not stated | not stated | to commits, by a trailer | no |
 | A wrong note is corrected or retired | yes: `av record --supersedes` | you or Claude edit or delete the files | not stated | `bd close`, `bd update`, a `supersedes` link | not stated | edit the file |
 | Brief cut to a token budget, no model call | yes: 800 tokens by default, deterministic | first 200 lines or 25 KB of `MEMORY.md`; Claude writes auto memory | a second agent writes observations and summaries; a count limit, no token budget stated | `bd prime`; no token budget stated | not stated | no: the agent reads the whole file |
@@ -718,7 +718,8 @@ ok  Claude Code: last got notes 3 hours ago
 
 It checks that the daemon answers, takes the key and has this folder's project; then, for each
 agent `av init` can wire, that its hooks and its `av` MCP server are in its config, that the hooks
-can still find `av`, and that the server's address and key are the ones this folder uses. `--`
+can still find `av`, and that the server's address and key are the ones this folder uses. For Hermes
+Agent it looks for the plugin. `--`
 is not a fault: an agent that is on this computer and not connected, Claude Code's hooks written
 by `av init` on a computer without Claude Code (no `claude` command and no `~/.claude.json`), or one that no session has
 started with notes yet (Codex runs new hooks only once you trust them, in `/hooks`). It changes
@@ -898,9 +899,10 @@ Each installs the binaries, then runs `av start` with the same arguments (with `
    workspace that is still being made, gets the project or sends it (as `av send`, below), connects the
    agent as `av init` does, and loads the rule files and git history into the memory.
 4. It starts the agent in the project with the first job, for Claude Code, Codex, Gemini CLI, Grok
-   Build, Antigravity (`agy`) and Cursor (`cursor-agent`). `av` is on that agent's `PATH` and `AV_TOKEN`
-   is set for it. Antigravity and Cursor are often an app without that command: then, and for
-   OpenCode, it says to open them there and prints the job to paste. `--no-launch` does the same for every agent.
+   Build, Antigravity (`agy`), Cursor (`cursor-agent`) and OpenCode 2 (when its help names `--prompt`). `av` is
+   on that agent's `PATH` and `AV_TOKEN` is set for it. Antigravity and Cursor are often an app without that
+   command: then, and for an older OpenCode, it says to open them there and prints the job to paste.
+   `--no-launch` does the same for every agent.
 
 **Which folder.** A line for a project the workspace has names it, and `av start` takes the first of:
 
@@ -2380,7 +2382,7 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   Code 2.1.172 on), `codex` (`CODEX_THREAD_ID`), `cursor` (`CURSOR_AGENT` or
   `CURSOR_CONVERSATION_ID`), `gemini` (`GEMINI_CLI`), `grok` (`GROK_AGENT`; `GROK_SESSION_ID` in its
   hooks), `antigravity` (`ANTIGRAVITY_AGENT` or `ANTIGRAVITY_CONVERSATION_ID`), `opencode`
-  (`OPENCODE`). Elsewhere, and when two of these are set (one tool started the other), it is
+  (`OPENCODE`), `hermes` (`HERMES_AGENT`). Elsewhere, and when two of these are set (one tool started the other), it is
   `agent`. `av next`, `av task start` and `av claim` take a task under the same name; where the shell
   names no tool, under the one the login in use was made for (`av login --for`, `av start --for`), when
   that is one tool. Such a command is still unnamed for a task's claim: in the task's workspace it
@@ -4243,11 +4245,11 @@ opens with a warning naming the culprit merge.
   it again. Its code items show path, lines and signature, not bodies (`--code full` adds them):
   Claude Code must read a file before it edits it, so a body in the pack is paid for twice (bench/README.md,
   "Haiku runs"). `--no-map` leaves out the repo layout and `--max-code N` keeps the N best code items (each
-  item named is a file the agent may open; `GET /v1/tasks/{id}/context?map=false&max_code=N`). `PreToolUse` on `Read|Edit|MultiEdit` adds what other tasks recorded about that file (decisions, dead
+  item named is a file the agent may open; `GET /v1/tasks/{id}/context?map=false&max_code=N`). `PreToolUse` on `Read|Edit|MultiEdit|NotebookEdit` adds what other tasks recorded about that file (decisions, dead
   ends, notes; at most 400 tokens, each record once per session and never one the pack already sent; once per
   session it ends with how a wrong one is corrected, `av record --supersedes <id>`) as
   `additionalContext`, so the why arrives when the file is opened instead of up front
-  (`GET /v1/tasks/{id}/records/at?path=…&session=…`). `PostToolUse` on `Edit|Write|MultiEdit` checkpoints at most
+  (`GET /v1/tasks/{id}/records/at?path=…&session=…`). `PostToolUse` on `Edit|Write|MultiEdit|NotebookEdit` checkpoints at most
   every 2 s, and `PostToolUse` on `^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$` tells the daemon the
   session read outside content (session and kind only; see [Where a record came from](#where-a-record-came-from-source-and-outside-content)). `Stop` checkpoints and, when changed symbols have no record of the task anchored to them (what
   `submit` would list, `GET /v1/tasks/{id}/unrecorded`), blocks the stop once per agent session and asks for the
@@ -4335,8 +4337,10 @@ opens with a warning naming the culprit merge.
   token. After `av login` or `av start` that variable is not set, so they get the login's token
   itself and their file is then readable by its owner only. Cursor's always holds the token, since
   Cursor opened from the desktop does not see a shell's variables. All four also get an `X-Av-Agent` header: the `--agent` (or `AV_AGENT`) name, else `codex`, `grok`, `gemini` or `cursor`.
-  An empty or blank config file is read as `{}`. Gemini gets no hooks: it calls `start_task`/`claim_task` and
-  `get_context` itself. Cursor gets `sessionStart` (the pack as `additional_context`),
+  An empty or blank config file is read as `{}`. Gemini gets two hooks in the same `settings.json`,
+  beside other hooks: `SessionStart` (the pack, as `additionalContext`) and `AfterAgent` (the stop check; Gemini
+  sends the reason to its model as a new prompt), each command `AV_AGENT=<name> av hook …`, with timeouts in
+  milliseconds; it calls `get_context` itself for a file's records. Cursor gets `sessionStart` (the pack as `additional_context`),
   `postToolUse` on `Write|Delete` (a checkpoint; notices as `additional_context`) and `stop` (the
   stop check as `followup_message`; `aborted` and `error` stops are let go) in `~/.cursor/hooks.json`
   (`version: 1`, flat entries, other keys and hooks kept), each command with `AV_AGENT=<name>`
@@ -4351,9 +4355,14 @@ opens with a warning naming the culprit merge.
   hooks, previous file as `hooks.json.bak`; Codex runs them only after the person trusts them in
   `/hooks`, and `av init` says so. Codex reads files through its shell tool, so `pre-read` adds
   the records of the files an `apply_patch` touches, not of a file it reads
-  (`integrations/codex/README.md`). Grok gets `SessionStart` and `Stop` in `~/.grok/hooks/av.json` unless
-  `~/.claude/settings.json` already loads them, or `av init` is writing them there; the hooks of Claude Code's plugin do not count (Grok runs both; see `integrations/grok/README.md`
-  for the 8-continuation cap and folder trust). The instructions to give an agent are in
+  (`integrations/codex/README.md`). Codex's sandbox gives its shell no network, this computer's own
+  addresses included, so its hooks ask for records with the MCP tool `record`, not `av record`; an `av`
+  command that a sandbox stops says so. Grok gets two hooks in `~/.grok/hooks/av.json`: `PreToolUse`, which gives the
+  model the start pack with the session's first tool call (it is never shown what a `SessionStart` hook
+  says), and `Stop`, left out when `~/.claude/settings.json` already loads it, or `av init` is writing
+  it there; the hooks of Claude Code's plugin do not count (Grok runs both files; see
+  `integrations/grok/README.md` for the 8-continuation cap, folder trust and the load errors Grok
+  counts in other tools' hooks). The instructions to give an agent are in
   `integrations/<agent>/README.md`. All of them
   share one memory, so a dead end Claude recorded is in the pack Codex gets.
 - **Antigravity** (`agy`): `av init --for antigravity` merges `mcpServers.av` with the `/mcp` `url`

@@ -110,16 +110,31 @@ fn start_signs_in_sends_the_project_and_starts_the_tool_with_the_job() {
 
 #[cfg(unix)]
 #[test]
-fn start_opens_antigravity_and_cursor_with_the_job_when_their_command_is_here() {
+fn start_opens_antigravity_cursor_and_opencode_with_the_job_when_their_command_is_here() {
     let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
     for (tool, program, given) in [
         ("antigravity", "agy", format!("[-i][{JOB}]")),
         ("cursor", "cursor-agent", format!("[{JOB}]")),
+        ("opencode", "opencode", format!("[--prompt][{JOB}]")),
+        // an OpenCode 2 whose help does not name --prompt
+        (
+            "opencode",
+            "opencode",
+            format!("paste its first job:\n  {JOB}\n"),
+        ),
     ] {
         let s = setup_server(&d);
         let (home, bin, repo) = (TempDir::new().unwrap(), TempDir::new().unwrap(), git_repo());
-        let script = "#!/bin/sh\nfor a; do printf '[%s]' \"$a\"; done\n";
-        write_script(&bin.path().join(program), script);
+        let help = if given.starts_with("[--prompt]") {
+            "  --prompt, -p string     Prompt to use"
+        } else {
+            ""
+        };
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = --help ] && echo '{help}' && exit\n\
+             for a; do printf '[%s]' \"$a\"; done\n"
+        );
+        write_script(&bin.path().join(program), &script);
         let path = format!(
             "{}:{}",
             bin.path().display(),

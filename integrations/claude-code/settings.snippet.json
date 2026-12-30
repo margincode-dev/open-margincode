@@ -16,13 +16,13 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Read|Edit|MultiEdit",
+        "matcher": "Read|Edit|MultiEdit|NotebookEdit",
         "hooks": [{ "type": "command", "command": "__AV_HOOKS__/pre-read.sh" }]
       }
     ],
     "PostToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit",
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
         "hooks": [{ "type": "command", "command": "__AV_HOOKS__/post-edit.sh" }]
       },
       {

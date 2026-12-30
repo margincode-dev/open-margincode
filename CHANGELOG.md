@@ -50,6 +50,25 @@ the conversation's id, so that others stop hearing of its edits.
   a value given to a name such as `password`, `secret`, `token` or `api_key` is refused too, and blanked in the
   output of checks. Prose, `password = input()`, `token=$TOKEN` and `<your-password>` pass, and so does a lower-case
   word without a digit, as in `password=required`. `AV_RECORD_SECRET_CHECK=off` turns the check off, as before.
+- **Codex can save what it learned.** av asked it to run `av record` in its shell, and Codex's sandbox blocks that:
+  `cannot reach the Margincode daemon … Operation not permitted … Start one with av up`, with the daemon running. A
+  Codex session is now asked to use av's own tool, which works there, and that error says that a sandbox is in the way.
+- **Grok Build gets your project's notes.** It never did: av took Grok for Antigravity and answered in the wrong form,
+  and Grok shows its model nothing of what a hook says when a session starts. The notes now come with the first tool
+  call, once per session, and Grok is asked at the end for what it learned. You saw
+  `stop hook … failed, ignored: unknown decision value 'continue'`, and `av doctor` said that Antigravity had got notes.
+- **Grok's "Hooks loaded with 15 errors" is down to 8.** Grok reads Claude Code's and Cursor's hooks too and counts
+  what it does not know. `av init` leaves out one field that is only for Windows, and says that the rest is harmless.
+- **Gemini CLI starts with the project's notes and is asked for its own.** `av init --for gemini` connected the av
+  tools and no hooks, so a new session knew nothing of the project and was never asked what it learned. Run
+  `av init --for gemini` once more; `av doctor` says so too.
+- **Hermes Agent counts as itself.** What it saved with `av record` in its terminal was signed `agent`, and `av doctor`
+  said "no agent on this computer is connected" while its plugin worked. Notes are now signed `hermes`, and
+  `av doctor` says when Hermes last got notes.
+- **Claude Code's notebook edits count.** Its tool for `.ipynb` files was not among those av's hooks watch, so in a task
+  such an edit was not saved before the end of the turn. Run `av init --for claude` once more, or update the plugin.
+- **`av start` opens OpenCode with its first job.** It told you to open OpenCode and paste the job yourself. OpenCode
+  2.7 can be opened with a prompt; for an older one it still says to paste it.
 
 ## 0.0.17 (2026-12-28)
 

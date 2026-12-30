@@ -566,7 +566,49 @@ async fn met(
     found.extend(with_tasks(st, task, head, changed).await?);
     found.extend(with_sessions(st, task, head, changed).await?);
     found.extend(numbers_of_task(st, task, head, changed).await?);
+    found.extend(outdated_notes(st, task, head, changed).await);
     Ok(found)
+}
+
+fn one_line(text: &str) -> String {
+    let text = margincode_core::hidden::strip(text);
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Other agents' notes about code this task removed (`outdated.rs`).
+async fn outdated_notes(
+    st: &AppState,
+    task: &Task,
+    head: &ChangeId,
+    changed: &[String],
+) -> Vec<Finding> {
+    let found = match crate::outdated::outdated(st, task, head, changed).await {
+        Ok(found) => found,
+        Err(e) => {
+            tracing::warn!(task = %task.id, error = %e, "outdated notes not looked for");
+            vec![]
+        }
+    };
+    found
+        .into_iter()
+        .map(|o| {
+            let rec = crate::api::rec_handle(o.record.id);
+            let names: Vec<String> = o.names.iter().map(|n| format!("`{n}`")).collect();
+            Finding {
+                text: format!(
+                    "your change removed {} from the project, and {rec} still tells other agents: \
+                     \"{}\". If your change makes that note out of date, correct it: `av record \
+                     --kind {} --supersedes {rec} --summary \"...\"`. If the note is right, look at your \
+                     change again.",
+                    list(&names),
+                    one_line(&o.record.summary),
+                    o.record.kind.as_str(),
+                ),
+                subject: format!("{rec} outdated"),
+                what: o.names.into_iter().collect(),
+            }
+        })
+        .collect()
 }
 
 async fn with_main(

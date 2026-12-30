@@ -19,6 +19,8 @@
   second copy there, without your data files and `.env`. It now looks for the project first in the folders people
   keep projects in, such as `Documents/GitHub`, and shows the one it found before it asks. When there are several,
   it names them and changes nothing.
+- **The Homebrew instructions work again.** A newer Homebrew refuses a tap until you run
+  `brew trust margincode-dev/open-margincode`; the README and the install page now say so.
 
 Four things a first-time user ran into. Run `av init` in your project once after the update: it adds one hook, for
 the end of a session (Codex asks you to trust it in `/hooks`; the Claude Code plugin and the Hermes plugin bring it

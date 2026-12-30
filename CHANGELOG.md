@@ -7,9 +7,10 @@
   its own name.
 - **`av.exe` starts on a computer without Microsoft's Visual C++ package.** It ended without a word. The installer now
   also says so when it meets an older `av.exe` there.
-- **On Windows, Cursor's sessions start with your project's notes.** Cursor runs hooks in PowerShell there, and `av`
-  had written them for another shell, so none ran. Run `av init --for cursor` once after the update. The hooks that
-  `--cursor-project` puts into a repository now work on Windows, macOS and Linux alike.
+- **On Windows, sessions of Cursor and Grok Build start with your project's notes.** Both run hooks in PowerShell
+  there, and `av` had written them for another shell, so none ran. Run `av init --for cursor` (or `--for grok`) once
+  after the update. The hooks that `--cursor-project` puts into a repository now work on Windows, macOS and Linux
+  alike.
 
 Four things a first-time user ran into. Run `av init` in your project once after the update: it adds one hook, for
 the end of a session (Codex asks you to trust it in `/hooks`; the Claude Code plugin and the Hermes plugin bring it

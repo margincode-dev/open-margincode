@@ -1065,8 +1065,10 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
     let text = serde_json::to_string_pretty(&settings).expect("serializable") + "\n";
     agents::write_with_backup(path, &text)?;
     // Grok reads this file and ~/.grok/hooks/*.json. Drop the copy `av init --for grok` wrote
-    // so the same hook does not fire twice.
-    if let Some(home_dir) = claude_config_home(path) {
+    // so the same hook does not fire twice. Not on Windows, where Grok cannot run these.
+    if !cfg!(windows)
+        && let Some(home_dir) = claude_config_home(path)
+    {
         strip_our_hooks_file(&home_dir.join(".grok/hooks/av.json"))?;
     }
     Ok(())
@@ -1367,9 +1369,23 @@ fn cursor_hooks_without_ours(path: &Path) -> Result<agents::Undo> {
 /// removes a previous copy of that file, when Claude's settings will load the av hooks:
 /// `claude_hooks` when this `av init` decides it (it wires Claude Code), else as they are now.
 pub fn install_grok_hooks(home_dir: &Path, claude_hooks: Option<bool>) -> Result<bool> {
+    write_grok_hooks(home_dir, claude_hooks, cfg!(windows))
+}
+
+/// On Windows Grok runs hooks through PowerShell, and leaves out the `"shell": "bash"` of Claude's
+/// (its guide, 10-hooks.md, 2.0.31): those fail there, so it gets its own beside them.
+fn write_grok_hooks(home_dir: &Path, claude_hooks: Option<bool>, windows: bool) -> Result<bool> {
     let path = home_dir.join(".grok/hooks/av.json");
     let settings = home_dir.join(".claude/settings.json");
-    if claude_hooks.unwrap_or_else(|| claude_settings_have_ours(&settings)) {
+    let hook = |sub: &str| {
+        let mut h = hook(sub);
+        if windows {
+            // `av` reads the input itself: PowerShell takes it only for a command with `$input`
+            h["command"] = json!(format!("av hook {sub}; exit 0"));
+        }
+        h
+    };
+    if !windows && claude_hooks.unwrap_or_else(|| claude_settings_have_ours(&settings)) {
         strip_our_hooks_file(&path)?;
         return Ok(false);
     }
@@ -2539,6 +2555,24 @@ mod tests {
         // Claude Code takes them from its plugin, which Grok does not load
         assert!(install_grok_hooks(dir.path(), Some(false)).unwrap());
         assert!(dir.path().join(".grok/hooks/av.json").exists());
+    }
+
+    #[test]
+    fn grok_on_windows_has_hooks_for_powershell_beside_claudes() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(write_grok_hooks(dir.path(), None, false).unwrap());
+        for claude_hooks in [None, Some(true)] {
+            assert!(write_grok_hooks(dir.path(), claude_hooks, true).unwrap());
+        }
+        let v = grok_hooks(dir.path());
+        for (event, sub) in [("SessionStart", "session-start"), ("Stop", "stop")] {
+            let list = v["hooks"][event].as_array().unwrap();
+            assert_eq!(list.len(), 1, "{v}");
+            let command = &list[0]["hooks"][0]["command"];
+            assert_eq!(command, &format!("av hook {sub}; exit 0"));
+        }
+        let path = dir.path().join(".grok/hooks/av.json");
+        assert_eq!(hooks_without_ours(&path).unwrap(), agents::Undo::Delete);
     }
 
     const URL: &str = "http://127.0.0.1:7420/mcp";

@@ -672,8 +672,8 @@ started without it, for example from the desktop. The repository's `.cursor/hook
 such path, and on Windows the installer sets the user's `PATH`.
 
 On Windows each tool runs hooks in a shell of its own, and `av init` writes for that one: Claude Code asks for
-Git Bash (`"shell": "bash"`), Codex and Antigravity use `cmd`, Cursor PowerShell.
-A command for PowerShell runs in Windows PowerShell 5.1 and in PowerShell 7. The repository's `.cursor/hooks.json` has one
+Git Bash (`"shell": "bash"`), Codex and Antigravity use `cmd`, Cursor and Grok Build PowerShell. Grok Build cannot run
+Claude Code's hooks there, so it always gets its own. A command for PowerShell runs in Windows PowerShell 5.1 and in PowerShell 7. The repository's `.cursor/hooks.json` has one
 command for every system (`av hook stop --agent 'cursor'; exit 0`), since people on different ones share it.
 
 `av uninstall [--for AGENT]... [--cursor-project] [--path FILE] [--dry-run]` undoes the agent wiring of `av init`

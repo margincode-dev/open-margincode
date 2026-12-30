@@ -893,9 +893,10 @@ Each installs the binaries, then runs `av start` with the same arguments (with `
    workspace that is still being made, gets the project or sends it (as `av send`, below), connects the
    agent as `av init` does, and loads the rule files and git history into the memory.
 4. It starts the agent in the project with the first job, for Claude Code, Codex, Gemini CLI, Grok
-   Build, Antigravity (`agy`) and Cursor (`cursor-agent`). `av` is on that agent's `PATH` and `AV_TOKEN`
-   is set for it. Antigravity and Cursor are often an app without that command: then, and for
-   OpenCode, it says to open them there and prints the job to paste. `--no-launch` does the same for every agent.
+   Build, Antigravity (`agy`), Cursor (`cursor-agent`) and OpenCode 2 (when its help names `--prompt`). `av` is
+   on that agent's `PATH` and `AV_TOKEN` is set for it. Antigravity and Cursor are often an app without that
+   command: then, and for an older OpenCode, it says to open them there and prints the job to paste.
+   `--no-launch` does the same for every agent.
 
 **Which folder.** A line for a project the workspace has names it, and `av start` takes the first of:
 

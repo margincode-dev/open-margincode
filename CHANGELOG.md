@@ -47,6 +47,8 @@ the conversation's id, so that others stop hearing of its edits.
   `av doctor` says when Hermes last got notes.
 - **Claude Code's notebook edits count.** Its tool for `.ipynb` files was not among those av's hooks watch, so in a task
   such an edit was not saved before the end of the turn. Run `av init --for claude` once more, or update the plugin.
+- **`av start` opens OpenCode with its first job.** It told you to open OpenCode and paste the job yourself. OpenCode
+  2.7 can be opened with a prompt; for an older one it still says to paste it.
 
 ## 0.0.17 (2026-12-28)
 

@@ -406,9 +406,24 @@ fn in_column(what: &str, value: &str) -> String {
     out
 }
 
-/// The CLIs that their own help says can be opened with a first prompt.
+/// The CLIs that their own help says can be opened with a first prompt: an early OpenCode 2 has no
+/// `--prompt`, and OpenCode 1 does not read what av writes.
 fn takes_job(agent: Agent) -> bool {
-    !matches!(agent, Agent::Opencode | Agent::McpJson)
+    match agent {
+        Agent::McpJson => false,
+        Agent::Opencode => find("opencode").is_some_and(|program| {
+            let help = Command::new(&program)
+                .arg("--help")
+                .stdin(std::process::Stdio::null())
+                .output();
+            !crate::ready::is_opencode_1(&program)
+                && help.is_ok_and(|o| {
+                    let said = [o.stdout, o.stderr].concat();
+                    String::from_utf8_lossy(&said).contains("--prompt")
+                })
+        }),
+        _ => true,
+    }
 }
 
 /// The maker's own line to install a tool that is only a command. None for one that is also an
@@ -482,6 +497,8 @@ fn launch(agent: Agent, program: &str, job: &str, root: &Path, token: &str) -> R
     let mut cmd = Command::new(find(program).unwrap_or_else(|| program.into()));
     if matches!(agent, Agent::Gemini | Agent::Antigravity) {
         cmd.arg("-i");
+    } else if agent == Agent::Opencode {
+        cmd.arg("--prompt");
     }
     cmd.arg(job)
         .current_dir(root)

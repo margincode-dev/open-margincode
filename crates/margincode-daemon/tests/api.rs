@@ -2013,6 +2013,46 @@ async fn a_merge_interrupted_after_main_moved_completes_without_merging_twice() 
     assert_eq!(main_file(&e, "app/util.py").await, UPPER);
 }
 
+/// A page closed, or `av` stopped, once main has moved: the server drops the request then.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_moved_main_is_finished_when_the_one_who_asked_is_gone() {
+    for (what, status) in [
+        ("merge", "merged"),
+        ("undo", "in_review"),
+        ("revert", "open"),
+    ] {
+        let e = env().await;
+        let t = ready_to_merge(&e, "Upper names", UPPER).await;
+        if what != "merge" {
+            let (code, body) = post(&e, &t, "merge", json!({"agent": "merger"})).await;
+            assert_eq!(code, StatusCode::OK, "{body}");
+        }
+        let before = trunk_head(&e).await;
+        // what is stored once main has moved waits for this row
+        let mut row = e.store.pool().begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM tasks WHERE id = $1::uuid FOR UPDATE")
+            .bind(id(&t))
+            .execute(&mut *row)
+            .await
+            .unwrap();
+        let (app, uri) = (e.app.clone(), format!("/v1/tasks/{}/{what}", id(&t)));
+        let request = tokio::spawn(async move {
+            call(&app, "POST", &uri, Some(json!({"agent": "merger"}))).await
+        });
+        eventually(&format!("{what} to move main"), async || {
+            trunk_head(&e).await != before
+        })
+        .await;
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        row.rollback().await.unwrap();
+        eventually(&format!("{what} to be finished"), async || {
+            task_json(&e, &t).await["task"]["status"] == status
+        })
+        .await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn bundle_route_serves_handoff_and_review_bundles() {
     let e = env().await;

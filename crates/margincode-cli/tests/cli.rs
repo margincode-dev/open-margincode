@@ -4123,6 +4123,37 @@ fn hook_prompt_is_silent_in_a_task_switched_off_and_past_its_first_2000_characte
 }
 
 #[test]
+fn hook_prompt_asks_no_server_on_another_machine() {
+    // the daemon of the first round and the proxy of the second: it hears of every request to a
+    // name that no DNS knows
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let here = format!("http://{}", listener.local_addr().unwrap());
+    let fixture = hook_fixture();
+    let ws = fixture.path().join("ws");
+    std::fs::remove_file(ws.join(".av-task")).unwrap();
+    git(&ws, &["init", "-q"]);
+    for (url, asked) in [
+        (here.as_str(), true),
+        ("http://av.example.test:7420", false),
+    ] {
+        let input = serde_json::json!({
+            "session_id": url, "hook_event_name": "UserPromptSubmit",
+            "prompt": "Show the refund totals in cents", "cwd": ws,
+        });
+        let env = [
+            ("AV_HOOK_PROMPT_SECS", "1"),
+            ("http_proxy", &here),
+            ("no_proxy", ""),
+            ("NO_PROXY", ""),
+        ];
+        let o = run_hook_with(url, fixture.path(), "prompt", &input.to_string(), &env);
+        assert_let_through("prompt", &o);
+        assert_eq!(listener.accept().is_ok(), asked, "{url}");
+    }
+}
+
+#[test]
 fn hook_prompt_lets_the_message_through_when_the_daemon_fails_or_hangs() {
     const REPOS: &str = r#"[{"name":"ws"}]"#;
     for (url, told) in [
@@ -4206,6 +4237,47 @@ fn hook_pre_read_outside_a_task_shows_the_memory_once_per_conversation() {
         assert!(o.status.success(), "{hook}: {}", err(&o));
         assert_eq!(out(&o), "", "{hook}");
     }
+}
+
+/// JavaScript cuts "…🎉" in the middle of the emoji and writes the half it kept as `\ud83c`.
+#[test]
+fn a_hook_reads_a_payload_with_half_an_emoji_in_it() {
+    let (d, _scratch) = memory_only();
+    let summary = "caching greetings went stale";
+    let mut note = vec!["record", "--kind", "attempt", "--summary", summary];
+    note.extend(["--anchor", "app/greeter.py"]);
+    ok(av(&d, &d.src, &note));
+    let cuts = [
+        r"cut \ud83c",
+        r"\udf89 the rest",
+        r"C:\\ud83c \ud83c",
+        r"\ud83c\ud83c\udf89",
+    ];
+    for (i, cut) in cuts.iter().enumerate() {
+        let payload = serde_json::json!({
+            "session_id": format!("cut-{i}"), "hook_event_name": "PreToolUse", "tool_name": "Read",
+            "tool_input": {"file_path": d.src.join("app/greeter.py")}, "cwd": d.src,
+            "last_assistant_message": "CUT",
+        });
+        let payload = payload.to_string().replace("CUT", cut);
+        let shown = ok(av_stdin(&d, &d.src, &["hook", "pre-read"], &payload));
+        assert!(shown.contains(summary), "{cut}: {shown}");
+    }
+}
+
+/// `av … | head`: the reader closes the pipe before `av` has printed all.
+#[test]
+fn a_reader_that_stops_early_is_told_of_no_crash() {
+    let (d, _scratch) = memory_only();
+    let mut av = av_command(&d.url, &d.src)
+        .args(["repo", "list"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(av.stdout.take());
+    let ended = av.wait_with_output().unwrap();
+    assert_eq!(err(&ended), "");
 }
 
 /// Claude Code runs the hooks of an agent that the conversation sent under the conversation's

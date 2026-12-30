@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use url::{Host, Url};
 
 use crate::agents::Agent;
 use crate::client::{CliError, Client, Result};
@@ -128,17 +129,6 @@ fn same_address(url: &str) -> &str {
     url.trim().trim_end_matches('/')
 }
 
-/// The host of `url`: no scheme, user, port or path; an IPv6 address without its brackets.
-fn host_of(url: &str) -> &str {
-    let rest = url.split_once("://").map_or("", |(_, r)| r);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => authority.split(':').next().unwrap_or_default(),
-    }
-}
-
 /// A token is sent over https, or over plain http to this machine only.
 fn token_may_go_to(url: &str) -> bool {
     let url = url.trim().to_ascii_lowercase();
@@ -148,14 +138,14 @@ fn token_may_go_to(url: &str) -> bool {
     url.starts_with("http://") && on_this_machine(&url)
 }
 
-/// Whether the daemon at `url` is this machine's own.
+/// Whether the daemon at `url` is this machine's own, with the host read as the request reads it.
 pub fn on_this_machine(url: &str) -> bool {
-    let url = url.trim().to_ascii_lowercase();
-    let host = host_of(&url);
-    host == "localhost"
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
+    Url::parse(url.trim()).is_ok_and(|url| match url.host() {
+        Some(Host::Domain(name)) => name == "localhost",
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    })
 }
 
 /// What the browser may be handed: a server-supplied `file:` address, another scheme or an
@@ -1146,6 +1136,7 @@ mod tests {
             "http://127.0.0.1.cell.test",
             "http://10.0.0.1:7420",
             "http://127.0.0.1@cell.test",
+            r"http://cell.test\@localhost:7420",
             "ftp://127.0.0.1",
             "cell.test",
             "",

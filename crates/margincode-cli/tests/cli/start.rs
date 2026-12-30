@@ -897,6 +897,36 @@ fn send_leaves_a_main_that_went_another_way_alone() {
     assert!(!told.contains("does not have"), "{told}");
 }
 
+/// Git names the repository to a hook or an alias in a linked worktree, and that goes before the
+/// folder a command runs in.
+#[test]
+fn send_from_a_git_hook_leaves_the_branches_here_alone() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, repo, trees) = (TempDir::new().unwrap(), git_repo(), TempDir::new().unwrap());
+    signed_in(&d, home.path(), repo.path());
+    ok(av_signed(home.path(), repo.path(), &[], &["send"]));
+    let linked = trees.path().join("linked");
+    let to = linked.to_str().unwrap();
+    git(repo.path(), &["worktree", "add", "-q", to, "-b", "topic"]);
+    // somebody else's work, fetched and not pulled yet
+    commit(&linked, "theirs.txt");
+    let origin = "refs/remotes/origin/main";
+    git(repo.path(), &["update-ref", origin, "topic"]);
+
+    let read = |file: &str| std::fs::read_to_string(repo.path().join(".git").join(file)).unwrap();
+    let main = read("refs/heads/main");
+    let git_dir = repo.path().join(".git/worktrees/linked");
+    let env = [("GIT_DIR", git_dir.to_str().unwrap())];
+    let said = ok(av_signed(home.path(), &linked, &env, &["send"]));
+    assert!(said.contains("1 new commit of main sent"), "{said}");
+    assert_eq!(read("refs/heads/main"), main);
+
+    // sends a commit of its own
+    let notes = ["send", "--notes-only", "--name", "notes"];
+    ok(av_signed(home.path(), &linked, &env, &notes));
+    assert_eq!(read("refs/heads/main"), main);
+}
+
 /// Waits until the `av send` that a session's start runs has said `text`.
 fn log_says(home: &Path, text: &str) {
     let log = home.join("av/send.log");

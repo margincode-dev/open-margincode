@@ -173,9 +173,26 @@ fn default_branch(git: &impl Fn(&[&str]) -> Option<String>) -> Option<(String, S
     Some((name, from))
 }
 
+/// `git` in the repository at `dir`. A git hook or alias in a linked worktree names its own one in
+/// the environment, which would go before `dir`.
+pub(crate) fn git_at(dir: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.current_dir(dir);
+    for name in [
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ] {
+        git.env_remove(name);
+    }
+    git
+}
+
 pub(crate) fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
-        .current_dir(dir)
+    let out = git_at(dir)
         .args(["-c", "user.name=av", "-c", "user.email=av@localhost"])
         .args(["-c", "commit.gpgsign=false"])
         .args(args)

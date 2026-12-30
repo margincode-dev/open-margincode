@@ -1169,7 +1169,8 @@ enum HookCmd {
     PreRead,
     /// Outside a task, print what is recorded about the message the person just sent (Claude Code
     /// and Codex `UserPromptSubmit`), at most three records, each once per session. The message
-    /// goes to your av daemon, which does not store it.
+    /// goes to the av daemon on this computer, which does not store it. With a server on another
+    /// machine nothing is sent and nothing printed.
     Prompt,
     /// Tell the daemon the session read outside content (Claude Code `PostToolUse` on web fetch
     /// and search, other MCP servers' tools and shell commands): only the session, the kind and
@@ -5405,7 +5406,22 @@ fn check_rules(path: &std::path::Path, json: bool, exit_zero: bool) -> Result<()
     Ok(())
 }
 
+/// `av log | head`: the reader has what it wanted and closed the pipe. `println!` panics on that;
+/// `av` still ends there, but without the words of a crash.
+fn say_nothing_of_a_closed_pipe() {
+    let crash = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // "Broken pipe" on Unix, "The pipe is being closed" and "has been ended" on Windows
+        let closed = ["(os error 32)", "(os error 232)", "(os error 109)"];
+        let said = info.payload_as_str().unwrap_or_default();
+        if !(said.starts_with("failed printing to ") && closed.iter().any(|c| said.ends_with(c))) {
+            crash(info);
+        }
+    }));
+}
+
 fn main() -> ExitCode {
+    say_nothing_of_a_closed_pipe();
     let matches = help::grouped(<Cli as clap::CommandFactory>::command()).get_matches();
     let url_given = matches.value_source("url") != Some(clap::parser::ValueSource::DefaultValue);
     let cli =

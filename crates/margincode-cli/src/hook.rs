@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use margincode_core::{MAX_SUMMARY_CHARS, fit_summary, secretscan};
+use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -161,13 +162,32 @@ fn hook_input() -> Value {
     INPUT
         .get_or_init(|| {
             let stdin = std::io::stdin();
-            let mut text = String::new();
-            if stdin.is_terminal() || stdin.lock().read_to_string(&mut text).is_err() {
+            let mut bytes = Vec::new();
+            if stdin.is_terminal() || stdin.lock().read_to_end(&mut bytes).is_err() {
                 return Value::Null;
             }
-            serde_json::from_str(&text).unwrap_or(Value::Null)
+            parse_payload(&String::from_utf8_lossy(&bytes))
         })
         .clone()
+}
+
+/// A host written in JavaScript that cuts a long text between the two halves of an emoji sends one
+/// half as `\ud83d`, which serde_json refuses with the whole payload: that half is read as `\ufffd`.
+fn parse_payload(text: &str) -> Value {
+    static ESCAPE: OnceLock<Regex> = OnceLock::new();
+    serde_json::from_str(text)
+        .or_else(|_| {
+            let escape = ESCAPE.get_or_init(|| {
+                let pair = r"\\u[dD][89abAB]\w\w\\u[dD][c-fC-F]\w\w";
+                Regex::new(&format!(r"{pair}|(?<half>\\u[dD][89a-fA-F]\w\w)|\\.")).unwrap()
+            });
+            let whole = escape.replace_all(text, |c: &regex::Captures| match c.name("half") {
+                Some(_) => r"\ufffd".to_owned(),
+                None => c[0].to_owned(),
+            });
+            serde_json::from_str(&whole)
+        })
+        .unwrap_or(Value::Null)
 }
 
 /// The directory the agent works in, as this hook's payload names it.
@@ -2043,7 +2063,8 @@ fn pre_read_in(client: &Client) {
 /// What is recorded about the message the person just sent, as `additionalContext` beside it, each
 /// record once per session. Outside a task only: a task's pack is made for its goal, while the
 /// memory pack at session start is made before anyone has asked for anything. Silent when no
-/// record is about the message, and never a reason to hold the message back.
+/// record is about the message or the daemon is on another machine, and never a reason to hold the
+/// message back.
 pub fn prompt(client: &Client) {
     budgeted(client, "AV_HOOK_PROMPT_SECS", PROMPT_SECS, true, prompt_in);
 }
@@ -2057,6 +2078,11 @@ fn prompt_in(client: &Client) {
     // Grok Build and Cursor run Claude Code's hooks too, and nothing shows that their model reads
     // this answer: the notes would count as told
     if is_grok(&input) || is_cursor(&input) {
+        return;
+    }
+    // what a person writes stays on their computer: Margincode Cloud promises 30 days' notice
+    // before it takes a new kind of data
+    if !crate::login::on_this_machine(client.base()) {
         return;
     }
     let text: String = (input["prompt"].as_str().unwrap_or_default().trim())

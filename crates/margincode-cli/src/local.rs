@@ -723,6 +723,14 @@ pub(crate) fn wire(
                     format!(" (it reads the others from {})", settings.display())
                 };
                 println!("Grok Build hooks: {}{more}", hooks_path.display());
+                let cursor = home_dir.join(".cursor/hooks.json");
+                if !more.is_empty() || agents.contains(&Agent::Cursor) || cursor.exists() {
+                    println!(
+                        "  Grok may say \"Hooks loaded with … errors\" when it starts: it also reads \
+                         the hooks of Claude Code and Cursor and does not run all of them. That is \
+                         harmless"
+                    );
+                }
             }
             Agent::Gemini => {
                 agents::install_gemini(&path, &mcp_url, named.unwrap_or("gemini"), entry_token)?
@@ -982,11 +990,14 @@ fn hook(sub: &str) -> Value {
     })
 }
 
-/// Claude Code runs a `"shell": "bash"` command in sh on macOS and Linux and in Git Bash on
-/// Windows; left out, Windows without Git Bash would hand this sh command to PowerShell.
+/// `"shell": "bash"` is for Windows, where Claude Code would hand this sh command to PowerShell
+/// without it when there is no Git Bash. Elsewhere it changes nothing, and Grok Build, which reads
+/// this file too, counts it as an error in each hook.
 fn claude_hook(sub: &str) -> Value {
     let mut h = hook(sub);
-    h["shell"] = json!("bash");
+    if cfg!(windows) {
+        h["shell"] = json!("bash");
+    }
     h
 }
 

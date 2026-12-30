@@ -42,6 +42,10 @@ Grok also loads `~/.claude/settings.json`. If that file already contains the av 
 `Stop` does not run twice; Grok then also runs Claude Code's `pre-read` and `post-edit`. Installing
 Claude's hooks later takes `Stop` out of that file.
 
+Grok reads Claude Code's and Cursor's hook files and counts what it does not run as errors:
+`Hooks loaded with 8 errors. See /hooks or grok inspect.` with both connected (four fields of
+`av hook idle`, and Cursor's four entries). Nothing is broken; `av init --for grok` says so.
+
 Grok caps a turn at **8 continuations**. Each Stop block counts, and after 8 the turn ends even
 if av still has work. The next prompt starts that counter over, so a long backlog spans turns.
 The hook's own cap is `AV_HOOK_MAX_CONTINUES` (default 20 continues per session, counted in

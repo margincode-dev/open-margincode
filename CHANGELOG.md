@@ -37,6 +37,8 @@ the conversation's id, so that others stop hearing of its edits.
   and Grok shows its model nothing of what a hook says when a session starts. The notes now come with the first tool
   call, once per session, and Grok is asked at the end for what it learned. You saw
   `stop hook … failed, ignored: unknown decision value 'continue'`, and `av doctor` said that Antigravity had got notes.
+- **Grok's "Hooks loaded with 15 errors" is down to 8.** Grok reads Claude Code's and Cursor's hooks too and counts
+  what it does not know. `av init` leaves out one field that is only for Windows, and says that the rest is harmless.
 
 ## 0.0.17 (2026-12-28)
 

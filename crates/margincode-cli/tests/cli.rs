@@ -6780,6 +6780,7 @@ fn init_installs_grok_hooks_unless_claude_settings_already_load_them() {
     let read = |path: &Path| -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     };
+    assert!(!out.contains("errors"), "no other tool's hooks here: {out}");
     let v = read(&hooks_path);
     let brief = |v: &serde_json::Value| {
         let entry = &v["hooks"]["PreToolUse"][0];
@@ -6823,7 +6824,10 @@ fn init_installs_grok_hooks_unless_claude_settings_already_load_them() {
         &env2,
         &["init", "--name", "demo", "--for", "grok", "--no-claude"],
     ));
-    assert!(skipped.contains("reads the others from"), "{skipped}");
+    assert!(
+        skipped.contains("reads the others from") && skipped.contains("harmless"),
+        "{skipped}"
+    );
     let v = read(&home2.path().join(".grok/hooks/av.json"));
     assert!(brief(&v) && v["hooks"].get("Stop").is_none(), "{v}");
     assert!(
@@ -6839,6 +6843,11 @@ fn init_installs_grok_hooks_unless_claude_settings_already_load_them() {
     assert!(v["hooks"].get("Stop").is_none(), "both files would fire it");
     assert!(brief(&v), "{v}");
     let installed = read(&home.path().join(".claude/settings.json"));
+    assert_eq!(
+        installed.to_string().contains("\"shell\""),
+        cfg!(windows),
+        "Grok counts the field as an error in each hook: {installed}"
+    );
     assert!(
         installed["hooks"]["Stop"][0]["hooks"][0]["command"]
             .as_str()

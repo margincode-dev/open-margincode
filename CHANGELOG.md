@@ -26,8 +26,9 @@ Notes about what you ask, the moment you ask it, and four things a first-time us
 project once after the update: it adds two hooks, for your messages and for the end of a session (Codex asks you to
 trust them in `/hooks`; the Claude Code plugin brings both, and the Hermes plugin the second, with their own update).
 
-**What leaves your computer.** One thing is new, only when you use Margincode Cloud: when a session ends, `av` sends
-the conversation's id, so that others stop hearing of its edits.
+**What leaves your computer.** Two things are new, only when you use Margincode Cloud, both so that others stop hearing
+of edits that are done. When a session ends, `av` sends the conversation's id. When your agent opens or is about to
+edit a file with nothing uncommitted, a mark that says so goes with the file's path.
 
 - **Your agent gets the notes about what you ask, when you ask it.** The brief at the start of a session is written
   before anyone knows what the session is for, so in a project with many notes the one that matters was often not in

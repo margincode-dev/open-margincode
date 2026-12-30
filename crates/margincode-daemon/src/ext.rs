@@ -53,7 +53,9 @@ pub enum Guarded<'a> {
         reviewer: &'a str,
         verdict: Verdict,
     },
-    /// `agent` merges the approved `task` into main.
+    /// `agent` merges the approved `task` into main, or takes its merge out again (`undo`,
+    /// `revert`; `task` is then `merged`). Asked before main moves, so a refusal leaves it as it
+    /// was.
     Merge { task: &'a Task, agent: &'a str },
     /// The owner submits `task` for review; `changed_paths` are the files its workspace changes
     /// against its base. Asked after the "nothing to submit" and conflict-marker checks and before

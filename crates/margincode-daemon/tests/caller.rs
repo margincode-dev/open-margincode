@@ -25,8 +25,9 @@ impl CallerResolver for HeaderKey {
 }
 
 /// Notes every question with its caller; only the caller `mallory` may act as `mallory` or
-/// write the profile `mallory`, and only the caller `admin` changes a repository's settings,
-/// reads its held records (an export without them is anyone's) or lists its sessions.
+/// write the profile `mallory`, the caller `eve` moves no main, and only the caller `admin` changes
+/// a repository's settings, reads its held records (an export without them is anyone's) or lists
+/// its sessions.
 #[derive(Default)]
 struct Seen(Mutex<Vec<(String, Option<String>)>>);
 
@@ -90,6 +91,11 @@ impl MergeGuard for Seen {
             && caller.is_none_or(|c| c.id != "mallory")
         {
             return Err("this caller may not act as mallory".into());
+        }
+        if let Guarded::Merge { .. } = action
+            && caller.is_some_and(|c| c.id == "eve")
+        {
+            return Err("eve moves no main".into());
         }
         if let Guarded::ProfileWrite {
             agent: "mallory", ..
@@ -400,6 +406,31 @@ async fn the_guard_can_refuse_a_caller_acting_as_an_agent() {
     let (status, body) = start_as(&e, "mallory", "mallory").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(seen.saw("act as mallory", Some("mallory")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_guard_is_asked_before_a_merge_is_taken_out_of_main() {
+    let (e, _) = guarded(true).await;
+    for route in ["revert", "undo"] {
+        let t = start_task(&e, &format!("Greet, then {route}")).await;
+        edit_greeter(&e, &t);
+        merge_task(&e, &t, "app/greeter.py").await;
+        let task = format!("/v1/tasks/{}", id(&t));
+        let by = json!({"agent": "merger"});
+
+        let (status, body) =
+            as_key(&e, "eve", "POST", &format!("{task}/{route}"), by.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(
+            body["error"],
+            format!("not allowed now: cannot {route}: eve moves no main")
+        );
+        let (_, now) = call(&e.app, "GET", &task, None).await;
+        assert_eq!(now["task"]["status"], "merged", "{now}");
+
+        let (status, body) = as_key(&e, "merger", "POST", &format!("{task}/{route}"), by).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

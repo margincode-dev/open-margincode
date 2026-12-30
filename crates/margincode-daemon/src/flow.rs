@@ -1293,6 +1293,13 @@ fn commit_title(task: &Task, records: &[margincode_core::Record]) -> String {
 /// How far back on trunk `merge` looks for its own earlier, unrecorded merge.
 const RECOVERY_DEPTH: usize = 50;
 
+/// Asks the guard whether `agent` may move main with `task`: `what` is merge, revert or undo.
+async fn guard_main(st: &AppState, task: &Task, agent: &str, what: &str) -> Result<()> {
+    st.ask_guard(crate::Guarded::Merge { task, agent })
+        .await
+        .map_err(|reason| AvError::IllegalState(format!("cannot {what}: {reason}")))
+}
+
 /// Merges an approved task into main. A conflict leaves main untouched, marks the task
 /// `conflicted` and names the paths; the owner then runs `av sync`, fixes the markers and submits.
 /// If an earlier attempt moved main but died before recording it, this one records that merge
@@ -1333,13 +1340,7 @@ pub(crate) async fn merge(
         crate::outcomes::after_merge(&st, task.id).await;
         return Ok(Json(answer));
     }
-    let action = crate::Guarded::Merge {
-        task: &task,
-        agent: &b.agent,
-    };
-    if let Err(reason) = st.ask_guard(action).await {
-        return Err(AvError::IllegalState(format!("cannot merge: {reason}")).into());
-    }
+    guard_main(&st, &task, &b.agent, "merge").await?;
     let reviewer = match reviewer.as_str() {
         CARRIER => carried_approver(&st, &task).await?.unwrap_or(reviewer),
         _ => reviewer,
@@ -1449,6 +1450,7 @@ pub(crate) async fn revert(
     let _task_guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     next(task.status, Event::Revert)?;
+    guard_main(&st, &task, &b.agent, "revert").await?;
     // the reason goes into main's commit message too, which the store never sees
     let reason = private::strip(&b.reason).into_owned();
     // the note is written after main is reverted: refuse its text before anything moves
@@ -1543,6 +1545,7 @@ pub(crate) async fn undo(
     let _task_guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     next(task.status, Event::Undo)?;
+    guard_main(&st, &task, &b.agent, "undo").await?;
     let state = st.store.merge_state(task.id).await?;
     let (Some(pre), Some(merged)) = (state.pre_merge.clone(), state.merge_commit.clone()) else {
         return Err(AvError::IllegalState("this task has no merge to undo".into()).into());

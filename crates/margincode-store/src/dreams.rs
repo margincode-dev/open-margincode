@@ -35,24 +35,28 @@ pub(crate) const VERDICT_STATE: &str = "CASE
 /// Whether a record's newest effective verdict counts, as a condition on its row `ev` (`id`,
 /// `record_id`, `verdict`, `canonical`, `created_at`). A `duplicate` does not while the record it
 /// names is itself hidden by that record's newest effective verdict: the two would both be gone.
-/// Of two records that name each other the older verdict counts. One whose canonical record is
+/// Of two records that name each other the older verdict counts. Nor does it while the record it
+/// names was removed by a person and nothing newer replaced that one. One whose canonical record is
 /// superseded or held still counts: the newer record, or the person who releases it, speaks for
 /// both. When it does not count the record has no verdict in effect, whatever came before it.
 pub(crate) fn verdict_counts() -> String {
     format!(
         "(ev.verdict <> 'duplicate' OR NOT EXISTS (
            SELECT 1 FROM records k
-             JOIN LATERAL (
+             LEFT JOIN LATERAL (
                SELECT v.id, v.verdict, v.canonical, v.created_at FROM record_verdicts v
                WHERE v.record_id = k.id AND v.verdict NOT IN ('promote', 'conflict', 'suspect')
                  AND ({VERDICT_STATE}) = 'effective'
                ORDER BY v.created_at DESC, v.id LIMIT 1
              ) kv ON true
            WHERE k.id = ev.canonical
-             AND (kv.verdict IN ('duplicate', 'outdated')
-                  OR (k.draft AND kv.verdict = 'disputed'))
-             AND (kv.canonical IS DISTINCT FROM ev.record_id
-                  OR (kv.created_at, kv.id) < (ev.created_at, ev.id))))"
+             AND ((k.removed_at IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM records n WHERE n.supersedes = k.id
+                                     AND (n.held_reason IS NULL OR n.released_at IS NOT NULL)))
+                  OR ((kv.verdict IN ('duplicate', 'outdated')
+                       OR (k.draft AND kv.verdict = 'disputed'))
+                      AND (kv.canonical IS DISTINCT FROM ev.record_id
+                           OR (kv.created_at, kv.id) < (ev.created_at, ev.id))))))"
     )
 }
 

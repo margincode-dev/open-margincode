@@ -2236,7 +2236,8 @@ accepted; `av convention list` ends a promoted one with `(from vd:…)`.
 - **A duplicate never leaves both out.** An agreed `duplicate` counts only while its canonical
   record is not hidden by that record's own newest verdict in effect. When the canonical record
   becomes `outdated` (or a duplicate itself, or a disputed draft), the duplicate is shown again and
-  a run may judge it again; when that verdict is taken back, the duplicate is hidden again. Of two
+  a run may judge it again; when that verdict is taken back, the duplicate is hidden again. It is
+  also shown again once a person removes the canonical record for good and no newer one replaced it. Of two
   records that name each other, which an older daemon could accept, the older verdict counts. A
   superseded or held canonical record keeps its duplicate hidden: the newer record, or the person
   who releases it, speaks for both. This is read each time, not written, so `av verdict list` still

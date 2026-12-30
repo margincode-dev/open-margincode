@@ -97,7 +97,8 @@ pub enum Guarded<'a> {
     /// task (`POST /v1/tasks/{id}/claim`), take work with `next` (`POST /v1/backlog/next`, dry
     /// runs too, after alias resolution), open an MCP session (`initialize`: `X-Av-Agent`, else
     /// `clientInfo.name`, after alias resolution), write under that name on a task (a record, an
-    /// inline one of a submit too, a validation, a question, a handoff, an abandon) or in a
+    /// inline one of a submit too, a validation, a question, a handoff, an abandon), send a
+    /// checkout's changes to a task of that name (`POST /v1/tasks/{id}/checkpoint?base=`), write in a
     /// repository's memory (`POST /v1/repos/{name}/records`), start a dream under it
     /// (`POST /v1/repos/{repo}/dreams`) or propose verdicts in a run that name started
     /// (`POST /v1/dreams/{id}/verdicts`). `agent` is the name the caller's agent was given

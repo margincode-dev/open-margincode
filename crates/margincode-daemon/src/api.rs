@@ -973,6 +973,8 @@ async fn checkpoint(
     let task = st.store.get_task(task_id(id)).await?;
     fence(&st, &task, &headers).await?;
     if let Some(base) = q.base.as_deref().filter(|b| !b.trim().is_empty()) {
+        // it names no agent: its files become the work of the task's own
+        st.may_act_as(&task.owner_agent).await?;
         return crate::remote::checkpoint(&st, task, base, &body).await;
     }
     let (head, changed, warnings) = snapshot_and_index(&st, &task).await?;

@@ -463,6 +463,36 @@ async fn a_write_on_a_task_names_only_an_agent_its_caller_may_act_as() {
     }
 }
 
+/// A patch sent to a task names no agent: it is asked for as the task's owner.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checkouts_patch_is_a_write_as_the_tasks_owner() {
+    let (e, _) = guarded(true).await;
+    let (status, t) = start_as(&e, "mallory", "mallory").await;
+    assert_eq!(status, StatusCode::OK, "{t}");
+    let task = format!("/v1/tasks/{}", id(&t));
+    let (_, now) = call(&e.app, "GET", &task, None).await;
+    let base = now["task"]["head_change"].as_str().unwrap().to_owned();
+    let path = format!("{task}/checkpoint?base={base}");
+    let patch = "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n\
+                 +++ b/new.txt\n@@ -0,0 +1 @@\n+hello\n";
+    for (key, want) in [
+        ("eve", StatusCode::UNPROCESSABLE_ENTITY),
+        ("mallory", StatusCode::OK),
+    ] {
+        let req = Request::builder()
+            .method("POST")
+            .uri(&path)
+            .header(KEY, key)
+            .body(Body::from(patch))
+            .unwrap();
+        let answer = e.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(answer.status(), want, "{key}");
+        let (_, now) = call(&e.app, "GET", &task, None).await;
+        let moved = now["task"]["head_change"] != json!(base);
+        assert_eq!(moved, want == StatusCode::OK, "{key}: {now}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_guard_is_asked_before_a_merge_is_taken_out_of_main() {
     let (e, _) = guarded(true).await;

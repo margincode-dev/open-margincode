@@ -24,7 +24,8 @@ pub const SERVER: &str = "av";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Agent {
-    /// Claude Code: hooks in ~/.claude/settings.json, MCP through `claude mcp add`.
+    /// Claude Code: hooks in $CLAUDE_CONFIG_DIR/settings.json (default ~/.claude), MCP through
+    /// `claude mcp add`.
     Claude,
     /// OpenAI Codex CLI: MCP in $CODEX_HOME/config.toml (default ~/.codex), hooks in hooks.json.
     Codex,
@@ -80,7 +81,7 @@ impl Agent {
         xdg_config_home: Option<PathBuf>,
     ) -> Option<PathBuf> {
         let path = match self {
-            Agent::Claude => home.join(".claude/settings.json"),
+            Agent::Claude => crate::local::claude_dir(home).join("settings.json"),
             Agent::Codex => codex_home
                 .unwrap_or_else(|| home.join(".codex"))
                 .join("config.toml"),

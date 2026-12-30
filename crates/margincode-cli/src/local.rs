@@ -61,6 +61,24 @@ pub(crate) fn env_path(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Claude Code's folder in `home`: `$CLAUDE_CONFIG_DIR` when this person moved it, else
+/// `~/.claude`.
+pub(crate) fn claude_dir(home: &Path) -> PathBuf {
+    moved_claude_dir(home).unwrap_or_else(|| home.join(".claude"))
+}
+
+/// The file with Claude Code's MCP servers: beside `~/.claude`, but in a folder that was moved.
+pub(crate) fn claude_json(home: &Path) -> PathBuf {
+    moved_claude_dir(home)
+        .unwrap_or_else(|| home.to_path_buf())
+        .join(".claude.json")
+}
+
+/// The variable speaks of this person's home alone, not of another `home`.
+fn moved_claude_dir(home: &Path) -> Option<PathBuf> {
+    env_path("CLAUDE_CONFIG_DIR").filter(|_| home_dir().as_deref() == Some(home))
+}
+
 fn local(m: impl Into<String>) -> CliError {
     CliError::Local(m.into())
 }
@@ -673,7 +691,7 @@ pub(crate) fn wire(
     let codex_home = env_path("CODEX_HOME");
     let xdg_config_home = env_path("XDG_CONFIG_HOME");
     let claude_plugin =
-        claude_plugin || claude_plugin_enabled(&home().join(".claude/settings.json"));
+        claude_plugin || claude_plugin_enabled(&claude_dir(&home()).join("settings.json"));
     for &agent in agents {
         let path = match agent {
             Agent::McpJson => mcp_json
@@ -720,7 +738,10 @@ pub(crate) fn wire(
                 agents::install_grok(&path, &mcp_url, named.unwrap_or("grok"), entry_token)?;
                 let home_dir = home();
                 let hooks_path = home_dir.join(".grok/hooks/av.json");
-                let claude_hooks = agents.contains(&Agent::Claude).then_some(!claude_plugin);
+                // Grok reads ~/.claude, wherever Claude Code's own folder is
+                let claude_hooks = (agents.contains(&Agent::Claude)
+                    && moved_claude_dir(&home_dir).is_none())
+                .then_some(!claude_plugin);
                 if install_grok_hooks(&home_dir, claude_hooks)? {
                     println!("Grok Build hooks: {}", hooks_path.display());
                 } else {
@@ -1513,7 +1534,7 @@ pub fn plan_uninstall(
                     what: "av's hooks",
                     undo,
                 });
-                steps.extend(install_sh_steps(&home.join(".claude/av-hooks")));
+                steps.extend(install_sh_steps(&claude_dir(home).join("av-hooks")));
             }
             Agent::Codex | Agent::Grok => {
                 let hooks_path = path
@@ -1697,6 +1718,15 @@ pub fn uninstall(
         agents,
         mcp_json,
     );
+    if agents.contains(&Agent::Claude) && moved_claude_dir(&home).is_some() {
+        // releases up to 0.0.17 wrote there wherever Claude Code's folder was
+        let path = home.join(".claude/settings.json");
+        steps.push(Step {
+            undo: hooks_without_ours(&path),
+            path,
+            what: "av's hooks",
+        });
+    }
     let mut project_left = None;
     if cursor_project {
         let root =

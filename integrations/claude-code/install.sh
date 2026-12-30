@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Installs the Margincode hooks for Claude Code: copies them to ~/.claude/av-hooks and merges
-# settings.snippet.json into ~/.claude/settings.json (the previous file is kept as settings.json.bak).
+# settings.snippet.json into ~/.claude/settings.json (the previous file is kept as settings.json.bak);
+# with CLAUDE_CONFIG_DIR set, into that directory instead, as Claude Code reads it.
 # Running it again replaces the Margincode hooks instead of adding them twice.
 set -euo pipefail
 if ! command -v jq >/dev/null 2>&1; then
@@ -8,7 +9,7 @@ if ! command -v jq >/dev/null 2>&1; then
     exit 1
 fi
 here=$(cd "$(dirname "$0")" && pwd)
-claude="$HOME/.claude"
+claude="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 dest="$claude/av-hooks"
 settings="$claude/settings.json"
 # The Stop hook may wait this long for work (see `av hook stop`); Claude Code must allow it more.

@@ -197,7 +197,7 @@ pub fn key_refused(
     };
     let home = local::home_dir()?;
     let config = match agent {
-        Agent::Claude => home.join(".claude.json"),
+        Agent::Claude => local::claude_json(&home),
         _ => agent.config_path(
             &home,
             local::env_path("CODEX_HOME"),
@@ -265,9 +265,8 @@ fn tool(agent: Agent, target: &Target, cwd: &Path, reached: bool) -> Option<(boo
     if let (Agent::Cursor, Some(root)) = (agent, local::checkout_root(cwd)) {
         steps.push(local::cursor_project_step(root));
     }
-    let settings = home.join(".claude/settings.json");
     let plugin = agent == Agent::Claude
-        && (local::claude_plugin_enabled(&settings)
+        && (local::claude_plugin_enabled(&config)
             || local::checkout_root(cwd).is_some_and(|root| {
                 local::claude_plugin_enabled(&root.join(".claude/settings.json"))
             }));
@@ -275,7 +274,7 @@ fn tool(agent: Agent, target: &Target, cwd: &Path, reached: bool) -> Option<(boo
     let mut hooks = plugin
         || (agent == Agent::Grok
             && (config.parent().is_some_and(Path::is_dir) || start::find("grok").is_some())
-            && local::claude_settings_have_ours(&settings));
+            && local::claude_settings_have_ours(&home.join(".claude/settings.json")));
     let mut gone = None;
     for step in &steps {
         match &step.undo {
@@ -294,7 +293,7 @@ fn tool(agent: Agent, target: &Target, cwd: &Path, reached: bool) -> Option<(boo
     let entry = entry(
         agent,
         &if agent == Agent::Claude {
-            home.join(".claude.json")
+            local::claude_json(&home)
         } else {
             config.clone()
         },
@@ -312,7 +311,7 @@ fn tool(agent: Agent, target: &Target, cwd: &Path, reached: bool) -> Option<(boo
     if agent == Agent::Claude
         && !plugin
         && entry.is_none()
-        && !home.join(".claude.json").exists()
+        && !local::claude_json(&home).exists()
         && start::find("claude").is_none()
     {
         return Some((

@@ -2904,6 +2904,35 @@ fn init_as(url: &str, cwd: &Path, env: &[(&'static str, String)], args: &[&str])
     av_env(url, cwd, &env, args)
 }
 
+/// Claude Code with `CLAUDE_CONFIG_DIR` set reads no `~/.claude`, where Grok still looks.
+#[test]
+fn init_and_uninstall_follow_claude_code_to_its_own_folder() {
+    let d = start_daemon();
+    let (home, mut env) = init_home();
+    let moved = home.path().join("moved claude");
+    env.push(("CLAUDE_CONFIG_DIR", moved.to_str().unwrap().to_owned()));
+    let hooks_in = |file: &Path| {
+        std::fs::read_to_string(file).is_ok_and(|t| t.contains("av hook session-start"))
+    };
+    let settings = moved.join("settings.json");
+    let args = ["init", "--name", "demo", "--for", "claude", "--for", "grok"];
+    ok(init_as(&d.url, &d.src, &env, &args));
+    assert!(hooks_in(&settings));
+    assert!(!home.path().join(".claude").exists());
+    assert!(hooks_in(&home.path().join(".grok/hooks/av.json")));
+
+    let left_by_an_older_av = home.path().join(".claude/settings.json");
+    std::fs::create_dir_all(left_by_an_older_av.parent().unwrap()).unwrap();
+    std::fs::copy(&settings, &left_by_an_older_av).unwrap();
+    ok(init_as(
+        &d.url,
+        &d.src,
+        &env,
+        &["uninstall", "--for", "claude"],
+    ));
+    assert!(!hooks_in(&settings) && !hooks_in(&left_by_an_older_av));
+}
+
 /// A daemon on another machine reads paths on its own side: `av init` there wires the agent
 /// from any directory and sends no path of this machine as a repo.
 // macOS has no 127.0.0.2 without an alias; it is how these tests reach a daemon by an address
@@ -3107,6 +3136,7 @@ fn install_sh_merges_both_hooks_and_is_idempotent() {
         let o = Command::new("bash")
             .arg(&script)
             .env("HOME", home.path())
+            .env_remove("CLAUDE_CONFIG_DIR")
             .output()
             .unwrap();
         assert!(o.status.success(), "{}", err(&o));
@@ -3176,6 +3206,7 @@ fn install_sh_keeps_a_command_the_person_added_to_an_av_hook_entry() {
         let o = Command::new("bash")
             .arg(script)
             .env("HOME", home.path())
+            .env_remove("CLAUDE_CONFIG_DIR")
             .output()
             .unwrap();
         assert!(o.status.success(), "{}", err(&o));
@@ -3218,6 +3249,7 @@ fn install_sh_writes_through_a_link_and_keeps_the_mode_and_the_first_backup() {
         let o = Command::new("bash")
             .arg(repo_root().join("integrations/claude-code/install.sh"))
             .env("HOME", home.path())
+            .env_remove("CLAUDE_CONFIG_DIR")
             .output()
             .unwrap();
         assert!(o.status.success(), "{}", err(&o));
@@ -3246,6 +3278,7 @@ fn install_sh_sets_the_stop_hook_timeout_above_the_keep_busy_wait() {
         let mut cmd = Command::new("bash");
         cmd.arg(&script)
             .env("HOME", home.path())
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("AV_HOOK_WAIT_SECS");
         if let Some(w) = wait {
             cmd.env("AV_HOOK_WAIT_SECS", w);
@@ -6143,6 +6176,7 @@ fn av_env(url: &str, cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Output 
         .env_remove("AV_WS_ROOT")
         .env_remove("GROK_HOOK_EVENT")
         .env_remove("GROK_SESSION_ID")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("AV_NO_BROWSER", "1")
         .env(TRUST_CHECKS.0, TRUST_CHECKS.1);
     for (k, v) in env {
@@ -14455,6 +14489,7 @@ fn av_signed_command(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str
         .env_remove("AV_AGENT")
         .env_remove("AV_CALLER")
         .env_remove("CLAUDE_ENV_FILE")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("AV_HOME", at("av"))
         .env("HOME", home)
         .env("USERPROFILE", home)

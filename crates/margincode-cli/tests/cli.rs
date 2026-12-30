@@ -14161,6 +14161,9 @@ fn for_project(body: &str) -> String {
     })
 }
 
+/// As the status of a poll: the connection is closed with no answer.
+const HANGS_UP: u16 = 0;
+
 /// A stand-in sign-in server: `POST /auth/cli/start` hands out a code, each `POST
 /// /auth/cli/token` takes the next of `polls` (the last one repeats), `DELETE /auth/cli/token`
 /// answers 204, `POST /auth/cli/setup` says what a setup code is for (`USED` is over), any other
@@ -14225,6 +14228,9 @@ fn login_server(polls: Vec<(u16, String)>) -> LoginServer {
                 }
                 _ => (404, String::new()),
             };
+            if status == HANGS_UP {
+                continue;
+            }
             let _ = write!(
                 conn,
                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
@@ -15222,6 +15228,21 @@ fn login_stops_when_the_code_is_denied_or_expires() {
             "{error}: nothing stored"
         );
     }
+}
+
+#[test]
+fn login_goes_on_waiting_while_the_server_restarts() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let s = login_server(vec![
+        (502, "<html>Bad Gateway</html>".into()),
+        (HANGS_UP, String::new()),
+        (429, r#"{"error":"too many requests"}"#.into()),
+        granted(&d.url),
+    ]);
+    let (home, dir) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let o = av_signed(home.path(), dir.path(), &[], &["login", &s.url]);
+    assert!(ok(o).contains("signed in as ana@example.com"));
+    assert_eq!(s.seen("POST /auth/cli/token").len(), 4);
 }
 
 #[test]

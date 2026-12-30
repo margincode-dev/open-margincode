@@ -587,6 +587,12 @@ fn wait_for_token(issuer: &Client, start: &Start) -> Result<Granted> {
             CliError::Api {
                 status: 400, body, ..
             } => body["error"].as_str().unwrap_or_default(),
+            // the server restarts, or the network is gone for a moment: the code is still good
+            CliError::Unreachable { .. }
+            | CliError::Api {
+                status: 429 | 500..,
+                ..
+            } => "authorization_pending",
             _ => "",
         };
         match code {

@@ -62,14 +62,15 @@ try {
     $add = Get-Content -Raw (Join-Path $PSScriptRoot '..\crates\margincode-cli\src\add_to_path.ps1')
     $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
     $raw = { [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
-    $env:AV_NEW_PATH_DIR = Join-Path $env:USERPROFILE 'José N\.local\bin'
+    $own = 'Jos' + [char]0xE9 + ' N\.local\bin' # 5.1 would read the letter itself wrong here
+    $env:AV_NEW_PATH_DIR = Join-Path $env:USERPROFILE $own
     foreach ($kind in 'ExpandString', 'String') {
         $key.SetValue('Path', '%USERPROFILE%\mine;C:\x\;', [Microsoft.Win32.RegistryValueKind]$kind)
         foreach ($time in 1, 2) { powershell -NoProfile -ExecutionPolicy Bypass -Command $add }
         Check "a folder is added to a $kind PATH once, and the rest stays" ($LASTEXITCODE -eq 0 -and (& $raw) -eq "%USERPROFILE%\mine;C:\x\;$env:AV_NEW_PATH_DIR")
         Check "a $kind PATH stays one" ("$($key.GetValueKind('Path'))" -eq $kind)
     }
-    $key.SetValue('Path', '%USERPROFILE%\Jos' + [char]0xE9 + ' N\.local\bin\', [Microsoft.Win32.RegistryValueKind]::ExpandString)
+    $key.SetValue('Path', "%USERPROFILE%\$own\", [Microsoft.Win32.RegistryValueKind]::ExpandString)
     powershell -NoProfile -ExecutionPolicy Bypass -Command $add
     Check 'a folder that is there as %USERPROFILE% is not added again' ((& $raw) -notlike '*;*')
 } finally {

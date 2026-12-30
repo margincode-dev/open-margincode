@@ -4208,6 +4208,32 @@ fn hook_pre_read_outside_a_task_shows_the_memory_once_per_conversation() {
     }
 }
 
+/// JavaScript cuts "…🎉" in the middle of the emoji and writes the half it kept as `\ud83c`.
+#[test]
+fn a_hook_reads_a_payload_with_half_an_emoji_in_it() {
+    let (d, _scratch) = memory_only();
+    let summary = "caching greetings went stale";
+    let mut note = vec!["record", "--kind", "attempt", "--summary", summary];
+    note.extend(["--anchor", "app/greeter.py"]);
+    ok(av(&d, &d.src, &note));
+    let cuts = [
+        r"cut \ud83c",
+        r"\udf89 the rest",
+        r"C:\\ud83c \ud83c",
+        r"\ud83c\ud83c\udf89",
+    ];
+    for (i, cut) in cuts.iter().enumerate() {
+        let payload = serde_json::json!({
+            "session_id": format!("cut-{i}"), "hook_event_name": "PreToolUse", "tool_name": "Read",
+            "tool_input": {"file_path": d.src.join("app/greeter.py")}, "cwd": d.src,
+            "last_assistant_message": "CUT",
+        });
+        let payload = payload.to_string().replace("CUT", cut);
+        let shown = ok(av_stdin(&d, &d.src, &["hook", "pre-read"], &payload));
+        assert!(shown.contains(summary), "{cut}: {shown}");
+    }
+}
+
 /// Claude Code runs the hooks of an agent that the conversation sent under the conversation's
 /// `session_id`, with an `agent_id`; what one of the two is shown the other does not see.
 #[test]

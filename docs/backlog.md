@@ -7,6 +7,22 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-30: what a night of trying to break it left open
+
+- **Where.** `main` at 351c385 and the fixes of the same night (see the changelog); read in the code unless it says "ran".
+- **Seen.**
+  1. Main turns a folder into a file while the task's folder still holds an ignored file: the next snapshot takes the
+     conflict as a deletion, and main's file is gone from the task (ran).
+  2. A search for thousands of parts joined by hyphens (60,000 characters) answers 500, "stack depth limit exceeded",
+     from full-text search itself (ran).
+  3. A search word with a non-ASCII letter also matches inside longer words. Meant for Japanese; Vietnamese and French
+     get it too.
+  4. An export carries no moves of files: notes written before a rename and read into another install are not shown at
+     the file's new path. Packs and the memory map do not follow a moved file either; the lists and dreams do.
+  5. A note that was held while `av reindex` ran is not embedded when a person releases it: a search by meaning
+     misses it (`PgStore::unhold`).
+- **Status.** Open, all of them.
+
 ## 2026-12-27: stopping lite mode's Postgres hung for a minute on a busy machine
 
 - **Where.** `cargo test -p margincode-daemon --test it lite_modes_postgres_is_started_again_when_it_dies`, with
@@ -361,7 +377,7 @@ deleted by any of them; most hide one, or stop something without saying so. In t
   queries over 20 notes, 30 before); `av search backoff` still does not. Splitting the records'
   text at `.`, `/`, `_` and `-` as well finds 48 of the 52: a second `tsvector` column (a
   migration), or computed in that second search only (about 0.06 s per 1,000 records).
-- **Status.** Open for a single word that a record has only inside a dotted name or a path.
+- **Status.** Fixed 2026-12-30: a single word is also looked for inside dotted names and paths.
 
 ## 2026-12-12: a handoff record appears in the pack as raw JSON, empty fields included
 

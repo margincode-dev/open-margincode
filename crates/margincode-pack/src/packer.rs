@@ -616,7 +616,15 @@ impl Packer {
         } else {
             task.id
         };
-        let former = self.store.former_paths(&task.repo, path).await?;
+        let mut former = self.store.former_paths(&task.repo, path).await?;
+        // no other file is at the old place: what was recorded there since the move is about this
+        // one too (by a task that began before it, or in place of an older record)
+        for (old, until) in &mut former {
+            let there = self.vcs.read_file(&task.repo, &task.head_change, old).await;
+            if matches!(there, Err(AvError::NotFound(_))) {
+                *until = chrono::DateTime::<chrono::Utc>::MAX_UTC;
+            }
+        }
         let mut paths = vec![path.to_owned()];
         paths.extend(former.iter().map(|(p, _)| p.clone()));
         let mut recs = self

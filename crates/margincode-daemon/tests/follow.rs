@@ -725,6 +725,56 @@ async fn a_moved_files_records_are_shown_at_its_new_place() {
     assert_eq!(path, "app/util.py");
 }
 
+/// What is recorded on a file's old path after it moved, with no other file there, is about it: what
+/// replaces a record takes its code, and a task that began before the move has the old path still.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_recorded_after_a_move_on_the_old_path_is_shown_at_the_new_one() {
+    let e = env().await;
+    commit(&e, &[("app/util.py", Some(UPPER))], false);
+    advance(&e).await;
+    remember(&e, "names are title case").await;
+    let t = start_task(&e, "Name people").await;
+    let asked = json!({"question": "Which names are cut?", "options": ["long ones", "none"],
+        "recommended": "none", "why": "nobody asked", "depends": "the page", "undo": "workspace",
+        "state": {"done": "nothing", "remaining": "all of it"}, "agent": "claude",
+        "anchors": [{"path": "app/util.py"}]});
+    let uri = format!("/v1/tasks/{}/questions", id(&t));
+    let (status, q) = call(&e.app, "POST", &uri, Some(asked)).await;
+    assert_eq!(status, StatusCode::OK, "{q}");
+    for (from, to) in [
+        ("app/util.py", "app/names.py"),
+        ("app/names.py", "app/people.py"),
+    ] {
+        commit(&e, &[(from, None), (to, Some(UPPER))], false);
+        advance(&e).await;
+    }
+
+    let old: uuid::Uuid = sqlx::query_scalar("SELECT id FROM records WHERE summary = $1")
+        .bind("names are title case")
+        .fetch_one(e.store.pool())
+        .await
+        .unwrap();
+    let body = json!({"kind": "decision", "summary": "names are upper case", "agent": "claude",
+                      "supersedes": old});
+    let (status, r) = call(&e.app, "POST", "/v1/repos/demo/records", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let uri = format!("/v1/questions/{}/answer", q["id"].as_str().unwrap());
+    let answer = json!({"by": "alice", "option": "long ones"});
+    let (status, r) = call(&e.app, "POST", &uri, Some(answer)).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let body = json!({"kind": "note", "summary": "cutting is slow", "agent": "claude",
+                      "anchors": [{"path": "app/util.py"}]});
+    let uri = format!("/v1/tasks/{}/records", id(&t));
+    let (status, r) = call(&e.app, "POST", &uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+
+    let mut shown = shown_at(&e, "app/people.py").await;
+    shown.sort();
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    assert!(shown[0].contains("long ones"), "{shown:?}");
+    assert_eq!(shown[1..], ["cutting is slow", "names are upper case"]);
+}
+
 async fn links(e: &Env) -> Vec<(String, String, f32)> {
     sqlx::query_as(
         "SELECT s.path || ':' || s.qname, d.path || ':' || d.qname, r.weight FROM symbol_refs r

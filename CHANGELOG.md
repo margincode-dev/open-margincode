@@ -22,6 +22,10 @@ the conversation's id, so that others stop hearing of its edits.
 - **A session that changed nothing is not asked what it changed.** Work you had not committed before the session
   started made the Stop hook ask for notes. It now compares with the files as they were at the start; a change to a
   file that was already changed counts.
+- **An agent that removes code hears which note it leaves out of date.** A note can tell the next agent to use a
+  function that is gone. Now the agent that takes the last use of a name out of the project, while another agent's
+  note on that file still gives it, is told so once, with the note and the command that corrects it. It is told while
+  it knows why. Only for work in a task; `README`-like text that still has the name does not count.
 - **A password written out in a note is refused.** Keys with a known shape were; `password=hunter2` was stored. Now
   a value given to a name such as `password`, `secret`, `token` or `api_key` is refused too, and blanked in the
   output of checks. Prose, `password = input()`, `token=$TOKEN` and `<your-password>` pass, and so does a lower-case

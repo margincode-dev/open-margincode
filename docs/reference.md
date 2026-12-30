@@ -1375,6 +1375,9 @@ the MCP tool).
   nothing supersedes expands as before.
 - `av expand task:<slug>` and `av why` still list the old record, its line ending
   `(superseded by rec:9f8e7d6c)`, the live record at the end of the chain.
+- An agent in a task that removes code another task's record names, so that no file but prose has the
+  name any more, is told after that edit, once: the record, its summary and the `av record
+  --supersedes` that corrects it. Notes from git history are not told of, nor is a name that only moved.
 - A correction given no anchor takes the anchors of the record it corrects, so it is shown
   wherever the wrong one was. Given anchors of its own, it keeps those.
 - Any task of the repo may correct a decision, attempt or note, its own included, and the

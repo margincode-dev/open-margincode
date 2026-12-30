@@ -1731,19 +1731,25 @@ impl Inner {
             vec![trunk.id().clone()],
         ))
         .map_err(verr)?;
-        tx.repo_mut()
-            .set_wc_commit(name, rebased.id().clone())
-            .map_err(verr)?;
-        block_on(tx.repo_mut().rebase_descendants()).map_err(verr)?;
-        let ro = block_on(tx.commit(format!("av sync {slug}"))).map_err(verr)?;
-        block_on(ws.check_out(ro.op_id().clone(), Some(&wc.tree()), &rebased)).map_err(verr)?;
+        // The files before the operation: stopped in between, the task is still on its old base,
+        // and main's new files are what main holds. The other way round, the next snapshot takes
+        // the old base's files for the task's change and puts main back.
+        self.before_write(slug);
         let mut locked = block_on(ws.start_working_copy_mutation()).map_err(verr)?;
+        block_on(locked.locked_wc().check_out(&rebased)).map_err(verr)?;
         refresh_sparse(
             locked.locked_wc(),
             &rebased.tree(),
             &self.ws_dir(repo, slug),
             false,
         )?;
+        block_on(locked.finish(ro.op_id().clone())).map_err(verr)?;
+        tx.repo_mut()
+            .set_wc_commit(name, rebased.id().clone())
+            .map_err(verr)?;
+        block_on(tx.repo_mut().rebase_descendants()).map_err(verr)?;
+        let ro = block_on(tx.commit(format!("av sync {slug}"))).map_err(verr)?;
+        let locked = block_on(ws.start_working_copy_mutation()).map_err(verr)?;
         block_on(locked.finish(ro.op_id().clone())).map_err(verr)?;
         Ok(RebaseOutcome {
             head: ChangeId(rebased.id().hex()),

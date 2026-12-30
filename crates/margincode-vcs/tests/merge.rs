@@ -699,3 +699,28 @@ async fn trunk_branch_is_the_branch_the_import_took_its_trunk_from() {
     assert_eq!(e.vcs.trunk_branch("other").await.unwrap(), "trunk-line");
     assert!(e.vcs.trunk_branch("nope").await.is_err());
 }
+
+/// Stops the `nth` write of workspace `slug`'s files before it begins, as a daemon killed there.
+fn stop_at(slug: &'static str, nth: usize) -> impl Fn(&str) + Send + Sync + 'static {
+    let seen = std::sync::atomic::AtomicUsize::new(0);
+    move |s: &str| {
+        let first = s == slug && seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == nth;
+        assert!(!first, "stopped here by the test");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebase_that_stops_before_writing_files_does_not_take_back_mains_work() {
+    let e = env_with(|v| v.with_write_hook(stop_at("t2", 1))).await;
+    let h1 = e
+        .task("t1", &[("a.py", "one = 10\ntwo = 2\nthree = 3\n")])
+        .await;
+    e.task("t2", &[("d.py", "d = 4\n")]).await;
+    merged(e.merge("t1", &h1).await);
+    e.vcs.rebase_workspace("demo", "t2").await.unwrap_err();
+
+    let head = e.vcs.snapshot("demo", "t2").await.unwrap();
+    merged(e.merge("t2", &head).await);
+    assert_eq!(e.main_file("a.py").await, "one = 10\ntwo = 2\nthree = 3\n");
+    assert_eq!(e.main_file("d.py").await, "d = 4\n");
+}

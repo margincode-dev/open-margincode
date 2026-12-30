@@ -2293,8 +2293,9 @@ calls no model: the note is the agent's own closing words, copied.
   markdown markers, body the message, anchored to up to 8 of those symbols. If the agent
   recorded meanwhile, the kept text is dropped. With no message kept at the nudge, a later
   stop's own message is used when it is longer than 200 characters. One draft per session at
-  most; it never blocks or delays the stop beyond its one request, and a refused write (a key in
-  the text, a first line that is all private) is one line on stderr.
+  most; it never blocks or delays the stop beyond its one request. A key or a password in the
+  text is replaced by `[removed: looks like …]`, and a refused write (a first line that is all
+  private) is one line on stderr.
 - **What it counts for.** Nothing: a draft does not cover a symbol in `unrecorded`, does not
   satisfy `submit` or `handoff`, and supersedes nothing. A real record may supersede it
   (`av record --supersedes rec:…`).

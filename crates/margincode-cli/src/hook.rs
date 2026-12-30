@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use margincode_core::{MAX_SUMMARY_CHARS, fit_summary};
+use margincode_core::{MAX_SUMMARY_CHARS, fit_summary, secretscan};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -2750,6 +2750,8 @@ fn draft_note(
     }
     tf.drafted_session = Some(session.to_owned());
     tf.draft_text = None;
+    // nobody is asked to write it again, so a key or a password is taken out, not refused
+    let text = secretscan::redact(&text);
     let Some(line) = plain_first_line(&text).filter(|_| unexplained) else {
         return;
     };

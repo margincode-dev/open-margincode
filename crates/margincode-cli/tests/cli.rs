@@ -4699,6 +4699,27 @@ fn an_agent_that_records_after_the_nudge_gets_no_draft() {
 }
 
 #[test]
+fn a_drafted_note_loses_the_password_in_it_and_not_the_rest() {
+    let (d, ws, _scratch) = started();
+    shout(&ws);
+    let said =
+        "The greeter upper-cases the name now.\n\nTo try it: DB_PASSWORD=tr0ub4dor3 ./run.sh";
+    let nudge = stop_said(&ws, "dr-7", false, said);
+    assert!(ok(av_stdin(&d, &ws, &["hook", "stop"], &nudge)).contains("\"block\""));
+    let last = stop_said(&ws, "dr-7", true, "Nothing.");
+    ok(av_stdin(&d, &ws, &["hook", "stop"], &last));
+    let drafts = drafts_of(&d, &ws);
+    assert_eq!(drafts.len(), 1, "{drafts:?}");
+    assert_eq!(
+        drafts[0]["summary"],
+        "The greeter upper-cases the name now."
+    );
+    let body = drafts[0]["body"].as_str().unwrap();
+    assert!(body.contains("[removed: looks like "), "{body}");
+    assert!(!body.contains("tr0ub4dor3"), "{body}");
+}
+
+#[test]
 fn drafted_notes_need_the_agents_words_and_can_be_turned_off() {
     let (d, ws, _scratch) = started();
     shout(&ws);

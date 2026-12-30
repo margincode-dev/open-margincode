@@ -7,6 +7,15 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-30: a daemon test fails about one run in eight
+
+- **Where.** `cargo test -p margincode-daemon --test it the_text_of_a_removed_note_is_in_no_table`.
+- **Seen.** 25 of 192 runs on main at 51e5184, four at a time: `context_receipts` is missing from the tables that hold
+  the note's word before it is removed, so none of the four small packs listed the note as left out.
+- **Ruled out.** Load alone: it fails as often when it runs by itself (7 of 44).
+- **Guess.** Records of equal weight are ordered by their random ids, so which one is left out changes from run to run.
+- **Status.** Open. The removal itself is not in doubt: the check that fails comes before it.
+
 ## 2026-12-27: stopping lite mode's Postgres hung for a minute on a busy machine
 
 - **Where.** `cargo test -p margincode-daemon --test it lite_modes_postgres_is_started_again_when_it_dies`, with

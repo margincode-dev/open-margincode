@@ -27,7 +27,11 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.17:** `av init` as root (containers, cloud notebooks), `av why PATH` and `av why` in the
+**New in 0.0.18:** notes about what you ask when you ask it (Claude Code and Codex, with `av`'s server on your
+computer), the project's notes for Grok Build and Gemini CLI, hooks of Cursor and Grok Build on Windows, a session
+that ends takes its edits off the list of work in progress, a password written out in a note is refused, and
+`av start` finds the project you have. Run `av init` once after the update.
+**In 0.0.17:** `av init` as root (containers, cloud notebooks), `av why PATH` and `av why` in the
 project's folder without a task, commands that take `--repo` use the folder's project, a first brief that leads with
 reasons from git, `av --help` in groups, a session that says when the tool's key was refused, and a line above
 other agents' notes that says when to follow them.
@@ -707,7 +711,7 @@ run in the project's folder, checks the way from each agent to the project's not
 line a check, with the repair under each line marked `!!`:
 
 ```text
-av 0.0.17 in /home/ana/shop
+av 0.0.18 in /home/ana/shop
 ok  project shop at https://daemon.example.com: 214 notes (200 from git history), signed in until 2027-03-05
 ok  Claude Code: last got notes 3 hours ago
 !!  Codex: its hooks look for av in /home/ana/.nvm/versions/node/v20.11.0/bin, where it no longer is, so they do nothing

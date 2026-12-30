@@ -219,7 +219,7 @@ fn start_checks_this_machine_before_it_asks_the_server_anything() {
         let said = err(&o);
         assert!(said.contains("Codex is not installed"), "{said}");
         assert!(
-            said.contains("\n    npm install -g @openai/codex\n"),
+            said.contains("\n    curl -fsSL https://chatgpt.com/codex/install.sh | sh\n"),
             "{said}"
         );
         let no_git = TempDir::new().unwrap();

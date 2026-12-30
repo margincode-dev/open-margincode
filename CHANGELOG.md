@@ -13,6 +13,8 @@
   alike.
 - **On Windows, `claude` still works the next day.** When `av start` installs Claude Code for you, its folder was not
   in your `PATH`, and a new terminal did not know `claude`. `av` now adds that folder and says so.
+- **A missing Codex or Grok Build is installed with the line your board shows.** `av start` named an `npm` command for
+  Codex, which needs Node, and an older address for Grok Build.
 
 Four things a first-time user ran into. Run `av init` in your project once after the update: it adds one hook, for
 the end of a session (Codex asks you to trust it in `/hooks`; the Claude Code plugin and the Hermes plugin bring it

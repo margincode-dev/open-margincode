@@ -461,15 +461,19 @@ fn takes_job(agent: Agent) -> bool {
     !matches!(agent, Agent::Opencode | Agent::McpJson)
 }
 
-/// The maker's own line to install a tool that is only a command. None for one that is also an
-/// app, which a computer without the command may well have.
+/// The maker's own line to install a tool that is only a command, the one the board shows
+/// (`START_SETUP` in Margincode Cloud's board.html). None for one that is also an app, which a
+/// computer without the command may well have.
 fn install_line(agent: Agent, windows: bool) -> Option<&'static str> {
     Some(match (agent, windows) {
         (Agent::Claude, false) => "curl -fsSL https://claude.ai/install.sh | bash",
         (Agent::Claude, true) => "irm https://claude.ai/install.ps1 | iex",
-        (Agent::Grok, false) => "curl -fsSL https://x.ai/cli/install.sh | bash",
-        (Agent::Grok, true) => "irm https://x.ai/cli/install.ps1 | iex",
-        (Agent::Codex, _) => "npm install -g @openai/codex",
+        (Agent::Grok, false) => "curl -fsSL https://x.ai/cli/unified/install.sh | bash",
+        (Agent::Grok, true) => "irm https://x.ai/cli/unified/install.ps1 | iex",
+        (Agent::Codex, false) => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+        (Agent::Codex, true) => {
+            r#"powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex""#
+        }
         (Agent::Gemini, _) => "npm install -g @google/gemini-cli",
         _ => return None,
     })
@@ -575,6 +579,30 @@ mod tests {
         }
         let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
         assert_eq!(words(&shown)[1..], words(&text));
+    }
+
+    #[test]
+    fn a_missing_tool_is_installed_with_the_line_the_board_shows() {
+        for (agent, sh, powershell) in [
+            (
+                Agent::Claude,
+                "curl -fsSL https://claude.ai/install.sh | bash",
+                "irm https://claude.ai/install.ps1 | iex",
+            ),
+            (
+                Agent::Codex,
+                "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+                "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"",
+            ),
+            (
+                Agent::Grok,
+                "curl -fsSL https://x.ai/cli/unified/install.sh | bash",
+                "irm https://x.ai/cli/unified/install.ps1 | iex",
+            ),
+        ] {
+            assert_eq!(install_line(agent, false), Some(sh));
+            assert_eq!(install_line(agent, true), Some(powershell));
+        }
     }
 
     #[test]

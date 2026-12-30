@@ -17,8 +17,9 @@ Each tool ran against a stand-in for its model, so what a real model makes of av
 - **Gemini CLI 0.74.1 calls av's question a failure.** On `AfterAgent`'s `block` it prints "Agent execution
   blocked: " with av's text, which says that it is no error, and then "This request failed. Press F12 for
   diagnostics". The second line is Gemini's own and cannot be changed from a hook.
-- **Grok Build 1.0.122 still counts 8 errors in others' hooks**: `async` and `asyncRewake` of
-  `av hook idle` in Claude Code's settings (two entries), and Cursor's four entries.
+- **Grok Build still counts errors in others' hooks** (8 with 1.0.122): `async` and `asyncRewake` of
+  `av hook idle` in Claude Code's settings (two entries), and Cursor's four entries. The Stop hook's
+  `statusMessage` came after that count.
 - **Gemini's hook command on Windows** is PowerShell and ran in PowerShell 7.4 on Linux with a stand-in for
   `av`; Gemini on Windows was not tried.
 - **Status.** Open.

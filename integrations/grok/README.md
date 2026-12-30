@@ -43,8 +43,8 @@ Grok also loads `~/.claude/settings.json`. If that file already contains the av 
 Claude's hooks later takes `Stop` out of that file.
 
 Grok reads Claude Code's and Cursor's hook files and counts what it does not run as errors:
-`Hooks loaded with 8 errors. See /hooks or grok inspect.` with both connected (four fields of
-`av hook idle`, and Cursor's four entries). Nothing is broken; `av init --for grok` says so.
+`Hooks loaded with N errors. See /hooks or grok inspect.` with both connected (the fields of
+Claude Code's `Stop` hook that Grok does not know, and Cursor's four entries). Nothing is broken; `av init --for grok` says so.
 
 **Windows.** Grok runs hooks through PowerShell there (Git Bash only with `GROK_SHELL=bash`) and ignores the
 `"shell": "bash"` of Claude Code's, so those fail, which Grok shows and goes on. `av init --for grok` therefore

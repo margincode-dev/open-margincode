@@ -30,6 +30,9 @@ the suspected cause, marked as a guess; the status.
      the file's new path. Packs and the memory map do not follow a moved file either; the lists and dreams do.
   5. A note that was held while `av reindex` ran is not embedded when a person releases it: a search by meaning
      misses it (`PgStore::unhold`).
+  6. A folder that `.gitignore` names but that holds tracked files: when a file takes the place of a folder inside it,
+     every snapshot of the task fails with "Failed to stat file" (ran; jj-lib 0.46 takes only "not found" for gone).
+     It ends when the agent puts the folder back or removes the file.
 - **Status.** Open, all of them.
 
 ## 2026-12-30: what the run of the real tools on Linux left open

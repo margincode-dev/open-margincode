@@ -743,3 +743,51 @@ async fn a_restore_that_stops_before_writing_files_is_finished_not_taken_for_del
     );
     assert_eq!(e.read("t1", "c.py"), "c = 3\n");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_where_only_gits_main_moved_takes_merges_again() {
+    let e = env().await;
+    let h1 = e.task("t1", &[("c.py", "c = 3\n")]).await;
+    // what a daemon killed inside the merge leaves: git's main moved, jj's did not
+    let (pre, lost) = merged(e.merge("t1", &h1).await);
+    e.vcs.undo_merge("demo", &pre, &lost).await.unwrap();
+    let git_dir = e.store.path().join("demo/git");
+    git(&git_dir, &["update-ref", "refs/heads/main", &lost.0]);
+
+    let vcs = JjVcs::new(e.store.path().to_path_buf(), e.ws.path().to_path_buf());
+    let backup = TempDir::new().unwrap();
+    git(backup.path(), &["init", "-q", "--bare"]);
+    let url = backup.path().to_string_lossy().into_owned();
+    let pushed = vcs.push_backup("demo", &url, None).await.unwrap();
+    assert_eq!(pushed, e.main, "the lost merge is not sent");
+    let (_, main) = merged(vcs.merge_task("demo", "t1", &h1, "again").await.unwrap());
+    assert_eq!(e.git_ref(), main.0);
+    assert_eq!(e.main_file("c.py").await, "c = 3\n");
+    vcs.push_backup("demo", &url, None).await.unwrap();
+    assert_eq!(
+        git(backup.path(), &["rev-parse", "refs/heads/main"]),
+        main.0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_somebody_put_on_gits_main_is_not_dropped() {
+    let e = env().await;
+    let h1 = e.task("t1", &[("c.py", "c = 3\n")]).await;
+    let git_dir = e.store.path().join("demo/git");
+    let tree = format!("{}^{{tree}}", e.main.0);
+    let args = ["commit-tree", &tree, "-p", &e.main.0, "-m", "theirs"];
+    let theirs = git(&git_dir, &args);
+    git(&git_dir, &["update-ref", "refs/heads/main", &theirs]);
+
+    let vcs = JjVcs::new(e.store.path().to_path_buf(), e.ws.path().to_path_buf());
+    assert_eq!(vcs.trunk("demo").await.unwrap(), e.main);
+    let merge = vcs.merge_task("demo", "t1", &h1, "merge t1").await;
+    assert!(merge.is_err(), "{merge:?}");
+    assert_eq!(e.git_ref(), theirs);
+    // brought in as any other branch, it is main's, and merges pass
+    let url = git_dir.to_string_lossy().into_owned();
+    vcs.advance_trunk("demo", &url, "main").await.unwrap();
+    assert_eq!(vcs.trunk("demo").await.unwrap().0, theirs);
+    merged(vcs.merge_task("demo", "t1", &h1, "merge t1").await.unwrap());
+}

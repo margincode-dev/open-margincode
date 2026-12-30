@@ -1440,19 +1440,24 @@ impl Inner {
         Ok(ChangeId(self.trunk_commit(repo, &ro)?.id().hex()))
     }
 
-    fn push_backup(&self, repo: &str, remote_url: &str, branch: Option<&str>) -> Result<ChangeId> {
+    /// Pushes `main`, jj's trunk: git's own ref can be a merge ahead (`settle_git_main`).
+    fn push_backup(
+        &self,
+        repo: &str,
+        remote_url: &str,
+        branch: Option<&str>,
+        main: ChangeId,
+    ) -> Result<ChangeId> {
         let (url, kind) = remote_arg(remote_url)?;
         let name = self.trunk_name(repo)?;
         let git_dir = self.repo_dir(repo).join("git");
-        let refname = format!("refs/heads/{name}");
         let target = match branch {
             Some(b) => branch_ref(&git_dir, b)?,
-            None => refname.clone(),
+            None => format!("refs/heads/{name}"),
         };
-        let pushed = git_cmd(&git_dir, &["rev-parse", "--verify", &refname])?;
         // no `+` and no --force: a remote that moved elsewhere rejects the push
         let program = remote_program(kind, "receive-pack");
-        let refspec = format!("{refname}:{target}");
+        let refspec = format!("{}:{target}", main.0);
         let push = |lease: Option<&str>| {
             let mut args = vec!["push", "--porcelain"];
             args.extend(program.as_deref());
@@ -1465,14 +1470,14 @@ impl Inner {
             // a branch of the backup's own that still is what was pushed last, and trunk has
             // left that commit: trunk followed a rewritten history, or a merge was undone
             let seen = seen(&git_dir, url, branch).filter(|seen| {
-                let on_trunk = ["merge-base", "--is-ancestor", seen, &refname];
+                let on_trunk = ["merge-base", "--is-ancestor", seen, &main.0];
                 branch != name && git_cmd(&git_dir, &on_trunk).is_err()
             });
             let Some(seen) = seen else { return Err(e) };
             push(Some(&format!("--force-with-lease={target}:{seen}")))?;
         }
-        set_seen(&git_dir, url, branch, &pushed)?;
-        Ok(ChangeId(pushed))
+        set_seen(&git_dir, url, branch, &main.0)?;
+        Ok(main)
     }
 
     /// Fetches `branch` of `remote_url` into `refs/av/advance/<branch>` of the repo's git dir and
@@ -1647,6 +1652,24 @@ impl Inner {
         Ok(out)
     }
 
+    /// Puts git's main back where jj's is. A daemon killed inside `move_trunk` leaves it at a
+    /// commit of jj's own that jj has no operation for, and jj exports over no ref it did not
+    /// write itself: no merge would pass again. A commit jj does not know was put there by
+    /// somebody else, and stays.
+    fn settle_git_main(&self, repo: &str, ro: &Arc<ReadonlyRepo>, target: &Commit) -> Result<()> {
+        let git_dir = self.repo_dir(repo).join("git");
+        let refname = format!("refs/heads/{}", self.trunk_name(repo)?);
+        let main = self.trunk_commit(repo, ro)?.id().hex();
+        let at = git_cmd(&git_dir, &["rev-parse", "--verify", &refname])?;
+        let Some(id) = CommitId::try_from_hex(&at) else {
+            return Ok(());
+        };
+        if at != main && &id != target.id() && block_on(ro.index().has_id(&id)).map_err(verr)? {
+            git_cmd(&git_dir, &["update-ref", &refname, &main, &at])?;
+        }
+        Ok(())
+    }
+
     fn move_trunk(
         &self,
         repo: &str,
@@ -1655,6 +1678,7 @@ impl Inner {
         op: &str,
     ) -> Result<()> {
         let name = self.trunk_name(repo)?;
+        self.settle_git_main(repo, ro, target)?;
         let mut tx = ro.start_transaction();
         tx.repo_mut()
             .set_local_bookmark_target(RefName::new(&name), RefTarget::normal(target.id().clone()));
@@ -1964,9 +1988,12 @@ impl Vcs for JjVcs {
             remote_url.to_owned(),
             branch.map(str::to_owned),
         );
-        // reads only the exported git ref, which merges and undos update atomically
-        self.read(repo, move |i| i.push_backup(&name, &url, branch.as_deref()))
-            .await
+        let main = self.trunk(repo).await?;
+        // the network part without the per-repo lock: a slow remote never holds up snapshots
+        self.read(repo, move |i| {
+            i.push_backup(&name, &url, branch.as_deref(), main)
+        })
+        .await
     }
 
     async fn advance_trunk(&self, repo: &str, remote_url: &str, branch: &str) -> Result<Advance> {

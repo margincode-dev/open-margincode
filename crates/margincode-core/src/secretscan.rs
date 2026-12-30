@@ -163,7 +163,7 @@ static STANDS_FOR: LazyLock<Regex> = LazyLock::new(|| {
         r"(?ix) \A[$%@*/~.\[({<] | \$\{ | \{ | \.\.\. | …
             | pass | secret | token | key | xxx | \*\*\*
             | \Apostgres\z | your | example | sample | dummy | fake | placeholder | change.?me | redacted | value
-            | \Atest | \A(?:foo|bar|abc|none|null|true|false|string|undefined)\b
+            | \Atest | \A(?:foo|bar|abc|none|null|true|false|string|undefined|required)\b
             | \Ahttps?://
             | \A(?:sha|md|aes|utf|base|hs|rs|es|ed|x)-?[0-9]+\z
             | \A(?:argon2|pbkdf2|oauth2|uuid|bcrypt|scrypt)[a-z0-9_-]*\z
@@ -486,6 +486,7 @@ mod tests {
             "csrf_token=abc123def and id_token: abc123def",
             "next_page_token=CAESBg4, pageToken=CAESBg4 and continuation_token=CAESBg4",
             "password: min8chars, password: max64chars",
+            "'password' => 'required|string|min:8|confirmed'",
         ] {
             assert_eq!(secret_like(text), None, "{text}");
         }

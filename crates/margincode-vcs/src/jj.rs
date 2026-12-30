@@ -833,6 +833,12 @@ impl Inner {
             .ok_or_else(|| AvError::Vcs(format!("workspace {slug} has no working-copy commit")))?
             .clone();
         let wc_commit = ro.store().get_commit(&wc_id).map_err(verr)?;
+        let none = ro.store().empty_merged_tree();
+        let on_disk = ws.working_copy().tree().map_err(verr)?;
+        if on_disk.tree_ids() == none.tree_ids() && wc_commit.tree().tree_ids() != none.tree_ids() {
+            // `write_files` stopped half way: what it did not write is not deleted
+            block_on(ws.check_out(ro.op_id().clone(), None, &wc_commit)).map_err(verr)?;
+        }
         let mut locked = block_on(ws.start_working_copy_mutation()).map_err(verr)?;
         if Self::task_workspace(slug).is_ok() {
             refresh_sparse(locked.locked_wc(), &wc_commit.tree(), &dir, true)?;

@@ -724,3 +724,22 @@ async fn a_rebase_that_stops_before_writing_files_does_not_take_back_mains_work(
     assert_eq!(e.main_file("a.py").await, "one = 10\ntwo = 2\nthree = 3\n");
     assert_eq!(e.main_file("d.py").await, "d = 4\n");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_that_stops_before_writing_files_is_finished_not_taken_for_deletions() {
+    let e = env_with(|v| v.with_write_hook(stop_at("t1", 1))).await;
+    let head = e.task("t1", &[("c.py", "c = 3\n")]).await;
+    e.vcs.remove_workspace("demo", "t1").await.unwrap();
+    e.vcs
+        .restore_workspace("demo", "t1", &head)
+        .await
+        .unwrap_err();
+
+    e.write("t1", "d.py", "d = 4\n");
+    let now = e.vcs.snapshot("demo", "t1").await.unwrap();
+    assert_eq!(
+        e.vcs.changed_paths("demo", &e.main, &now).await.unwrap(),
+        vec!["c.py", "d.py"]
+    );
+    assert_eq!(e.read("t1", "c.py"), "c = 3\n");
+}

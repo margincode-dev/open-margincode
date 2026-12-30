@@ -1,6 +1,7 @@
 //! `av start URL CODE`: from the line a person copied from the board to a working agent, in this
 //! folder's project or in one the workspace has ([`place`]).
 
+use std::ffi::OsStr;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -324,7 +325,56 @@ fn install_claude() -> Result<bool> {
     } else {
         Command::new("bash").args(["-c", line]).status()
     };
-    Ok(ran.is_ok_and(|s| s.success()) && on_path("claude"))
+    let claude = find("claude").filter(|_| ran.is_ok_and(|s| s.success()));
+    if cfg!(windows)
+        && let Some(dir) = claude.as_deref().and_then(Path::parent)
+        && let Some(said) = keep_on_path(
+            dir,
+            &std::env::var_os("PATH").unwrap_or_default(),
+            std::env::var_os("MARGINCODE_NO_MODIFY_PATH").is_some_and(|v| v == "1"),
+            add_to_user_path,
+        )
+    {
+        println!("{said}\n");
+    }
+    Ok(claude.is_some())
+}
+
+/// Claude Code's installer for Windows leaves the folder of its command out of `PATH`, so
+/// a new terminal does not know `claude`. Adds it, and gives what to tell the person.
+fn keep_on_path(
+    dir: &Path,
+    path: &OsStr,
+    leave: bool,
+    add: impl Fn(&Path) -> bool,
+) -> Option<String> {
+    if std::env::split_paths(path).any(|d| d == dir) {
+        return None;
+    }
+    let shown = dir.display();
+    Some(if !leave && add(dir) {
+        format!("av added {shown} to your user PATH, so that a new terminal finds claude too.")
+    } else {
+        format!(
+            "{shown} is not in your user PATH, so a new terminal will not find claude. Add it under \
+             Start > Edit environment variables for your account > Path."
+        )
+    })
+}
+
+fn add_to_user_path(dir: &Path) -> bool {
+    let script = include_str!("add_to_path.ps1");
+    Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .env("AV_NEW_PATH_DIR", dir)
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 fn confirmed() -> Result<bool> {
@@ -468,18 +518,22 @@ fn in_windows(program: &str) -> bool {
 /// this terminal does not have it yet; `AV_TOKEN` is this login's, whatever the terminal had.
 fn launch(agent: Agent, program: &str, job: &str, root: &Path, token: &str) -> Result<()> {
     let mut path = std::env::var_os("PATH").unwrap_or_default();
+    let tool = find(program).unwrap_or_else(|| program.into());
     if let Some(dir) = std::env::current_exe()
         .ok()
         .as_deref()
         .and_then(Path::parent)
     {
+        // `keep_on_path` did not change this terminal, and Claude Code would say so
+        let added = tool.parent().filter(|_| cfg!(windows)).map(Path::to_owned);
         // first, before an older `av`
         let dirs = [dir.to_owned()]
             .into_iter()
-            .chain(std::env::split_paths(&path));
+            .chain(std::env::split_paths(&path))
+            .chain(added);
         path = std::env::join_paths(dirs).unwrap_or(path);
     }
-    let mut cmd = Command::new(find(program).unwrap_or_else(|| program.into()));
+    let mut cmd = Command::new(tool);
     if matches!(agent, Agent::Gemini | Agent::Antigravity) {
         cmd.arg("-i");
     }
@@ -521,6 +575,37 @@ mod tests {
         }
         let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
         assert_eq!(words(&shown)[1..], words(&text));
+    }
+
+    #[test]
+    fn a_new_terminal_finds_the_claude_that_av_installed() {
+        let dir = Path::new("/home/José Núñez/.local/bin");
+        let asked = std::cell::Cell::new(0);
+        let keep = |path: &str, leave, done| {
+            keep_on_path(dir, path.as_ref(), leave, |added| {
+                assert_eq!(added, dir);
+                asked.set(asked.get() + 1);
+                done
+            })
+        };
+        assert_eq!(keep("/bin:/home/José Núñez/.local/bin", false, true), None);
+        assert_eq!(asked.get(), 0);
+        let said = keep("/bin", false, true).unwrap();
+        assert!(
+            said.starts_with("av added /home/José Núñez/.local/bin"),
+            "{said}"
+        );
+        for (leave, done) in [(false, false), (true, true)] {
+            let said = keep("/bin", leave, done).unwrap();
+            assert!(said.contains("is not in your user PATH"), "{said}");
+        }
+        assert_eq!(
+            asked.get(),
+            2,
+            "MARGINCODE_NO_MODIFY_PATH=1 changes nothing"
+        );
+        let script = include_str!("add_to_path.ps1");
+        assert!(!script.contains('"'), "it is an argument of powershell");
     }
 
     #[test]

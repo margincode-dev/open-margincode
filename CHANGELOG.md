@@ -11,6 +11,8 @@
   there, and `av` had written them for another shell, so none ran. Run `av init --for cursor` (or `--for grok`) once
   after the update. The hooks that `--cursor-project` puts into a repository now work on Windows, macOS and Linux
   alike.
+- **On Windows, `claude` still works the next day.** When `av start` installs Claude Code for you, its folder was not
+  in your `PATH`, and a new terminal did not know `claude`. `av` now adds that folder and says so.
 
 Four things a first-time user ran into. Run `av init` in your project once after the update: it adds one hook, for
 the end of a session (Codex asks you to trust it in `/hooks`; the Claude Code plugin and the Hermes plugin bring it

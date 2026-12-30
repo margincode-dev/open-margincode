@@ -626,6 +626,31 @@ fn send_takes_the_default_branch_and_not_the_one_checked_out() {
 }
 
 #[test]
+fn send_finds_the_default_branch_after_it_was_renamed_on_the_web() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, web, clones) = (TempDir::new().unwrap(), git_repo(), TempDir::new().unwrap());
+    git(web.path(), &["branch", "-m", "main", "master"]);
+    let from = web.path().to_str().unwrap();
+    git(clones.path(), &["clone", "-q", from, "renamed"]);
+    let repo = clones.path().join("renamed");
+    git(web.path(), &["branch", "-m", "master", "main"]);
+    // what the page on the web says to run after a rename, without its last line
+    git(&repo, &["branch", "-m", "master", "main"]);
+    git(&repo, &["fetch", "-q", "--prune", "origin"]);
+    git(
+        &repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/master",
+        ],
+    );
+    let env = [("AV_URL", d.url.as_str()), ("AV_TOKEN", FAKE_LOGIN_TOKEN)];
+    let said = ok(av_signed(home.path(), &repo, &env, &["send"]));
+    assert!(said.contains("1 commit of main"), "{said}");
+}
+
+#[test]
 fn send_does_not_mix_two_projects_of_one_name() {
     let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
     let (home, repo) = (TempDir::new().unwrap(), git_repo());

@@ -133,7 +133,8 @@ if [ "${1:-}" = start ]; then
     rm -rf "$tmp" # exec runs no trap
     # stdin is this script; av start asks its question at the terminal, and the tool it opens takes
     # it over. By its own name first: macOS cannot watch /dev/tty, where Claude Code, Codex and Grok stop.
-    for tty in "$(tty <&2)" /dev/tty; do
+    tty=$(tty <&2) || tty=/dev/tty # with no name it prints "not a tty"
+    for tty in "$tty" /dev/tty; do
         if (: <"$tty") 2>/dev/null; then exec "$dir/av" "$@" <"$tty"; fi
     done
     exec "$dir/av" "$@"

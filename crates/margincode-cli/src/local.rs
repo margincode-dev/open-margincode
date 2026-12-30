@@ -1078,10 +1078,13 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
     let text = serde_json::to_string_pretty(&settings).expect("serializable") + "\n";
     agents::write_with_backup(path, &text)?;
     // Grok reads this file too: what `av init --for grok` wrote keeps only what is not in it
-    if let Some(home_dir) = claude_config_home(path)
-        && home_dir.join(".grok/hooks/av.json").exists()
-    {
-        install_grok_hooks(&home_dir, Some(true))?;
+    if let Some(home_dir) = claude_config_home(path) {
+        let grok = home_dir.join(".grok/hooks/av.json");
+        let had = has_hooks(&grok);
+        strip_our_hooks_file(&grok)?;
+        if had {
+            install_grok_hooks(&home_dir, Some(true))?;
+        }
     }
     Ok(())
 }
@@ -2408,7 +2411,10 @@ mod tests {
                 "idle" => json!(3060),
                 _ => json!(default_wait),
             };
-            assert_eq!(hook.4, "bash", "{hook:?}");
+            // the plugin's one file is for Windows too; Grok, which counts the field as an error,
+            // does not read it
+            assert_eq!(hook.4 == "bash", cfg!(windows), "{hook:?}");
+            hook.4 = json!("bash");
         }
         assert_eq!(
             hook_shape(&plugin["hooks"]),
@@ -2536,14 +2542,22 @@ mod tests {
     }
 
     #[test]
-    fn grok_hooks_file_is_session_start_and_stop_and_a_second_write_does_not_duplicate() {
+    fn grok_hooks_file_is_the_brief_and_stop_and_a_second_write_does_not_duplicate() {
         let dir = tempfile::tempdir().unwrap();
+        // as av 0.0.17 wrote it
+        write(
+            &dir.path().join(".grok/hooks/av.json"),
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"av hook session-start"}]}]}}"#,
+        );
+        assert!(!grok_gets_brief(dir.path()));
         assert!(install_grok_hooks(dir.path(), None).unwrap());
         assert!(install_grok_hooks(dir.path(), None).unwrap());
+        assert!(grok_gets_brief(dir.path()));
         let v = grok_hooks(dir.path());
-        let start = v["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap();
+        let brief = v["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(brief.len(), 1, "{v}");
+        assert!(brief[0].get("matcher").is_none(), "any first call: {v}");
+        let start = brief[0]["hooks"][0]["command"].as_str().unwrap();
         assert!(start.contains("av hook session-start"), "{start}");
         let stop = &v["hooks"]["Stop"][0]["hooks"][0];
         assert!(
@@ -2552,7 +2566,7 @@ mod tests {
         );
         assert_eq!(stop["timeout"], json!(crate::hook::stop_timeout_secs()));
         assert_eq!(crate::hook::stop_timeout_for(600), 660);
-        assert!(v["hooks"].get("PreToolUse").is_none(), "{v}");
+        assert!(v["hooks"].get("SessionStart").is_none(), "{v}");
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
         let path = dir.path().join(".grok/hooks/av.json");
         let mut edited = v.clone();
@@ -2569,7 +2583,7 @@ mod tests {
     }
 
     #[test]
-    fn grok_hooks_are_left_out_when_claude_settings_already_load_them() {
+    fn groks_stop_is_left_out_when_claude_settings_already_load_it() {
         let dir = tempfile::tempdir().unwrap();
         assert!(install_grok_hooks(dir.path(), None).unwrap());
         let settings = dir.path().join(".claude/settings.json");
@@ -2581,9 +2595,10 @@ mod tests {
         .unwrap();
         assert!(!install_grok_hooks(dir.path(), None).unwrap());
         assert!(
-            !dir.path().join(".grok/hooks/av.json").exists(),
+            grok_hooks(dir.path())["hooks"].get("Stop").is_none(),
             "a second copy would fire twice"
         );
+        assert!(grok_gets_brief(dir.path()));
         assert!(
             std::fs::read_to_string(&settings)
                 .unwrap()
@@ -2591,10 +2606,10 @@ mod tests {
         );
         let bare = tempfile::tempdir().unwrap();
         assert!(!install_grok_hooks(bare.path(), Some(true)).unwrap());
-        assert!(!bare.path().join(".grok/hooks/av.json").exists());
+        assert!(grok_hooks(bare.path())["hooks"].get("Stop").is_none());
         // Claude Code takes them from its plugin, which Grok does not load
         assert!(install_grok_hooks(dir.path(), Some(false)).unwrap());
-        assert!(dir.path().join(".grok/hooks/av.json").exists());
+        assert!(grok_hooks(dir.path())["hooks"]["Stop"].is_array());
     }
 
     const URL: &str = "http://127.0.0.1:7420/mcp";
@@ -2919,7 +2934,7 @@ mod tests {
     }
 
     #[test]
-    fn dropping_groks_copy_keeps_a_command_the_person_added_to_it() {
+    fn dropping_groks_stop_keeps_a_command_the_person_added_to_it() {
         let home = tempfile::tempdir().unwrap();
         assert!(install_grok_hooks(home.path(), None).unwrap());
         let grok = home.path().join(".grok/hooks/av.json");
@@ -2930,11 +2945,14 @@ mod tests {
             .push(json!({ "type": "command", "command": "say bye" }));
         std::fs::write(&grok, v.to_string()).unwrap();
         install_claude_hooks(&home.path().join(".claude/settings.json")).unwrap();
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&grok).unwrap()).unwrap();
-        assert_eq!(
-            v,
-            json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say bye" }] }] } })
-        );
+        let bye = json!([{ "hooks": [{ "type": "command", "command": "say bye" }] }]);
+        assert_eq!(grok_hooks(home.path())["hooks"]["Stop"], bye);
+        assert!(grok_gets_brief(home.path()));
+
+        // Grok without av's hooks gets none from Claude Code's `av init`
+        write(&grok, &json!({ "hooks": { "Stop": bye } }).to_string());
+        install_claude_hooks(&home.path().join(".claude/settings.json")).unwrap();
+        assert_eq!(read_json(&grok), json!({ "hooks": { "Stop": bye } }));
     }
 
     #[test]
@@ -3154,12 +3172,13 @@ mod tests {
     }
 
     #[test]
-    fn installing_claude_hooks_removes_the_grok_copy() {
+    fn installing_claude_hooks_removes_groks_own_stop() {
         let dir = tempfile::tempdir().unwrap();
         assert!(install_grok_hooks(dir.path(), None).unwrap());
         let settings = dir.path().join(".claude/settings.json");
         install_claude_hooks(&settings).unwrap();
-        assert!(!dir.path().join(".grok/hooks/av.json").exists());
+        assert!(grok_hooks(dir.path())["hooks"].get("Stop").is_none());
+        assert!(grok_gets_brief(dir.path()));
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
         assert!(
             v["hooks"]["Stop"][0]["hooks"][0]["command"]

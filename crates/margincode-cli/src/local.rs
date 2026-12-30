@@ -964,6 +964,19 @@ fn ours(entry: &Value) -> bool {
         .is_some_and(|hooks| hooks.iter().any(our_command))
 }
 
+/// `entry` without av's commands, for a person may have added theirs to it; `None` when av's were
+/// all it had.
+fn without_ours(mut entry: Value) -> Option<Value> {
+    if ours(&entry) {
+        let commands = entry["hooks"].as_array_mut()?;
+        commands.retain(|h| !our_command(h));
+        if commands.is_empty() {
+            return None;
+        }
+    }
+    Some(entry)
+}
+
 /// The directory to find this `av` in later: the one on `PATH` that leads to it (a package
 /// manager's link outlives the versioned directory it points to), else the program's own.
 fn av_dir() -> Option<PathBuf> {
@@ -1080,7 +1093,7 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
             .or_insert_with(|| json!([]));
         let mut kept: Vec<Value> = list
             .as_array()
-            .map(|a| a.iter().filter(|e| !ours(e)).cloned().collect())
+            .map(|a| a.iter().cloned().filter_map(without_ours).collect())
             .unwrap_or_default();
         kept.extend(entries);
         *list = Value::Array(kept);
@@ -1388,7 +1401,7 @@ fn merge_hook_entries(path: &Path, add: &[(&str, Value)]) -> Result<()> {
             .or_insert_with(|| json!([]));
         let mut kept: Vec<Value> = list
             .as_array()
-            .map(|a| a.iter().filter(|e| !ours(e)).cloned().collect())
+            .map(|a| a.iter().cloned().filter_map(without_ours).collect())
             .unwrap_or_default();
         kept.push(entry.clone());
         *list = Value::Array(kept);
@@ -2981,6 +2994,40 @@ mod tests {
     }
 
     /// Every script install.sh copies is one `av uninstall` takes out, `outside.sh` included.
+    #[test]
+    fn installing_again_keeps_a_command_the_person_added_to_an_av_hook_entry() {
+        type Install = fn(&Path);
+        let each: [(&str, Install); 3] = [
+            (".claude/settings.json", |home| {
+                install_claude_hooks(&home.join(".claude/settings.json")).unwrap()
+            }),
+            (".codex/hooks.json", |home| {
+                install_codex_hooks(&home.join(".codex")).unwrap();
+            }),
+            (".grok/hooks/av.json", |home| {
+                install_grok_hooks(home, None).unwrap();
+            }),
+        ];
+        for (file, install) in each {
+            let home = tempfile::tempdir().unwrap();
+            let path = home.path().join(file);
+            install(home.path());
+            let mut v: Value = agents::read_json_object(&path).unwrap();
+            let mine = json!({"type": "command", "command": "say done"});
+            let stop = v["hooks"]["Stop"][0]["hooks"].as_array_mut().unwrap();
+            stop.push(mine.clone());
+            std::fs::write(&path, v.to_string()).unwrap();
+            for _ in 0..2 {
+                install(home.path());
+                let v: Value = agents::read_json_object(&path).unwrap();
+                let stop = v["hooks"]["Stop"].as_array().unwrap();
+                assert_eq!(stop.len(), 2, "{file}: {v}");
+                assert_eq!(stop[0]["hooks"], json!([mine]), "{file}");
+                assert!(ours(&stop[1]), "{file}");
+            }
+        }
+    }
+
     #[test]
     fn uninstall_knows_every_script_install_sh_copies() {
         let dir =

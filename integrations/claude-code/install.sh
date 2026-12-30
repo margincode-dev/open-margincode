@@ -27,10 +27,12 @@ snippet=$(jq --arg dir "$dest" --argjson stop_timeout "$stop_timeout" \
      | (.hooks.Stop[].hooks[] | select(.command | endswith("/stop.sh"))).timeout = $stop_timeout' \
     "$here/settings.snippet.json")
 jq --argjson add "$snippet" '
-  def ours: (.hooks // []) | any(.command | test("/av-hooks/"));
+  def ours: (.command // "") | test("/av-hooks/");
+  # a person may have added a command to an entry of ours
+  def theirs: if (.hooks // []) | any(ours) then .hooks |= map(select(ours | not)) | select(.hooks != []) else . end;
   .hooks = (.hooks // {})
   | reduce ($add.hooks | to_entries[]) as $e (.;
-      .hooks[$e.key] = (((.hooks[$e.key] // []) | map(select(ours | not))) + $e.value))
+      .hooks[$e.key] = (((.hooks[$e.key] // []) | map(theirs)) + $e.value))
 ' "$settings.bak" >"$settings.tmp"
 mv "$settings.tmp" "$settings"
 echo "Margincode hooks installed: $dest (settings: $settings, previous: $settings.bak)"

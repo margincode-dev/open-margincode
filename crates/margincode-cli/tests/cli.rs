@@ -3111,6 +3111,41 @@ fn install_sh_merges_both_hooks_and_is_idempotent() {
 }
 
 #[test]
+fn install_sh_keeps_a_command_the_person_added_to_an_av_hook_entry() {
+    if Command::new("jq").arg("--version").output().is_err() {
+        eprintln!("jq not installed; skipping");
+        return;
+    }
+    let home = TempDir::new().unwrap();
+    let path = home.path().join(".claude/settings.json");
+    let install = || {
+        let script = repo_root().join("integrations/claude-code/install.sh");
+        let o = Command::new("bash")
+            .arg(script)
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", err(&o));
+        serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap()
+    };
+    let mut settings = install();
+    // a hook of another type has no command
+    let mine = serde_json::json!([{"type": "command", "command": "say done"},
+                                  {"type": "prompt", "prompt": "Is it done?"}]);
+    let stop = settings["hooks"]["Stop"][0]["hooks"]
+        .as_array_mut()
+        .unwrap();
+    stop.extend(mine.as_array().unwrap().clone());
+    std::fs::write(&path, settings.to_string()).unwrap();
+    for _ in 0..2 {
+        let settings = install();
+        let stop = settings["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop.len(), 2, "{settings}");
+        assert_eq!(stop[0]["hooks"], mine, "{settings}");
+    }
+}
+
+#[test]
 fn install_sh_sets_the_stop_hook_timeout_above_the_keep_busy_wait() {
     if Command::new("jq").arg("--version").output().is_err() {
         eprintln!("jq not installed; skipping");

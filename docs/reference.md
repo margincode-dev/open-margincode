@@ -2366,7 +2366,7 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   about a message when it holds at least two of the message's first 16 search words and at least a quarter of
   them, so "yes, go on" and a message about something else add nothing. In a task the hook is silent: the
   task's pack is made for its goal. It is also silent when the daemon is on another machine (Margincode Cloud, a
-  team's server): no message is sent there. The first 2,000 characters of the message go to the daemon, which uses them
+  team's server): no message is sent there. The first 2,000 characters of the message go to the daemon on this machine, which uses them
   for this answer only and stores none of them; with a semantic layer, up to 16 of its words also go to the
   embedder, as a search does. `AV_HOOK_PROMPT_SECS=0` turns the hook off.
 - `av search` searches the repo's records for every word of the query. When no record has them
@@ -2377,7 +2377,7 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   route's `home` field), else `(task <id>)`.
 - The `session-start` hook prints that pack and one line asking the agent to record what the next
   agent should know before its final message; the `prompt` hook (Claude Code, Codex) adds what was
-  recorded about the message you just sent; the `pre-read` hook shows what was recorded about
+  recorded about the message you just sent, when the daemon is on this machine; the `pre-read` hook shows what was recorded about
   the file being opened, each record once per conversation. All three send everything again after a
   compaction or `/clear`. The `stop` hook asks once per session, with one line, for the session's
   decisions and dead ends when a file of the checkout changed or a commit was made since the session
@@ -4258,7 +4258,7 @@ opens with a warning naming the culprit merge.
   Claude Code must read a file before it edits it, so a body in the pack is paid for twice (bench/README.md,
   "Haiku runs"). `--no-map` leaves out the repo layout and `--max-code N` keeps the N best code items (each
   item named is a file the agent may open; `GET /v1/tasks/{id}/context?map=false&max_code=N`). `UserPromptSubmit`
-  adds, outside a task, what is recorded about the message you sent ([Memory without a task](#memory-without-a-task)). `PreToolUse` on `Read|Edit|MultiEdit|NotebookEdit` adds what other tasks recorded about that file (decisions, dead
+  adds, outside a task and with the daemon on this machine, what is recorded about the message you sent ([Memory without a task](#memory-without-a-task)). `PreToolUse` on `Read|Edit|MultiEdit|NotebookEdit` adds what other tasks recorded about that file (decisions, dead
   ends, notes; at most 400 tokens, each record once per session and never one the pack already sent; once per
   session it ends with how a wrong one is corrected, `av record --supersedes <id>`) as
   `additionalContext`, so the why arrives when the file is opened instead of up front

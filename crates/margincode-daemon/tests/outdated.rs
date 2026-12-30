@@ -97,3 +97,16 @@ async fn own_corrected_and_unnamed_notes_are_not_told() {
     let told = write(&e, &t, &[(UTIL, NEW_UTIL), (GREETER, NEW_GREETER)]).await;
     assert!(told.is_empty(), "{told:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_put_back_as_it_was_uses_the_name_again() {
+    let e = env().await;
+    noted(&e, "Tidy names", UTIL, NOTE).await;
+    let t = start_task(&e, "Rename the helper").await;
+    let greeter = std::fs::read_to_string(ws_dir(&e, &t).join(GREETER)).unwrap();
+    let both = [(UTIL, NEW_UTIL), (GREETER, NEW_GREETER)];
+    assert_eq!(write(&e, &t, &both).await.len(), 1);
+    assert!(write(&e, &t, &[(GREETER, &greeter)]).await.is_empty());
+    let told = write(&e, &t, &[(GREETER, NEW_GREETER)]).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+}

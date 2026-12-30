@@ -52,6 +52,7 @@ pub(crate) struct Live {
     edits: Vec<Edit>,
     /// What each listener last heard, by subject, so it is said once.
     said: HashMap<String, (Instant, HashMap<String, BTreeSet<String>>)>,
+    pub(crate) searched: crate::outdated::Searched,
 }
 
 /// Something to say: `what` is new to its listener, or it is not said again.
@@ -155,7 +156,7 @@ impl Live {
     }
 }
 
-fn live(st: &AppState) -> MutexGuard<'_, Live> {
+pub(crate) fn live(st: &AppState) -> MutexGuard<'_, Live> {
     st.live.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -598,8 +599,8 @@ async fn outdated_notes(
                 text: format!(
                     "your change removed {} from the project, and {rec} still tells other agents: \
                      \"{}\". If your change makes that note out of date, correct it: `av record \
-                     --kind {} --supersedes {rec} --summary \"...\"`. If the note is right, look at your \
-                     change again.",
+                     --kind {} --supersedes {rec} --summary \"...\"`. If the note still holds, check \
+                     that your change does not break what it says.",
                     list(&names),
                     one_line(&o.record.summary),
                     o.record.kind.as_str(),

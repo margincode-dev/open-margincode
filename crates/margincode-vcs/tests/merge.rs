@@ -774,8 +774,9 @@ async fn a_store_where_only_gits_main_moved_takes_merges_again() {
 async fn a_commit_somebody_put_on_gits_main_is_not_dropped() {
     let e = env().await;
     let h1 = e.task("t1", &[("c.py", "c = 3\n")]).await;
+    let h2 = e.task("t2", &[("d.py", "d = 4\n")]).await;
     let git_dir = e.store.path().join("demo/git");
-    let tree = format!("{}^{{tree}}", e.main.0);
+    let tree = format!("{}^{{tree}}", h2.0);
     let args = ["commit-tree", &tree, "-p", &e.main.0, "-m", "theirs"];
     let theirs = git(&git_dir, &args);
     git(&git_dir, &["update-ref", "refs/heads/main", &theirs]);
@@ -790,4 +791,5 @@ async fn a_commit_somebody_put_on_gits_main_is_not_dropped() {
     vcs.advance_trunk("demo", &url, "main").await.unwrap();
     assert_eq!(vcs.trunk("demo").await.unwrap().0, theirs);
     merged(vcs.merge_task("demo", "t1", &h1, "merge t1").await.unwrap());
+    assert_eq!(e.main_file("d.py").await, "d = 4\n");
 }

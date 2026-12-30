@@ -60,7 +60,9 @@ changed by `av`. When a server on another machine holds the project, a task's co
 `.env`, are not copied. If your agent starts a task, its changes in that task's folder are saved too.
 
 **What its hooks see.** Your agent runs `av` when a session starts, when it opens or edits a file, when
-it finishes, and when the session ends. `av` then learns which file it was. When your agent uses the web, downloads something with a shell
+it finishes, and when the session ends. `av` then learns which file it was. Claude Code and Codex also run it when
+you send a message: outside a task, `av` looks for notes about the message's first 2,000 characters, and keeps none
+of them (`AV_HOOK_PROMPT_SECS=0` turns that off). When your agent uses the web, downloads something with a shell
 command or uses another tool server (MCP), the hook notes only that it did, and the name of that server's tool: not
 the address, the command or the result. A check run with `av validate` is different, see
 [below](#if-you-connect-to-margincode-cloud). If a task changed code and
@@ -99,6 +101,9 @@ your computer:
   for the folder, so that two agents on the same code can be told of each other, and that id once more when the
   conversation ends;
 - there too: when your agent opens or is about to edit a file with nothing uncommitted, a mark that says so;
+- there too, outside a task: **the first 2,000 characters of each message you send in Claude Code or Codex**, to find
+  the notes about it. They are not stored; up to 16 of the words go on to the service that searches by meaning.
+  `AV_HOOK_PROMPT_SECS=0` turns this off;
 - in a task: the code changes, and the draft note described above;
 - in a task: **the checks your agent runs with `av validate`**, which is how it shows that its tests pass: the
   command as it was typed, whether it passed, and the last 20 lines it printed. The same goes for the checks your

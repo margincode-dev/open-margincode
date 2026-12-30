@@ -601,6 +601,15 @@ async fn failed_init_leaves_nothing_behind_so_a_retry_works() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_tag_named_like_the_default_branch_does_not_stop_an_import() {
+    let src = fixture_git_repo();
+    git(src.path(), &["tag", "main"]);
+    let e = env_of(src).await;
+    let task = e.vcs.create_workspace("demo", "t").await.unwrap();
+    assert_eq!(task.base_change, e.main);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn list_repos_names_every_imported_repo_sorted() {
     let e = env().await;
     let other = fixture_git_repo();

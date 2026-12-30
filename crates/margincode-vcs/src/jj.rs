@@ -632,7 +632,9 @@ impl Inner {
                 &git_dir.to_string_lossy(),
             ],
         )?;
-        let trunk = git_cmd(&git_dir, &["symbolic-ref", "--short", "HEAD"])?;
+        // not `--short`: beside a tag of the same name git answers `heads/main`
+        let head = git_cmd(&git_dir, &["symbolic-ref", "HEAD"])?;
+        let trunk = head.strip_prefix("refs/heads/").unwrap_or(&head).to_owned();
         check_size(&git_dir, "HEAD")?;
 
         let (_ws, repo_ro) = block_on(Workspace::init_external_git(

@@ -3145,6 +3145,42 @@ fn install_sh_keeps_a_command_the_person_added_to_an_av_hook_entry() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn install_sh_writes_through_a_link_and_keeps_the_mode_and_the_first_backup() {
+    use std::os::unix::fs::PermissionsExt;
+    if Command::new("jq").arg("--version").output().is_err() {
+        eprintln!("jq not installed; skipping");
+        return;
+    }
+    let home = TempDir::new().unwrap();
+    let dotfile = home.path().join("dotfiles-settings.json");
+    let before = r#"{"model": "keep-me"}"#;
+    std::fs::write(&dotfile, before).unwrap();
+    std::fs::set_permissions(&dotfile, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::create_dir(home.path().join(".claude")).unwrap();
+    let path = home.path().join(".claude/settings.json");
+    std::os::unix::fs::symlink(&dotfile, &path).unwrap();
+    for _ in 0..2 {
+        let o = Command::new("bash")
+            .arg(repo_root().join("integrations/claude-code/install.sh"))
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", err(&o));
+    }
+    assert!(path.is_symlink());
+    let text = std::fs::read_to_string(&dotfile).unwrap();
+    assert!(
+        text.contains("keep-me") && text.contains("av-hooks"),
+        "{text}"
+    );
+    let mode = std::fs::metadata(&dotfile).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let kept = std::fs::read_to_string(path.with_extension("json.bak")).unwrap();
+    assert_eq!(kept, before);
+}
+
 #[test]
 fn install_sh_sets_the_stop_hook_timeout_above_the_keep_busy_wait() {
     if Command::new("jq").arg("--version").output().is_err() {

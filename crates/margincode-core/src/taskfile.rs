@@ -1,6 +1,8 @@
 //! `.av-task`: written into a task's workspace so later commands (from any subdirectory) know the
 //! task. The daemon and the CLI share this one definition.
 
+use std::fs::File;
+use std::io::{Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -178,16 +180,36 @@ fn is_zero(n: &u32) -> bool {
 
 pub fn find(start: &Path) -> Option<(PathBuf, TaskFile)> {
     start.ancestors().find_map(|dir| {
-        let text = std::fs::read_to_string(dir.join(NAME)).ok()?;
-        Some((dir.to_path_buf(), serde_json::from_str(&text).ok()?))
+        let mut file = File::open(dir.join(NAME)).ok()?;
+        // hooks run side by side; a file system without locks is read as it comes
+        let _ = file.lock_shared();
+        Some((dir.to_path_buf(), read(&mut file)?))
     })
 }
 
+fn read(file: &mut File) -> Option<TaskFile> {
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
 pub fn write(dir: &Path, tf: &TaskFile) -> std::io::Result<()> {
-    std::fs::write(
-        dir.join(NAME),
-        serde_json::to_string(tf).expect("serializable"),
-    )
+    let mut file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(NAME))?;
+    let _ = file.lock();
+    put(&mut file, tf)
+}
+
+/// Over what is there, then cut to length: emptied first, a full disk would leave it empty. Not
+/// through a file beside it, which a snapshot could take.
+fn put(file: &mut File, tf: &TaskFile) -> std::io::Result<()> {
+    let text = serde_json::to_string(tf).expect("serializable");
+    file.rewind()?;
+    file.write_all(text.as_bytes())?;
+    file.set_len(text.len() as u64)
 }
 
 /// Applies `change` to the file in `dir` as it is now, and writes it, only while it still holds
@@ -196,24 +218,26 @@ pub fn write(dir: &Path, tf: &TaskFile) -> std::io::Result<()> {
 /// For a process that read the file earlier and keeps its own fields there (the hooks' session,
 /// debounce stamp and counts): writing back its copy would undo a claim made since, and the new
 /// owner would be refused as "claim lost". A file that changed hands, or is gone or unreadable,
-/// is left alone. A claim that lands between this read and the write is still lost; that window
-/// is one small file's read and write.
+/// is left alone.
 pub fn update(
     dir: &Path,
     held: &TaskFile,
     change: impl FnOnce(&mut TaskFile),
 ) -> std::io::Result<bool> {
-    let Ok(text) = std::fs::read_to_string(dir.join(NAME)) else {
-        return Ok(false);
+    let mut file = match File::options().read(true).write(true).open(dir.join(NAME)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
     };
-    let Ok(mut now) = serde_json::from_str::<TaskFile>(&text) else {
+    let _ = file.lock();
+    let Some(mut now) = read(&mut file) else {
         return Ok(false);
     };
     if now.task != held.task || now.generation != held.generation {
         return Ok(false);
     }
     change(&mut now);
-    write(dir, &now)?;
+    put(&mut file, &now)?;
     Ok(true)
 }
 
@@ -243,6 +267,33 @@ mod tests {
         let now = find(&d).unwrap().1;
         assert_eq!((now.session.as_str(), now.continues), ("s2", 3));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The hooks of parallel tool calls, and of two sessions in one workspace, run at once.
+    #[test]
+    fn hooks_at_the_same_time_leave_a_whole_file_and_every_count() {
+        let d = dir("together");
+        let held = TaskFile::new("t".into(), "s1".into(), 1);
+        write(&d, &held).unwrap();
+        const EACH: u32 = 300;
+        let missed = std::thread::scope(|s| {
+            for words in [None, Some("w".repeat(4000))] {
+                let (d, held) = (&d, &held);
+                s.spawn(move || {
+                    for _ in 0..EACH {
+                        let _ = update(d, held, |tf| {
+                            tf.continues += 1;
+                            tf.draft_text = words.clone();
+                        });
+                    }
+                });
+            }
+            let reader = s.spawn(|| (0..4 * EACH).filter(|_| find(&d).is_none()).count());
+            reader.join().unwrap()
+        });
+        let left = find(&d).map(|(_, tf)| tf.continues);
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!((missed, left), (0, Some(2 * EACH)));
     }
 
     #[test]

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **On a Mac, the line from a board opens your tool.** Claude Code, Codex and Grok Build stopped the moment `av start`
+  opened them after `curl … | sh`: they were given `/dev/tty`, which macOS cannot watch. They now get the terminal by
+  its own name.
+- **`av.exe` starts on a computer without Microsoft's Visual C++ package.** It ended without a word. The installer now
+  also says so when it meets an older `av.exe` there.
+- **On Windows, sessions of Cursor and Grok Build start with your project's notes.** Both run hooks in PowerShell
+  there, and `av` had written them for another shell, so none ran. Run `av init --for cursor` (or `--for grok`) once
+  after the update. The hooks that `--cursor-project` puts into a repository now work on Windows, macOS and Linux
+  alike.
+- **On Windows, `claude` still works the next day.** When `av start` installs Claude Code for you, its folder was not
+  in your `PATH`, and a new terminal did not know `claude`. `av` now adds that folder and says so.
+- **A missing Codex or Grok Build is installed with the line your board shows.** `av start` named an `npm` command for
+  Codex, which needs Node, and an older address for Grok Build.
+- **`av start` finds the project you already have.** A new terminal opens in your home folder, and `av` then made a
+  second copy there, without your data files and `.env`. It now looks for the project first in the folders people
+  keep projects in, such as `Documents/GitHub`, and shows the one it found before it asks. When there are several,
+  it names them and changes nothing.
+- **The Homebrew instructions work again.** A newer Homebrew refuses a tap until you run
+  `brew trust margincode-dev/open-margincode`; the README and the install page now say so.
+
 Notes about what you ask, the moment you ask it, and four things a first-time user ran into. Run `av init` in your
 project once after the update: it adds two hooks, for your messages and for the end of a session (Codex asks you to
 trust them in `/hooks`; the Claude Code plugin brings both, and the Hermes plugin the second, with their own update).
@@ -38,6 +58,32 @@ your own daemon, that is only the one you set up, if any.
   a value given to a name such as `password`, `secret`, `token` or `api_key` is refused too, and blanked in the
   output of checks. Prose, `password = input()`, `token=$TOKEN` and `<your-password>` pass, and so does a lower-case
   word without a digit, as in `password=required`. `AV_RECORD_SECRET_CHECK=off` turns the check off, as before.
+- **Codex can save what it learned.** av asked it to run `av record` in its shell, and Codex's sandbox blocks that:
+  `cannot reach the Margincode daemon … Operation not permitted … Start one with av up`, with the daemon running. A
+  Codex session is now asked to use av's own tool, which works there, and that error says that a sandbox is in the way.
+- **Claude Code asks you once whether it may save notes, not at every session's end.** It asked about each
+  `av record`, with "A quote after an opening brace in this command can't be checked before it runs" and no way to say
+  "don't ask again". It now saves with av's own tool, where that answer is on offer.
+- **Claude Code says what it waits for.** After `av submit` in a task it showed a bare "running Stop hooks" for up to
+  ten minutes. It now says that av waits for an answer or the next task, and that Esc ends the wait.
+- **A server with no room says so in plain words.** `av start` printed the name of a server setting to the person whose
+  project did not fit.
+- **Grok Build gets your project's notes.** It never did: av took Grok for Antigravity and answered in the wrong form,
+  and Grok shows its model nothing of what a hook says when a session starts. The notes now come with the first tool
+  call, once per session, and Grok is asked at the end for what it learned. You saw
+  `stop hook … failed, ignored: unknown decision value 'continue'`, and `av doctor` said that Antigravity had got notes.
+- **Grok's "Hooks loaded with 15 errors" counts fewer of them.** Grok reads Claude Code's and Cursor's hooks too and counts
+  what it does not know. `av init` leaves out one field that is only for Windows, and says that the rest is harmless.
+- **Gemini CLI starts with the project's notes and is asked for its own.** `av init --for gemini` connected the av
+  tools and no hooks, so a new session knew nothing of the project and was never asked what it learned. Run
+  `av init --for gemini` once more; `av doctor` says so too.
+- **Hermes Agent counts as itself.** What it saved with `av record` in its terminal was signed `agent`, and `av doctor`
+  said "no agent on this computer is connected" while its plugin worked. Notes are now signed `hermes`, and
+  `av doctor` says when Hermes last got notes.
+- **Claude Code's notebook edits count.** Its tool for `.ipynb` files was not among those av's hooks watch, so in a task
+  such an edit was not saved before the end of the turn. Run `av init --for claude` once more, or update the plugin.
+- **`av start` opens OpenCode with its first job.** It told you to open OpenCode and paste the job yourself. OpenCode
+  2.7 can be opened with a prompt; for an older one it still says to paste it.
 
 ## 0.0.17 (2026-12-28)
 

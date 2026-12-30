@@ -63,6 +63,10 @@ patch text, and `av hook` takes the paths from its `*** Update File:`, `*** Add 
 finds the task, so a session that a Stop hook handed a task in another workspace checkpoints that
 one. The hooks run unnamed, as Claude Code's do: the Stop hook asks for work as the task's owner.
 
+**Records.** Codex's default sandbox (`workspace-write`) gives the shell no network, this computer's
+own addresses included, so `av record` fails there. The start pack and the Stop hook ask for the MCP
+tool `record` in Codex, which runs outside the sandbox.
+
 Codex also has `[hooks]` in `config.toml`; av writes only `hooks.json` (Codex warns when one config
 folder has both). It also runs the program in `notify = [...]` after each turn, which av does not use.
 

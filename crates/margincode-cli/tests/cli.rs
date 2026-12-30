@@ -15246,6 +15246,38 @@ fn login_goes_on_waiting_while_the_server_restarts() {
 }
 
 #[test]
+fn a_login_that_waits_keeps_what_another_one_stored_meanwhile() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    // after `slow_down` the first waits 5 s
+    let slow = login_server(vec![
+        (400, r#"{"error":"slow_down"}"#.into()),
+        granted(&d.url),
+    ]);
+    let quick = login_server(vec![granted(&d.url)]);
+    let home = TempDir::new().unwrap();
+    let (_a, one) = own_repo_named("one", "one.md");
+    let (_b, two) = own_repo_named("two", "two.md");
+    let login = |repo: &Path, s: &LoginServer| {
+        let mut av = av_signed_command(home.path(), repo, &[], &["login", &s.url, "--no-claude"]);
+        av.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = login(&one, &slow);
+    while slow.seen("POST /auth/cli/token").is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    ok(login(&two, &quick).wait_with_output().unwrap());
+    ok(first.wait_with_output().unwrap());
+    let bound = &credentials(home.path()).unwrap()["repos"];
+    for repo in [&one, &two] {
+        let root = repo.canonicalize().unwrap();
+        assert_eq!(bound[root.to_str().unwrap()], d.url.as_str(), "{bound}");
+    }
+}
+
+#[test]
 fn login_at_a_daemon_without_sign_in_points_to_av_token() {
     for d in [start_daemon(), start_daemon_with(Some("sekrit"))] {
         let home = TempDir::new().unwrap();

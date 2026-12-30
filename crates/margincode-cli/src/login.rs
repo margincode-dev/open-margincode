@@ -832,7 +832,10 @@ pub fn login(args: LoginArgs) -> Result<()> {
                 println!("Pick the workspace {workspace} there.");
             }
             println!("Approve it only if you started this login. Waiting...");
-            keep(&mut creds, &base, wait_for_token(&issuer, &start)?)?
+            let granted = wait_for_token(&issuer, &start)?;
+            // another `av` may have changed it during the wait
+            creds = load(&file)?.unwrap_or_default();
+            keep(&mut creds, &base, granted)?
         }
     };
     println!(

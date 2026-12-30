@@ -3034,6 +3034,59 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// A limit on the size of a file stands in for a full disk: the write stops half way.
+#[cfg(unix)]
+#[test]
+fn a_disk_that_is_full_leaves_the_persons_settings_as_they_were() {
+    use std::os::unix::process::CommandExt;
+    let d = start_daemon();
+    let home = TempDir::new().unwrap();
+    std::fs::create_dir(home.path().join(".claude")).unwrap();
+    let path = home.path().join(".claude/settings.json");
+    // from an earlier time, so av makes no new one
+    std::fs::write(path.with_extension("json.bak"), "{}").unwrap();
+    let rule = |i| format!("Bash(tool-{i}:*)");
+    let allow: Vec<String> = (0..150).map(rule).collect();
+    let mine = serde_json::json!({"permissions": {"allow": allow}}).to_string();
+    let init = |limit: libc::rlim_t| {
+        let mut cmd = av_command(&d.url, &d.src);
+        cmd.env("HOME", home.path()).args([
+            "init",
+            "--name",
+            "demo",
+            "--no-seed",
+            "--for",
+            "claude",
+        ]);
+        // SAFETY: both only set how this child process is run
+        unsafe {
+            cmd.pre_exec(move || {
+                let most = libc::rlimit {
+                    rlim_cur: limit,
+                    rlim_max: limit,
+                };
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                libc::setrlimit(libc::RLIMIT_FSIZE, &most);
+                Ok(())
+            });
+        }
+        cmd.output().unwrap()
+    };
+    std::fs::write(&path, &mine).unwrap();
+    let o = init(4096);
+    assert!(!o.status.success());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
+    assert!(err(&o).contains("nothing changed"), "{}", err(&o));
+    let left: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+    ok(init(libc::RLIM_INFINITY));
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.contains("av hook stop") && written.contains("tool-149"),
+        "{written}"
+    );
+}
+
 #[test]
 fn install_sh_merges_both_hooks_and_is_idempotent() {
     if Command::new("jq").arg("--version").output().is_err() {

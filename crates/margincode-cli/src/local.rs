@@ -1311,7 +1311,7 @@ pub fn install_cursor_hooks(cursor_dir: &Path, agent: &str, shared: bool) -> Res
     }
     let text = serde_json::to_string_pretty(&doc).expect("serializable") + "\n";
     if tracked_by_git(&path) {
-        std::fs::write(&path, &text)
+        agents::write_into(&path, &text)
             .map_err(|e| local(format!("cannot write {}: {e}", path.display())))?;
     } else {
         agents::write_with_backup(&path, &text)?;

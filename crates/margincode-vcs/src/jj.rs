@@ -175,7 +175,7 @@ impl JjVcs {
     }
 
     /// Tests only: `hook(slug)` runs just before a create, restore or widen writes that
-    /// workspace's files. Set before the `JjVcs` is cloned or used.
+    /// workspace's files, and half way through a snapshot of a replaced folder. Set before the `JjVcs` is cloned or used.
     #[doc(hidden)]
     pub fn with_write_hook(mut self, hook: impl Fn(&str) + Send + Sync + 'static) -> Self {
         Arc::get_mut(&mut self.inner)
@@ -836,14 +836,16 @@ impl Inner {
             .clone();
         let mut wc_commit = ro.store().get_commit(&wc_id).map_err(verr)?;
         let none = ro.store().empty_merged_tree();
-        let on_disk = ws.working_copy().tree().map_err(verr)?;
+        let on_disk = ws.working_copy().tree().map_err(verr)?.clone();
         if on_disk.tree_ids() == none.tree_ids() && wc_commit.tree().tree_ids() != none.tree_ids() {
             // `write_files` stopped half way: what it did not write is not deleted
             block_on(ws.check_out(ro.op_id().clone(), None, &wc_commit)).map_err(verr)?;
         }
         let mut locked = block_on(ws.start_working_copy_mutation()).map_err(verr)?;
-        if let Some(tree) = without_replaced_folders(&wc_commit.tree(), &dir)? {
+        // the tree the files are from: a daemon killed before `finish` below finds it again
+        if let Some(tree) = without_replaced_folders(&on_disk, &dir)? {
             (ro, wc_commit) = set_wc_tree(&ro, &name, &wc_commit, tree)?;
+            self.before_write(slug);
             block_on(locked.locked_wc().reset(&wc_commit)).map_err(verr)?;
         }
         if Self::task_workspace(slug).is_ok() {

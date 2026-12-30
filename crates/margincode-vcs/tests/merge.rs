@@ -276,7 +276,7 @@ async fn a_folder_replaced_by_a_file_can_be_settled_by_writing_the_file() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn what_takes_the_place_of_a_folder_with_a_conflict_is_kept() {
-    let e = env().await;
+    let e = env_with(|v| v.with_write_hook(stop_at("file", 2))).await;
     let h1 = e
         .task("t1", &[("pkg/b.py", "def b():\n    return 3\n")])
         .await;
@@ -293,6 +293,8 @@ async fn what_takes_the_place_of_a_folder_with_a_conflict_is_kept() {
 
     e.write("file", "pkg", "one file now\n");
     std::os::unix::fs::symlink("a.py", e.ws.path().join("demo/link/pkg")).unwrap();
+    // jj takes two steps here: killed between them, the file is found again
+    let _ = e.vcs.snapshot("demo", "file").await;
     for slug in ["link", "file"] {
         let head = e.vcs.snapshot("demo", slug).await.unwrap();
         let files = e.vcs.list_files("demo", &head).await.unwrap();

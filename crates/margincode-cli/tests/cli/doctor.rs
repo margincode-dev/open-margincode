@@ -225,6 +225,12 @@ fn half_a_setup_a_tool_never_connected_and_a_config_it_cannot_read_are_told_apar
     std::fs::remove_file(home.path().join(".cursor/hooks.json")).unwrap();
     std::fs::write(home.path().join(".gemini/config/mcp_config.json"), "{ nope").unwrap();
     std::fs::create_dir_all(home.path().join(".grok")).unwrap();
+    // as an av before 0.0.18 left it: the av tools and no hooks
+    let gemini = home.path().join(".gemini/settings.json");
+    let mut settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&gemini).unwrap()).unwrap();
+    settings.as_object_mut().unwrap().remove("hooks").unwrap();
+    std::fs::write(&gemini, settings.to_string()).unwrap();
 
     let o = doctor(home.path(), &repo);
     assert!(!o.status.success(), "{}", out(&o));
@@ -236,6 +242,11 @@ fn half_a_setup_a_tool_never_connected_and_a_config_it_cannot_read_are_told_apar
     );
     let antigravity = about(&said, "Antigravity");
     assert!(antigravity.contains("mcp_config.json"), "{said}");
+    let gemini = about(&said, "Gemini CLI");
+    assert!(
+        gemini.starts_with("!!") && gemini.contains("hooks"),
+        "{said}"
+    );
     let grok = about(&said, "Grok Build");
     assert!(
         grok.starts_with("--") && grok.contains("--for grok"),

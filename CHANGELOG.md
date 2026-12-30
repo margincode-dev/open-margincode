@@ -39,6 +39,9 @@ the conversation's id, so that others stop hearing of its edits.
   `stop hook … failed, ignored: unknown decision value 'continue'`, and `av doctor` said that Antigravity had got notes.
 - **Grok's "Hooks loaded with 15 errors" is down to 8.** Grok reads Claude Code's and Cursor's hooks too and counts
   what it does not know. `av init` leaves out one field that is only for Windows, and says that the rest is harmless.
+- **Gemini CLI starts with the project's notes and is asked for its own.** `av init --for gemini` connected the av
+  tools and no hooks, so a new session knew nothing of the project and was never asked what it learned. Run
+  `av init --for gemini` once more; `av doctor` says so too.
 
 ## 0.0.17 (2026-12-28)
 

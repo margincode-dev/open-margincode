@@ -733,7 +733,10 @@ pub(crate) fn wire(
                 }
             }
             Agent::Gemini => {
-                agents::install_gemini(&path, &mcp_url, named.unwrap_or("gemini"), entry_token)?
+                let name = named.unwrap_or("gemini");
+                install_gemini_hooks(&path, name)?;
+                println!("Gemini CLI hooks: {}", path.display());
+                agents::install_gemini(&path, &mcp_url, name, entry_token)?
             }
             Agent::Cursor => {
                 let name = named.unwrap_or("cursor");
@@ -1197,6 +1200,44 @@ fn antigravity_hooks_without_ours(path: &Path) -> Result<agents::Undo> {
     Ok(agents::json_undo(&v))
 }
 
+/// av's hooks in Gemini CLI's `settings.json`, beside other hooks and keys, with a `.bak`:
+/// `SessionStart` (the pack) and `AfterAgent`, its end of a turn, which takes Claude Code's `Stop`
+/// answer (its docs/hooks/reference.md). Its timeouts are in milliseconds, and it shows the `name`
+/// while a hook runs. `AV_AGENT` gives the hook the name the MCP entry gives the session.
+pub fn install_gemini_hooks(path: &Path, agent: &str) -> Result<()> {
+    let entry = |sub: &str| {
+        json!({ "hooks": [{
+            "type": "command",
+            "name": format!("av {sub}"),
+            "command": gemini_hook_cmd(sub, agent, cfg!(windows)),
+            "timeout": crate::hook::timeout_secs(sub).saturating_mul(1000),
+        }] })
+    };
+    merge_hook_entries(
+        path,
+        &[
+            ("SessionStart", entry("session-start")),
+            ("AfterAgent", entry("stop")),
+        ],
+    )
+}
+
+/// Gemini CLI runs a hook with `bash -c`, and on Windows with PowerShell. It puts in the variables
+/// a command names (`$PATH`) itself, so the other has no `$env:…`.
+fn gemini_hook_cmd(sub: &str, agent: &str, win: bool) -> String {
+    if win {
+        return format!(
+            "if (Get-Command av -ErrorAction SilentlyContinue) {{ Set-Item env:AV_AGENT '{}'; av hook \
+             {sub} }}; exit 0",
+            agent.replace('\'', "''")
+        );
+    }
+    finding_av(format!(
+        "command -v av >/dev/null 2>&1 && AV_AGENT={} av hook {sub}; exit 0",
+        crate::hook::sh_quote(agent)
+    ))
+}
+
 /// av's hooks in `hooks.json` of Codex's config dir (`$CODEX_HOME`, default `~/.codex`),
 /// beside other tools' hooks, with a `.bak`. Codex runs `command` with `$SHELL -lc` and
 /// `commandWindows` with `cmd /C`. It reads files through its shell tool, so the pre-read hook
@@ -1409,12 +1450,35 @@ fn strip_our_hooks_file(path: &Path) -> Result<()> {
     agents::apply_undo(path, &hooks_without_ours(path)?)
 }
 
-/// Without our hook commands: an entry, event list or `hooks` object left empty by that goes
-/// too, and the file when nothing else is left. Another command in an entry of ours stays.
+/// Without our hook commands ([`take_our_hooks`]), and no file when nothing else is left.
 fn hooks_without_ours(path: &Path) -> Result<agents::Undo> {
     let mut settings = agents::read_json_object(path)?;
-    let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
+    if !take_our_hooks(&mut settings) {
         return Ok(agents::Undo::Unchanged);
+    }
+    Ok(agents::json_undo(&settings))
+}
+
+/// Gemini CLI has its hooks and its MCP servers in one file.
+fn gemini_without_ours(path: &Path) -> Result<agents::Undo> {
+    let mut settings = agents::read_json_object(path)?;
+    let hooks = take_our_hooks(&mut settings);
+    if !agents::remove_server(&mut settings, &["mcpServers"]) && !hooks {
+        return Ok(agents::Undo::Unchanged);
+    }
+    Ok(agents::json_undo(&settings))
+}
+
+/// Whether the settings file at `path` runs a hook of av's.
+pub(crate) fn has_hooks(path: &Path) -> bool {
+    agents::read_json_object(path).is_ok_and(|mut settings| take_our_hooks(&mut settings))
+}
+
+/// Takes our hook commands out of `settings`: an entry, event list or `hooks` object left empty
+/// by that goes too. Another command in an entry of ours stays. Returns whether there was one.
+fn take_our_hooks(settings: &mut Value) -> bool {
+    let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return false;
     };
     let mut changed = false;
     hooks.retain(|_, list| {
@@ -1436,16 +1500,13 @@ fn hooks_without_ours(path: &Path) -> Result<agents::Undo> {
         });
         before == entries.len() || !entries.is_empty()
     });
-    if !changed {
-        return Ok(agents::Undo::Unchanged);
-    }
-    if hooks.is_empty() {
+    if changed && hooks.is_empty() {
         settings
             .as_object_mut()
             .expect("an object")
             .retain(|k, _| k != "hooks");
     }
-    Ok(agents::json_undo(&settings))
+    changed
 }
 
 /// The scripts `integrations/claude-code/install.sh` copies into `~/.claude/av-hooks/`.
@@ -1529,7 +1590,15 @@ pub fn plan_uninstall(
                     });
                 }
             }
-            Agent::Gemini | Agent::Cursor | Agent::McpJson => {
+            Agent::Gemini => {
+                let undo = gemini_without_ours(&path);
+                steps.push(Step {
+                    path,
+                    what: "av's hooks and MCP server `av`",
+                    undo,
+                });
+            }
+            Agent::Cursor | Agent::McpJson => {
                 if agent == Agent::Cursor {
                     let hooks_path = path
                         .parent()
@@ -2565,7 +2634,10 @@ mod tests {
                 // false, and no hooks file, when Claude's settings already load av's hooks
                 install_grok_hooks(home, None).unwrap();
             }
-            Agent::Gemini => agents::install_gemini(&path, URL, "gemini", Some("t0k3n")).unwrap(),
+            Agent::Gemini => {
+                install_gemini_hooks(&path, "gemini").unwrap();
+                agents::install_gemini(&path, URL, "gemini", Some("t0k3n")).unwrap();
+            }
             Agent::Cursor => {
                 agents::install_url_server(&path, URL, "cursor", Some("t0k3n")).unwrap();
                 install_cursor_hooks(path.parent().unwrap(), "cursor", false).unwrap();
@@ -3132,6 +3204,42 @@ mod tests {
         assert!(after.get("av").is_none(), "{after}");
         assert!(after["other"]["Stop"].is_array(), "{after}");
         assert_eq!(uninstall_in(home.path(), &[Agent::Antigravity], false), 0);
+    }
+
+    #[test]
+    fn gemini_hooks_are_in_its_settings_with_timeouts_in_milliseconds() {
+        let home = tempfile::tempdir().unwrap();
+        let path = config(home.path(), Agent::Gemini);
+        let before = json!({"theme": "dark", "hooks": {"SessionStart": [{"hooks": [
+            {"type": "command", "command": "echo hi", "timeout": 5000}]}]}});
+        write(&path, &before.to_string());
+        assert!(!has_hooks(&path));
+        for _ in 0..2 {
+            init_files(home.path(), Agent::Gemini);
+            let v = read_json(&path);
+            assert_eq!(v["theme"], "dark");
+            assert!(v["mcpServers"]["av"].is_object(), "{v}");
+            let start = v["hooks"]["SessionStart"].as_array().unwrap();
+            assert_eq!(start.len(), 2, "the other hook, and av's once: {v}");
+            let ours = &start[1]["hooks"][0];
+            let command = ours["command"].as_str().unwrap();
+            assert!(command.contains("av hook session-start"), "{command}");
+            assert_eq!(ours["timeout"], 65_000);
+            let stop = &v["hooks"]["AfterAgent"][0]["hooks"][0];
+            assert!(stop["command"].as_str().unwrap().contains("av hook stop"));
+            assert_eq!(stop["timeout"], crate::hook::stop_timeout_secs() * 1000);
+        }
+        assert!(
+            gemini_hook_cmd("stop", "gemini", false).contains("AV_AGENT='gemini' av hook stop")
+        );
+        assert_eq!(
+            gemini_hook_cmd("stop", "ann's", true),
+            "if (Get-Command av -ErrorAction SilentlyContinue) { Set-Item env:AV_AGENT 'ann''s'; \
+             av hook stop }; exit 0"
+        );
+        assert!(has_hooks(&path));
+        assert_eq!(uninstall_in(home.path(), &[Agent::Gemini], false), 1);
+        assert_eq!(read_json(&path), before);
     }
 
     /// Another tool's hooks in Codex's hooks file, as a memory plugin installs them.

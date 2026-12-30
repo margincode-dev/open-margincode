@@ -140,7 +140,7 @@ av repo add myrepo /import/myrepo                              # path inside the
 
 | | Margincode | Claude Code memory | claude-mem | Beads | Entire | `NOTES.md` by hand |
 |---|---|---|---|---|---|---|
-| Agents from other vendors share it | yes: an MCP server for any client; hooks for Claude Code, Codex, Grok Build and Cursor, a hooks plugin for OpenCode and Hermes Agent; MCP only for Gemini CLI and Antigravity | `CLAUDE.md` can be an `AGENTS.md` other agents read; auto memory is Claude Code's and machine-local | yes: Claude Code, Codex, Cursor, OpenCode and more | yes: `bd setup` for Codex, Claude, Cursor and more | records Claude Code, Codex, Cursor and more; resuming in another agent not stated | yes, if each agent is told to read it |
+| Agents from other vendors share it | yes: an MCP server for any client; hooks for Claude Code, Codex, Grok Build, Cursor, Gemini CLI and Antigravity, a hooks plugin for OpenCode and Hermes Agent | `CLAUDE.md` can be an `AGENTS.md` other agents read; auto memory is Claude Code's and machine-local | yes: Claude Code, Codex, Cursor, OpenCode and more | yes: `bd setup` for Codex, Claude, Cursor and more | records Claude Code, Codex, Cursor and more; resuming in another agent not stated | yes, if each agent is told to read it |
 | Notes anchored to code | yes: a path or `path:Symbol`, marked when that code changes | rules scoped by path glob; auto memory not stated | not stated | not stated | to commits, by a trailer | no |
 | A wrong note is corrected or retired | yes: `av record --supersedes` | you or Claude edit or delete the files | not stated | `bd close`, `bd update`, a `supersedes` link | not stated | edit the file |
 | Brief cut to a token budget, no model call | yes: 800 tokens by default, deterministic | first 200 lines or 25 KB of `MEMORY.md`; Claude writes auto memory | a second agent writes observations and summaries; a count limit, no token budget stated | `bd prime`; no token budget stated | not stated | no: the agent reads the whole file |
@@ -4325,8 +4325,10 @@ opens with a warning naming the culprit merge.
   token. After `av login` or `av start` that variable is not set, so they get the login's token
   itself and their file is then readable by its owner only. Cursor's always holds the token, since
   Cursor opened from the desktop does not see a shell's variables. All four also get an `X-Av-Agent` header: the `--agent` (or `AV_AGENT`) name, else `codex`, `grok`, `gemini` or `cursor`.
-  An empty or blank config file is read as `{}`. Gemini gets no hooks: it calls `start_task`/`claim_task` and
-  `get_context` itself. Cursor gets `sessionStart` (the pack as `additional_context`),
+  An empty or blank config file is read as `{}`. Gemini gets two hooks in the same `settings.json`,
+  beside other hooks: `SessionStart` (the pack, as `additionalContext`) and `AfterAgent` (the stop check; Gemini
+  sends the reason to its model as a new prompt), each command `AV_AGENT=<name> av hook …`, with timeouts in
+  milliseconds; it calls `get_context` itself for a file's records. Cursor gets `sessionStart` (the pack as `additional_context`),
   `postToolUse` on `Write|Delete` (a checkpoint; notices as `additional_context`) and `stop` (the
   stop check as `followup_message`; `aborted` and `error` stops are let go) in `~/.cursor/hooks.json`
   (`version: 1`, flat entries, other keys and hooks kept), each command `AV_AGENT=<name> av hook

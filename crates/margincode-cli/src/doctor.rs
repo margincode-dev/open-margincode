@@ -285,6 +285,7 @@ fn tool(agent: Agent, target: &Target, cwd: &Path, reached: bool) -> Option<(boo
             }
             Ok(Undo::Unchanged) => {}
             Ok(_) if step.what == local::MCP_SERVER => {}
+            Ok(_) if agent == Agent::Gemini && !local::has_hooks(&step.path) => {}
             Ok(_) => {
                 hooks = true;
                 gone = gone.or_else(|| av_gone(&step.path));
@@ -323,7 +324,7 @@ fn tool(agent: Agent, target: &Target, cwd: &Path, reached: bool) -> Option<(boo
             ),
         ));
     }
-    if !hooks && agent != Agent::Gemini {
+    if !hooks {
         return broken("its hooks are missing, so it starts without the notes".into());
     }
     if let Some(dir) = gone {
@@ -370,9 +371,6 @@ fn tool(agent: Agent, target: &Target, cwd: &Path, reached: bool) -> Option<(boo
     };
     let check = match hook::last_notes(&tool, &target.url) {
         Some(ago) => Check::Fine(format!("{name}: last got notes {}", said_ago(ago))),
-        None if agent == Agent::Gemini => Check::Fine(format!(
-            "{name}: connected. It has no hooks, so it gets notes when it asks for them"
-        )),
         None => {
             let trust = match agent {
                 Agent::Codex => " If Codex asks about hooks, trust av's (or type /hooks).",

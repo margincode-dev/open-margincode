@@ -232,7 +232,7 @@ impl Who {
         Who {
             tool: tool_of(
                 input,
-                env("AV_HOOK_TOOL"),
+                env("AV_HOOK_TOOL").or_else(|| gemini_hook().then(|| "gemini".to_owned())),
                 grok_hook(),
                 env("CLAUDE_PROJECT_DIR").is_some(),
             ),
@@ -251,7 +251,8 @@ impl Who {
 }
 
 /// Which agent tool runs the hook: `AV_HOOK_TOOL` when an integration names itself (OpenCode's
-/// plugin), else Antigravity's or Cursor's payload, Grok's environment, Codex's `turn_id`
+/// plugin) or Gemini CLI's environment, else Antigravity's or Cursor's payload, Grok's
+/// environment, Codex's `turn_id`
 /// (developers.openai.com/codex/hooks: a Codex-specific field on tool events), Claude Code's
 /// `CLAUDE_PROJECT_DIR` (code.claude.com/docs/en/hooks: set for every command hook) when the
 /// payload has no other host's fields, and last a `model` outside session start, which Codex
@@ -633,7 +634,8 @@ fn session_start_in(
         shown.push(person);
         lines.push(agent);
     }
-    let shows = Who::of(&input).tool.as_deref() == Some("claude-code");
+    let tool = Who::of(&input).tool;
+    let shows = tool.as_deref() == Some("claude-code");
     match offer {
         Some(offer) if shows => {
             lines.push(offer.agent);
@@ -648,11 +650,12 @@ fn session_start_in(
         lines.push(line);
     }
     match host {
-        Host::Claude if is_grok(&input) => {
+        // Gemini CLI would show plain text to the person, and not to its model
+        Host::Claude if is_grok(&input) || tool.as_deref() == Some("gemini") => {
             if !lines.is_empty() {
                 println!(
                     "{}",
-                    context_output(&input, "PreToolUse", &lines.join("\n"))
+                    context_output(&input, "SessionStart", &lines.join("\n"))
                 );
             }
         }
@@ -2585,9 +2588,13 @@ pub fn stop(client: &Client, agent: &str) {
     });
 }
 
-/// Cursor submits `followup_message` as the next user message.
+/// Cursor submits `followup_message` as the next user message. Gemini CLI prints "Agent execution
+/// blocked: " and the `systemMessage`, and then that the request failed.
 fn print_stop_continue(host: Host, reason: &str) {
     let answer = match host {
+        Host::Claude if gemini_hook() => json!({"decision": "block", "reason": reason,
+            "systemMessage": "this is no error. av asks Gemini for one more step before it stops, \
+                              such as a note of what it learned"}),
         Host::Claude => json!({"decision": "block", "reason": reason}),
         Host::Antigravity => json!({"decision": "continue", "reason": reason}),
         Host::Cursor => json!({"followup_message": reason}),
@@ -3035,6 +3042,12 @@ pub(crate) fn agent_named() -> bool {
 /// its MCP session.
 fn grok_hook() -> bool {
     std::env::var_os("GROK_HOOK_EVENT").is_some() || std::env::var_os("GROK_SESSION_ID").is_some()
+}
+
+/// Whether Gemini CLI runs this hook. Its shell does not set this, and its payload says nothing of
+/// it; it sets `CLAUDE_PROJECT_DIR` too.
+fn gemini_hook() -> bool {
+    std::env::var_os("GEMINI_SESSION_ID").is_some()
 }
 
 /// The agent CLI whose shell runs this command, by the name its MCP session has, from what each

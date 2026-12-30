@@ -46,7 +46,7 @@ The agents' settings, and only for the agents you choose with `--for`:
 |---|---|
 | Claude Code (the default) | `~/.claude/settings.json`, `~/.claude.json` |
 | Codex | `~/.codex/config.toml`, `~/.codex/hooks.json` |
-| Gemini CLI | `~/.gemini/settings.json` |
+| Gemini CLI | `~/.gemini/settings.json` (the av tools, and two hooks: at the start of a session and when the agent finishes) |
 | Cursor | `~/.cursor/mcp.json`, `~/.cursor/hooks.json` |
 | Grok Build | `~/.grok/config.toml`, `~/.grok/hooks/av.json` |
 | Antigravity | `~/.gemini/config/hooks.json`, `~/.gemini/config/mcp_config.json` |

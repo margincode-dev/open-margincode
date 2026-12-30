@@ -235,3 +235,64 @@ fn grok_is_answered_as_claude_code_is_when_it_reads_edits_and_stops() {
         "{asked}"
     );
 }
+
+/// Gemini CLI takes a SessionStart hook's text only as JSON (plain text goes to the person's
+/// screen), and says what it is in the environment alone, beside Claude Code's variable.
+#[test]
+fn gemini_gets_the_brief_as_json_and_is_asked_once_for_what_it_learned() {
+    let (d, _scratch) = memory_only();
+    let args = ["record", "--kind", "note", "--summary", "greet in one line"];
+    ok(av(
+        &d,
+        &d.src,
+        &[&args[..], &["--anchor", "app/greeter.py"]].concat(),
+    ));
+    let home = TempDir::new().unwrap();
+    let id = session("gemini");
+    let env = [
+        ("AV_AGENT", "gemini"),
+        ("GEMINI_SESSION_ID", id.as_str()),
+        ("CLAUDE_PROJECT_DIR", d.src.to_str().unwrap()),
+        ("AV_HOME", home.path().to_str().unwrap()),
+    ];
+    let run = |sub: &str, event: &str, own: Value| {
+        let mut v = json!({"session_id": id, "transcript_path": "/x.jsonl", "cwd": d.src,
+                           "hook_event_name": event, "timestamp": "2026-12-30T07:55:56.347Z"});
+        v.as_object_mut()
+            .unwrap()
+            .extend(own.as_object().unwrap().clone());
+        hook(&d, &d.src, &env, sub, &v)
+    };
+    let first = answer(&run(
+        "session-start",
+        "SessionStart",
+        json!({"source": "startup"}),
+    ));
+    let told = &first["hookSpecificOutput"];
+    assert_eq!(told["hookEventName"], "SessionStart", "{first}");
+    let brief = told["additionalContext"].as_str().unwrap();
+    assert!(brief.contains("greet in one line"), "{brief}");
+    let last = std::fs::read_to_string(home.path().join("last-notes.json")).unwrap();
+    assert!(
+        last.contains("gemini") && !last.contains("claude-code"),
+        "{last}"
+    );
+
+    std::fs::write(d.src.join("app/greeter.py"), "print('hello')\n").unwrap();
+    let end = |again: bool| {
+        json!({"prompt": "greet", "prompt_response": "Done.",
+                                   "stop_hook_active": again})
+    };
+    let asked = answer(&run("stop", "AfterAgent", end(false)));
+    assert_eq!(asked["decision"], "block", "{asked}");
+    assert!(
+        asked["reason"].as_str().unwrap().contains("av record"),
+        "{asked}"
+    );
+    let shown = asked["systemMessage"].as_str().unwrap();
+    assert!(
+        shown.contains("no error") && !shown.contains("av record"),
+        "{shown}"
+    );
+    assert_eq!(run("stop", "AfterAgent", end(true)), "");
+}

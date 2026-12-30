@@ -4,8 +4,8 @@
 //! settings file already loads it (Grok runs both). OpenCode gets four from a plugin in its config dir
 //! (`plugins/av.js`, [`install_opencode_plugin`]). Codex gets them in `$CODEX_HOME/hooks.json`
 //! (`local::install_codex_hooks`), Cursor four of them in `~/.cursor/hooks.json`
-//! (`local::install_cursor_hooks`). Gemini CLI gets the MCP server only, and its agent calls
-//! `start_task` and `context` itself (or runs under `integrations/generic/av-wrap.sh`).
+//! (`local::install_cursor_hooks`), Gemini CLI two in its `settings.json`
+//! (`local::install_gemini_hooks`).
 //! Antigravity's and OpenCode's files hold the token itself when there is one. `mcp-json` merges
 //! the same server into any JSON file that has an `mcpServers` object (`--path`). Each writer
 //! merges into the CLI's own config file, keeps everything else in it, replaces an earlier `av`
@@ -29,7 +29,7 @@ pub enum Agent {
     Codex,
     /// xAI Grok Build: MCP in ~/.grok/config.toml.
     Grok,
-    /// Google Gemini CLI: MCP in ~/.gemini/settings.json.
+    /// Google Gemini CLI: MCP and hooks in ~/.gemini/settings.json.
     Gemini,
     /// Cursor Agent CLI (`cursor-agent`): MCP in ~/.cursor/mcp.json and hooks in hooks.json, shared
     /// with the Cursor editor.
@@ -433,7 +433,7 @@ pub fn json_undo(v: &Value) -> Undo {
 
 // `retain`, not `remove`: with serde_json's `preserve_order`, `remove` moves the last key into
 // the removed one's place.
-fn remove_server(v: &mut Value, keys: &[&str]) -> bool {
+pub fn remove_server(v: &mut Value, keys: &[&str]) -> bool {
     let Some(obj) = v.as_object_mut() else {
         return false;
     };

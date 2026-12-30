@@ -110,8 +110,6 @@ h3 { font: 600 18px/1.3 var(--sans); letter-spacing: -.045em; margin: 0; }
 #pack, #contribute { --stop: var(--l4); }
 #swarm, #editions { --stop: var(--l5); }
 
-/* stats */
-
 /* problem cards */
 .grid-3 { display: grid; gap: 16px; margin-top: 48px; grid-template-columns: 1fr; }
 @media (min-width: 820px) { .grid-3 { grid-template-columns: repeat(3, 1fr); } }

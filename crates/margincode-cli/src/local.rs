@@ -1004,6 +1004,14 @@ fn claude_hook(sub: &str) -> Value {
     h
 }
 
+/// In a task `av hook stop` can wait for work for minutes (`hook::DEFAULT_WAIT_SECS`), under a
+/// bare "running Stop hooks".
+fn claude_stop_hook() -> Value {
+    let mut h = claude_hook("stop");
+    h["statusMessage"] = json!("av waits for an answer or the next task, Esc ends the wait");
+    h
+}
+
 /// `av hook idle`, which Claude Code runs in the background and which wakes the window when it
 /// exits 2 (code.claude.com/docs/en/hooks, `asyncRewake`).
 fn idle_hook() -> Value {
@@ -1049,7 +1057,7 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
         ),
         (
             "Stop",
-            vec![json!({ "hooks": [claude_hook("stop"), idle_hook()] })],
+            vec![json!({ "hooks": [claude_stop_hook(), idle_hook()] })],
         ),
         (
             "SessionEnd",

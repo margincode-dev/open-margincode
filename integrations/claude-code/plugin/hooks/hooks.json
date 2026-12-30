@@ -78,7 +78,8 @@
             "type": "command",
             "command": "command -v av >/dev/null 2>&1 && av hook stop; exit 0",
             "timeout": 660,
-            "shell": "bash"
+            "shell": "bash",
+            "statusMessage": "av waits for an answer or the next task, Esc ends the wait"
           },
           {
             "type": "command",

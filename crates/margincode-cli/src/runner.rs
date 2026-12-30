@@ -69,7 +69,11 @@ impl Runner<'_> {
                 return Err(CliError::Local(format!("refusing path {path:?}")));
             }
             let bytes = self.client.get_bytes(
-                &format!("/v1/repos/{}/files/{path}", self.repo),
+                &format!(
+                    "/v1/repos/{}/files/{}",
+                    self.repo,
+                    crate::urlencode_path(path)
+                ),
                 &[("at", change), ("raw", "1")],
             )?;
             let target = dir.join(path);

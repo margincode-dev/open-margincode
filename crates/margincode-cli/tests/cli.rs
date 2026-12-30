@@ -806,6 +806,24 @@ fn submit_reports_unrecorded_symbols_as_advisory_on_stdout() {
 }
 
 #[test]
+fn show_reads_a_file_whose_name_has_a_sign_in_it() {
+    let (d, ws, _scratch) = started();
+    std::fs::create_dir(ws.join("C#")).unwrap();
+    for name in ["C#/notes.md", "100%25.md", "a b.md"] {
+        std::fs::write(ws.join(name), format!("in {name}\n")).unwrap();
+    }
+    ok(av(&d, &ws, &["checkpoint"]));
+    for name in ["C#/notes.md", "100%25.md", "a b.md"] {
+        let shown = ok(av(
+            &d,
+            &ws,
+            &["show", name, "--at", "task:improve-greeting"],
+        ));
+        assert_eq!(shown, format!("in {name}\n"));
+    }
+}
+
+#[test]
 fn show_diff_and_path_log_read_without_a_workspace() {
     let (d, ws, scratch) = started();
     std::fs::write(

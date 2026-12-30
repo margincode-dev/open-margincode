@@ -2692,6 +2692,12 @@ fn urlencode(segment: &str) -> String {
         .collect()
 }
 
+/// A file's path in an address: `C#/a.md` keeps its folders.
+fn urlencode_path(path: &str) -> String {
+    let parts: Vec<String> = path.split('/').map(urlencode).collect();
+    parts.join("/")
+}
+
 /// ` · for Ship v1` for an item that counts toward a target; nothing otherwise.
 fn target_suffix(target: &Value) -> String {
     target
@@ -4663,7 +4669,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
         Cmd::Show { path, at, repo } => {
             let repo = read_repo(&cli, &client, repo)?;
             let r = client.get(
-                &format!("/v1/repos/{repo}/files/{path}"),
+                &format!("/v1/repos/{repo}/files/{}", urlencode_path(path)),
                 &[("at", at.as_str())],
             )?;
             match r["content"].as_str() {

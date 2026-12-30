@@ -245,6 +245,9 @@ pub(crate) async fn submit(
     Json(mut body): Json<SubmitBody>,
 ) -> ApiResult<SubmitReport> {
     st.own_name(&mut body.agent).await?;
+    if !body.records.is_empty() {
+        st.may_act_as(&body.agent).await?;
+    }
     // held until the transition, so no checkpoint moves the head between the gate and the status
     let _guard = st.lock_task(margincode_core::TaskId(id)).await;
     let mut task = st.store.get_task(TaskId(id)).await?;
@@ -459,6 +462,7 @@ pub(crate) async fn validate(
     Json(mut b): Json<ValidateBody>,
 ) -> ApiResult<Value> {
     st.own_name(&mut b.agent).await?;
+    st.may_act_as(&b.agent).await?;
     // the command's output is the program's, not the agent's: blanked, not refused; the
     // command itself (in the summary) stays under the store's refusal
     b.output_tail = st.pg.blank_secrets(&b.output_tail).into_owned();
@@ -1600,6 +1604,7 @@ pub(crate) async fn abandon(
     Json(mut b): Json<AgentBody>,
 ) -> ApiResult<Value> {
     st.own_name(&mut b.agent).await?;
+    st.may_act_as(&b.agent).await?;
     let _guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     fence(&st, &task, &headers).await?;
@@ -1679,6 +1684,7 @@ pub(crate) async fn handoff(
     Json(mut b): Json<HandoffBody>,
 ) -> ApiResult<Value> {
     st.own_name(&mut b.agent).await?;
+    st.may_act_as(&b.agent).await?;
     // as stored, before the summary is picked and cut
     for text in [
         &mut b.state.done,

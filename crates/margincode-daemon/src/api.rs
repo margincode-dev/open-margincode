@@ -1376,6 +1376,7 @@ async fn add_record(
     Json(mut b): Json<RecordBody>,
 ) -> ApiResult<Value> {
     st.own_name(&mut b.agent).await?;
+    st.may_act_as(&b.agent).await?;
     refuse_question(b.kind)?;
     margincode_core::check_draft(b.draft, b.kind, b.supersedes.is_some())?;
     let _guard = st.lock_task(task_id(id)).await;

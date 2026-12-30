@@ -83,6 +83,7 @@ async fn ask(
         return Err(AvError::Invalid("agent must name who asks".into()).into());
     }
     st.own_name(&mut agent).await?;
+    st.may_act_as(&agent).await?;
     let _guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
     fence(&st, &task, &headers).await?;

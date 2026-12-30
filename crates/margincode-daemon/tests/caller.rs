@@ -409,6 +409,61 @@ async fn the_guard_can_refuse_a_caller_acting_as_an_agent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_write_on_a_task_names_only_an_agent_its_caller_may_act_as() {
+    let (e, _) = guarded(true).await;
+    let (status, t) = start_as(&e, "mallory", "mallory").await;
+    assert_eq!(status, StatusCode::OK, "{t}");
+    edit_greeter(&e, &t);
+    let task = format!("/v1/tasks/{}", id(&t));
+    let note = json!({"kind": "note", "summary": "greets by name", "agent": "mallory"});
+    let writes = [
+        ("records", note.clone()),
+        (
+            "validate",
+            json!({"agent": "mallory", "command": "pytest", "exit_code": 0}),
+        ),
+        (
+            "questions",
+            json!({"agent": "mallory", "question": "Which greeting?", "options": ["hi", "hello"],
+                   "recommended": "hi", "why": "short", "depends": "the greeter",
+                   "undo": "workspace"}),
+        ),
+        ("submit", json!({"agent": "mallory", "records": [note]})),
+        (
+            "handoff",
+            json!({"agent": "mallory", "done": "the greeter", "remaining": "tests"}),
+        ),
+        ("abandon", json!({"agent": "mallory"})),
+    ];
+    for (route, body) in &writes {
+        let (status, answer) =
+            as_key(&e, "eve", "POST", &format!("{task}/{route}"), body.clone()).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{route}: {answer}"
+        );
+        assert_eq!(
+            answer["error"],
+            "not allowed now: cannot act as mallory: this caller may not act as mallory",
+            "{route}"
+        );
+    }
+    let (_, now) = call(&e.app, "GET", &task, None).await;
+    assert_eq!(now["task"]["status"], "open", "{now}");
+    let (_, kept) = call(&e.app, "GET", &format!("{task}/records"), None).await;
+    let kinds: Vec<_> = kept["records"].as_array().unwrap().iter().collect();
+    assert_eq!(kinds.len(), 1, "the intent alone: {kept}");
+
+    for route in ["records", "abandon"] {
+        let body = writes.iter().find(|(r, _)| *r == route).unwrap().1.clone();
+        let (status, answer) =
+            as_key(&e, "mallory", "POST", &format!("{task}/{route}"), body).await;
+        assert_eq!(status, StatusCode::OK, "{route}: {answer}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_guard_is_asked_before_a_merge_is_taken_out_of_main() {
     let (e, _) = guarded(true).await;
     for route in ["revert", "undo"] {

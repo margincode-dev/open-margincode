@@ -21,5 +21,6 @@ pub use packer::{
     CodeDetail, Expanded, PACKER_VERSION, Pack, PackRequest, Packer, PendingPack,
     RECORDS_AT_TOKENS, RecordsAt, RecordsAtItem, newest_superseder,
 };
+pub use relevance::request_terms;
 pub use score::is_test_code;
 pub use tokens::estimate_tokens;

@@ -16,6 +16,7 @@ use margincode_core::{
     Advance, Anchor, AvError, ChangeId, Record, RecordKind, Result, Task, without_credentials,
 };
 use margincode_pack::{Pack, PackRequest};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -191,6 +192,41 @@ pub(crate) async fn records_at(
     if let Some(seen) = crate::sessions::Seen::of(session, q.tool.as_deref(), q.model.as_deref()) {
         crate::outcomes::note_read(&st, task.id, path, false);
         seen.note(&st, task.id, Some((path, &answer.shown)));
+    }
+    Ok(Json(answer))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AboutBody {
+    /// What a person asked an agent. Used for this answer only: never stored, never logged.
+    text: String,
+    session: Option<String>,
+    tool: Option<String>,
+    model: Option<String>,
+}
+
+/// What is recorded about a person's request, for a hook to add beside it: at the start of a
+/// session with no task nobody knows yet what it will be about.
+pub(crate) async fn records_about(
+    State(st): State<AppState>,
+    Path(repo): Path<String>,
+    Json(q): Json<AboutBody>,
+) -> ApiResult<margincode_pack::RecordsAt> {
+    let Some(terms) = margincode_pack::request_terms(&q.text) else {
+        return Ok(Json(Default::default()));
+    };
+    let task = memory_task(&st, &repo).await?;
+    {
+        let _guard = st.lock_task(task.id).await;
+        follow_main(&st, &task).await?;
+    }
+    let session = q.session.as_deref().filter(|s| !s.trim().is_empty());
+    let answer = st
+        .packer
+        .memory_records_about(task.id, &terms, session)
+        .await?;
+    if let Some(seen) = crate::sessions::Seen::of(session, q.tool.as_deref(), q.model.as_deref()) {
+        seen.note(&st, task.id, None);
     }
     Ok(Json(answer))
 }

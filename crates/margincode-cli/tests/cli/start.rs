@@ -1066,3 +1066,34 @@ fn a_second_line_adds_no_second_key_for_this_computer() {
     assert_eq!(stored(), "third-key");
     assert_eq!(s.seen("DELETE /auth/cli/token").len(), 1);
 }
+
+#[test]
+fn a_login_with_a_name_waits_for_a_sleeping_workspace() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    signed_in(&d, home.path(), repo.path());
+    ok(av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &["send", "--name", "shop"],
+    ));
+
+    let port: u16 = d.url.rsplit_once(':').unwrap().1.parse().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.2:0").unwrap();
+    let workspace = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        // the first two get no answer
+        for conn in listener.incoming().flatten().skip(2) {
+            std::thread::spawn(move || https::tunnel(conn, port));
+        }
+    });
+    let s = login_server(vec![granted(&workspace)]);
+    let other = TempDir::new().unwrap();
+    let args = ["login", &s.url, "--name", "shop", "--no-claude"];
+    let said = ok(av_signed(other.path(), repo.path(), &[], &args));
+    assert!(
+        said.contains("Waiting for your workspace") && said.contains("repo shop already added"),
+        "{said}"
+    );
+}

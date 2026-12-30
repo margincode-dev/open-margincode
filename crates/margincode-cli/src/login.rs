@@ -914,6 +914,9 @@ pub fn login(args: LoginArgs) -> Result<()> {
     {
         eprintln!("av: {e}");
     }
+    if local::local_port(&url).is_none() {
+        crate::start::wait_for_workspace(&client)?;
+    }
     let repo = local::init(
         &client,
         &url,

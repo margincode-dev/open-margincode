@@ -284,7 +284,7 @@ fn set_up(args: &StartArgs, project: &Project, url: &str, token: &str) -> Result
     Ok(())
 }
 
-fn wait_for_workspace(client: &Client) -> Result<()> {
+pub(crate) fn wait_for_workspace(client: &Client) -> Result<()> {
     if local::healthy(client) {
         return Ok(());
     }

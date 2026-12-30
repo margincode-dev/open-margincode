@@ -918,6 +918,35 @@ impl PgStore {
         .map_err(serr)?;
         Ok(())
     }
+
+    /// `anchors`, of a record written at `written`, each on the path that its file has on main now.
+    pub async fn moved_since(
+        &self,
+        repo: &str,
+        written: chrono::DateTime<chrono::Utc>,
+        mut anchors: Vec<Anchor>,
+    ) -> Result<Vec<Anchor>> {
+        for a in &mut anchors {
+            a.path = sqlx::query_scalar(
+                "WITH RECURSIVE place (path, since) AS (
+                   SELECT $2::text, $3::timestamptz
+                   UNION ALL
+                   SELECT next.new_path, next.moved_at FROM place p CROSS JOIN LATERAL (
+                     SELECT m.new_path, m.moved_at FROM file_moves m
+                     WHERE m.repo = $1 AND m.old_path = p.path AND m.moved_at > p.since
+                     ORDER BY m.moved_at LIMIT 1) next
+                 )
+                 SELECT path FROM place ORDER BY since DESC LIMIT 1",
+            )
+            .bind(repo)
+            .bind(&a.path)
+            .bind(written)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(serr)?;
+        }
+        Ok(anchors)
+    }
 }
 
 /// One record's anchor on a symbol (`PgStore::symbol_anchors_not_indexed`).

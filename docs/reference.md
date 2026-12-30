@@ -2138,6 +2138,7 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   no `outdated` or `disputed` on them, also when the code reaches `main` while the run looks: the
   absence says nothing against the record. An imported note keeps no hashes but is anchored only
   to files `main` had, so it is never one of them.
+  The code of a file that moved on `main` since is given at its path of now, with `moved_from`.
   A symbol anchor's `code` is its lines (clipped at 6000 characters); an anchor with no symbol,
   or on a symbol that stands for its file ([Anchor](#concepts)), is a whole file (`symbol` null) and
   gives its `lines` (a count) and `hash` (the anchored content hash, as

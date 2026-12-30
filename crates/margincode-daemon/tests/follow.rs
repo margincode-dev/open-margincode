@@ -775,6 +775,27 @@ async fn what_is_recorded_after_a_move_on_the_old_path_is_shown_at_the_new_one()
     assert_eq!(shown[1..], ["cutting is slow", "names are upper case"]);
 }
 
+/// A dream reads a moved file's code where it is now, and is not told that it is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dream_is_given_the_code_of_a_moved_file() {
+    let e = env().await;
+    commit(&e, &[("app/util.py", Some(UPPER))], false);
+    advance(&e).await;
+    remember(&e, "names are upper case").await;
+    commit(
+        &e,
+        &[("app/util.py", None), ("app/names.py", Some(UPPER))],
+        false,
+    );
+    advance(&e).await;
+    let ask = json!({"agent": "dreamer", "mode": "review"});
+    let (status, d) = call(&e.app, "POST", "/v1/repos/demo/dreams", Some(ask)).await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    let code = json!([{"path": "app/names.py", "symbol": "format_name", "text": UPPER.trim_end(),
+                       "moved_from": "app/util.py"}]);
+    assert_eq!(d["items"][0]["code"], code, "{d}");
+}
+
 async fn links(e: &Env) -> Vec<(String, String, f32)> {
     sqlx::query_as(
         "SELECT s.path || ':' || s.qname, d.path || ':' || d.qname, r.weight FROM symbol_refs r

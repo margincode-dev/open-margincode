@@ -1232,16 +1232,50 @@ pub fn install_codex_hooks(codex_dir: &Path) -> Result<PathBuf> {
 /// the session. There is no pre-read: no Cursor event both names the file read and passes text
 /// to the agent. `shared`: the repository's file, which gets no path of this machine.
 pub fn install_cursor_hooks(cursor_dir: &Path, agent: &str, shared: bool) -> Result<PathBuf> {
-    let path = cursor_dir.join("hooks.json");
-    let entry = |sub: &str| {
-        let command = format!(
+    write_cursor_hooks(cursor_dir, agent, shared, cfg!(windows))
+}
+
+/// Cursor's hook command for sh or, on Windows, for PowerShell, which it runs hooks with there
+/// (cursor.com/docs/hooks, read 2026-12-30). Windows PowerShell 5.1 has no `&&`, and hands a
+/// program `?` for every letter outside ASCII unless `$OutputEncoding` says UTF-8. Cursor pipes the
+/// hook's input into the command, where it is `$input`. Without `av` both exit 0.
+fn cursor_hook_cmd(sub: &str, agent: &str, windows: bool) -> String {
+    if windows {
+        format!(
+            "$env:AV_AGENT = '{}'; $OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
+             $input | av hook {sub}; exit 0",
+            agent.replace('\'', "''")
+        )
+    } else {
+        finding_av(format!(
             "command -v av >/dev/null 2>&1 && AV_AGENT={} av hook {sub}; exit 0",
             crate::hook::sh_quote(agent)
-        );
-        json!({
-            "command": if shared { command } else { finding_av(command) },
-            "timeout": crate::hook::timeout_secs(sub),
-        })
+        ))
+    }
+}
+
+/// The one of a repository's file, which people on Windows, macOS and Linux share: sh and
+/// PowerShell both read it, and Cursor pipes the input into a PowerShell command that starts with
+/// a program.
+fn shared_cursor_hook_cmd(sub: &str, agent: &str) -> String {
+    let agent = crate::hook::sh_quote(agent);
+    format!("av hook {sub} --agent {agent}; exit 0")
+}
+
+fn write_cursor_hooks(
+    cursor_dir: &Path,
+    agent: &str,
+    shared: bool,
+    windows: bool,
+) -> Result<PathBuf> {
+    let path = cursor_dir.join("hooks.json");
+    let entry = |sub: &str| {
+        let command = if shared {
+            shared_cursor_hook_cmd(sub, agent)
+        } else {
+            cursor_hook_cmd(sub, agent, windows)
+        };
+        json!({ "command": command, "timeout": crate::hook::timeout_secs(sub) })
     };
     let mut post = entry("post-edit");
     post["matcher"] = json!("Write|Delete");
@@ -3239,6 +3273,39 @@ mod tests {
         assert!(!bak.exists());
     }
 
+    #[test]
+    fn cursor_hooks_on_windows_are_for_powershell_and_replace_the_sh_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.json");
+        write(&path, OTHER_CURSOR_HOOKS);
+        write_cursor_hooks(dir.path(), "cursor", false, false).unwrap();
+        write_cursor_hooks(dir.path(), "cur's", false, true).unwrap();
+        let v = read_json(&path);
+        for (event, sub) in [
+            ("sessionStart", "session-start"),
+            ("postToolUse", "post-edit"),
+            ("stop", "stop"),
+            ("sessionEnd", "session-end"),
+        ] {
+            let list = v["hooks"][event].as_array().unwrap();
+            let mine: Vec<&Value> = list.iter().filter(|h| our_command(h)).collect();
+            assert_eq!(mine.len(), 1, "{event}: {v}");
+            assert_eq!(
+                mine[0]["command"],
+                format!(
+                    "$env:AV_AGENT = 'cur''s'; $OutputEncoding = \
+                     [System.Text.UTF8Encoding]::new($false); $input | av hook {sub}; exit 0"
+                )
+            );
+        }
+        let undo = cursor_hooks_without_ours(&path).unwrap();
+        agents::apply_undo(&path, &undo).unwrap();
+        assert_eq!(
+            read_json(&path),
+            serde_json::from_str::<Value>(OTHER_CURSOR_HOOKS).unwrap()
+        );
+    }
+
     /// `--cursor-project` writes the same hooks into a repository's `.cursor/hooks.json` with the
     /// rules of the user file, and `av uninstall --for cursor --cursor-project` takes them out of both.
     #[test]
@@ -3260,7 +3327,12 @@ mod tests {
             OTHER_CURSOR_HOOKS
         );
         let (u, p) = (read_json(&user), read_json(&project));
-        for event in ["sessionStart", "postToolUse", "stop", "sessionEnd"] {
+        for (event, sub) in [
+            ("sessionStart", "session-start"),
+            ("postToolUse", "post-edit"),
+            ("stop", "stop"),
+            ("sessionEnd", "session-end"),
+        ] {
             let ours = |v: &Value| {
                 v["hooks"][event]
                     .as_array()
@@ -3272,9 +3344,11 @@ mod tests {
             };
             let mut shared = ours(&p);
             assert_eq!(shared.len(), 1, "{event}");
-            let command = shared[0]["command"].as_str().unwrap().to_owned();
-            assert!(command.starts_with("command -v av "), "{command}");
-            shared[0]["command"] = json!(finding_av(command));
+            assert_eq!(
+                shared[0]["command"],
+                format!("av hook {sub} --agent 'cursor'; exit 0")
+            );
+            shared[0]["command"] = json!(cursor_hook_cmd(sub, "cursor", false));
             assert_eq!(ours(&u), shared, "{event}");
         }
         let mut steps = plan_uninstall(home.path(), None, None, &[Agent::Cursor], None);

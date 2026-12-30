@@ -671,6 +671,11 @@ On macOS and Linux the hook commands `av init` writes put the directory of this 
 started without it, for example from the desktop. The repository's `.cursor/hooks.json` gets no
 such path, and on Windows the installer sets the user's `PATH`.
 
+On Windows each tool runs hooks in a shell of its own, and `av init` writes for that one: Claude Code asks for
+Git Bash (`"shell": "bash"`), Codex and Antigravity use `cmd`, Cursor PowerShell.
+A command for PowerShell runs in Windows PowerShell 5.1 and in PowerShell 7. The repository's `.cursor/hooks.json` has one
+command for every system (`av hook stop --agent 'cursor'; exit 0`), since people on different ones share it.
+
 `av uninstall [--for AGENT]... [--cursor-project] [--path FILE] [--dry-run]` undoes the agent wiring of `av init`
 (and of `integrations/claude-code/install.sh`), entry by entry, with no daemon: the hook entries
 whose command is av's (another command in the same entry stays), the MCP server named `av`
@@ -4329,8 +4334,8 @@ opens with a warning naming the culprit merge.
   `get_context` itself. Cursor gets `sessionStart` (the pack as `additional_context`),
   `postToolUse` on `Write|Delete` (a checkpoint; notices as `additional_context`) and `stop` (the
   stop check as `followup_message`; `aborted` and `error` stops are let go) in `~/.cursor/hooks.json`
-  (`version: 1`, flat entries, other keys and hooks kept), each command `AV_AGENT=<name> av hook
-  …` so the hook acts under the MCP entry's name. No `pre-read`: no Cursor event both names the
+  (`version: 1`, flat entries, other keys and hooks kept), each command with `AV_AGENT=<name>`
+  so the hook acts under the MCP entry's name. No `pre-read`: no Cursor event both names the
   file read and passes text to the agent. `av hook` knows Cursor's payload by `cursor_version`,
   finds the task from `cwd` or `workspace_roots[0]` (Cursor runs a user hook in `~/.cursor`) and
   prints `{}` when it has nothing to say. `--cursor-project` writes the same hooks into the

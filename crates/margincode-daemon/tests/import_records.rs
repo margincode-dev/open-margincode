@@ -463,8 +463,9 @@ async fn one_odd_line_costs_that_note_alone() {
         r["verdicts"][0]["verdict"] = json!("blessed");
     });
     let r = import(&b, &file).await;
-    assert_eq!(r["refused"].as_array().unwrap().len(), 3, "{r}");
-    assert_eq!(r["added"], records(&file).len() - 3, "{r}");
+    // the three odd ones, and the one that "names keep their case" replaced
+    assert_eq!(r["refused"].as_array().unwrap().len(), 4, "{r}");
+    assert_eq!(r["added"], records(&file).len() - 4, "{r}");
     assert_eq!(r["verdicts_left_out"], 1, "{r}");
     let recs = records(&exported(&b, "demo").await);
     let got = by_summary(&recs, "hello is old");
@@ -807,4 +808,49 @@ async fn what_became_of_a_task_comes_along_and_nothing_is_left_open() {
     assert!(line.contains("abandoned"), "{line}");
     let (_, open) = call(&b.app, "GET", "/v1/questions?repo=demo", None).await;
     assert_eq!(open["questions"], json!([]), "{open}");
+}
+
+/// A note that was replaced is not told as one that holds because what replaced it is not in the
+/// file (a person removed it there) or is refused here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_note_never_comes_in_as_one_that_holds() {
+    let (a, b) = (env().await, env().await);
+    let write = async |summary: &str, old: Option<&Value>| {
+        let mut n = note(summary);
+        if let Some(old) = old {
+            n["supersedes"] = old["id"].clone();
+        }
+        post(&a, "/v1/repos/demo/records", n).await
+    };
+    let first = write("greeter shouts", None).await;
+    let second = write("greeter whispers", Some(&first)).await;
+    let third = write("greeter hums", Some(&second)).await;
+    crate::remove::remove(&a, &third).await;
+    let plain = write("greeter is plain", None).await;
+    let long = write("greeter is ornate", Some(&plain)).await;
+    write("greeter greets", None).await;
+
+    let file = edited(&exported(&a, "demo").await, |all| {
+        named(all, "greeter is ornate")["summary"] = json!("ornate ".repeat(40));
+    });
+    let said = import(&b, &file).await;
+    assert_eq!(said["added"], 1, "{said}");
+    let shown = at_greeter(&b).await;
+    assert!(shown.contains("greeter greets"), "{shown}");
+    for old in ["shouts", "whispers", "plain"] {
+        assert!(!shown.contains(old), "{old}: {shown}");
+    }
+    let refused: Vec<&Value> = said["refused"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["id"])
+        .collect();
+    for r in [&first, &second, &plain, &long] {
+        assert!(refused.contains(&&r["id"]), "{said}");
+    }
+
+    // where they are already, nothing is said of them
+    let home = import(&a, &exported(&a, "demo").await).await;
+    assert_eq!(home["refused"], json!([]), "{home}");
 }

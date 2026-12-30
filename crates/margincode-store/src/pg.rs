@@ -918,6 +918,35 @@ impl PgStore {
         .map_err(serr)?;
         Ok(())
     }
+
+    /// `anchors`, of a record written at `written`, each on the path that its file has on main now.
+    pub async fn moved_since(
+        &self,
+        repo: &str,
+        written: chrono::DateTime<chrono::Utc>,
+        mut anchors: Vec<Anchor>,
+    ) -> Result<Vec<Anchor>> {
+        for a in &mut anchors {
+            a.path = sqlx::query_scalar(
+                "WITH RECURSIVE place (path, since) AS (
+                   SELECT $2::text, $3::timestamptz
+                   UNION ALL
+                   SELECT next.new_path, next.moved_at FROM place p CROSS JOIN LATERAL (
+                     SELECT m.new_path, m.moved_at FROM file_moves m
+                     WHERE m.repo = $1 AND m.old_path = p.path AND m.moved_at > p.since
+                     ORDER BY m.moved_at LIMIT 1) next
+                 )
+                 SELECT path FROM place ORDER BY since DESC LIMIT 1",
+            )
+            .bind(repo)
+            .bind(&a.path)
+            .bind(written)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(serr)?;
+        }
+        Ok(anchors)
+    }
 }
 
 /// One record's anchor on a symbol (`PgStore::symbol_anchors_not_indexed`).
@@ -3331,7 +3360,78 @@ pub(crate) async fn enqueue_record_upsert(
     .await
 }
 
+/// The most words [`PgStore::search_records_as_written`] looks for: each is one more read of
+/// every note, and a longer query is a sentence, for which full-text search does.
+const MAX_WORDS_AS_WRITTEN: usize = 12;
+/// The longest query it looks for: Postgres refuses a pattern of some ten thousand characters.
+const MAX_QUERY_AS_WRITTEN: usize = 1000;
+
+/// Matches `word` where it stands as a word: next to it there may be anything but a letter or a
+/// digit. One that is not all ASCII matches anywhere, as Japanese puts no space between words.
+fn as_word(word: &str) -> String {
+    let mut escaped = String::new();
+    for c in word.chars() {
+        if c.is_ascii_punctuation() {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    if word.is_ascii() {
+        format!("(^|[^a-z0-9]){escaped}($|[^a-z0-9])")
+    } else {
+        escaped
+    }
+}
+
 impl PgStore {
+    /// The records of `repo` in which the words of `query` stand as written, but for their case:
+    /// all of them, or with `any` at least one. Those with the most words come first, then the
+    /// newest. Finds what full-text search cannot: it takes a path, a dotted name and a run of
+    /// Japanese for one word each. The words it leaves out ("the") are left out here too, and so
+    /// are superseded and held records. Nothing for more than `MAX_WORDS_AS_WRITTEN` words or
+    /// `MAX_QUERY_AS_WRITTEN` bytes.
+    pub async fn search_records_as_written(
+        &self,
+        repo: &str,
+        query: &str,
+        any: bool,
+        limit: usize,
+    ) -> Result<Vec<Record>> {
+        let has = if any { "ANY" } else { "ALL" };
+        let words: Vec<&str> = query
+            .split_whitespace()
+            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+            .filter(|w| !w.is_empty())
+            .collect();
+        if words.len() > MAX_WORDS_AS_WRITTEN || query.len() > MAX_QUERY_AS_WRITTEN {
+            return Ok(vec![]);
+        }
+        let patterns: Vec<String> = words.iter().map(|w| as_word(w)).collect();
+        let rows = sqlx::query(&format!(
+            "WITH w AS (
+                 SELECT array_agg(p) AS patterns FROM unnest($2::text[], $3::text[]) AS u(word, p)
+                 WHERE numnode(plainto_tsquery('english', word)) > 0
+             )
+             SELECT {RECORD_COLS} FROM records r
+             JOIN tasks t ON t.id = r.task_id
+             CROSS JOIN w
+             WHERE t.repo = $1 AND {NOT_HELD}
+               AND (r.summary || ' ' || r.body) ~* {has}(w.patterns)
+               AND {NOT_SUPERSEDED}
+             ORDER BY (SELECT count(*) FROM unnest(w.patterns) AS p
+                       WHERE (r.summary || ' ' || r.body) ~* p) DESC, r.created_at DESC, r.id
+             LIMIT $4"
+        ))
+        .bind(repo)
+        .bind(&words)
+        .bind(&patterns)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        self.hydrate_records(rows).await
+    }
+
     /// The records of `repo` held for a person and not yet released, oldest first.
     pub async fn held_records(&self, repo: &str) -> Result<Vec<Record>> {
         let rows = sqlx::query(&format!(

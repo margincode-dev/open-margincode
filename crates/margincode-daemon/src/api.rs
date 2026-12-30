@@ -66,6 +66,18 @@ pub fn router_with(state: AppState, extra: Router<AppState>) -> Router {
         .with_state(state)
 }
 
+/// Runs the request on a task of its own. The server drops the request of a client that went
+/// away, and one that has moved main must still store what it did.
+async fn to_the_end(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> std::result::Result<axum::response::Response, crate::error::ApiError> {
+    let caller = crate::ext::current_caller();
+    tokio::spawn(crate::ext::CALLER.scope(caller, next.run(req)))
+        .await
+        .map_err(|e| AvError::Vcs(format!("the request stopped: {e}")).into())
+}
+
 /// The daemon's crate version, sent on every response (`X-Av-Version`) and by `/v1/version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -150,11 +162,20 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v1/tasks/{id}/unrecorded", get(crate::flow::unrecorded))
         .route("/v1/tasks/{id}/validate", post(crate::flow::validate))
         .route("/v1/tasks/{id}/review", post(crate::flow::review))
-        .route("/v1/tasks/{id}/merge", post(crate::flow::merge))
+        .route(
+            "/v1/tasks/{id}/merge",
+            post(crate::flow::merge).layer(axum::middleware::from_fn(to_the_end)),
+        )
         .route("/v1/tasks/{id}/sync", post(crate::flow::sync))
         .route("/v1/tasks/{id}/widen", post(crate::flow::widen))
-        .route("/v1/tasks/{id}/undo", post(crate::flow::undo))
-        .route("/v1/tasks/{id}/revert", post(crate::flow::revert))
+        .route(
+            "/v1/tasks/{id}/undo",
+            post(crate::flow::undo).layer(axum::middleware::from_fn(to_the_end)),
+        )
+        .route(
+            "/v1/tasks/{id}/revert",
+            post(crate::flow::revert).layer(axum::middleware::from_fn(to_the_end)),
+        )
         .route("/v1/tasks/{id}/handoff", post(crate::flow::handoff))
         .route("/v1/tasks/{id}/claim", post(crate::flow::claim))
         .route("/v1/tasks/{id}/bundle", get(bundle))
@@ -1608,8 +1629,32 @@ fn words_and_parts(query: &str) -> Vec<String> {
         .collect()
 }
 
-/// Full-text search over the repo's records; superseded ones are hidden. When no record has
-/// every word, the best of those with some of them, and `some_words` is true.
+/// Fills `records` up to `limit` with those `PgStore::search_records_as_written` finds.
+async fn add_as_written(
+    st: &AppState,
+    repo: &str,
+    query: &str,
+    any: bool,
+    limit: usize,
+    records: &mut Vec<Record>,
+) -> Result<()> {
+    if records.len() < limit {
+        let more = st
+            .pg
+            .search_records_as_written(repo, query, any, limit)
+            .await?;
+        for r in more {
+            if records.len() < limit && !records.iter().any(|f| f.id == r.id) {
+                records.push(r);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Full-text search over the repo's records, then those that have every word inside a path or a
+/// name; superseded ones are hidden. When no record has every word, the best of those with some of
+/// them, and `some_words` is true.
 async fn search(
     State(st): State<AppState>,
     Path(repo): Path<String>,
@@ -1617,16 +1662,19 @@ async fn search(
 ) -> ApiResult<Value> {
     let limit = q.limit.unwrap_or(10).clamp(1, MAX_SEARCH);
     let mut records = st.store.search_records_fts(&repo, &q.q, limit).await?;
-    let mut some_words = false;
-    if records.is_empty() {
+    add_as_written(&st, &repo, &q.q, false, limit, &mut records).await?;
+    let some_words = records.is_empty();
+    if some_words {
         let no_task = TaskId(Uuid::nil());
         let words = words_and_parts(&q.q);
+        let limit = limit.min(MAX_SOME_WORDS);
         records = st
             .store
-            .search_records_any_word(&repo, no_task, &words, limit.min(MAX_SOME_WORDS))
+            .search_records_any_word(&repo, no_task, &words, limit)
             .await?;
-        some_words = !records.is_empty();
+        add_as_written(&st, &repo, &q.q, true, limit, &mut records).await?;
     }
+    let some_words = some_words && !records.is_empty();
     let mut homes = HashMap::new();
     for r in &records {
         if let std::collections::hash_map::Entry::Vacant(slot) = homes.entry(r.task_id) {

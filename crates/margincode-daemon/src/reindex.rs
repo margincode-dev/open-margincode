@@ -199,11 +199,18 @@ pub async fn refill_if_lost(st: &AppState) -> Result<bool> {
 
 async fn run(st: &AppState, repo: Option<&str>) -> Result<ReindexReport> {
     let (code_files_reindexed, code_degraded) = refresh_main(st, repo).await?;
+    // what is queued before the read below is in it; what is written meanwhile stays queued
+    let queued: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM outbox WHERE $1::text IS NULL OR repo = $1")
+            .bind(repo)
+            .fetch_all(st.pg.pool())
+            .await
+            .map_err(serr)?;
     let rows = rebuild_rows(st, repo).await?;
     let enqueued = rows.len();
     let mut tx = st.pg.pool().begin().await.map_err(serr)?;
-    sqlx::query("DELETE FROM outbox WHERE $1::text IS NULL OR repo = $1")
-        .bind(repo)
+    sqlx::query("DELETE FROM outbox WHERE id = ANY($1)")
+        .bind(&queued)
         .execute(&mut *tx)
         .await
         .map_err(serr)?;

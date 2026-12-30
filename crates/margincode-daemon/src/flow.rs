@@ -1211,6 +1211,11 @@ fn merge_marker(task: &Task) -> String {
     format!("av task {}", task.id)
 }
 
+/// The merged head as a trailer of the merge commit's message.
+fn head_trailer(head: &ChangeId) -> String {
+    format!("Av-Head: {}", head.0)
+}
+
 /// Written into a revert commit's message. It must not contain `merge_marker`.
 fn revert_marker(task: &Task) -> String {
     format!("av revert {}", task.id)
@@ -1218,7 +1223,8 @@ fn revert_marker(task: &Task) -> String {
 
 /// A merge commit of `task` on trunk's recent history, as (pre-merge parent, merge commit). Found
 /// when an earlier `merge` moved main but died before recording it. An undone merge is no longer
-/// on trunk, so it is never found.
+/// on trunk, so it is never found. A merge of another head is none, when the task went on after it
+/// and what it did since is not in main.
 async fn merged_already(st: &AppState, task: &Task) -> Result<Option<(ChangeId, ChangeId)>> {
     let (marker, reverted) = (merge_marker(task), revert_marker(task));
     // newest first: a revert of this task above its old merge means that merge no longer counts
@@ -1227,10 +1233,31 @@ async fn merged_already(st: &AppState, task: &Task) -> Result<Option<(ChangeId, 
             return Ok(None);
         }
         if c.description.contains(&marker) {
-            return Ok(c.parents.first().map(|p| (p.clone(), c.change)));
+            let Some(pre) = c.parents.first().cloned() else {
+                return Ok(None);
+            };
+            let whole = c.description.contains(&head_trailer(&task.head_change))
+                || holds_the_head(st, task, &pre, &c.change).await?;
+            return Ok(whole.then_some((pre, c.change)));
         }
     }
     Ok(None)
+}
+
+/// Whether every file that the task or its merge commit `main` on `pre` changed is in `main` as
+/// the task's head has it. Asked where the message does not say it: a merge of av 0.0.17 names no
+/// head, and a head can move and hold the same.
+async fn holds_the_head(
+    st: &AppState,
+    task: &Task,
+    pre: &ChangeId,
+    main: &ChangeId,
+) -> Result<bool> {
+    let (repo, head) = (&task.repo, &task.head_change);
+    let mut ours = st.vcs.changed_paths(repo, pre, main).await?;
+    ours.extend(st.vcs.changed_paths(repo, &task.base_change, head).await?);
+    let apart = st.vcs.changed_paths(repo, main, head).await?;
+    Ok(!apart.iter().any(|path| ours.contains(path)))
 }
 
 /// What the task says it does now: once the intent made from its goal was superseded, its newest
@@ -1323,13 +1350,14 @@ pub(crate) async fn merge(
         .map(|s| format!("{s}\n\n"))
         .unwrap_or_default();
     let message = format!(
-        "{}\n\n{stated}{} ({})\n\nAv-Owner: {}\nAv-Reviewer: {}\nAv-Merged-By: {}",
+        "{}\n\n{stated}{} ({})\n\nAv-Owner: {}\nAv-Reviewer: {}\nAv-Merged-By: {}\n{}",
         commit_title(&task, &records),
         merge_marker(&task),
         task.slug,
         one_line(&task.owner_agent),
         one_line(&reviewer),
-        one_line(&b.agent)
+        one_line(&b.agent),
+        head_trailer(&head)
     );
     match st
         .vcs

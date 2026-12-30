@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use futures::{AsyncReadExt as _, StreamExt as _};
-use jj_lib::backend::{CommitId, MergedTreeValue, MergedTreeValueExt as _, TreeValue};
+use jj_lib::backend::{CommitId, CopyId, MergedTreeValue, MergedTreeValueExt as _, TreeValue};
 use jj_lib::commit::Commit;
 use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
 use jj_lib::conflict_labels::ConflictLabels;
@@ -39,6 +39,7 @@ use jj_lib::gitignore::GitIgnoreFile;
 use jj_lib::matchers::{EverythingMatcher, Matcher, NothingMatcher, Visit};
 use jj_lib::merge::Merge;
 use jj_lib::merged_tree::MergedTree;
+use jj_lib::merged_tree_builder::MergedTreeBuilder;
 use jj_lib::object_id::{HexPrefix, ObjectId as _, PrefixResolution};
 use jj_lib::op_store::RefTarget;
 use jj_lib::ref_name::{RefName, WorkspaceNameBuf};
@@ -631,7 +632,9 @@ impl Inner {
                 &git_dir.to_string_lossy(),
             ],
         )?;
-        let trunk = git_cmd(&git_dir, &["symbolic-ref", "--short", "HEAD"])?;
+        // not `--short`: beside a tag of the same name git answers `heads/main`
+        let head = git_cmd(&git_dir, &["symbolic-ref", "HEAD"])?;
+        let trunk = head.strip_prefix("refs/heads/").unwrap_or(&head).to_owned();
         check_size(&git_dir, "HEAD")?;
 
         let (_ws, repo_ro) = block_on(Workspace::init_external_git(
@@ -832,6 +835,12 @@ impl Inner {
             .ok_or_else(|| AvError::Vcs(format!("workspace {slug} has no working-copy commit")))?
             .clone();
         let wc_commit = ro.store().get_commit(&wc_id).map_err(verr)?;
+        let none = ro.store().empty_merged_tree();
+        let on_disk = ws.working_copy().tree().map_err(verr)?;
+        if on_disk.tree_ids() == none.tree_ids() && wc_commit.tree().tree_ids() != none.tree_ids() {
+            // `write_files` stopped half way: what it did not write is not deleted
+            block_on(ws.check_out(ro.op_id().clone(), None, &wc_commit)).map_err(verr)?;
+        }
         let mut locked = block_on(ws.start_working_copy_mutation()).map_err(verr)?;
         if Self::task_workspace(slug).is_ok() {
             refresh_sparse(locked.locked_wc(), &wc_commit.tree(), &dir, true)?;
@@ -845,7 +854,10 @@ impl Inner {
             force_tracking_matcher: &NothingMatcher,
             max_new_file_size: MAX_NEW_FILE_SIZE,
         };
-        let (new_tree, _stats) = block_on(locked.locked_wc().snapshot(&options)).map_err(verr)?;
+        let (snapshot, _stats) = block_on(locked.locked_wc().snapshot(&options)).map_err(verr)?;
+        let settled = settled_by_a_file(&snapshot, &dir)?;
+        let by_hand = settled.is_some();
+        let new_tree = settled.unwrap_or(snapshot);
         let ro = if new_tree.tree_ids() != wc_commit.tree().tree_ids() {
             let mut tx = ro.start_transaction();
             let new_commit = block_on(
@@ -855,6 +867,9 @@ impl Inner {
                     .write(),
             )
             .map_err(verr)?;
+            if by_hand {
+                block_on(locked.locked_wc().reset(&new_commit)).map_err(verr)?;
+            }
             tx.repo_mut()
                 .set_wc_commit(name.clone(), new_commit.id().clone())
                 .map_err(verr)?;
@@ -880,7 +895,8 @@ impl Inner {
             return Err(AvError::NotFound(format!("workspace {slug}")));
         }
         let off_disk = self.off_disk(repo, &dir)?;
-        let applied = patch::apply(patch, |path| match read_ws_file(&dir, path)? {
+        let deleted = patch::deleted(patch)?;
+        let applied = patch::apply(patch, |path| match read_ws_file(&dir, path, &deleted)? {
             None => match &off_disk {
                 Some(o) if !o.covers(path) => o.blob(path),
                 _ => Ok(None),
@@ -1103,8 +1119,9 @@ async fn blob_of(
 
 /// The file `path` of the workspace at `dir` for `patch::apply`: `None` when absent. A symlink,
 /// a directory, or a parent that is not a plain directory is refused, so a patch never writes
-/// outside the workspace.
-fn read_ws_file(dir: &Path, path: &str) -> Result<Option<Blob>> {
+/// outside the workspace; but a file, or a directory of files, that the patch deletes (`deleted`)
+/// makes room for what the patch puts there.
+fn read_ws_file(dir: &Path, path: &str, deleted: &HashSet<String>) -> Result<Option<Blob>> {
     let refuse = |why: String| AvError::Invalid(format!("patch: {path}: {why}"));
     let parts: Vec<&str> = path.split('/').collect();
     let mut at = dir.to_path_buf();
@@ -1119,13 +1136,17 @@ fn read_ws_file(dir: &Path, path: &str) -> Result<Option<Blob>> {
             return Err(refuse(format!("{} is a symlink", parts[..=i].join("/"))));
         }
         if i + 1 < parts.len() {
+            let parent = parts[..=i].join("/");
+            if meta.is_file() && deleted.contains(&parent) {
+                return Ok(None);
+            }
             if !meta.is_dir() {
-                return Err(refuse(format!(
-                    "{} is not a directory",
-                    parts[..=i].join("/")
-                )));
+                return Err(refuse(format!("{parent} is not a directory")));
             }
             continue;
+        }
+        if meta.is_dir() && emptied(&at, path, deleted) {
+            return Ok(None);
         }
         if !meta.is_file() {
             return Err(refuse("is not a file".into()));
@@ -1140,6 +1161,26 @@ fn read_ws_file(dir: &Path, path: &str) -> Result<Option<Blob>> {
         }));
     }
     Ok(None)
+}
+
+/// Whether nothing is left of the directory `path` (at `dir`) once the files of `deleted` are gone
+/// and `prune_empty_dirs` ran for each.
+fn emptied(dir: &Path, path: &str, deleted: &HashSet<String>) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir).and_then(|d| d.collect::<std::io::Result<Vec<_>>>())
+    else {
+        return false;
+    };
+    !entries.is_empty()
+        && entries.iter().all(|e| {
+            let Some(inner) = e.file_name().to_str().map(|n| format!("{path}/{n}")) else {
+                return false;
+            };
+            match e.file_type() {
+                Ok(t) if t.is_dir() => emptied(&e.path(), &inner, deleted),
+                Ok(_) => deleted.contains(&inner),
+                Err(_) => false,
+            }
+        })
 }
 
 #[cfg(unix)]
@@ -1292,6 +1333,39 @@ fn refresh_sparse(
     Ok(())
 }
 
+/// `tree` with each conflict that is not between plain files (a file against a folder or a
+/// symlink) settled by the file written at its path; `None` when there is none. jj keeps such a
+/// conflict whatever the file says: it has no markers to read back.
+fn settled_by_a_file(tree: &MergedTree, dir: &Path) -> Result<Option<MergedTree>> {
+    let mut settled = MergedTreeBuilder::new(tree.clone());
+    let mut any = false;
+    for (path, value) in tree.conflicts() {
+        let value = value.map_err(verr)?;
+        let file = dir.join(path.as_internal_file_string());
+        let meta = match std::fs::symlink_metadata(&file) {
+            Ok(m) if m.is_file() && value.to_file_merge().is_none() => m,
+            _ => continue,
+        };
+        let bytes = std::fs::read(&file).map_err(verr)?;
+        // jj's own description of the conflict (`Merge::describe`), so nobody wrote here yet
+        if bytes.starts_with(b"Conflict:\n") {
+            continue;
+        }
+        let id = block_on(tree.store().write_file(&path, &mut bytes.as_slice())).map_err(verr)?;
+        let value = TreeValue::File {
+            id,
+            executable: is_executable(&meta),
+            copy_id: CopyId::placeholder(),
+        };
+        settled.set_or_remove(path, Merge::normal(value));
+        any = true;
+    }
+    if !any {
+        return Ok(None);
+    }
+    block_on(settled.write_tree()).map(Some).map_err(verr)
+}
+
 fn conflict_paths(tree: &MergedTree) -> Vec<String> {
     let mut paths: Vec<String> = tree
         .conflicts()
@@ -1394,19 +1468,24 @@ impl Inner {
         Ok(ChangeId(self.trunk_commit(repo, &ro)?.id().hex()))
     }
 
-    fn push_backup(&self, repo: &str, remote_url: &str, branch: Option<&str>) -> Result<ChangeId> {
+    /// Pushes `main`, jj's trunk: git's own ref can be a merge ahead (`settle_git_main`).
+    fn push_backup(
+        &self,
+        repo: &str,
+        remote_url: &str,
+        branch: Option<&str>,
+        main: ChangeId,
+    ) -> Result<ChangeId> {
         let (url, kind) = remote_arg(remote_url)?;
         let name = self.trunk_name(repo)?;
         let git_dir = self.repo_dir(repo).join("git");
-        let refname = format!("refs/heads/{name}");
         let target = match branch {
             Some(b) => branch_ref(&git_dir, b)?,
-            None => refname.clone(),
+            None => format!("refs/heads/{name}"),
         };
-        let pushed = git_cmd(&git_dir, &["rev-parse", "--verify", &refname])?;
         // no `+` and no --force: a remote that moved elsewhere rejects the push
         let program = remote_program(kind, "receive-pack");
-        let refspec = format!("{refname}:{target}");
+        let refspec = format!("{}:{target}", main.0);
         let push = |lease: Option<&str>| {
             let mut args = vec!["push", "--porcelain"];
             args.extend(program.as_deref());
@@ -1419,14 +1498,14 @@ impl Inner {
             // a branch of the backup's own that still is what was pushed last, and trunk has
             // left that commit: trunk followed a rewritten history, or a merge was undone
             let seen = seen(&git_dir, url, branch).filter(|seen| {
-                let on_trunk = ["merge-base", "--is-ancestor", seen, &refname];
+                let on_trunk = ["merge-base", "--is-ancestor", seen, &main.0];
                 branch != name && git_cmd(&git_dir, &on_trunk).is_err()
             });
             let Some(seen) = seen else { return Err(e) };
             push(Some(&format!("--force-with-lease={target}:{seen}")))?;
         }
-        set_seen(&git_dir, url, branch, &pushed)?;
-        Ok(ChangeId(pushed))
+        set_seen(&git_dir, url, branch, &main.0)?;
+        Ok(main)
     }
 
     /// Fetches `branch` of `remote_url` into `refs/av/advance/<branch>` of the repo's git dir and
@@ -1601,6 +1680,24 @@ impl Inner {
         Ok(out)
     }
 
+    /// Puts git's main back where jj's is. A daemon killed inside `move_trunk` leaves it at a
+    /// commit of jj's own that jj has no operation for, and jj exports over no ref it did not
+    /// write itself: no merge would pass again. A commit jj does not know was put there by
+    /// somebody else, and stays.
+    fn settle_git_main(&self, repo: &str, ro: &Arc<ReadonlyRepo>, target: &Commit) -> Result<()> {
+        let git_dir = self.repo_dir(repo).join("git");
+        let refname = format!("refs/heads/{}", self.trunk_name(repo)?);
+        let main = self.trunk_commit(repo, ro)?.id().hex();
+        let at = git_cmd(&git_dir, &["rev-parse", "--verify", &refname])?;
+        let Some(id) = CommitId::try_from_hex(&at) else {
+            return Ok(());
+        };
+        if at != main && &id != target.id() && block_on(ro.index().has_id(&id)).map_err(verr)? {
+            git_cmd(&git_dir, &["update-ref", &refname, &main, &at])?;
+        }
+        Ok(())
+    }
+
     fn move_trunk(
         &self,
         repo: &str,
@@ -1609,6 +1706,7 @@ impl Inner {
         op: &str,
     ) -> Result<()> {
         let name = self.trunk_name(repo)?;
+        self.settle_git_main(repo, ro, target)?;
         let mut tx = ro.start_transaction();
         tx.repo_mut()
             .set_local_bookmark_target(RefName::new(&name), RefTarget::normal(target.id().clone()));
@@ -1691,19 +1789,25 @@ impl Inner {
             vec![trunk.id().clone()],
         ))
         .map_err(verr)?;
-        tx.repo_mut()
-            .set_wc_commit(name, rebased.id().clone())
-            .map_err(verr)?;
-        block_on(tx.repo_mut().rebase_descendants()).map_err(verr)?;
-        let ro = block_on(tx.commit(format!("av sync {slug}"))).map_err(verr)?;
-        block_on(ws.check_out(ro.op_id().clone(), Some(&wc.tree()), &rebased)).map_err(verr)?;
+        // The files before the operation: stopped in between, the task is still on its old base,
+        // and main's new files are what main holds. The other way round, the next snapshot takes
+        // the old base's files for the task's change and puts main back.
+        self.before_write(slug);
         let mut locked = block_on(ws.start_working_copy_mutation()).map_err(verr)?;
+        block_on(locked.locked_wc().check_out(&rebased)).map_err(verr)?;
         refresh_sparse(
             locked.locked_wc(),
             &rebased.tree(),
             &self.ws_dir(repo, slug),
             false,
         )?;
+        block_on(locked.finish(ro.op_id().clone())).map_err(verr)?;
+        tx.repo_mut()
+            .set_wc_commit(name, rebased.id().clone())
+            .map_err(verr)?;
+        block_on(tx.repo_mut().rebase_descendants()).map_err(verr)?;
+        let ro = block_on(tx.commit(format!("av sync {slug}"))).map_err(verr)?;
+        let locked = block_on(ws.start_working_copy_mutation()).map_err(verr)?;
         block_on(locked.finish(ro.op_id().clone())).map_err(verr)?;
         Ok(RebaseOutcome {
             head: ChangeId(rebased.id().hex()),
@@ -1912,9 +2016,12 @@ impl Vcs for JjVcs {
             remote_url.to_owned(),
             branch.map(str::to_owned),
         );
-        // reads only the exported git ref, which merges and undos update atomically
-        self.read(repo, move |i| i.push_backup(&name, &url, branch.as_deref()))
-            .await
+        let main = self.trunk(repo).await?;
+        // the network part without the per-repo lock: a slow remote never holds up snapshots
+        self.read(repo, move |i| {
+            i.push_backup(&name, &url, branch.as_deref(), main)
+        })
+        .await
     }
 
     async fn advance_trunk(&self, repo: &str, remote_url: &str, branch: &str) -> Result<Advance> {

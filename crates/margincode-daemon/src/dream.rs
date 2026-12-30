@@ -370,14 +370,16 @@ async fn bundle_item(
     let stands = facts
         .get(&rec.id)
         .map(|f| standing(f, rec.kind, rec.created_at));
-    let now = st
-        .packer
-        .anchor_hashes_on_main(repo, trunk, &rec.anchors)
-        .await;
+    // a file that moved since is looked at where it is now: its record is as true as before
+    let anchors = st
+        .pg
+        .moved_since(repo, rec.created_at, rec.anchors.clone())
+        .await?;
+    let now = st.packer.anchor_hashes_on_main(repo, trunk, &anchors).await;
     let awaited = awaited(rec, &task, stands.map(|s| s.origin), &now);
     let task = margincode_core::screen::shown_task(&*st.store, task).await?;
     let mut code = vec![];
-    for ((a, hash), awaited) in rec.anchors.iter().zip(now).zip(awaited) {
+    for (((a, was), hash), awaited) in anchors.iter().zip(&rec.anchors).zip(now).zip(awaited) {
         let (text, whole_file) = match st.packer.anchored_code_on_main(repo, trunk, a).await {
             Some((text, whole_file)) => (Some(text), whole_file),
             None => (None, a.symbol.is_none() || !is_indexable(&a.path)),
@@ -389,6 +391,9 @@ async fn bundle_item(
         } else {
             json!({"path": a.path, "symbol": a.symbol, "text": text.map(clip)})
         };
+        if a.path != was.path {
+            entry["moved_from"] = json!(was.path);
+        }
         if awaited {
             entry["not_on_main_yet"] = json!(NOT_ON_MAIN_YET);
         }

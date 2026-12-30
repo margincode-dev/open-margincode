@@ -636,7 +636,15 @@ impl Packer {
         } else {
             task.id
         };
-        let former = self.store.former_paths(&task.repo, path).await?;
+        let mut former = self.store.former_paths(&task.repo, path).await?;
+        // no other file is at the old place: what was recorded there since the move is about this
+        // one too (by a task that began before it, or in place of an older record)
+        for (old, until) in &mut former {
+            let there = self.vcs.read_file(&task.repo, &task.head_change, old).await;
+            if matches!(there, Err(AvError::NotFound(_))) {
+                *until = chrono::DateTime::<chrono::Utc>::MAX_UTC;
+            }
+        }
         let mut paths = vec![path.to_owned()];
         paths.extend(former.iter().map(|(p, _)| p.clone()));
         let mut recs = self
@@ -671,7 +679,8 @@ impl Packer {
             .best_first(&task.repo, goal, recs, &origins, reader)
             .await;
         let head = format!("**av: recorded about `{path}`** (by {by})");
-        self.show_records(&task, reader, head, recs, usize::MAX, &origins, session)
+        let at = Some(path);
+        self.show_records(&task, reader, head, at, recs, usize::MAX, &origins, session)
             .await
     }
 
@@ -703,18 +712,20 @@ impl Packer {
             .filter_map(|(r, about)| about.then_some(r))
             .collect();
         let head = "**av: recorded about this request** (by earlier sessions and tasks)".to_owned();
-        self.show_records(&task, reader, head, recs, RECORDS_ABOUT, &origins, session)
+        let most = RECORDS_ABOUT;
+        self.show_records(&task, reader, head, None, recs, most, &origins, session)
             .await
     }
 
     /// The first `most` of `recs` that `session` was not sent yet, as the answer under the line
-    /// `head`: whole summaries up to `RECORDS_AT_TOKENS`.
+    /// `head`: whole summaries up to `RECORDS_AT_TOKENS`. `at` is the file they were asked for by.
     #[allow(clippy::too_many_arguments)]
     async fn show_records(
         &self,
         task: &margincode_core::Task,
         reader: TaskId,
         head: String,
+        at: Option<&str>,
         mut recs: Vec<margincode_core::Record>,
         most: usize,
         origins: &crate::assemble::Origins,
@@ -784,9 +795,28 @@ impl Packer {
             // The answer is measured whole: rows joined cost more than the sum of each alone
             // (their line breaks), which over twenty short rows is more than a row.
             lines.push(texts[Tier::Summary as usize].clone());
-            if estimate_tokens(&answer(&lines, hint_due), AgentFamily::default())
-                > RECORDS_AT_TOKENS
-            {
+            let over = |lines: &[String]| {
+                estimate_tokens(&answer(lines, hint_due), AgentFamily::default())
+                    > RECORDS_AT_TOKENS
+            };
+            if lines.len() == 1 && over(&lines) {
+                // too long for an answer of its own: left out, it would keep every record behind
+                // it out of each later answer too
+                let file = at.or(rec.anchors.first().map(|a| a.path.as_str()));
+                let anchors = match (file, rec.anchors.len()) {
+                    (None, _) => String::new(),
+                    (Some(file), 0 | 1) => format!("\n  anchors: {file}"),
+                    (Some(file), n) => format!("\n  anchors: {file} and {} more", n - 1),
+                };
+                for tier in [Tier::Summary, Tier::Handle] {
+                    let first = texts[tier as usize].lines().next().unwrap_or_default();
+                    lines = vec![format!("{first}{anchors}")];
+                    if !over(&lines) {
+                        break;
+                    }
+                }
+            }
+            if over(&lines) {
                 lines.pop();
                 for r in &recs[i..] {
                     *left_out.entry(r.kind.as_str().to_owned()).or_default() += 1;

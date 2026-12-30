@@ -113,6 +113,8 @@ your own daemon, that is only the one you set up, if any.
 - **`av` inside other programs.** `av send` and `av start` from a git hook in a linked worktree leave your branches
   alone; `main` could move there. `av log | head` ends without the words of a crash, and a hook works when what your
   tool sends it holds half an emoji.
+- **A file in the place of a folder stays in the task.** When a folder had a conflict after a sync and the agent
+  settled it by putting one file there, the task went on without that file, and nobody was told.
 
 ## 0.0.17 (2026-12-28)
 

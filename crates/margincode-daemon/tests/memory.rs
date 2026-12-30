@@ -317,8 +317,13 @@ async fn records_about_shows_at_most_three_and_no_replaced_or_held_record() {
         let d = decision(&format!("refund totals rule {n} for cents"));
         assert_eq!(remember(&e, d).await.0, StatusCode::OK);
     }
-    let r = about(&e, "refund totals in cents", "p-2").await;
-    assert_eq!(r["items"].as_array().unwrap().len(), 3, "{r}");
+    let first = about(&e, "refund totals in cents", "p-2").await;
+    let more = about(&e, "and the refund totals in cents?", "p-2").await;
+    let ids = |r: &Value| r["records"].as_array().unwrap().clone();
+    assert_eq!((ids(&first).len(), ids(&more).len()), (3, 3), "{more}");
+    assert!(ids(&more).iter().all(|id| !ids(&first).contains(id)));
+    let last = about(&e, "refund totals in cents", "p-2").await;
+    assert_eq!(last["markdown"], "", "all six are sent");
 }
 
 #[tokio::test(flavor = "multi_thread")]

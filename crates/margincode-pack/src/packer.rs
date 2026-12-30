@@ -671,29 +671,24 @@ impl Packer {
             .best_first(&task.repo, goal, recs, &origins, reader)
             .await;
         let head = format!("**av: recorded about `{path}`** (by {by})");
-        self.show_records(&task, reader, head, &recs, &origins, session)
+        self.show_records(&task, reader, head, recs, usize::MAX, &origins, session)
             .await
     }
 
-    /// The records a session with no task is shown for `request`, what a person just asked an
-    /// agent, as `records_at` shows them for a file: the `RECORDS_ABOUT` best that are about it
-    /// (`relevance::about`). Empty for a request too short to tell.
+    /// The records a session with no task is shown for what a person just asked an agent, in
+    /// search words (`relevance::request_terms`), as `records_at` shows them for a file: the
+    /// `RECORDS_ABOUT` best not yet sent that are about it (`relevance::about`).
     pub async fn memory_records_about(
         &self,
         memory_task: TaskId,
-        request: &str,
+        terms: &[String],
         session: Option<&str>,
     ) -> Result<RecordsAt> {
-        let mut terms = crate::lexical::goal_terms(request);
-        terms.truncate(crate::lexical::MAX_TERMS);
-        if terms.len() < crate::relevance::ABOUT_WORDS {
-            return Ok(RecordsAt::default());
-        }
         let task = self.store.get_task(memory_task).await?;
         let reader = TaskId(uuid::Uuid::nil());
         let mut recs = self
             .store
-            .search_records_any_word(&task.repo, reader, &terms, RECORDS_ABOUT_SEARCH)
+            .search_records_any_word(&task.repo, reader, terms, RECORDS_ABOUT_SEARCH)
             .await?;
         recs.retain(|r| shown_beside_work(r.kind));
         let origins =
@@ -703,24 +698,25 @@ impl Packer {
         let recs = self
             .best_first(&task.repo, &terms.join(" "), recs, &origins, reader)
             .await;
-        let about = crate::relevance::about(&terms, &record_words(&recs));
-        let recs: Vec<_> = (recs.into_iter().zip(about))
+        let about = crate::relevance::about(terms, &record_words(&recs));
+        let recs = (recs.into_iter().zip(about))
             .filter_map(|(r, about)| about.then_some(r))
-            .take(RECORDS_ABOUT)
             .collect();
         let head = "**av: recorded about this request** (by earlier sessions and tasks)".to_owned();
-        self.show_records(&task, reader, head, &recs, &origins, session)
+        self.show_records(&task, reader, head, recs, RECORDS_ABOUT, &origins, session)
             .await
     }
 
-    /// `recs`, in their order, as the answer under the line `head`, whole summaries up to `RECORDS_AT_TOKENS`,
-    /// each once per `session`.
+    /// The first `most` of `recs` that `session` was not sent yet, as the answer under the line
+    /// `head`: whole summaries up to `RECORDS_AT_TOKENS`.
+    #[allow(clippy::too_many_arguments)]
     async fn show_records(
         &self,
         task: &margincode_core::Task,
         reader: TaskId,
         head: String,
-        recs: &[margincode_core::Record],
+        mut recs: Vec<margincode_core::Record>,
+        most: usize,
         origins: &crate::assemble::Origins,
         session: Option<&str>,
     ) -> Result<RecordsAt> {
@@ -738,10 +734,11 @@ impl Packer {
             md
         };
         // a handle (a clipped summary) does not count as sent
-        let is_sent = |id: &str| {
-            sent.get(id)
-                .is_some_and(|t| *t as usize >= Tier::Summary as usize)
-        };
+        recs.retain(|r| {
+            (sent.get(&short_id("rec", &r.id.0)))
+                .is_none_or(|t| (*t as usize) < Tier::Summary as usize)
+        });
+        recs.truncate(most);
         let correctable = |rec: &margincode_core::Record| {
             !self.plain_records
                 && margincode_core::supersede_refusal(
@@ -756,19 +753,12 @@ impl Packer {
         // file with nothing but review findings and handoffs gives all its room to them. When
         // the records that can be superseded are then the ones that do not fit, the room was
         // kept for nothing (about 20 tokens of records fewer in this answer, never over the cap).
-        let hint_due = !sent.contains_key(RECORDS_AT_HINT_ID)
-            && recs
-                .iter()
-                .any(|r| correctable(r) && !is_sent(&short_id("rec", &r.id.0)));
+        let hint_due = !sent.contains_key(RECORDS_AT_HINT_ID) && recs.iter().any(correctable);
         let judged_at = (!task.head_change.0.is_empty()).then_some(&task.head_change);
         let (mut lines, mut ids, mut shown, mut items) = (vec![], vec![], vec![], vec![]);
         let mut shows_correctable = false;
         let mut left_out = BTreeMap::new();
         for (i, rec) in recs.iter().enumerate() {
-            let id = short_id("rec", &rec.id.0);
-            if is_sent(&id) {
-                continue;
-            }
             let (stale, changed) = crate::assemble::record_flags(
                 &*self.index,
                 &*self.vcs,
@@ -798,10 +788,7 @@ impl Packer {
                 > RECORDS_AT_TOKENS
             {
                 lines.pop();
-                for r in recs[i..]
-                    .iter()
-                    .filter(|r| !is_sent(&short_id("rec", &r.id.0)))
-                {
+                for r in &recs[i..] {
                     *left_out.entry(r.kind.as_str().to_owned()).or_default() += 1;
                 }
                 break;

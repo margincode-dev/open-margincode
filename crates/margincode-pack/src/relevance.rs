@@ -91,9 +91,17 @@ pub(crate) fn word_matches(goal: &str, texts: &[String]) -> Vec<bool> {
 }
 
 /// Fewer of a request's words than this say nothing about what a text is about.
-pub(crate) const ABOUT_WORDS: usize = 2;
+const ABOUT_WORDS: usize = 2;
 
-/// Whether each text is about the request with these search words (`lexical::goal_terms`): it
+/// The search words of what a person asked an agent; `None` when they are too few to tell what
+/// it is about ("yes, go on").
+pub fn request_terms(request: &str) -> Option<Vec<String>> {
+    let mut terms = lexical::goal_terms(request);
+    terms.truncate(lexical::MAX_TERMS);
+    (terms.len() >= ABOUT_WORDS).then_some(terms)
+}
+
+/// Whether each text is about the request with these search words (`request_terms`): it
 /// holds at least two of them and at least a quarter. One shared word is common between any two
 /// texts of one project; a long request shares two with most of them.
 pub(crate) fn about(terms: &[String], texts: &[String]) -> Vec<bool> {

@@ -3878,24 +3878,63 @@ fn hook_prompt_outside_a_task_answers_a_request_with_the_notes_about_it() {
 }
 
 #[test]
-fn hook_prompt_is_silent_in_a_task_elsewhere_and_when_the_daemon_is_down() {
-    let ask = |ws: &Path| {
-        serde_json::json!({
+fn hook_prompt_is_silent_in_a_task_switched_off_and_past_its_first_2000_characters() {
+    let (d, _scratch) = memory_only();
+    let note = "refund totals round half up to whole cents";
+    let record = [
+        "record",
+        "--kind",
+        "note",
+        "--summary",
+        note,
+        "--anchor",
+        "app/util.py",
+    ];
+    ok(av(&d, &d.src, &record));
+    let ask = |session: &str, prompt: &str, env: &[(&str, &str)]| {
+        let input = serde_json::json!({
+            "session_id": session, "hook_event_name": "UserPromptSubmit",
+            "prompt": prompt, "cwd": d.src,
+        });
+        let hook = ["hook", "prompt"];
+        ok(av_stdin_env(&d.url, &d.src, env, &hook, &input.to_string()))
+    };
+    let request = "Show the refund totals in cents";
+    assert_eq!(ask("s-1", request, &[("AV_HOOK_PROMPT_SECS", "0")]), "");
+    assert_eq!(
+        ask("s-2", &format!("{}{request}", "- ".repeat(1000)), &[]),
+        ""
+    );
+    // a task's pack was made for its goal
+    let task = d.src.join(".av-task");
+    std::fs::write(&task, r#"{"task":"t-1","session":"s-1"}"#).unwrap();
+    assert_eq!(ask("s-3", request, &[]), "");
+    std::fs::remove_file(&task).unwrap();
+    assert!(ask("s-4", request, &[]).contains(note));
+}
+
+#[test]
+fn hook_prompt_lets_the_message_through_when_the_daemon_fails_or_hangs() {
+    const REPOS: &str = r#"[{"name":"ws"}]"#;
+    for (url, told) in [
+        (refused_url(), ""),
+        (fake_daemon(Fake::Status(500)), ""),
+        (fake_daemon(Fake::Hang), ""),
+        // it has the project, and hangs on the message itself
+        (fake_daemon(Fake::AnswersThenHangs(1, REPOS)), "hook prompt"),
+    ] {
+        let fixture = hook_fixture();
+        let ws = fixture.path().join("ws");
+        std::fs::remove_file(ws.join(".av-task")).unwrap();
+        git(&ws, &["init", "-q"]);
+        let input = serde_json::json!({
             "session_id": "cc-1", "hook_event_name": "UserPromptSubmit",
             "prompt": "Show the refund totals in cents", "cwd": ws,
-        })
-        .to_string()
-    };
-    // a task's pack was made for its goal; and nothing is asked of a daemon that is not there
-    let fixture = hook_fixture();
-    let ws = fixture.path().join("ws");
-    let o = run_hook_with(&refused_url(), fixture.path(), "prompt", &ask(&ws), &[]);
-    assert_let_through("prompt", &o);
-    assert_eq!(out(&o), "");
-    std::fs::remove_file(ws.join(".av-task")).unwrap();
-    let o = run_hook_with(&refused_url(), fixture.path(), "prompt", &ask(&ws), &[]);
-    assert_let_through("prompt", &o);
-    assert_eq!(out(&o), "");
+        });
+        let o = run_hook_with(&url, fixture.path(), "prompt", &input.to_string(), &[]);
+        assert_let_through("prompt", &o);
+        assert!(err(&o).contains(told), "{}", err(&o));
+    }
 }
 
 #[test]
@@ -13586,6 +13625,7 @@ fn run_hook_with(
     for var in [
         "AV_HOOK_SESSION_START_SECS",
         "AV_HOOK_PRE_READ_SECS",
+        "AV_HOOK_PROMPT_SECS",
         "AV_HOOK_POST_EDIT_SECS",
         "AV_HOOK_STOP_SECS",
     ] {

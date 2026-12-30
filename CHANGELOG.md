@@ -9,7 +9,8 @@ trust them in `/hooks`; the Claude Code plugin brings both, and the Hermes plugi
 **What leaves your computer.** Two things are new, only when you use Margincode Cloud: when you send a message in a
 project without a task, `av` sends its first 2,000 characters to your workspace to find the notes about it (they are
 not stored; `AV_HOOK_PROMPT_SECS=0` turns it off), and when a session ends, the conversation's id, so that others stop
-hearing of its edits.
+hearing of its edits. Search by meaning sends up to 16 words of the message on to the embedding service it uses; with
+your own daemon, that is only the one you set up, if any.
 
 - **Your agent gets the notes about what you ask, when you ask it.** The brief at the start of a session is written
   before anyone knows what the session is for, so in a project with many notes the one that matters was often not in

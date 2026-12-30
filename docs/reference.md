@@ -2349,12 +2349,13 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
 - `av expand <id>` shows a `rec:` or `sym:` id the memory pack, the `prompt` or the `pre-read` hook named.
 - The pack at session start is made before anyone has asked for anything, so the `prompt` hook looks again at
   each message (`POST /v1/repos/{name}/records/about` with `text`, `session`, `tool` and `model`; the same
-  answer as `records/at`). It adds at most 3 records and 400 tokens, agents' records before notes from git and
+  answer as `records/at`). It adds at most 3 records not sent yet and 400 tokens, agents' records before notes from git and
   unchecked drafts, best match first by words, and by meaning too when the semantic layer answers. A record is
   about a message when it holds at least two of the message's first 16 search words and at least a quarter of
   them, so "yes, go on" and a message about something else add nothing. In a task the hook is silent: the
   task's pack is made for its goal. The first 2,000 characters of the message go to the daemon, which uses them
-  for this answer only and stores none of them; `AV_HOOK_PROMPT_SECS=0` turns the hook off.
+  for this answer only and stores none of them; with a semantic layer, up to 16 of its words also go to the
+  embedder, as a search does. `AV_HOOK_PROMPT_SECS=0` turns the hook off.
 - `av search` searches the repo's records for every word of the query. When no record has them
   all, it says so and shows the (at most 5) best of those with some of the words, where a word like
   `config/flags.yaml` also counts by its parts; the route (`GET /v1/repos/{name}/search`) then

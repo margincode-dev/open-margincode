@@ -212,6 +212,9 @@ pub(crate) async fn records_about(
     Path(repo): Path<String>,
     Json(q): Json<AboutBody>,
 ) -> ApiResult<margincode_pack::RecordsAt> {
+    let Some(terms) = margincode_pack::request_terms(&q.text) else {
+        return Ok(Json(Default::default()));
+    };
     let task = memory_task(&st, &repo).await?;
     {
         let _guard = st.lock_task(task.id).await;
@@ -220,7 +223,7 @@ pub(crate) async fn records_about(
     let session = q.session.as_deref().filter(|s| !s.trim().is_empty());
     let answer = st
         .packer
-        .memory_records_about(task.id, &q.text, session)
+        .memory_records_about(task.id, &terms, session)
         .await?;
     if let Some(seen) = crate::sessions::Seen::of(session, q.tool.as_deref(), q.model.as_deref()) {
         seen.note(&st, task.id, None);

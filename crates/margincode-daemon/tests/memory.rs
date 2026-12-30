@@ -1450,6 +1450,8 @@ async fn a_search_finds_a_word_that_stands_inside_a_path_or_a_name() {
     for none in ["ngin", "strip", "a.*b", "(", "the"] {
         assert_eq!(search(&e, none).await, (vec![], false), "{none}");
     }
+    // a pasted blob is no error
+    assert_eq!(search(&e, &"y".repeat(60_000)).await, (vec![], false));
     // after those that full-text search ranks, and never a replaced one
     let apart = "nginx runs as a sidecar";
     remember(&e, decision(apart)).await;

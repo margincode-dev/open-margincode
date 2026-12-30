@@ -3334,6 +3334,8 @@ pub(crate) async fn enqueue_record_upsert(
 /// The most words [`PgStore::search_records_as_written`] looks for: each is one more read of
 /// every note, and a longer query is a sentence, for which full-text search does.
 const MAX_WORDS_AS_WRITTEN: usize = 12;
+/// The longest query it looks for: Postgres refuses a pattern of some ten thousand characters.
+const MAX_QUERY_AS_WRITTEN: usize = 1000;
 
 /// Matches `word` where it stands as a word: next to it there may be anything but a letter or a
 /// digit. One that is not all ASCII matches anywhere, as Japanese puts no space between words.
@@ -3357,7 +3359,8 @@ impl PgStore {
     /// all of them, or with `any` at least one. Those with the most words come first, then the
     /// newest. Finds what full-text search cannot: it takes a path, a dotted name and a run of
     /// Japanese for one word each. The words it leaves out ("the") are left out here too, and so
-    /// are superseded and held records. Nothing for more than `MAX_WORDS_AS_WRITTEN` words.
+    /// are superseded and held records. Nothing for more than `MAX_WORDS_AS_WRITTEN` words or
+    /// `MAX_QUERY_AS_WRITTEN` bytes.
     pub async fn search_records_as_written(
         &self,
         repo: &str,
@@ -3371,7 +3374,7 @@ impl PgStore {
             .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
             .filter(|w| !w.is_empty())
             .collect();
-        if words.len() > MAX_WORDS_AS_WRITTEN {
+        if words.len() > MAX_WORDS_AS_WRITTEN || query.len() > MAX_QUERY_AS_WRITTEN {
             return Ok(vec![]);
         }
         let patterns: Vec<String> = words.iter().map(|w| as_word(w)).collect();

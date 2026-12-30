@@ -1346,10 +1346,9 @@ fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 fn memory_question(input: &Value, repo: &str) -> String {
-    let with = if saves_with_tool(input) {
-        format!("av's MCP tool `record` (\"repo\": \"{repo}\"; kinds")
-    } else {
-        "`av record --json -` (kinds".to_owned()
+    let with = match memory_tool(input) {
+        Some((tool, _)) => format!("{tool} (\"repo\": \"{repo}\"; kinds"),
+        None => "`av record --json -` (kinds".to_owned(),
     };
     format!(
         "av: you changed this checkout and recorded nothing: record this session's decisions and \
@@ -1431,14 +1430,39 @@ fn saves_with_tool(input: &Value) -> bool {
     starting_tool(input).as_deref() == Some("codex")
 }
 
-/// How the session saves a record, with an example of one. `place` is the MCP argument that says
-/// where it goes: `("repo", name)` or `("task_id", id)`.
-fn record_call(input: &Value, place: (&str, &str)) -> String {
+const CODEX_TOOL: (&str, &str) = (
+    "av's MCP tool `record`",
+    "your shell's sandbox blocks `av record`",
+);
+
+/// The tool, and why, when a session with no task saves with a tool and not in its shell. Claude
+/// Code asks its person about every `av record --json`, because of the quotes and braces, and has
+/// no "don't ask again" for it (2.1.358); for av's tool it has.
+fn memory_tool(input: &Value) -> Option<(&'static str, &'static str)> {
     if saves_with_tool(input) {
+        return Some(CODEX_TOOL);
+    }
+    (starting_tool(input)? == "claude-code" && attended() && claude_has_av()).then_some((
+        "av's tool `mcp__av__record`",
+        "in the shell the person is asked every time",
+    ))
+}
+
+/// Whether `av init` gave Claude Code av's server. Its plugin names the tool otherwise.
+fn claude_has_av() -> bool {
+    let dir = crate::local::env_path("CLAUDE_CONFIG_DIR").or_else(crate::local::home_dir);
+    dir.and_then(|d| std::fs::read(d.join(".claude.json")).ok())
+        .and_then(|t| serde_json::from_slice::<Value>(&t).ok())
+        .is_some_and(|v| v["mcpServers"]["av"].is_object())
+}
+
+/// How the session saves a record, with an example of one: in its shell, or with `tool`. `place`
+/// is the tool's argument that says where it goes: `("repo", name)` or `("task_id", id)`.
+fn record_call(tool: Option<(&str, &str)>, place: (&str, &str)) -> String {
+    if let Some((tool, why)) = tool {
         let (key, value) = place;
         return format!(
-            "with av's MCP tool `record`, one call for each (your shell's sandbox blocks \
-             `av record`): {{\"{key}\": \"{value}\", \"kind\": \"decision\", \"summary\": \"why, \
+            "with {tool}, one call for each ({why}): {{\"{key}\": \"{value}\", \"kind\": \"decision\", \"summary\": \"why, \
              ≤ {MAX_SUMMARY_CHARS} chars\", \"body\": \"{CHECK_EXAMPLE}\", \"anchors\": \
              [{{\"path\": \"src/app.py\", \"symbol\": \"changed_fn\"}}, {{\"path\": \
              \"src/app.py\"}}]}}"
@@ -1457,7 +1481,7 @@ fn record_learned(input: &Value, repo: &str) -> String {
         "av: before your final message, record what the next agent should know {}. Kinds: \
          decision, note, attempt (dead end). Anchor each symbol it is about plus its file's bare \
          path.",
-        record_call(input, ("repo", repo))
+        record_call(memory_tool(input), ("repo", repo))
     )
 }
 
@@ -1471,7 +1495,10 @@ fn record_first(input: &Value, task: &str) -> String {
         "av: before your final message, record why you changed code {}. Kinds: decision, note, \
          attempt (dead end). Anchor each symbol you changed plus its file's bare path (it covers \
          the rest). Otherwise your stop is blocked to ask for it.",
-        record_call(input, ("task_id", task))
+        record_call(
+            saves_with_tool(input).then_some(CODEX_TOOL),
+            ("task_id", task)
+        )
     )
 }
 

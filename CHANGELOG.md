@@ -53,6 +53,13 @@ the conversation's id, so that others stop hearing of its edits.
 - **Codex can save what it learned.** av asked it to run `av record` in its shell, and Codex's sandbox blocks that:
   `cannot reach the Margincode daemon … Operation not permitted … Start one with av up`, with the daemon running. A
   Codex session is now asked to use av's own tool, which works there, and that error says that a sandbox is in the way.
+- **Claude Code asks you once whether it may save notes, not at every session's end.** It asked about each
+  `av record`, with "A quote after an opening brace in this command can't be checked before it runs" and no way to say
+  "don't ask again". It now saves with av's own tool, where that answer is on offer.
+- **Claude Code says what it waits for.** After `av submit` in a task it showed a bare "running Stop hooks" for up to
+  ten minutes. It now says that av waits for an answer or the next task, and that Esc ends the wait.
+- **A server with no room says so in plain words.** `av start` printed the name of a server setting to the person whose
+  project did not fit.
 - **Grok Build gets your project's notes.** It never did: av took Grok for Antigravity and answered in the wrong form,
   and Grok shows its model nothing of what a hook says when a session starts. The notes now come with the first tool
   call, once per session, and Grok is asked at the end for what it learned. You saw

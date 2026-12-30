@@ -76,6 +76,64 @@ fn codex_is_asked_to_record_with_avs_tool_and_not_in_its_shell() {
     assert!(!reason.contains("--json"), "{reason}");
 }
 
+/// Claude Code asks its person about each `av record --json` in the shell, and has no "don't ask
+/// again" for a command with quotes in braces. For av's tool it has.
+#[test]
+fn claude_code_is_asked_to_record_with_avs_tool_once_it_has_it() {
+    let (d, _scratch) = memory_only();
+    let home = TempDir::new().unwrap();
+    let claude = |own: &[(&str, &str)], sub: &str, input: &Value| {
+        let mut env = vec![
+            ("HOME", home.path().to_str().unwrap()),
+            ("CLAUDE_CONFIG_DIR", ""),
+            ("CLAUDE_CODE_SESSION_ATTENDED", "1"),
+            ("CLAUDE_PROJECT_DIR", d.src.to_str().unwrap()),
+        ];
+        env.extend(own);
+        hook(&d, &d.src, &env, sub, input)
+    };
+    let line = |own: &[(&str, &str)], id: &str| {
+        let brief = claude(
+            own,
+            "session-start",
+            &json!({"session_id": id, "cwd": d.src, "hook_event_name": "SessionStart",
+                    "source": "startup"}),
+        );
+        let line = brief
+            .lines()
+            .find(|l| l.starts_with("av: before your final message"));
+        line.unwrap_or_else(|| panic!("{brief}")).to_owned()
+    };
+    let shell = line(&[], &session("claude"));
+    assert!(shell.contains("av record --json -"), "{shell}");
+
+    let config = r#"{"mcpServers": {"av": {"type": "http", "url": "http://127.0.0.1:1/mcp"}}}"#;
+    std::fs::write(home.path().join(".claude.json"), config).unwrap();
+    let nobody = [("CLAUDE_CODE_SESSION_ATTENDED", "0")];
+    let shell = line(&nobody, &session("claude"));
+    assert!(shell.contains("av record --json -"), "{shell}");
+
+    let id = session("claude");
+    let tool = line(&[], &id);
+    assert!(
+        tool.contains("`mcp__av__record`") && tool.contains("\"repo\": \"demo\""),
+        "{tool}"
+    );
+    assert!(!tool.contains("--json"), "{tool}");
+    std::fs::write(d.src.join("app/greeter.py"), "print('hello')\n").unwrap();
+    let asked = answer(&claude(
+        &[],
+        "stop",
+        &json!({"session_id": id, "cwd": d.src, "hook_event_name": "Stop",
+                "stop_hook_active": false}),
+    ));
+    let reason = asked["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("`mcp__av__record`") && !reason.contains("--json"),
+        "{reason}"
+    );
+}
+
 #[test]
 fn codex_in_a_task_is_asked_to_record_with_avs_tool() {
     let (d, ws, _scratch) = started();

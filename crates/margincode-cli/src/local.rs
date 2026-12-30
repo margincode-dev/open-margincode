@@ -74,6 +74,12 @@ pub(crate) fn claude_json(home: &Path) -> PathBuf {
         .join(".claude.json")
 }
 
+/// Whether that is another folder than `~/.claude`: the variable may name that very one.
+fn claude_is_elsewhere(home: &Path) -> bool {
+    let (now, usual) = (claude_dir(home), home.join(".claude"));
+    now != usual && real(&now).is_none_or(|now| real(&usual) != Some(now))
+}
+
 /// The variable speaks of this person's home alone, not of another `home`.
 fn moved_claude_dir(home: &Path) -> Option<PathBuf> {
     env_path("CLAUDE_CONFIG_DIR").filter(|_| home_dir().as_deref() == Some(home))
@@ -740,7 +746,7 @@ pub(crate) fn wire(
                 let hooks_path = home_dir.join(".grok/hooks/av.json");
                 // Grok reads ~/.claude, wherever Claude Code's own folder is
                 let claude_hooks = (agents.contains(&Agent::Claude)
-                    && moved_claude_dir(&home_dir).is_none())
+                    && !claude_is_elsewhere(&home_dir))
                 .then_some(!claude_plugin);
                 if install_grok_hooks(&home_dir, claude_hooks)? {
                     println!("Grok Build hooks: {}", hooks_path.display());
@@ -1718,7 +1724,7 @@ pub fn uninstall(
         agents,
         mcp_json,
     );
-    if agents.contains(&Agent::Claude) && moved_claude_dir(&home).is_some() {
+    if agents.contains(&Agent::Claude) && claude_is_elsewhere(&home) {
         // releases up to 0.0.17 wrote there wherever Claude Code's folder was
         let path = home.join(".claude/settings.json");
         steps.push(Step {

@@ -2933,6 +2933,21 @@ fn init_and_uninstall_follow_claude_code_to_its_own_folder() {
     assert!(!hooks_in(&settings) && !hooks_in(&left_by_an_older_av));
 }
 
+/// Some set the variable to the folder it is without it, as Claude Code's own container does.
+#[test]
+fn uninstall_ends_well_when_claude_config_dir_names_the_usual_folder() {
+    let d = start_daemon();
+    let (home, mut env) = init_home();
+    let usual = home.path().join(".claude");
+    env.push(("CLAUDE_CONFIG_DIR", usual.to_str().unwrap().to_owned()));
+    let args = ["init", "--name", "demo", "--for", "claude"];
+    ok(init_as(&d.url, &d.src, &env, &args));
+    assert!(usual.join("settings.json").is_file());
+    let args = ["uninstall", "--for", "claude"];
+    ok(init_as(&d.url, &d.src, &env, &args));
+    assert!(!usual.join("settings.json").exists());
+}
+
 /// A daemon on another machine reads paths on its own side: `av init` there wires the agent
 /// from any directory and sends no path of this machine as a repo.
 // macOS has no 127.0.0.2 without an alias; it is how these tests reach a daemon by an address

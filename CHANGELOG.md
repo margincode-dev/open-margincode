@@ -15,6 +15,10 @@
   in your `PATH`, and a new terminal did not know `claude`. `av` now adds that folder and says so.
 - **A missing Codex or Grok Build is installed with the line your board shows.** `av start` named an `npm` command for
   Codex, which needs Node, and an older address for Grok Build.
+- **`av start` finds the project you already have.** A new terminal opens in your home folder, and `av` then made a
+  second copy there, without your data files and `.env`. It now looks for the project first in the folders people
+  keep projects in, such as `Documents/GitHub`, and shows the one it found before it asks. When there are several,
+  it names them and changes nothing.
 
 Four things a first-time user ran into. Run `av init` in your project once after the update: it adds one hook, for
 the end of a session (Codex asks you to trust it in `/hooks`; the Claude Code plugin and the Hermes plugin bring it

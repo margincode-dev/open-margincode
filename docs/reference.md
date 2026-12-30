@@ -887,7 +887,8 @@ Each installs the binaries, then runs `av start` with the same arguments (with `
 1. It checks this machine first and sends nothing but where it stopped until that passes: the address is `https://` (or
    this machine's own), `git` is installed, and the agent CLI (`--for`, default Claude Code) is installed, when it is only a command
    (Claude Code, Codex, Gemini CLI, Grok Build): if not, it prints the maker's line to install it. For
-   Claude Code it asks whether to run that line now, and goes on when it is installed.
+   Claude Code it asks whether to run that line now, and goes on when it is installed. On Windows it then adds
+   `%USERPROFILE%\.local\bin` to the user's `PATH`, which that installer does not (`MARGINCODE_NO_MODIFY_PATH=1`: it only says so).
 2. It asks the address what the code is for and finds the project's folder ("Which folder", below).
    A folder that is already a git repository needs a commit and its whole history (no shallow
    clone). Then it prints the account, the project, what is sent, which
@@ -908,7 +909,11 @@ Each installs the binaries, then runs `av start` with the same arguments (with `
 2. a folder of the project that this machine is signed in for;
 3. a git repository of the project's name in the current directory (beside the current repository, when
    that is another project);
-4. a new folder there with the project's name. It gets the main branch with its whole history from the
+4. the project's folder where people keep theirs, such as `~/Documents/GitHub` or `~/code`
+   ([the whole list](what-it-does-on-your-computer.md#what-it-changes), "Where it looks"): it has the project's name and its `origin` is
+   the project's own address, the name alone is not enough. When there are several, `av start` names them and stops: go to the
+   right one and paste the line again;
+5. a new folder there with the project's name. It gets the main branch with its whole history from the
    workspace, so it needs no sign-in to GitHub or another host, also for a private project. When the
    project came from an `https://` address, that is the new folder's `origin`, and `git push` signs in there
    as always. Files in Git LFS stay pointers until `git lfs pull`; submodules stay empty.

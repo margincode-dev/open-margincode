@@ -1,5 +1,6 @@
 //! Where `av start` works on a project its workspace already has: the folder it was run in, a copy
-//! this computer has, or a new folder that gets the project from the workspace ([`bring`]).
+//! this computer has ([`copies`]), or a new folder that gets the project from the workspace
+//! ([`bring`]).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -43,10 +44,70 @@ pub fn find(cwd: &Path, project: &str, from: &str, known: Option<PathBuf>) -> Re
     if to.join(".git").exists() {
         return Ok(Place::Copy(to));
     }
+    let mut copies = local::home_dir().map_or_else(Vec::new, |home| copies(&home, &folder, from));
+    if copies.len() > 1 {
+        return Err(several(project, &copies));
+    }
+    if let Some(copy) = copies.pop() {
+        return Ok(Place::Copy(copy));
+    }
     if !is_free(&to) {
         return Err(taken(&to));
     }
     Ok(Place::New(to))
+}
+
+/// Where people keep their projects, in the home folder: GitHub Desktop's, Visual Studio's, OneDrive's
+/// copies of Windows' own folders, and names many choose.
+const PLACES: [&str; 17] = [
+    "",
+    "Documents",
+    "Documents/GitHub",
+    "GitHub",
+    "Desktop",
+    "projects",
+    "Projects",
+    "code",
+    "Code",
+    "dev",
+    "src",
+    "repos",
+    "git",
+    "source/repos",
+    "OneDrive/Documents",
+    "OneDrive/Documents/GitHub",
+    "OneDrive/Desktop",
+];
+
+/// The copies of the project `from` an address in [`PLACES`]. Asks only for a folder with its name,
+/// and lists none: macOS asks the person before a terminal may look into Documents or Desktop.
+fn copies(home: &Path, folder: &str, from: &str) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = vec![];
+    if from.is_empty() {
+        return found;
+    }
+    for place in PLACES {
+        // one kind of slash on Windows
+        let copy: PathBuf = home.join(place).join(folder).components().collect();
+        if copy.join(".git").exists()
+            && same_address(&origin(&copy), from)
+            && !found.iter().any(|f| local::real(f) == local::real(&copy))
+        {
+            found.push(copy);
+        }
+    }
+    found
+}
+
+fn several(project: &str, copies: &[PathBuf]) -> CliError {
+    let list: String = copies
+        .iter()
+        .map(|c| format!("    {}\n", c.display()))
+        .collect();
+    fail(format!(
+        "{project} is on this computer more than once:\n\n{list}\nGo to the one you work in (cd) and \
+         paste the line again: it stays good for 30 minutes"
+    ))
 }
 
 /// Nothing is there, or a folder with nothing in it.

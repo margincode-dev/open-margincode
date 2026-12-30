@@ -486,6 +486,51 @@ fn start_in_the_projects_own_folder_makes_no_other() {
     assert!(!code.path().join("shop").exists());
 }
 
+/// A terminal opens in the home folder, and GitHub Desktop keeps projects in `Documents/GitHub`.
+#[cfg(unix)]
+#[test]
+fn start_in_the_home_folder_finds_the_project_where_people_keep_theirs() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (_there, theirs) = shop_there(&d);
+    let (s, dir) = (setup_server(&d), TempDir::new().unwrap());
+    let home = dir.path().canonicalize().unwrap();
+    let clone = |place: &str, origin: &str| {
+        let to = home.join(place).join("shop");
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        let from = theirs.to_str().unwrap();
+        git(
+            &home,
+            &["clone", "-q", "--no-local", from, to.to_str().unwrap()],
+        );
+        git(&to, &["remote", "set-url", "origin", origin]);
+        std::fs::write(to.join(".env"), "KEY=1").unwrap();
+        to
+    };
+    let same = "git@git.example.com:ana/shop.git";
+    // another project of that name is not it
+    clone("Desktop", "https://git.example.com/bo/shop.git");
+    let desktop = clone("Documents/GitHub", same);
+    let twice = clone("code", same);
+
+    let o = start_shop(&s, &home, &home);
+    let said = err(&o);
+    assert!(!o.status.success(), "{}", out(&o));
+    for folder in [&desktop, &twice] {
+        assert!(said.contains(folder.to_str().unwrap()), "{said}");
+    }
+    assert!(!said.contains("Desktop/shop"), "{said}");
+    assert!(s.seen("POST /auth/cli/token").is_empty(), "code still good");
+
+    // one folder under two names is one
+    std::fs::remove_dir_all(home.join("code")).unwrap();
+    std::os::unix::fs::symlink(home.join("Documents/GitHub"), home.join("code")).unwrap();
+    let said = ok(start_shop(&s, &home, &home));
+    let shown = format!("shop ({})", desktop.display());
+    assert!(said.contains(&shown), "{said}");
+    assert!(!home.join("shop").exists());
+    assert_eq!(std::fs::read(desktop.join(".env")).unwrap(), b"KEY=1");
+}
+
 /// Nothing half made stays: the next line finds the place free.
 #[test]
 fn start_leaves_no_folder_when_the_project_does_not_come() {

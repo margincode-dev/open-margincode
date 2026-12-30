@@ -163,11 +163,6 @@ fn run(args: &StartArgs, base: &str, at: &mut Option<&'static str>) -> Result<()
     }
     *at = Some(stopped::FAILED);
 
-    let used_up = |e: CliError| {
-        fail(format!(
-            "{e}\nThe line is used up: copy a new one from the board and paste it here to go on"
-        ))
-    };
     let sign_in = |root: &Path| login::redeem(base, args.code, root, args.agent, args.agent_name);
     let (project, url, token) = match work {
         Work::Here(project) => {
@@ -223,6 +218,18 @@ fn its_place(
     }
     let known = login::copy_of(base, &setup.org, project);
     place::find(cwd, project, &setup.from, known).map(Some)
+}
+
+/// 507 is the server's own disk (`AvError::InsufficientStorage`), told in words for its admin.
+fn used_up(e: CliError) -> CliError {
+    let next = "copy a new one from the board and paste it here";
+    if matches!(&e, CliError::Api { status: 507, .. }) {
+        return fail(format!(
+            "the server has no room for another project right now. Nothing is wrong on this \
+             computer: tell whoever invited you.\nThe line is used up: when there is room, {next}"
+        ));
+    }
+    fail(format!("{e}\nThe line is used up: {next} to go on"))
 }
 
 fn name_there<'a>(args: &StartArgs<'a>, setup: &'a login::Setup) -> Option<&'a str> {
@@ -572,6 +579,25 @@ fn launch(agent: Agent, program: &str, job: &str, root: &Path, token: &str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_server_is_not_the_persons_to_clear() {
+        let api = |status, message: &str| CliError::Api {
+            status,
+            message: message.into(),
+            body: serde_json::Value::Null,
+        };
+        let said = used_up(api(507, "below the floor AV_DISK_MIN_FREE_GB")).to_string();
+        assert!(
+            said.contains("no room") && !said.contains("AV_DISK"),
+            "{said}"
+        );
+        let said = used_up(api(500, "it broke")).to_string();
+        assert!(
+            said.starts_with("it broke") && said.contains("copy a new one"),
+            "{said}"
+        );
+    }
 
     #[test]
     fn what_a_person_reads_before_saying_yes_stays_in_its_column() {

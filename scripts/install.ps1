@@ -101,6 +101,11 @@ function Install-Margincode {
     } finally {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }
+    # Without Microsoft's runtime a program ends before its first line, and says nothing.
+    & (Join-Path $dir 'av.exe') --version | Out-Null
+    if ($LASTEXITCODE -eq -1073741515) {
+        throw "margincode install: av needs a free package of Microsoft's that this computer does not have. Run: winget install -e --id Microsoft.VCRedist.2015+.x64  then paste the line again"
+    }
     Say "installed margincode.exe and av.exe into $dir"
     # Where Windows lists this user's WSL distributions.
     if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss\{*}') {
@@ -153,7 +158,8 @@ function Install-Margincode {
         if ($key) { $key.Close() }
     }
 
-    Say "Windows gets the CLI only; the daemon runs elsewhere. Pick one:"
+    Say "if Margincode Cloud gave you this line, there is nothing to pick: go on with what comes next"
+    Say "otherwise: Windows gets the CLI only, the daemon runs elsewhere. Pick one:"
     Say "  Margincode Cloud:  av login https://ADDRESS   (the address in your invitation)"
     Say "  Docker Desktop:    docker run -d --name margincode -p 127.0.0.1:7420:7420 -e AV_LISTEN_OPEN=1 -v margincode:/data ghcr.io/$repo"
     Say "  WSL (everything in Linux): curl -fsSL https://open.margincode.dev/install.sh | sh"

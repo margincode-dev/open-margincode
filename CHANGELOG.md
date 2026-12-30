@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **On a Mac, the line from a board opens your tool.** Claude Code, Codex and Grok Build stopped the moment `av start`
+  opened them after `curl … | sh`: they were given `/dev/tty`, which macOS cannot watch. They now get the terminal by
+  its own name.
+- **`av.exe` starts on a computer without Microsoft's Visual C++ package.** It ended without a word. The installer now
+  also says so when it meets an older `av.exe` there.
+
 Four things a first-time user ran into. Run `av init` in your project once after the update: it adds one hook, for
 the end of a session (Codex asks you to trust it in `/hooks`; the Claude Code plugin and the Hermes plugin bring it
 with their own update).

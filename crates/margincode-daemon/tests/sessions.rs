@@ -251,6 +251,8 @@ async fn memory_sessions_are_recorded_on_the_memory_task() {
         "/v1/repos/demo/context?session=memory-1&tool=codex&model=gpt-5.2-codex",
     )
     .await;
+    // each request's row is written after its answer, in no order: the one with the model first
+    seen(&e, "memory-1", 0).await;
     let at = get(
         &e,
         "/v1/repos/demo/records/at?path=app/util.py&session=memory-1&tool=codex",

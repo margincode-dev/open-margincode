@@ -1,6 +1,7 @@
 //! `av start URL CODE`: from the line a person copied from the board to a working agent, in this
 //! folder's project or in one the workspace has ([`place`]).
 
+use std::ffi::OsStr;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -162,11 +163,6 @@ fn run(args: &StartArgs, base: &str, at: &mut Option<&'static str>) -> Result<()
     }
     *at = Some(stopped::FAILED);
 
-    let used_up = |e: CliError| {
-        fail(format!(
-            "{e}\nThe line is used up: copy a new one from the board and paste it here to go on"
-        ))
-    };
     let sign_in = |root: &Path| login::redeem(base, args.code, root, args.agent, args.agent_name);
     let (project, url, token) = match work {
         Work::Here(project) => {
@@ -222,6 +218,18 @@ fn its_place(
     }
     let known = login::copy_of(base, &setup.org, project);
     place::find(cwd, project, &setup.from, known).map(Some)
+}
+
+/// 507 is the server's own disk (`AvError::InsufficientStorage`), told in words for its admin.
+fn used_up(e: CliError) -> CliError {
+    let next = "copy a new one from the board and paste it here";
+    if matches!(&e, CliError::Api { status: 507, .. }) {
+        return fail(format!(
+            "the server has no room for another project right now. Nothing is wrong on this \
+             computer: tell whoever invited you.\nThe line is used up: when there is room, {next}"
+        ));
+    }
+    fail(format!("{e}\nThe line is used up: {next} to go on"))
 }
 
 fn name_there<'a>(args: &StartArgs<'a>, setup: &'a login::Setup) -> Option<&'a str> {
@@ -324,7 +332,56 @@ fn install_claude() -> Result<bool> {
     } else {
         Command::new("bash").args(["-c", line]).status()
     };
-    Ok(ran.is_ok_and(|s| s.success()) && on_path("claude"))
+    let claude = find("claude").filter(|_| ran.is_ok_and(|s| s.success()));
+    if cfg!(windows)
+        && let Some(dir) = claude.as_deref().and_then(Path::parent)
+        && let Some(said) = keep_on_path(
+            dir,
+            &std::env::var_os("PATH").unwrap_or_default(),
+            std::env::var_os("MARGINCODE_NO_MODIFY_PATH").is_some_and(|v| v == "1"),
+            add_to_user_path,
+        )
+    {
+        println!("{said}\n");
+    }
+    Ok(claude.is_some())
+}
+
+/// Claude Code's installer for Windows leaves the folder of its command out of `PATH`, so
+/// a new terminal does not know `claude`. Adds it, and gives what to tell the person.
+fn keep_on_path(
+    dir: &Path,
+    path: &OsStr,
+    leave: bool,
+    add: impl Fn(&Path) -> bool,
+) -> Option<String> {
+    if std::env::split_paths(path).any(|d| d == dir) {
+        return None;
+    }
+    let shown = dir.display();
+    Some(if !leave && add(dir) {
+        format!("av added {shown} to your user PATH, so that a new terminal finds claude too.")
+    } else {
+        format!(
+            "{shown} is not in your user PATH, so a new terminal will not find claude. Add it under \
+             Start > Edit environment variables for your account > Path."
+        )
+    })
+}
+
+fn add_to_user_path(dir: &Path) -> bool {
+    let script = include_str!("add_to_path.ps1");
+    Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .env("AV_NEW_PATH_DIR", dir)
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 fn confirmed() -> Result<bool> {
@@ -406,20 +463,39 @@ fn in_column(what: &str, value: &str) -> String {
     out
 }
 
-/// The CLIs that their own help says can be opened with a first prompt.
+/// The CLIs that their own help says can be opened with a first prompt: an early OpenCode 2 has no
+/// `--prompt`, and OpenCode 1 does not read what av writes.
 fn takes_job(agent: Agent) -> bool {
-    !matches!(agent, Agent::Opencode | Agent::McpJson)
+    match agent {
+        Agent::McpJson => false,
+        Agent::Opencode => find("opencode").is_some_and(|program| {
+            let help = Command::new(&program)
+                .arg("--help")
+                .stdin(std::process::Stdio::null())
+                .output();
+            !crate::ready::is_opencode_1(&program)
+                && help.is_ok_and(|o| {
+                    let said = [o.stdout, o.stderr].concat();
+                    String::from_utf8_lossy(&said).contains("--prompt")
+                })
+        }),
+        _ => true,
+    }
 }
 
-/// The maker's own line to install a tool that is only a command. None for one that is also an
-/// app, which a computer without the command may well have.
+/// The maker's own line to install a tool that is only a command, the one the board shows
+/// (`START_SETUP` in Margincode Cloud's board.html). None for one that is also an app, which a
+/// computer without the command may well have.
 fn install_line(agent: Agent, windows: bool) -> Option<&'static str> {
     Some(match (agent, windows) {
         (Agent::Claude, false) => "curl -fsSL https://claude.ai/install.sh | bash",
         (Agent::Claude, true) => "irm https://claude.ai/install.ps1 | iex",
-        (Agent::Grok, false) => "curl -fsSL https://x.ai/cli/install.sh | bash",
-        (Agent::Grok, true) => "irm https://x.ai/cli/install.ps1 | iex",
-        (Agent::Codex, _) => "npm install -g @openai/codex",
+        (Agent::Grok, false) => "curl -fsSL https://x.ai/cli/unified/install.sh | bash",
+        (Agent::Grok, true) => "irm https://x.ai/cli/unified/install.ps1 | iex",
+        (Agent::Codex, false) => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+        (Agent::Codex, true) => {
+            r#"powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex""#
+        }
         (Agent::Gemini, _) => "npm install -g @google/gemini-cli",
         _ => return None,
     })
@@ -468,20 +544,26 @@ fn in_windows(program: &str) -> bool {
 /// this terminal does not have it yet; `AV_TOKEN` is this login's, whatever the terminal had.
 fn launch(agent: Agent, program: &str, job: &str, root: &Path, token: &str) -> Result<()> {
     let mut path = std::env::var_os("PATH").unwrap_or_default();
+    let tool = find(program).unwrap_or_else(|| program.into());
     if let Some(dir) = std::env::current_exe()
         .ok()
         .as_deref()
         .and_then(Path::parent)
     {
+        // `keep_on_path` did not change this terminal, and Claude Code would say so
+        let added = tool.parent().filter(|_| cfg!(windows)).map(Path::to_owned);
         // first, before an older `av`
         let dirs = [dir.to_owned()]
             .into_iter()
-            .chain(std::env::split_paths(&path));
+            .chain(std::env::split_paths(&path))
+            .chain(added);
         path = std::env::join_paths(dirs).unwrap_or(path);
     }
-    let mut cmd = Command::new(find(program).unwrap_or_else(|| program.into()));
+    let mut cmd = Command::new(tool);
     if matches!(agent, Agent::Gemini | Agent::Antigravity) {
         cmd.arg("-i");
+    } else if agent == Agent::Opencode {
+        cmd.arg("--prompt");
     }
     cmd.arg(job)
         .current_dir(root)
@@ -497,6 +579,25 @@ fn launch(agent: Agent, program: &str, job: &str, root: &Path, token: &str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_server_is_not_the_persons_to_clear() {
+        let api = |status, message: &str| CliError::Api {
+            status,
+            message: message.into(),
+            body: serde_json::Value::Null,
+        };
+        let said = used_up(api(507, "below the floor AV_DISK_MIN_FREE_GB")).to_string();
+        assert!(
+            said.contains("no room") && !said.contains("AV_DISK"),
+            "{said}"
+        );
+        let said = used_up(api(500, "it broke")).to_string();
+        assert!(
+            said.starts_with("it broke") && said.contains("copy a new one"),
+            "{said}"
+        );
+    }
 
     #[test]
     fn what_a_person_reads_before_saying_yes_stays_in_its_column() {
@@ -521,6 +622,61 @@ mod tests {
         }
         let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
         assert_eq!(words(&shown)[1..], words(&text));
+    }
+
+    #[test]
+    fn a_missing_tool_is_installed_with_the_line_the_board_shows() {
+        for (agent, sh, powershell) in [
+            (
+                Agent::Claude,
+                "curl -fsSL https://claude.ai/install.sh | bash",
+                "irm https://claude.ai/install.ps1 | iex",
+            ),
+            (
+                Agent::Codex,
+                "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+                "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"",
+            ),
+            (
+                Agent::Grok,
+                "curl -fsSL https://x.ai/cli/unified/install.sh | bash",
+                "irm https://x.ai/cli/unified/install.ps1 | iex",
+            ),
+        ] {
+            assert_eq!(install_line(agent, false), Some(sh));
+            assert_eq!(install_line(agent, true), Some(powershell));
+        }
+    }
+
+    #[test]
+    fn a_new_terminal_finds_the_claude_that_av_installed() {
+        let dir = Path::new("/home/José Núñez/.local/bin");
+        let asked = std::cell::Cell::new(0);
+        let keep = |path: &str, leave, done| {
+            keep_on_path(dir, path.as_ref(), leave, |added| {
+                assert_eq!(added, dir);
+                asked.set(asked.get() + 1);
+                done
+            })
+        };
+        assert_eq!(keep("/bin:/home/José Núñez/.local/bin", false, true), None);
+        assert_eq!(asked.get(), 0);
+        let said = keep("/bin", false, true).unwrap();
+        assert!(
+            said.starts_with("av added /home/José Núñez/.local/bin"),
+            "{said}"
+        );
+        for (leave, done) in [(false, false), (true, true)] {
+            let said = keep("/bin", leave, done).unwrap();
+            assert!(said.contains("is not in your user PATH"), "{said}");
+        }
+        assert_eq!(
+            asked.get(),
+            2,
+            "MARGINCODE_NO_MODIFY_PATH=1 changes nothing"
+        );
+        let script = include_str!("add_to_path.ps1");
+        assert!(!script.contains('"'), "it is an argument of powershell");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # Google Gemini CLI
 
-`av init --for gemini` (in the git repository to add) writes the `av` MCP server into `~/.gemini/settings.json`,
-keeping the rest of the file and the previous version as `*.bak`:
+`av init --for gemini` (in the git repository to add) writes the `av` MCP server and two hooks into
+`~/.gemini/settings.json`, keeping the rest of the file and the previous version as `*.bak`:
 
 ```json
 {
@@ -33,12 +33,19 @@ Put the instructions from [`../agents-instructions.md`](../agents-instructions.m
 
 ## Hooks
 
-Gemini CLI has hooks in `settings.json` (`hooks.SessionStart`, `BeforeTool`, `AfterTool`,
-`BeforeAgent`, `AfterAgent`, `SessionEnd`, `PreCompress` and others; `hooksConfig.enabled`,
-default on) and `gemini hooks migrate` to convert Claude Code's. `av init --for gemini` installs
-none yet: they have not been run against av's hook commands, which needs a Gemini key. The agent
-calls the tools itself; to get the start pack as a file before the agent starts and a checkpoint
-after it exits, run it under `integrations/generic/av-wrap.sh gemini`.
+`av init --for gemini` adds two hooks to `hooks` in the same file, beside any others there:
+
+- `SessionStart` runs `av hook session-start`: the project's notes, or the task's pack, as
+  `hookSpecificOutput.additionalContext`. Gemini shows plain text from this hook to the person and
+  not to its model.
+- `AfterAgent`, the end of a turn, runs `av hook stop`: when the session changed code and recorded
+  nothing, the model is asked once what the next agent should know. In a task it is the full stop check. Gemini
+  then prints "Agent execution blocked" and "This request failed"; nothing did, and av's text there says so.
+
+Timeouts there are in milliseconds. Gemini names the hook that runs (`av session-start`, `av stop`), and
+`/hooks` lists them. There is no checkpoint after each edit and no note about a file when the agent reads
+it: the agent calls `checkpoint` and `get_context` itself. On Windows, where Gemini runs a hook with
+PowerShell, the command is a PowerShell one.
 
 ## Verified
 
@@ -48,8 +55,13 @@ container, without a Gemini key, with a logging stub MCP server at the URL above
 - `gemini mcp list` read the file above and connected (`✓ av ... (http) - Connected`), sending
   `X-Av-Agent: gemini` and `Authorization: Bearer <AV_TOKEN>` (the variable expanded) with
   `initialize`, once the folder was trusted; before that it listed the server as disabled.
-- Not checked: a model session (tool calls, `GEMINI.md`, hooks), which needs a key. The rest is
-  from the CLI's `docs/reference/configuration.md` and `docs/cli/trusted-folders.md` at v0.66.0.
+- The rest is from the CLI's `docs/reference/configuration.md` and `docs/cli/trusted-folders.md` at
+  v0.66.0.
+
+Against Gemini CLI 0.74.1 on 2026-12-30, on Linux, with a stand-in for Google's API and no real key:
+the project's notes are in each request to the model, once; after an edit the model is asked once, runs
+`av record`, and the note is signed `gemini`. The PowerShell command was tried in PowerShell 7.4 on
+Linux with a stand-in for `av`, not with Gemini on Windows.
 
 The writer and its tests are in `crates/margincode-cli/src/agents.rs`; the contract test
 `agents_wired_by_init_can_start_record_checkpoint_and_submit` (`crates/margincode-cli/tests/cli.rs`)

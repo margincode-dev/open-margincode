@@ -21,12 +21,14 @@ it exits, run it under `integrations/generic/av-wrap.sh grok`.
 ## Keep agents busy
 
 `av init --for grok` also installs two hooks in `~/.grok/hooks/av.json` (Grok loads every
-`~/.grok/hooks/*.json`). `SessionStart` prints the task pack. `Stop` is the same hook Claude Code
-runs: once per session it asks for records of changes no record explains, then, when av has work
+`~/.grok/hooks/*.json`). `PreToolUse` (every tool) gives the model the start pack with its first tool
+call, once per session, and does nothing after that. Not `SessionStart`: Grok shows the model nothing
+of that hook, runs it beside the first tool call, and skips it in `grok -p` (seen with 1.0.122 on
+2026-12-30). `Stop` is the same hook Claude Code runs: once per session it asks for records of changes no record explains, then, when av has work
 that fits this agent, it blocks the stop with `av: <what is waiting> - call start_task with no title`.
 Before that, once per session, it blocks when the session added `AV_FOOTPRINT_WARN_MB` (default
 512) or more of build, dependency or cache dirs outside any task workspace, and says where
-(`AV_FOOTPRINT=off` turns it off). In a task, `SessionStart` names a scratch dir that is removed
+(`AV_FOOTPRINT=off` turns it off). In a task, the start pack names a scratch dir that is removed
 with the task: `$AV_SCRATCH` when the CLI gives the hook a `CLAUDE_ENV_FILE`, else its path. See
 "Disk" in `docs/reference.md`.
 
@@ -36,9 +38,18 @@ environment) and as the Claude default (`agent`, when neither the flag nor `AV_A
 Claude Code runs it.
 
 Grok also loads `~/.claude/settings.json`. If that file already contains the av hooks, or this
-`av init` is installing them too, `av init --for grok` does not write `~/.grok/hooks/av.json`, so
-the hook does not run twice. Installing Claude's hooks later deletes that file when it is the one
-`av init` wrote.
+`av init` is installing them too, `~/.grok/hooks/av.json` gets only the start pack's hook, so that
+`Stop` does not run twice; Grok then also runs Claude Code's `pre-read` and `post-edit`. Installing
+Claude's hooks later takes `Stop` out of that file.
+
+Grok reads Claude Code's and Cursor's hook files and counts what it does not run as errors:
+`Hooks loaded with N errors. See /hooks or grok inspect.` with both connected (the fields of
+Claude Code's `Stop` hook that Grok does not know, and Cursor's four entries). Nothing is broken; `av init --for grok` says so.
+
+**Windows.** Grok runs hooks through PowerShell there (Git Bash only with `GROK_SHELL=bash`) and ignores the
+`"shell": "bash"` of Claude Code's, so those fail, which Grok shows and goes on. `av init --for grok` therefore
+always writes `~/.grok/hooks/av.json` on Windows, with commands for PowerShell (`av hook stop; exit 0`). Seen on
+2026-12-30 with Grok 2.0.31 on Windows and in its own guide.
 
 Grok caps a turn at **8 continuations**. Each Stop block counts, and after 8 the turn ends even
 if av still has work. The next prompt starts that counter over, so a long backlog spans turns.
@@ -46,7 +57,7 @@ The hook's own cap is `AV_HOOK_MAX_CONTINUES` (default 20 continues per session,
 `.av-task`). `Stop` waits up to `AV_HOOK_WAIT_SECS` (default 600; `0` turns the wait off; `av watch` sets `0` for a Grok it starts) for work
 to appear. That wait sends no model tokens. The hook's timeout is the wait plus 60 seconds: a hook
 Grok cancels at its timeout has its output discarded, and Grok's own default for `Stop` is 600
-seconds, the same as the default wait, not above it. `SessionStart` has a timeout of 65 s (its
+seconds, the same as the default wait, not above it. The start pack's hook has a timeout of 65 s (its
 budget on the daemon, up to 35 s, and the 20 s footprint snapshot); without one, Grok's Terminal UI
 documents a 5 s default. When the daemon does not answer, both hooks
 give up within their budgets (15 s, or 35 s for a daemon elsewhere, and 10 s; "When the daemon does not answer" in

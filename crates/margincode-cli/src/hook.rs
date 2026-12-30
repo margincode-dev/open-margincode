@@ -185,8 +185,14 @@ fn workspace_of(input: &Value) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Grok Build has a `hookEventName` too, beside Claude Code's `hook_event_name`.
 fn is_antigravity(input: &Value) -> bool {
-    input.get("conversationId").is_some() || input.get("hookEventName").is_some()
+    input.get("conversationId").is_some()
+        || (input.get("hookEventName").is_some() && !is_grok(input))
+}
+
+fn is_grok(input: &Value) -> bool {
+    input.get("hookEventName").is_some() && input.get("hook_event_name").is_some()
 }
 
 /// Every Cursor hook payload carries `cursor_version` (cursor.com/docs/hooks, "Common schema").
@@ -226,7 +232,7 @@ impl Who {
         Who {
             tool: tool_of(
                 input,
-                env("AV_HOOK_TOOL"),
+                env("AV_HOOK_TOOL").or_else(|| gemini_hook().then(|| "gemini".to_owned())),
                 grok_hook(),
                 env("CLAUDE_PROJECT_DIR").is_some(),
             ),
@@ -245,7 +251,8 @@ impl Who {
 }
 
 /// Which agent tool runs the hook: `AV_HOOK_TOOL` when an integration names itself (OpenCode's
-/// plugin), else Antigravity's or Cursor's payload, Grok's environment, Codex's `turn_id`
+/// plugin) or Gemini CLI's environment, else Antigravity's or Cursor's payload, Grok's
+/// environment, Codex's `turn_id`
 /// (developers.openai.com/codex/hooks: a Codex-specific field on tool events), Claude Code's
 /// `CLAUDE_PROJECT_DIR` (code.claude.com/docs/en/hooks: set for every command hook) when the
 /// payload has no other host's fields, and last a `model` outside session start, which Codex
@@ -429,10 +436,19 @@ fn patch_paths(input: &Value) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The file a tool call names: `notebook_path` in Claude Code's `NotebookEdit`, `target_file` in
+/// Grok's `read_file`, as the model wrote it.
+fn named_file(input: &Value) -> Option<PathBuf> {
+    let file = ["file_path", "notebook_path", "target_file"]
+        .iter()
+        .find_map(|k| input["tool_input"][k].as_str())?;
+    Some(Path::new(input["cwd"].as_str().unwrap_or_default()).join(file))
+}
+
 /// The files a tool call reads or edits.
 fn tool_files(input: &Value) -> Vec<PathBuf> {
-    match input["tool_input"]["file_path"].as_str() {
-        Some(file) => vec![PathBuf::from(file)],
+    match named_file(input) {
+        Some(file) => vec![file],
         None => patch_paths(input),
     }
 }
@@ -444,12 +460,14 @@ fn repo_path(file: &Path, root: &Path) -> Option<String> {
 }
 
 fn start_dir(input: &Value) -> Option<PathBuf> {
-    let tool_file = input["tool_input"]["file_path"]
-        .as_str()
-        .or_else(|| input["toolCall"]["args"]["Path"].as_str())
-        .or_else(|| input["toolCall"]["args"]["TargetFile"].as_str())
-        .or_else(|| input["toolCall"]["args"]["path"].as_str())
-        .map(PathBuf::from)
+    let args = &input["toolCall"]["args"];
+    let tool_file = named_file(input)
+        .or_else(|| {
+            ["Path", "TargetFile", "path"]
+                .iter()
+                .find_map(|k| args[k].as_str())
+                .map(PathBuf::from)
+        })
         .or_else(|| patch_paths(input).into_iter().next());
     if let Some(dir) = tool_file.and_then(|f| f.parent().map(PathBuf::from)) {
         return Some(dir);
@@ -524,8 +542,8 @@ fn session_start_in(
     max_code: Option<usize>,
     outside_hook: bool,
 ) {
-    let input = hook_input();
-    if !first_copy("session-start", &input) {
+    let mut input = hook_input();
+    if !first_copy("session-start", &input) || !starts_here(&mut input) {
         return;
     }
     prune_session_files();
@@ -591,13 +609,12 @@ fn session_start_in(
                 let ledger = session
                     .as_deref()
                     .map(|s| memory_ledger(s, input["source"].as_str()));
-                let who = Who::of(&input);
                 let pack = PackArgs {
                     budget,
                     code,
                     map,
                     max_code,
-                    who: &who,
+                    input: &input,
                 };
                 got_notes = collect_memory_pack(client, &repo, ledger.as_deref(), pack, &mut lines);
                 if let Some(session) = &session {
@@ -617,7 +634,8 @@ fn session_start_in(
         shown.push(person);
         lines.push(agent);
     }
-    let shows = Who::of(&input).tool.as_deref() == Some("claude-code");
+    let tool = Who::of(&input).tool;
+    let shows = tool.as_deref() == Some("claude-code");
     match offer {
         Some(offer) if shows => {
             lines.push(offer.agent);
@@ -632,6 +650,15 @@ fn session_start_in(
         lines.push(line);
     }
     match host {
+        // Gemini CLI would show plain text to the person, and not to its model
+        Host::Claude if is_grok(&input) || tool.as_deref() == Some("gemini") => {
+            if !lines.is_empty() {
+                println!(
+                    "{}",
+                    context_output(&input, "SessionStart", &lines.join("\n"))
+                );
+            }
+        }
         Host::Claude if shows && !shown.is_empty() => println!(
             "{}",
             json!({"systemMessage": shown.join("\n"), "hookSpecificOutput": {
@@ -658,6 +685,30 @@ fn session_start_in(
     if let Some(session) = session {
         snapshot_footprint(client, &session, start.as_deref(), task_ws_root);
     }
+}
+
+/// Grok Build shows its model nothing of a SessionStart hook, runs that hook beside the first
+/// tool call and in `grok -p` not at all (1.0.122). What a PreToolUse hook says reaches the model
+/// with the call's result, so there a session starts at its first tool call, once.
+fn starts_here(input: &mut Value) -> bool {
+    if !is_grok(input) {
+        return true;
+    }
+    if input["hook_event_name"] != "PreToolUse" {
+        return false;
+    }
+    let Some(told) = session_id_of(input).map(|s| session_file(&s, "briefed")) else {
+        return false;
+    };
+    if let Some(dir) = told.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    input["source"] = json!("startup");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(told)
+        .is_ok()
 }
 
 /// A session of an agent its person opened for their own work: not one that was given a name
@@ -703,8 +754,14 @@ fn refused_key(client: &Client, input: &Value, dir: &Path) -> Option<(String, St
         "Margincode: {name}'s key was refused, so its av tools save nothing it learns. Repair: \
          `{repair}`, then start {name} again."
     );
+    let allowed = if saves_with_tool(input) {
+        ", once it may run outside the sandbox"
+    } else {
+        ""
+    };
     let agent = format!(
-        "{person} Tell the user. Until then, save with `av record` in the shell: it has its own key."
+        "{person} Tell the user. Until then, save with `av record` in the shell{allowed}: it has \
+         its own key."
     );
     Some((person, agent))
 }
@@ -1067,7 +1124,7 @@ fn collect_pack(
     match client.get(&format!("/v1/tasks/{}/context", tf.task), &query) {
         Ok(pack) => {
             lines.push(pack["markdown"].as_str().unwrap_or_default().to_owned());
-            lines.push(record_first());
+            lines.push(record_first(input, &tf.task));
             if !agent_named() {
                 lines.push(KEEP_RULE.to_owned());
             }
@@ -1086,7 +1143,7 @@ struct PackArgs<'a> {
     code: &'a str,
     map: bool,
     max_code: Option<usize>,
-    who: &'a Who,
+    input: &'a Value,
 }
 
 /// Outside a task: the memory pack of the repo `repo` and what to record. True when the daemon
@@ -1108,18 +1165,19 @@ fn collect_memory_pack(
     if let Some(ledger) = ledger {
         query.push(("session", ledger));
     }
-    pack.who.add_to(&mut query);
+    let who = Who::of(pack.input);
+    who.add_to(&mut query);
     let max_code = pack.max_code.map(|n| n.to_string());
     if let Some(n) = &max_code {
         query.push(("max_code", n.as_str()));
     }
     let path = format!("/v1/repos/{}/context", crate::urlencode(repo));
     match client.get(&path, &query) {
-        Ok(pack) => {
-            let md = pack["markdown"].as_str().unwrap_or_default();
+        Ok(answer) => {
+            let md = answer["markdown"].as_str().unwrap_or_default();
             if !md.is_empty() {
                 lines.push(md.to_owned());
-                lines.push(record_learned());
+                lines.push(record_learned(pack.input, repo));
                 lines.push(KEEP_RULE.to_owned());
             }
             true
@@ -1287,10 +1345,17 @@ fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-const MEMORY_NUDGE: &str = "av: you changed this checkout and recorded nothing: record this \
-                            session's decisions and dead ends with `av record --json -` (kinds \
-                            decision, attempt, note; in body, where each fact lives and how \
-                            to check it), or reply that there are none.";
+fn memory_question(input: &Value, repo: &str) -> String {
+    let with = match memory_tool(input) {
+        Some((tool, _)) => format!("{tool} (\"repo\": \"{repo}\"; kinds"),
+        None => "`av record --json -` (kinds".to_owned(),
+    };
+    format!(
+        "av: you changed this checkout and recorded nothing: record this session's decisions and \
+         dead ends with {with} decision, attempt, note; in body, where each fact lives and how to \
+         check it), or reply that there are none."
+    )
+}
 
 /// Stop with no task, in a repo the daemon has: blocks once per session when a file or HEAD of the
 /// checkout changed since the session started and the repo's memory gained no record since then
@@ -1341,7 +1406,7 @@ fn memory_nudge(client: &Client, input: &Value, host: Host) -> bool {
         eprintln!("av: hook stop: cannot update {}: {e}", file.display());
         return false;
     }
-    print_stop_continue(host, MEMORY_NUDGE);
+    print_stop_continue(host, &memory_question(input, &repo));
     true
 }
 
@@ -1359,14 +1424,64 @@ const KEEP_RULE: &str = "av: when the person states a rule for all later work (\
                          changes a rule under Constitution, run `av rule amend N` with the same \
                          arguments instead.";
 
-/// `record_first` for a session with no task: its stop blocks at most once, by `memory_nudge`.
-fn record_learned() -> String {
+/// Codex's shell has no network by default, this computer's own addresses included, so there
+/// `av record` reaches no daemon. Its MCP tools run outside that sandbox.
+fn saves_with_tool(input: &Value) -> bool {
+    starting_tool(input).as_deref() == Some("codex")
+}
+
+const CODEX_TOOL: (&str, &str) = (
+    "av's MCP tool `record`",
+    "your shell's sandbox blocks `av record`",
+);
+
+/// The tool, and why, when a session with no task saves with a tool and not in its shell. Claude
+/// Code asks its person about every `av record --json`, because of the quotes and braces, and has
+/// no "don't ask again" for it (2.1.358); for av's tool it has.
+fn memory_tool(input: &Value) -> Option<(&'static str, &'static str)> {
+    if saves_with_tool(input) {
+        return Some(CODEX_TOOL);
+    }
+    (starting_tool(input)? == "claude-code" && attended() && claude_has_av()).then_some((
+        "av's tool `mcp__av__record`",
+        "in the shell the person is asked every time",
+    ))
+}
+
+/// Whether `av init` gave Claude Code av's server. Its plugin names the tool otherwise.
+fn claude_has_av() -> bool {
+    let dir = crate::local::env_path("CLAUDE_CONFIG_DIR").or_else(crate::local::home_dir);
+    dir.and_then(|d| std::fs::read(d.join(".claude.json")).ok())
+        .and_then(|t| serde_json::from_slice::<Value>(&t).ok())
+        .is_some_and(|v| v["mcpServers"]["av"].is_object())
+}
+
+/// How the session saves a record, with an example of one: in its shell, or with `tool`. `place`
+/// is the tool's argument that says where it goes: `("repo", name)` or `("task_id", id)`.
+fn record_call(tool: Option<(&str, &str)>, place: (&str, &str)) -> String {
+    if let Some((tool, why)) = tool {
+        let (key, value) = place;
+        return format!(
+            "with {tool}, one call for each ({why}): {{\"{key}\": \"{value}\", \"kind\": \"decision\", \"summary\": \"why, \
+             ≤ {MAX_SUMMARY_CHARS} chars\", \"body\": \"{CHECK_EXAMPLE}\", \"anchors\": \
+             [{{\"path\": \"src/app.py\", \"symbol\": \"changed_fn\"}}, {{\"path\": \
+             \"src/app.py\"}}]}}"
+        );
+    }
     format!(
-        "av: before your final message, record what the next agent should know in one call: \
-         `av record --json -` with [{{\"kind\": \"decision\", \"summary\": \"why, ≤ \
+        "in one call: `av record --json -` with [{{\"kind\": \"decision\", \"summary\": \"why, ≤ \
          {MAX_SUMMARY_CHARS} chars\", \"body\": \"{CHECK_EXAMPLE}\", \"anchors\": \
-         [\"src/app.py:changed_fn\", \"src/app.py\"]}}]. Kinds: decision, note, attempt (dead \
-         end). Anchor each symbol it is about plus its file's bare path."
+         [\"src/app.py:changed_fn\", \"src/app.py\"]}}]"
+    )
+}
+
+/// `record_first` for a session with no task: its stop blocks at most once, by `memory_nudge`.
+fn record_learned(input: &Value, repo: &str) -> String {
+    format!(
+        "av: before your final message, record what the next agent should know {}. Kinds: \
+         decision, note, attempt (dead end). Anchor each symbol it is about plus its file's bare \
+         path.",
+        record_call(memory_tool(input), ("repo", repo))
     )
 }
 
@@ -1375,14 +1490,15 @@ fn record_learned() -> String {
 /// anchors: the symbol ranks the record for a later task on it, and the file's path satisfies
 /// the Stop check for the rest of the file (`flow::coverage`), which a symbol alone missed (a
 /// changed constant).
-fn record_first() -> String {
+fn record_first(input: &Value, task: &str) -> String {
     format!(
-        "av: before your final message, record why you changed code in one call: \
-         `av record --json -` with [{{\"kind\": \"decision\", \"summary\": \"why, ≤ \
-         {MAX_SUMMARY_CHARS} chars\", \"body\": \"{CHECK_EXAMPLE}\", \"anchors\": \
-         [\"src/app.py:changed_fn\", \"src/app.py\"]}}]. Kinds: decision, note, attempt (dead \
-         end). Anchor each symbol you changed plus its file's bare path (it covers the rest). \
-         Otherwise your stop is blocked to ask for it."
+        "av: before your final message, record why you changed code {}. Kinds: decision, note, \
+         attempt (dead end). Anchor each symbol you changed plus its file's bare path (it covers \
+         the rest). Otherwise your stop is blocked to ask for it.",
+        record_call(
+            saves_with_tool(input).then_some(CODEX_TOOL),
+            ("task_id", task)
+        )
     )
 }
 
@@ -2499,9 +2615,13 @@ pub fn stop(client: &Client, agent: &str) {
     });
 }
 
-/// Cursor submits `followup_message` as the next user message.
+/// Cursor submits `followup_message` as the next user message. Gemini CLI prints "Agent execution
+/// blocked: " and the `systemMessage`, and then that the request failed.
 fn print_stop_continue(host: Host, reason: &str) {
     let answer = match host {
+        Host::Claude if gemini_hook() => json!({"decision": "block", "reason": reason,
+            "systemMessage": "this is no error. av asks Gemini for one more step before it stops, \
+                              such as a note of what it learned"}),
         Host::Claude => json!({"decision": "block", "reason": reason}),
         Host::Antigravity => json!({"decision": "continue", "reason": reason}),
         Host::Cursor => json!({"followup_message": reason}),
@@ -2531,6 +2651,10 @@ fn stop_body(client: &Client, agent: &str, input: &Value, host: Host) -> bool {
         return false;
     }
     if host == Host::Cursor && input["status"].as_str().is_some_and(|s| s != "completed") {
+        return false;
+    }
+    // Grok runs the hook once more when the session closes, and reads no answer
+    if is_grok(input) && input["reason"].as_str().is_some_and(|r| r != "end_turn") {
         return false;
     }
     let found = start_dir(input).and_then(|d| taskfile::find(&d));
@@ -2643,12 +2767,25 @@ fn nudge_to_record(
         names.push_str(&format!(" and {} more", syms.len() - NUDGE_SYMBOLS));
     }
     let mut reason = notices.map(|n| n + "\n").unwrap_or_default();
+    let (record, submit) = if saves_with_tool(input) {
+        (
+            format!(
+                "av's MCP tool `record` with {{\"task_id\": \"{}\", kind, summary, anchors}}",
+                tf.task
+            ),
+            "its tool `submit` with `records`",
+        )
+    } else {
+        (
+            "`av record --json -` with [{kind, summary, anchors}]".to_owned(),
+            "`av submit --record \"decision: ... @ path:Symbol\"`",
+        )
+    };
     reason.push_str(&format!(
         "av: no record explains your changes to {names}. Record why in one call so the next \
-         agent does not redo or undo it: `av record --json -` with [{{kind, summary, anchors}}] \
-         (summary ≤ {MAX_SUMMARY_CHARS} chars, rest in body: {CHECK_ASK}; kind attempt for a dead end), or \
-         `av submit --record \"decision: ... @ path:Symbol\"` if done. Then end your turn in a \
-         line; do not recap. If nothing is worth recording, say so and stop."
+         agent does not redo or undo it: {record} (summary ≤ {MAX_SUMMARY_CHARS} chars, rest in \
+         body: {CHECK_ASK}; kind attempt for a dead end), or {submit} if done. Then end your turn \
+         in a line; do not recap. If nothing is worth recording, say so and stop."
     ));
     print_stop_continue(host, &reason);
     true
@@ -2934,11 +3071,17 @@ fn grok_hook() -> bool {
     std::env::var_os("GROK_HOOK_EVENT").is_some() || std::env::var_os("GROK_SESSION_ID").is_some()
 }
 
+/// Whether Gemini CLI runs this hook. Its shell does not set this, and its payload says nothing of
+/// it; it sets `CLAUDE_PROJECT_DIR` too.
+fn gemini_hook() -> bool {
+    std::env::var_os("GEMINI_SESSION_ID").is_some()
+}
+
 /// The agent CLI whose shell runs this command, by the name its MCP session has, from what each
 /// sets there and in no other terminal: Claude Code (code.claude.com/docs/en/env-vars; 2.1.172 on),
 /// Codex (`shell_environment.rs`), Cursor (its CLI of 2026.12.23 names the conversation), Gemini CLI (docs/tools/shell.md), Grok (its shell has
-/// `GROK_AGENT`, its hooks the other two), Antigravity (1.6.4 names the conversation) and
-/// OpenCode. `None` when two do: one started the other, and nothing says which.
+/// `GROK_AGENT`, its hooks the other two), Antigravity (1.6.4 names the conversation), OpenCode
+/// and Hermes (`hermes_cli/main.py`, 1.1.0). `None` when two do: one started the other, and nothing says which.
 fn shell_agent() -> Option<&'static str> {
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     let mut found = [
@@ -2955,6 +3098,7 @@ fn shell_agent() -> Option<&'static str> {
             "antigravity",
         ),
         (set("OPENCODE"), "opencode"),
+        (set("HERMES_AGENT"), "hermes"),
     ]
     .into_iter()
     .filter_map(|(here, name)| here.then_some(name));

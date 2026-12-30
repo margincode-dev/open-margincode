@@ -116,8 +116,12 @@ macOS (Apple silicon; Intel from 0.0.13), and Linux (x86_64 and arm64):
 
 ```bash
 brew tap margincode-dev/open-margincode https://github.com/margincode-dev/open-margincode
+brew trust margincode-dev/open-margincode
 brew install margincode
 ```
+
+Homebrew asks for `brew trust` before it installs from any tap but its own. An older Homebrew that does not know the
+command needs none.
 
 The tap is this repository: Homebrew reads `Formula/margincode.rb` from it. The formula pins the
 version and the SHA-256 of each archive, so it is updated by hand for every release (the sums are

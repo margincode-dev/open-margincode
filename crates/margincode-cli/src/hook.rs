@@ -2043,7 +2043,8 @@ fn pre_read_in(client: &Client) {
 /// What is recorded about the message the person just sent, as `additionalContext` beside it, each
 /// record once per session. Outside a task only: a task's pack is made for its goal, while the
 /// memory pack at session start is made before anyone has asked for anything. Silent when no
-/// record is about the message, and never a reason to hold the message back.
+/// record is about the message or the daemon is on another machine, and never a reason to hold the
+/// message back.
 pub fn prompt(client: &Client) {
     budgeted(client, "AV_HOOK_PROMPT_SECS", PROMPT_SECS, true, prompt_in);
 }
@@ -2057,6 +2058,11 @@ fn prompt_in(client: &Client) {
     // Grok Build and Cursor run Claude Code's hooks too, and nothing shows that their model reads
     // this answer: the notes would count as told
     if is_grok(&input) || is_cursor(&input) {
+        return;
+    }
+    // what a person writes stays on their computer: Margincode Cloud promises 30 days' notice
+    // before it takes a new kind of data
+    if !crate::login::on_this_machine(client.base()) {
         return;
     }
     let text: String = (input["prompt"].as_str().unwrap_or_default().trim())

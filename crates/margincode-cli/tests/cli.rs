@@ -4123,6 +4123,37 @@ fn hook_prompt_is_silent_in_a_task_switched_off_and_past_its_first_2000_characte
 }
 
 #[test]
+fn hook_prompt_asks_no_server_on_another_machine() {
+    // the daemon of the first round and the proxy of the second: it hears of every request to a
+    // name that no DNS knows
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let here = format!("http://{}", listener.local_addr().unwrap());
+    let fixture = hook_fixture();
+    let ws = fixture.path().join("ws");
+    std::fs::remove_file(ws.join(".av-task")).unwrap();
+    git(&ws, &["init", "-q"]);
+    for (url, asked) in [
+        (here.as_str(), true),
+        ("http://av.example.test:7420", false),
+    ] {
+        let input = serde_json::json!({
+            "session_id": url, "hook_event_name": "UserPromptSubmit",
+            "prompt": "Show the refund totals in cents", "cwd": ws,
+        });
+        let env = [
+            ("AV_HOOK_PROMPT_SECS", "1"),
+            ("http_proxy", &here),
+            ("no_proxy", ""),
+            ("NO_PROXY", ""),
+        ];
+        let o = run_hook_with(url, fixture.path(), "prompt", &input.to_string(), &env);
+        assert_let_through("prompt", &o);
+        assert_eq!(listener.accept().is_ok(), asked, "{url}");
+    }
+}
+
+#[test]
 fn hook_prompt_lets_the_message_through_when_the_daemon_fails_or_hangs() {
     const REPOS: &str = r#"[{"name":"ws"}]"#;
     for (url, told) in [

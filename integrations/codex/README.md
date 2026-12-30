@@ -29,7 +29,7 @@ server's own instructions, so for Codex the file is not optional.
 | Event | Matcher | `av hook` | What the agent gets |
 |---|---|---|---|
 | `SessionStart` | (all) | `session-start` | the start pack, printed as plain text, which Codex adds to the model's context |
-| `UserPromptSubmit` | (all) | `prompt` | outside a task, what was recorded about the message you sent (`additionalContext`); nothing when no record is about it |
+| `UserPromptSubmit` | (all) | `prompt` | outside a task, what was recorded about the message you sent (`additionalContext`); nothing when no record is about it, or when the daemon is on another machine |
 | `PreToolUse` | `apply_patch` | `pre-read` | what other tasks recorded about each file the patch adds, updates or deletes (`additionalContext`) |
 | `PostToolUse` | `apply_patch` | `post-edit` | a checkpoint; notices about other tasks changing the same files (`additionalContext`) |
 | `Stop` | (all) | `stop` | the stop check: `{"decision": "block", "reason": ...}` asks for records, or hands it the next task |

@@ -26,17 +26,17 @@ Notes about what you ask, the moment you ask it, and four things a first-time us
 project once after the update: it adds two hooks, for your messages and for the end of a session (Codex asks you to
 trust them in `/hooks`; the Claude Code plugin brings both, and the Hermes plugin the second, with their own update).
 
-**What leaves your computer.** Two things are new, only when you use Margincode Cloud: when you send a message in a
-project without a task, `av` sends its first 2,000 characters to your workspace to find the notes about it (they are
-not stored; `AV_HOOK_PROMPT_SECS=0` turns it off), and when a session ends, the conversation's id, so that others stop
-hearing of its edits. Search by meaning sends up to 16 words of the message on to the embedding service it uses; with
-your own daemon, that is only the one you set up, if any.
+**What leaves your computer.** Two things are new, only when you use Margincode Cloud, both so that others stop hearing
+of edits that are done. When a session ends, `av` sends the conversation's id. When your agent opens or is about to
+edit a file with nothing uncommitted, a mark that says so goes with the file's path.
 
 - **Your agent gets the notes about what you ask, when you ask it.** The brief at the start of a session is written
   before anyone knows what the session is for, so in a project with many notes the one that matters was often not in
   it. Now `av` looks at your message and adds at most three notes that are about it, each once per session. When no
   note is about it, or you only say "go on", it adds nothing. Claude Code and Codex, outside a task; in a task the
-  brief is made for the task already.
+  brief is made for the task already. For now only with `av`'s own server on your computer: with Margincode Cloud or
+  another server it sends nothing you write and adds nothing. `AV_HOOK_PROMPT_SECS=0` turns it off. If you set up
+  search by meaning yourself, up to 16 words of the message go to the service you chose.
 - **A new session is no longer told that your own earlier edits are another agent's.** After `/clear` or in a new
   session, a file you had just changed was "being changed by another agent now" for 30 minutes, also after you had
   committed it. An edit now counts as work in progress until its session ends or the file is committed in that folder.

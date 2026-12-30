@@ -5,12 +5,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use margincode_core::private;
 use margincode_core::question::{
     Asked, MAX_COMMENT_CHARS, MAX_OPEN_QUESTIONS, Question, QuestionState, Undo, answer_record,
     profile_of, same_agent,
 };
-use margincode_core::*;
+use margincode_core::{hidden, private, *};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -53,14 +52,21 @@ async fn ask(
     ext: axum::http::Extensions,
     Json(b): Json<AskBody>,
 ) -> ApiResult<Value> {
-    // checked as it will be stored: `<private>` spans gone, so no limit counts them and no
-    // refusal repeats them
-    let strip = |t: &str| private::strip(t).into_owned();
+    // checked as it will be stored: hidden characters and `<private>` spans gone, so no limit
+    // counts them and no refusal repeats them. The store strips the record's text, but in the
+    // body, which is JSON, they are escapes by then
+    let strip = |t: &str| private::strip(&hidden::strip(t)).into_owned();
     let state = b.state.unwrap_or_default();
+    let asked = b.question.as_deref().unwrap_or_default();
     let question = Question {
-        question: private::required("the question", b.question.as_deref().unwrap_or_default())?
-            .into_owned(),
-        options: b.options.iter().flatten().map(|o| strip(o)).collect(),
+        question: private::required("the question", &hidden::strip(asked))?.into_owned(),
+        // `checked` refuses an option of two lines, so a carriage return is not stripped there
+        options: b
+            .options
+            .iter()
+            .flatten()
+            .map(|o| strip(&o.replace('\r', "\n")))
+            .collect(),
         recommended: strip(b.recommended.as_deref().unwrap_or_default()),
         why: strip(b.why.as_deref().unwrap_or_default()),
         depends: strip(b.depends.as_deref().unwrap_or_default()),

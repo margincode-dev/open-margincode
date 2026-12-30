@@ -4234,11 +4234,11 @@ opens with a warning naming the culprit merge.
   it again. Its code items show path, lines and signature, not bodies (`--code full` adds them):
   Claude Code must read a file before it edits it, so a body in the pack is paid for twice (bench/README.md,
   "Haiku runs"). `--no-map` leaves out the repo layout and `--max-code N` keeps the N best code items (each
-  item named is a file the agent may open; `GET /v1/tasks/{id}/context?map=false&max_code=N`). `PreToolUse` on `Read|Edit|MultiEdit` adds what other tasks recorded about that file (decisions, dead
+  item named is a file the agent may open; `GET /v1/tasks/{id}/context?map=false&max_code=N`). `PreToolUse` on `Read|Edit|MultiEdit|NotebookEdit` adds what other tasks recorded about that file (decisions, dead
   ends, notes; at most 400 tokens, each record once per session and never one the pack already sent; once per
   session it ends with how a wrong one is corrected, `av record --supersedes <id>`) as
   `additionalContext`, so the why arrives when the file is opened instead of up front
-  (`GET /v1/tasks/{id}/records/at?path=…&session=…`). `PostToolUse` on `Edit|Write|MultiEdit` checkpoints at most
+  (`GET /v1/tasks/{id}/records/at?path=…&session=…`). `PostToolUse` on `Edit|Write|MultiEdit|NotebookEdit` checkpoints at most
   every 2 s, and `PostToolUse` on `^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$` tells the daemon the
   session read outside content (session and kind only; see [Where a record came from](#where-a-record-came-from-source-and-outside-content)). `Stop` checkpoints and, when changed symbols have no record of the task anchored to them (what
   `submit` would list, `GET /v1/tasks/{id}/unrecorded`), blocks the stop once per agent session and asks for the

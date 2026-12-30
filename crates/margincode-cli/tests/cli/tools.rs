@@ -296,3 +296,41 @@ fn gemini_gets_the_brief_as_json_and_is_asked_once_for_what_it_learned() {
     );
     assert_eq!(run("stop", "AfterAgent", end(true)), "");
 }
+
+/// Claude Code's NotebookEdit names its file `notebook_path`.
+#[test]
+fn a_notebook_edit_brings_the_files_notes_and_checkpoints_its_task() {
+    let (d, ws, scratch) = started();
+    let notebook = ws.join("app/explore.ipynb");
+    std::fs::write(&notebook, r#"{"cells": [], "nbformat": 4}"#).unwrap();
+    let args = [
+        "record",
+        "--kind",
+        "attempt",
+        "--summary",
+        "plotting every hour hid the weekends",
+        "--anchor",
+        "app/explore.ipynb",
+    ];
+    ok(av(&d, &d.src, &args));
+    let id = session("cc");
+    // a session opened elsewhere: only the call says which task it is
+    let run = |sub: &str, event: &str| {
+        let input = json!({"session_id": id, "cwd": scratch.path(), "hook_event_name": event,
+            "tool_name": "NotebookEdit", "tool_use_id": "n-1", "tool_input": {
+                "notebook_path": notebook, "cell_id": "a", "new_source": "1", "edit_mode": "replace"}});
+        hook(&d, scratch.path(), &[], sub, &input)
+    };
+    let told = answer(&run("pre-read", "PreToolUse"));
+    let told = told["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        told.contains("plotting every hour hid the weekends"),
+        "{told}"
+    );
+
+    let before = last_checkpoint_ms(&ws);
+    run("post-edit", "PostToolUse");
+    assert_ne!(last_checkpoint_ms(&ws), before);
+}

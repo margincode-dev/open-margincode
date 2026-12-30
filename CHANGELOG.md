@@ -45,6 +45,8 @@ the conversation's id, so that others stop hearing of its edits.
 - **Hermes Agent counts as itself.** What it saved with `av record` in its terminal was signed `agent`, and `av doctor`
   said "no agent on this computer is connected" while its plugin worked. Notes are now signed `hermes`, and
   `av doctor` says when Hermes last got notes.
+- **Claude Code's notebook edits count.** Its tool for `.ipynb` files was not among those av's hooks watch, so in a task
+  such an edit was not saved before the end of the turn. Run `av init --for claude` once more, or update the plugin.
 
 ## 0.0.17 (2026-12-28)
 

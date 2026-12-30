@@ -3051,7 +3051,7 @@ fn install_sh_merges_both_hooks_and_is_idempotent() {
     let post = settings["hooks"]["PostToolUse"].as_array().unwrap();
     assert_eq!(post.len(), 3, "theirs plus ours, once: {settings}");
     assert_eq!(post[0]["hooks"][0]["command"], "echo mine");
-    assert_eq!(post[1]["matcher"], "Edit|Write|MultiEdit");
+    assert_eq!(post[1]["matcher"], "Edit|Write|MultiEdit|NotebookEdit");
     assert_eq!(
         post[2]["matcher"], "^(WebFetch|WebSearch|Bash|PowerShell|mcp__.*)$",
         "{settings}"

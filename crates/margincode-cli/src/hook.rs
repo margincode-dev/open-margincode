@@ -436,10 +436,10 @@ fn patch_paths(input: &Value) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The file a tool call names: `target_file` is what Grok's `read_file` calls it, as the model
-/// wrote it.
+/// The file a tool call names: `notebook_path` in Claude Code's `NotebookEdit`, `target_file` in
+/// Grok's `read_file`, as the model wrote it.
 fn named_file(input: &Value) -> Option<PathBuf> {
-    let file = ["file_path", "target_file"]
+    let file = ["file_path", "notebook_path", "target_file"]
         .iter()
         .find_map(|k| input["tool_input"][k].as_str())?;
     Some(Path::new(input["cwd"].as_str().unwrap_or_default()).join(file))

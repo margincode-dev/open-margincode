@@ -1035,7 +1035,7 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
         (
             "PostToolUse",
             vec![
-                json!({ "matcher": "Edit|Write|MultiEdit", "hooks": [claude_hook("post-edit")] }),
+                json!({ "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [claude_hook("post-edit")] }),
                 outside(),
             ],
         ),
@@ -1043,7 +1043,9 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
         ("PostToolUseFailure", vec![outside()]),
         (
             "PreToolUse",
-            vec![json!({ "matcher": "Read|Edit|MultiEdit", "hooks": [claude_hook("pre-read")] })],
+            vec![
+                json!({ "matcher": "Read|Edit|MultiEdit|NotebookEdit", "hooks": [claude_hook("pre-read")] }),
+            ],
         ),
         (
             "Stop",
@@ -2273,11 +2275,11 @@ mod tests {
         assert_eq!(crate::hook::stop_timeout_for(600), 660);
         assert!(timeout > 60);
         let pre = &v["hooks"]["PreToolUse"][0];
-        assert_eq!(pre["matcher"], "Read|Edit|MultiEdit");
+        assert_eq!(pre["matcher"], "Read|Edit|MultiEdit|NotebookEdit");
         assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
         assert_eq!(
             v["hooks"]["PostToolUse"][0]["matcher"],
-            "Edit|Write|MultiEdit"
+            "Edit|Write|MultiEdit|NotebookEdit"
         );
         // it held av's hooks (install.sh's) already, so it is not the file as it was before av
         assert!(!path.with_extension("json.bak").exists());
@@ -2315,7 +2317,7 @@ mod tests {
             .collect();
         assert_eq!(shape.len(), 3, "{shape:?}");
         assert_eq!(shape[0], ("Bash", "echo mine"));
-        assert_eq!(shape[1].0, "Edit|Write|MultiEdit");
+        assert_eq!(shape[1].0, "Edit|Write|MultiEdit|NotebookEdit");
         assert!(shape[1].1.contains("av hook post-edit"), "{shape:?}");
         assert_eq!(shape[2].0, OUTSIDE_MATCHER);
         assert!(shape[2].1.contains("av hook outside"), "{shape:?}");

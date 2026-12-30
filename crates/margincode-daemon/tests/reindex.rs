@@ -107,6 +107,45 @@ async fn a_reindex_asked_not_to_wait_is_polled() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_note_written_while_a_reindex_reads_is_embedded_too() {
+    let memory = MemoryIndex::new();
+    let vectors = Arc::new(memory.clone());
+    let e = env_with(|s| s.with_index_backend(Arc::new(ScriptedEmbedder::new(DIM)), vectors)).await;
+    start_task(&e, "Improve greeting").await;
+    // the reindex reads the conventions after the notes: it waits there
+    let mut tx = e.state.pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE conventions IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let app = e.app.clone();
+    let reindex =
+        tokio::spawn(async move { call(&app, "POST", "/v1/reindex", Some(json!({}))).await });
+    eventually("the reindex to wait", async || {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
+                             AND relation = 'conventions'::regclass
+                             AND database = (SELECT oid FROM pg_database
+                                             WHERE datname = current_database()))",
+        )
+        .fetch_one(e.state.pool())
+        .await
+        .unwrap()
+    })
+    .await;
+    let note = json!({"kind": "note", "summary": "hello is cached", "agent": "claude"});
+    let (status, r) = call(&e.app, "POST", "/v1/repos/demo/records", Some(note)).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    tx.commit().await.unwrap();
+    let (status, r) = reindex.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{r}");
+
+    assert_eq!(e.store.outbox_count(None).await.unwrap(), 0);
+    let embedded = memory.count(SemanticKind::Record).await.unwrap();
+    assert_eq!(embedded, e.store.count_embedded_records().await.unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_index_that_lost_its_notes_is_filled_again_and_no_other() {
     let memory = MemoryIndex::new();
     let vectors = Arc::new(memory.clone());

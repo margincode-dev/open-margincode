@@ -1169,7 +1169,7 @@ enum HookCmd {
     PreRead,
     /// Outside a task, print what is recorded about the message the person just sent (Claude Code
     /// and Codex `UserPromptSubmit`), at most three records, each once per session. The message
-    /// goes to your av daemon, which does not store it.
+    /// goes to the av daemon on this computer, which does not store it, and to no other server.
     Prompt,
     /// Tell the daemon the session read outside content (Claude Code `PostToolUse` on web fetch
     /// and search, other MCP servers' tools and shell commands): only the session, the kind and

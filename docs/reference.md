@@ -2365,7 +2365,8 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   unchecked drafts, best match first by words, and by meaning too when the semantic layer answers. A record is
   about a message when it holds at least two of the message's first 16 search words and at least a quarter of
   them, so "yes, go on" and a message about something else add nothing. In a task the hook is silent: the
-  task's pack is made for its goal. The first 2,000 characters of the message go to the daemon, which uses them
+  task's pack is made for its goal. It is also silent when the daemon is on another machine (Margincode Cloud, a
+  team's server): no message is sent there. The first 2,000 characters of the message go to the daemon, which uses them
   for this answer only and stores none of them; with a semantic layer, up to 16 of its words also go to the
   embedder, as a search does. `AV_HOOK_PROMPT_SECS=0` turns the hook off.
 - `av search` searches the repo's records for every word of the query. When no record has them

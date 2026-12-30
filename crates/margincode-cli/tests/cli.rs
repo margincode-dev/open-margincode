@@ -810,6 +810,24 @@ fn submit_reports_unrecorded_symbols_as_advisory_on_stdout() {
 }
 
 #[test]
+fn show_reads_a_file_whose_name_has_a_sign_in_it() {
+    let (d, ws, _scratch) = started();
+    std::fs::create_dir(ws.join("C#")).unwrap();
+    for name in ["C#/notes.md", "100%25.md", "a b.md"] {
+        std::fs::write(ws.join(name), format!("in {name}\n")).unwrap();
+    }
+    ok(av(&d, &ws, &["checkpoint"]));
+    for name in ["C#/notes.md", "100%25.md", "a b.md"] {
+        let shown = ok(av(
+            &d,
+            &ws,
+            &["show", name, "--at", "task:improve-greeting"],
+        ));
+        assert_eq!(shown, format!("in {name}\n"));
+    }
+}
+
+#[test]
 fn show_diff_and_path_log_read_without_a_workspace() {
     let (d, ws, scratch) = started();
     std::fs::write(
@@ -2890,6 +2908,50 @@ fn init_as(url: &str, cwd: &Path, env: &[(&'static str, String)], args: &[&str])
     av_env(url, cwd, &env, args)
 }
 
+/// Claude Code with `CLAUDE_CONFIG_DIR` set reads no `~/.claude`, where Grok still looks.
+#[test]
+fn init_and_uninstall_follow_claude_code_to_its_own_folder() {
+    let d = start_daemon();
+    let (home, mut env) = init_home();
+    let moved = home.path().join("moved claude");
+    env.push(("CLAUDE_CONFIG_DIR", moved.to_str().unwrap().to_owned()));
+    let hooks_in = |file: &Path| {
+        std::fs::read_to_string(file).is_ok_and(|t| t.contains("av hook session-start"))
+    };
+    let settings = moved.join("settings.json");
+    let args = ["init", "--name", "demo", "--for", "claude", "--for", "grok"];
+    ok(init_as(&d.url, &d.src, &env, &args));
+    assert!(hooks_in(&settings));
+    assert!(!home.path().join(".claude").exists());
+    assert!(hooks_in(&home.path().join(".grok/hooks/av.json")));
+
+    let left_by_an_older_av = home.path().join(".claude/settings.json");
+    std::fs::create_dir_all(left_by_an_older_av.parent().unwrap()).unwrap();
+    std::fs::copy(&settings, &left_by_an_older_av).unwrap();
+    ok(init_as(
+        &d.url,
+        &d.src,
+        &env,
+        &["uninstall", "--for", "claude"],
+    ));
+    assert!(!hooks_in(&settings) && !hooks_in(&left_by_an_older_av));
+}
+
+/// Some set the variable to the folder it is without it, as Claude Code's own container does.
+#[test]
+fn uninstall_ends_well_when_claude_config_dir_names_the_usual_folder() {
+    let d = start_daemon();
+    let (home, mut env) = init_home();
+    let usual = home.path().join(".claude");
+    env.push(("CLAUDE_CONFIG_DIR", usual.to_str().unwrap().to_owned()));
+    let args = ["init", "--name", "demo", "--for", "claude"];
+    ok(init_as(&d.url, &d.src, &env, &args));
+    assert!(usual.join("settings.json").is_file());
+    let args = ["uninstall", "--for", "claude"];
+    ok(init_as(&d.url, &d.src, &env, &args));
+    assert!(!usual.join("settings.json").exists());
+}
+
 /// A daemon on another machine reads paths on its own side: `av init` there wires the agent
 /// from any directory and sends no path of this machine as a repo.
 // macOS has no 127.0.0.2 without an alias; it is how these tests reach a daemon by an address
@@ -3020,6 +3082,59 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// A limit on the size of a file stands in for a full disk: the write stops half way.
+#[cfg(unix)]
+#[test]
+fn a_disk_that_is_full_leaves_the_persons_settings_as_they_were() {
+    use std::os::unix::process::CommandExt;
+    let d = start_daemon();
+    let home = TempDir::new().unwrap();
+    std::fs::create_dir(home.path().join(".claude")).unwrap();
+    let path = home.path().join(".claude/settings.json");
+    // from an earlier time, so av makes no new one
+    std::fs::write(path.with_extension("json.bak"), "{}").unwrap();
+    let rule = |i| format!("Bash(tool-{i}:*)");
+    let allow: Vec<String> = (0..150).map(rule).collect();
+    let mine = serde_json::json!({"permissions": {"allow": allow}}).to_string();
+    let init = |limit: libc::rlim_t| {
+        let mut cmd = av_command(&d.url, &d.src);
+        cmd.env("HOME", home.path()).args([
+            "init",
+            "--name",
+            "demo",
+            "--no-seed",
+            "--for",
+            "claude",
+        ]);
+        // SAFETY: both only set how this child process is run
+        unsafe {
+            cmd.pre_exec(move || {
+                let most = libc::rlimit {
+                    rlim_cur: limit,
+                    rlim_max: limit,
+                };
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                libc::setrlimit(libc::RLIMIT_FSIZE, &most);
+                Ok(())
+            });
+        }
+        cmd.output().unwrap()
+    };
+    std::fs::write(&path, &mine).unwrap();
+    let o = init(4096);
+    assert!(!o.status.success());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
+    assert!(err(&o).contains("nothing changed"), "{}", err(&o));
+    let left: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+    ok(init(libc::RLIM_INFINITY));
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.contains("av hook stop") && written.contains("tool-149"),
+        "{written}"
+    );
+}
+
 #[test]
 fn install_sh_merges_both_hooks_and_is_idempotent() {
     if Command::new("jq").arg("--version").output().is_err() {
@@ -3040,6 +3155,7 @@ fn install_sh_merges_both_hooks_and_is_idempotent() {
         let o = Command::new("bash")
             .arg(&script)
             .env("HOME", home.path())
+            .env_remove("CLAUDE_CONFIG_DIR")
             .output()
             .unwrap();
         assert!(o.status.success(), "{}", err(&o));
@@ -3097,6 +3213,79 @@ fn install_sh_merges_both_hooks_and_is_idempotent() {
 }
 
 #[test]
+fn install_sh_keeps_a_command_the_person_added_to_an_av_hook_entry() {
+    if Command::new("jq").arg("--version").output().is_err() {
+        eprintln!("jq not installed; skipping");
+        return;
+    }
+    let home = TempDir::new().unwrap();
+    let path = home.path().join(".claude/settings.json");
+    let install = || {
+        let script = repo_root().join("integrations/claude-code/install.sh");
+        let o = Command::new("bash")
+            .arg(script)
+            .env("HOME", home.path())
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", err(&o));
+        serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap()
+    };
+    let mut settings = install();
+    // a hook of another type has no command
+    let mine = serde_json::json!([{"type": "command", "command": "say done"},
+                                  {"type": "prompt", "prompt": "Is it done?"}]);
+    let stop = settings["hooks"]["Stop"][0]["hooks"]
+        .as_array_mut()
+        .unwrap();
+    stop.extend(mine.as_array().unwrap().clone());
+    std::fs::write(&path, settings.to_string()).unwrap();
+    for _ in 0..2 {
+        let settings = install();
+        let stop = settings["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop.len(), 2, "{settings}");
+        assert_eq!(stop[0]["hooks"], mine, "{settings}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_sh_writes_through_a_link_and_keeps_the_mode_and_the_first_backup() {
+    use std::os::unix::fs::PermissionsExt;
+    if Command::new("jq").arg("--version").output().is_err() {
+        eprintln!("jq not installed; skipping");
+        return;
+    }
+    let home = TempDir::new().unwrap();
+    let dotfile = home.path().join("dotfiles-settings.json");
+    let before = r#"{"model": "keep-me"}"#;
+    std::fs::write(&dotfile, before).unwrap();
+    std::fs::set_permissions(&dotfile, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::create_dir(home.path().join(".claude")).unwrap();
+    let path = home.path().join(".claude/settings.json");
+    std::os::unix::fs::symlink(&dotfile, &path).unwrap();
+    for _ in 0..2 {
+        let o = Command::new("bash")
+            .arg(repo_root().join("integrations/claude-code/install.sh"))
+            .env("HOME", home.path())
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", err(&o));
+    }
+    assert!(path.is_symlink());
+    let text = std::fs::read_to_string(&dotfile).unwrap();
+    assert!(
+        text.contains("keep-me") && text.contains("av-hooks"),
+        "{text}"
+    );
+    let mode = std::fs::metadata(&dotfile).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let kept = std::fs::read_to_string(path.with_extension("json.bak")).unwrap();
+    assert_eq!(kept, before);
+}
+
+#[test]
 fn install_sh_sets_the_stop_hook_timeout_above_the_keep_busy_wait() {
     if Command::new("jq").arg("--version").output().is_err() {
         eprintln!("jq not installed; skipping");
@@ -3108,6 +3297,7 @@ fn install_sh_sets_the_stop_hook_timeout_above_the_keep_busy_wait() {
         let mut cmd = Command::new("bash");
         cmd.arg(&script)
             .env("HOME", home.path())
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("AV_HOOK_WAIT_SECS");
         if let Some(w) = wait {
             cmd.env("AV_HOOK_WAIT_SECS", w);
@@ -4049,6 +4239,67 @@ fn hook_pre_read_outside_a_task_shows_the_memory_once_per_conversation() {
     }
 }
 
+/// Claude Code runs the hooks of an agent that the conversation sent under the conversation's
+/// `session_id`, with an `agent_id`; what one of the two is shown the other does not see.
+#[test]
+fn a_note_reaches_the_conversation_and_each_agent_it_sends() {
+    let note = |d: &Daemon, cwd: &Path| {
+        let summary = "caching greetings went stale";
+        ok(av(
+            d,
+            cwd,
+            &[
+                "record",
+                "--kind",
+                "attempt",
+                "--summary",
+                summary,
+                "--anchor",
+                "app/greeter.py",
+            ],
+        ))
+    };
+    let session = format!("cc-{}", uuid::Uuid::new_v4().simple());
+    let reads = |d: &Daemon, dir: &Path, agent: Option<&str>| {
+        let mut input = serde_json::json!({
+            "session_id": session, "hook_event_name": "PreToolUse", "tool_name": "Read",
+            "tool_input": {"file_path": dir.join("app/greeter.py")}, "cwd": dir,
+        });
+        if let Some(agent) = agent {
+            input["agent_id"] = agent.into();
+        }
+        let printed = ok(av_stdin(d, dir, &["hook", "pre-read"], &input.to_string()));
+        printed.contains("caching greetings went stale")
+    };
+    let each_once = |d: &Daemon, dir: &Path| {
+        for who in [Some("explorer"), None, Some("editor")] {
+            assert!(reads(d, dir, who), "{who:?}");
+            assert!(!reads(d, dir, who), "{who:?} again");
+        }
+    };
+    let (d, _scratch) = memory_only();
+    note(&d, &d.src);
+    each_once(&d, &d.src);
+
+    let (d, ws, scratch) = started();
+    ok(av(
+        &d,
+        scratch.path(),
+        &[
+            "task",
+            "start",
+            "--repo",
+            "demo",
+            "--title",
+            "Earlier try",
+            "--goal",
+            "Cache names",
+        ],
+    ));
+    note(&d, &d.ws.join("demo/earlier-try"));
+    each_once(&d, &ws);
+}
+
 /// The last edits of an agent fall inside post-edit's debounce, so what they clash with is said by
 /// whatever checkpoints next.
 #[test]
@@ -4621,6 +4872,66 @@ fn an_agent_that_records_after_the_nudge_gets_no_draft() {
     assert_eq!(o, "");
     assert!(task_file(&ws).get("draft_text").is_none());
     assert!(drafts_of(&d, &ws).is_empty());
+}
+
+/// A limit on the size of a file stands in for a full disk: the closing words do not fit.
+#[cfg(unix)]
+#[test]
+fn a_disk_that_is_full_leaves_the_workspace_its_task() {
+    use std::os::unix::process::CommandExt;
+    let (d, ws, _scratch) = started();
+    shout(&ws);
+    let before = task_file(&ws)["task"].clone();
+    let said = "The greeter upper-cases the name now, as the reviewers asked. ".repeat(60);
+    let mut cmd = av_command(&d.url, &ws);
+    cmd.args(["hook", "stop"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    // SAFETY: both only set how this child process is run
+    unsafe {
+        cmd.pre_exec(|| {
+            let most = libc::rlimit {
+                rlim_cur: 1024,
+                rlim_max: 1024,
+            };
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            libc::setrlimit(libc::RLIMIT_FSIZE, &most);
+            Ok(())
+        });
+    }
+    let mut hook = cmd.spawn().unwrap();
+    let input = stop_said(&ws, "dr-8", false, &said);
+    std::io::Write::write_all(&mut hook.stdin.take().unwrap(), input.as_bytes()).unwrap();
+    let o = hook.wait_with_output().unwrap();
+    assert!(
+        err(&o).contains("cannot update .av-task"),
+        "{} {}",
+        out(&o),
+        err(&o)
+    );
+    assert_eq!(task_file(&ws)["task"], before);
+}
+
+#[test]
+fn a_drafted_note_loses_the_password_in_it_and_not_the_rest() {
+    let (d, ws, _scratch) = started();
+    shout(&ws);
+    let said =
+        "The greeter upper-cases the name now.\n\nTo try it: DB_PASSWORD=tr0ub4dor3 ./run.sh";
+    let nudge = stop_said(&ws, "dr-7", false, said);
+    assert!(ok(av_stdin(&d, &ws, &["hook", "stop"], &nudge)).contains("\"block\""));
+    let last = stop_said(&ws, "dr-7", true, "Nothing.");
+    ok(av_stdin(&d, &ws, &["hook", "stop"], &last));
+    let drafts = drafts_of(&d, &ws);
+    assert_eq!(drafts.len(), 1, "{drafts:?}");
+    assert_eq!(
+        drafts[0]["summary"],
+        "The greeter upper-cases the name now."
+    );
+    let body = drafts[0]["body"].as_str().unwrap();
+    assert!(body.contains("[removed: looks like "), "{body}");
+    assert!(!body.contains("tr0ub4dor3"), "{body}");
 }
 
 #[test]
@@ -6101,6 +6412,7 @@ fn av_env(url: &str, cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Output 
         .env_remove("AV_WS_ROOT")
         .env_remove("GROK_HOOK_EVENT")
         .env_remove("GROK_SESSION_ID")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("AV_NO_BROWSER", "1")
         .env(TRUST_CHECKS.0, TRUST_CHECKS.1);
     for (k, v) in env {
@@ -14315,6 +14627,9 @@ fn for_project(body: &str) -> String {
     })
 }
 
+/// As the status of a poll: the connection is closed with no answer.
+const HANGS_UP: u16 = 0;
+
 /// A stand-in sign-in server: `POST /auth/cli/start` hands out a code, each `POST
 /// /auth/cli/token` takes the next of `polls` (the last one repeats), `DELETE /auth/cli/token`
 /// answers 204, `POST /auth/cli/setup` says what a setup code is for (`USED` is over), any other
@@ -14379,6 +14694,9 @@ fn login_server(polls: Vec<(u16, String)>) -> LoginServer {
                 }
                 _ => (404, String::new()),
             };
+            if status == HANGS_UP {
+                continue;
+            }
             let _ = write!(
                 conn,
                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
@@ -14418,6 +14736,7 @@ fn av_signed_command(home: &Path, cwd: &Path, env: &[(&str, &str)], args: &[&str
         .env_remove("AV_AGENT")
         .env_remove("AV_CALLER")
         .env_remove("CLAUDE_ENV_FILE")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("AV_HOME", at("av"))
         .env("HOME", home)
         .env("USERPROFILE", home)
@@ -15375,6 +15694,53 @@ fn login_stops_when_the_code_is_denied_or_expires() {
             credentials(home.path()).is_none(),
             "{error}: nothing stored"
         );
+    }
+}
+
+#[test]
+fn login_goes_on_waiting_while_the_server_restarts() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let s = login_server(vec![
+        (502, "<html>Bad Gateway</html>".into()),
+        (HANGS_UP, String::new()),
+        (429, r#"{"error":"too many requests"}"#.into()),
+        granted(&d.url),
+    ]);
+    let (home, dir) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let o = av_signed(home.path(), dir.path(), &[], &["login", &s.url]);
+    assert!(ok(o).contains("signed in as ana@example.com"));
+    assert_eq!(s.seen("POST /auth/cli/token").len(), 4);
+}
+
+#[test]
+fn a_login_that_waits_keeps_what_another_one_stored_meanwhile() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    // after `slow_down` the first waits 5 s
+    let slow = login_server(vec![
+        (400, r#"{"error":"slow_down"}"#.into()),
+        granted(&d.url),
+    ]);
+    let quick = login_server(vec![granted(&d.url)]);
+    let home = TempDir::new().unwrap();
+    let (_a, one) = own_repo_named("one", "one.md");
+    let (_b, two) = own_repo_named("two", "two.md");
+    let login = |repo: &Path, s: &LoginServer| {
+        let mut av = av_signed_command(home.path(), repo, &[], &["login", &s.url, "--no-claude"]);
+        av.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = login(&one, &slow);
+    while slow.seen("POST /auth/cli/token").is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    ok(login(&two, &quick).wait_with_output().unwrap());
+    ok(first.wait_with_output().unwrap());
+    let bound = &credentials(home.path()).unwrap()["repos"];
+    for repo in [&one, &two] {
+        let root = repo.canonicalize().unwrap();
+        assert_eq!(bound[root.to_str().unwrap()], d.url.as_str(), "{bound}");
     }
 }
 

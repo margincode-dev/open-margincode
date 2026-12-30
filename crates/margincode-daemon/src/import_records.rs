@@ -96,6 +96,7 @@ struct Line {
     outside: Option<Vec<String>>,
     change_id: Option<String>,
     supersedes: Option<Uuid>,
+    superseded_by: Option<Uuid>,
     task: TaskLine,
     #[serde(default)]
     verdicts: Vec<VerdictLine>,
@@ -399,6 +400,7 @@ fn record(st: &AppState, l: &Line, now: DateTime<Utc>) -> Result<ImportRecord> {
         anchor_hashes,
         held,
         held_there: l.held,
+        replaced: l.superseded_by.is_some(),
         verdicts: l.verdicts.iter().map(|v| verdict(st, v, now)).collect(),
     })
 }
@@ -496,6 +498,10 @@ pub(crate) async fn post_import(
         }
     }
     let counts = st.pg.import_records(&repo, &file, by, q.dry_run).await?;
+    refused.extend(counts.replaced.iter().map(|&id| Refused {
+        id,
+        reason: "a newer note replaced it, and that one does not come in".into(),
+    }));
     Ok(Json(Answer {
         counts,
         refused,

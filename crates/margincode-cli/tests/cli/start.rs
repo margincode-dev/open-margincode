@@ -686,6 +686,55 @@ fn send_takes_the_default_branch_and_not_the_one_checked_out() {
 }
 
 #[test]
+fn send_finds_the_default_branch_after_it_was_renamed_on_the_web() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, web, clones) = (TempDir::new().unwrap(), git_repo(), TempDir::new().unwrap());
+    git(web.path(), &["branch", "-m", "main", "master"]);
+    let from = web.path().to_str().unwrap();
+    git(clones.path(), &["clone", "-q", from, "renamed"]);
+    let repo = clones.path().join("renamed");
+    git(web.path(), &["branch", "-m", "master", "main"]);
+    // what the page on the web says to run after a rename, without its last line
+    git(&repo, &["branch", "-m", "master", "main"]);
+    git(&repo, &["fetch", "-q", "--prune", "origin"]);
+    git(
+        &repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/master",
+        ],
+    );
+    let env = [("AV_URL", d.url.as_str()), ("AV_TOKEN", FAKE_LOGIN_TOKEN)];
+    let said = ok(av_signed(home.path(), &repo, &env, &["send"]));
+    assert!(said.contains("1 commit of main"), "{said}");
+}
+
+#[test]
+fn a_repository_git_refuses_is_not_called_none() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let s = setup_server(&d);
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    // git's own switch for a folder that belongs to another user
+    let env = [("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")];
+    for args in [
+        &["login", &s.url, "--no-claude"][..],
+        &["start", &s.url, CODE, "--yes", "--no-launch"],
+        &["send"],
+    ] {
+        let o = av_signed(home.path(), repo.path(), &env, args);
+        let said = err(&o);
+        assert!(!o.status.success(), "{args:?}: {}", out(&o));
+        assert!(
+            said.contains("safe.directory") && !said.contains("git init"),
+            "{args:?}: {said}"
+        );
+    }
+    let creds = credentials(home.path()).unwrap();
+    assert_eq!(creds["logins"][&d.url]["account"], "ana@example.com");
+}
+
+#[test]
 fn send_does_not_mix_two_projects_of_one_name() {
     let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
     let (home, repo) = (TempDir::new().unwrap(), git_repo());
@@ -1041,4 +1090,91 @@ fn gains_after_pull(home: &Path, repo: &Path, file: &str) {
     ok(av_signed(home, repo, &[], &["pull"]));
     commit(repo, file);
     ok(av_signed(home, repo, &[], &["send"]));
+}
+
+#[test]
+fn a_second_line_adds_no_second_key_for_this_computer() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (status, reply) = granted(&d.url);
+    let other = |token: &str| (status, reply.replace(FAKE_LOGIN_TOKEN, token));
+    let s = login_server(vec![
+        granted(&d.url),
+        other("second-key"),
+        other("third-key"),
+    ]);
+    let home = TempDir::new().unwrap();
+    let start = |repo: &TempDir| {
+        let line = ["start", &s.url, CODE, "--yes", "--no-launch"];
+        av_signed(home.path(), repo.path(), &[], &line)
+    };
+    let stored = || credentials(home.path()).unwrap()["logins"][&d.url]["token"].clone();
+    let (one, two) = (git_repo(), git_repo());
+    ok(start(&one));
+    assert!(s.seen("DELETE /auth/cli/token").is_empty());
+
+    ok(start(&two));
+    assert_eq!(stored(), FAKE_LOGIN_TOKEN);
+    assert!(repo_names(&d, home.path(), two.path()).contains(&name_of(&two)));
+    let given_back = s.seen("DELETE /auth/cli/token");
+    assert_eq!(given_back, ["DELETE /auth/cli/token Bearer second-key "]);
+
+    // one that is refused makes room for the new one
+    let file = home.path().join("av/credentials.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace(FAKE_LOGIN_TOKEN, "ended-key")).unwrap();
+    assert!(!start(&two).status.success(), "the daemon takes one key");
+    assert_eq!(stored(), "third-key");
+    assert_eq!(s.seen("DELETE /auth/cli/token").len(), 1);
+}
+
+#[test]
+fn a_login_with_a_name_waits_for_a_sleeping_workspace() {
+    let d = start_daemon_with(Some(FAKE_LOGIN_TOKEN));
+    let (home, repo) = (TempDir::new().unwrap(), git_repo());
+    signed_in(&d, home.path(), repo.path());
+    ok(av_signed(
+        home.path(),
+        repo.path(),
+        &[],
+        &["send", "--name", "shop"],
+    ));
+
+    let port: u16 = d.url.rsplit_once(':').unwrap().1.parse().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.2:0").unwrap();
+    let workspace = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        // the first two get no answer
+        for conn in listener.incoming().flatten().skip(2) {
+            std::thread::spawn(move || https::tunnel(conn, port));
+        }
+    });
+    let s = login_server(vec![granted(&workspace)]);
+    let other = TempDir::new().unwrap();
+    let args = ["login", &s.url, "--name", "shop", "--no-claude"];
+    let said = ok(av_signed(other.path(), repo.path(), &[], &args));
+    assert!(
+        said.contains("Waiting for your workspace") && said.contains("repo shop already added"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_login_in_a_linked_worktree_connects_the_project_of_its_main_checkout() {
+    for host in ["127.0.0.1", "127.0.0.2"] {
+        let d = start_daemon_on(host, Some(FAKE_LOGIN_TOKEN));
+        let s = setup_server(&d);
+        let repo = git_repo();
+        let (_dir, wt) = linked_worktree(repo.path());
+        let homes = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+        if host == "127.0.0.2" {
+            signed_in(&d, homes[0].path(), repo.path());
+            ok(av_signed(homes[0].path(), repo.path(), &[], &["send"]));
+        }
+        let args = ["login", &s.url, "--no-claude"];
+        let said = ok(av_signed(homes[1].path(), &wt, &[], &args));
+        let name = name_of(&repo);
+        assert!(said.contains(&format!("repo {name} ")), "{host}: {said}");
+        let listed = repo_names(&d, homes[1].path(), &wt);
+        assert!(!listed.contains("wt-feature"), "{host}: {listed}");
+    }
 }

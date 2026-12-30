@@ -1416,8 +1416,8 @@ the MCP tool).
   start` made from the goal, or the last restatement). The merge then writes the live intent
   (summary, then body) in the goal's place, and `av notes` quotes it too. A last paragraph of git
   trailers names who did the work: `Av-Owner` (the task's owner), `Av-Reviewer` (the approval at
-  the merged head, or for one `av` carried across a rebase, who gave it) and `Av-Merged-By`. The
-  commit's author is `AV_COMMIT_AUTHOR`.
+  the merged head, or for one `av` carried across a rebase, who gave it) and `Av-Merged-By`, then
+  the merged head (`Av-Head`). The commit's author is `AV_COMMIT_AUTHOR`.
 
 Agents are told. A pack whose *Decisions & dead ends* section shows another task's decision,
 attempt or note starts that section with one line, inside the token budget: ``Notes from earlier
@@ -2153,6 +2153,7 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   no `outdated` or `disputed` on them, also when the code reaches `main` while the run looks: the
   absence says nothing against the record. An imported note keeps no hashes but is anchored only
   to files `main` had, so it is never one of them.
+  The code of a file that moved on `main` since is given at its path of now, with `moved_from`.
   A symbol anchor's `code` is its lines (clipped at 6000 characters); an anchor with no symbol,
   or on a symbol that stands for its file ([Anchor](#concepts)), is a whole file (`symbol` null) and
   gives its `lines` (a count) and `hash` (the anchored content hash, as
@@ -2251,7 +2252,8 @@ accepted; `av convention list` ends a promoted one with `(from vd:…)`.
 - **A duplicate never leaves both out.** An agreed `duplicate` counts only while its canonical
   record is not hidden by that record's own newest verdict in effect. When the canonical record
   becomes `outdated` (or a duplicate itself, or a disputed draft), the duplicate is shown again and
-  a run may judge it again; when that verdict is taken back, the duplicate is hidden again. Of two
+  a run may judge it again; when that verdict is taken back, the duplicate is hidden again. It is
+  also shown again once a person removes the canonical record for good and no newer one replaced it. Of two
   records that name each other, which an older daemon could accept, the older verdict counts. A
   superseded or held canonical record keeps its duplicate hidden: the newer record, or the person
   who releases it, speaks for both. This is read each time, not written, so `av verdict list` still
@@ -2308,8 +2310,9 @@ calls no model: the note is the agent's own closing words, copied.
   markdown markers, body the message, anchored to up to 8 of those symbols. If the agent
   recorded meanwhile, the kept text is dropped. With no message kept at the nudge, a later
   stop's own message is used when it is longer than 200 characters. One draft per session at
-  most; it never blocks or delays the stop beyond its one request, and a refused write (a key in
-  the text, a first line that is all private) is one line on stderr.
+  most; it never blocks or delays the stop beyond its one request. A key or a password in the
+  text is replaced by `[removed: looks like …]`, and a refused write (a first line that is all
+  private) is one line on stderr.
 - **What it counts for.** Nothing: a draft does not cover a symbol in `unrecorded`, does not
   satisfy `submit` or `handoff`, and supersedes nothing. A real record may supersede it
   (`av record --supersedes rec:…`).
@@ -2369,8 +2372,8 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   team's server): no message is sent there. The first 2,000 characters of the message go to the daemon on this machine, which uses them
   for this answer only and stores none of them; with a semantic layer, up to 16 of its words also go to the
   embedder, as a search does. `AV_HOOK_PROMPT_SECS=0` turns the hook off.
-- `av search` searches the repo's records for every word of the query. When no record has them
-  all, it says so and shows the (at most 5) best of those with some of the words, where a word like
+- `av search` searches the repo's records for every word of the query, also inside a path or a dotted
+  name (`nginx` finds `deploy/nginx.conf`). When no record has them all, it says so and shows the (at most 5) best of those with some of the words, where a word like
   `config/flags.yaml` also counts by its parts; the route (`GET /v1/repos/{name}/search`) then
   answers `"some_words": true`, and MCP `search_history` says it too. Each line ends with the record's home: `(memory)`,
   `(git history)`, `(rule file)` or `(claude-mem import)` for those merged holding tasks (the

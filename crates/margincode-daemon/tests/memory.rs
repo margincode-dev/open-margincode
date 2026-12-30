@@ -1466,7 +1466,14 @@ async fn a_vcs_that_cannot_name_trunks_branch_is_logged_once_per_repo() {
 }
 
 async fn search(e: &Env, query: &str) -> (Vec<String>, bool) {
-    let path = format!("/v1/repos/demo/search?q={}", query.replace(' ', "%20"));
+    let query: String = query
+        .bytes()
+        .map(|b| match b {
+            b' ' | 0x80.. => format!("%{b:02X}"),
+            _ => char::from(b).to_string(),
+        })
+        .collect();
+    let path = format!("/v1/repos/demo/search?q={query}");
     let (status, body) = call(&e.app, "GET", &path, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let found = body["records"].as_array().unwrap().iter();
@@ -1488,21 +1495,20 @@ async fn a_search_no_record_answers_in_full_finds_those_with_some_of_its_words()
     }
     let some = |s: &str| (vec![s.to_owned()], true);
     assert_eq!(
-        search(&e, "why is the retry backoff capped").await,
+        search(&e, "why is the retry backoff exponential").await,
         some(capped)
     );
     // a path or an identifier also counts by its parts
     assert_eq!(search(&e, "config/flags.yaml").await, some(flags));
     assert_eq!(search(&e, "parse_flags").await, some(flags));
     // every word matches: that record alone, as before
-    assert_eq!(
-        search(&e, "backoff retry.backoff capped").await,
-        some(capped)
-    );
-    assert_eq!(
-        search(&e, "capped seconds").await,
-        (vec![capped.to_owned()], false)
-    );
+    for all in [
+        "why is the retry backoff capped",
+        "backoff retry.backoff capped",
+        "capped seconds",
+    ] {
+        assert_eq!(search(&e, all).await, (vec![capped.to_owned()], false));
+    }
     for none in ["giraffe", "%20", "the"] {
         assert_eq!(search(&e, none).await, (vec![], false), "{none}");
     }
@@ -1512,6 +1518,47 @@ async fn a_search_no_record_answers_in_full_finds_those_with_some_of_its_words()
     }
     let (found, some_words) = search(&e, "undo the migration").await;
     assert_eq!((found.len(), some_words), (5, true), "{found:?}");
+}
+
+/// Full-text search takes a path, a dotted name and a run of Japanese for one word each.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_finds_a_word_that_stands_inside_a_path_or_a_name() {
+    let e = env().await;
+    let nginx = "The timeout is set in deploy/nginx.conf";
+    let stripe = "settings.STRIPE_KEY is read at import time";
+    let japanese = "請求書の金額は整数で保存する";
+    for summary in [nginx, stripe, japanese] {
+        remember(&e, decision(summary)).await;
+    }
+    let only = |s: &str| (vec![s.to_owned()], false);
+    for (query, found) in [
+        ("nginx", nginx),
+        ("the nginx.conf", nginx),
+        ("deploy timeout", nginx),
+        ("stripe", stripe),
+        ("STRIPE_KEY", stripe),
+        ("金額", japanese),
+    ] {
+        assert_eq!(search(&e, query).await, only(found), "{query}");
+    }
+    // part of a word is not the word
+    for none in ["ngin", "strip", "a.*b", "(", "the"] {
+        assert_eq!(search(&e, none).await, (vec![], false), "{none}");
+    }
+    // a pasted blob is no error
+    assert_eq!(search(&e, &"y".repeat(60_000)).await, (vec![], false));
+    // after those that full-text search ranks, and never a replaced one
+    let apart = "nginx runs as a sidecar";
+    remember(&e, decision(apart)).await;
+    let both = vec![apart.to_owned(), nginx.to_owned()];
+    assert_eq!(search(&e, "nginx").await, (both, false));
+    let (_, old) = call(&e.app, "GET", "/v1/repos/demo/search?q=stripe", None).await;
+    let mut now = decision("Stripe is read when first used");
+    now["supersedes"] = old["records"][0]["id"].clone();
+    let (status, r) = remember(&e, now).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let replaced = only("Stripe is read when first used");
+    assert_eq!(search(&e, "stripe").await, replaced);
 }
 
 #[tokio::test(flavor = "multi_thread")]

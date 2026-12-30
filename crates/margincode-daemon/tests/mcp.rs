@@ -2603,7 +2603,7 @@ async fn search_history_says_when_records_have_only_some_of_the_words() {
             .await,
         )
     };
-    let some = ask("why is the retry backoff capped").await;
+    let some = ask("why is the retry backoff exponential").await;
     let (first, rest) = some.split_once('\n').expect(&some);
     assert_eq!(first, "no record has all of these words; these have some:");
     assert!(rest.contains("retry.backoff is capped"), "{some}");

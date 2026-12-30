@@ -35,10 +35,19 @@ impl fmt::Display for CliError {
                     "cannot reach the Margincode daemon at {url}: a sandbox blocks this command's connections ({detail}). The daemon may well be running. Use av's MCP tools instead (`record`, `get_context`, `search_history`), or allow this command to run outside the sandbox."
                 )
             }
-            CliError::Unreachable { url, detail } => write!(
-                f,
-                "cannot reach the Margincode daemon at {url} ({detail}). Start one with `av up` (or `docker compose up -d`), or set AV_URL to point elsewhere."
-            ),
+            CliError::Unreachable { url, detail } => {
+                // another machine's daemon is not started from here: `av up` would start a second,
+                // empty memory beside it
+                let cure = if crate::local::local_port(url).is_some() {
+                    "Start one with `av up` (or `docker compose up -d`), or set AV_URL to point elsewhere."
+                } else {
+                    "Check this computer's network and try again in a minute: the server may be starting again."
+                };
+                write!(
+                    f,
+                    "cannot reach the Margincode daemon at {url} ({detail}). {cure}"
+                )
+            }
             CliError::Api {
                 status, message, ..
             } => write!(f, "{message} (HTTP {status})"),
@@ -713,6 +722,18 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_daemon_of_this_machine_is_to_be_started_here() {
+        let said = |url: &str| {
+            let (url, detail) = (url.to_owned(), "Connection refused".to_owned());
+            CliError::Unreachable { url, detail }.to_string()
+        };
+        assert!(said("http://127.0.0.1:7420").contains("`av up`"));
+        let hosted = said("https://av.example.com/o/lamps");
+        assert!(!hosted.contains("av up"), "{hosted}");
+        assert!(hosted.contains("try again in a minute"), "{hosted}");
+    }
 
     #[test]
     fn a_connection_a_sandbox_blocks_is_not_a_daemon_to_start() {

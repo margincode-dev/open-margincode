@@ -556,3 +556,43 @@ async fn reading_the_same_source_again_does_not_bring_a_removed_note_back() {
     read().await;
     assert_eq!(tables_with(&e, WORD).await, Vec::<String>::new());
 }
+
+/// Two notes that say the same are never both gone: the one a dream left out for the other is
+/// shown again once a person removes that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_left_out_for_a_removed_one_is_shown_again() {
+    let e = env().await;
+    let t = start_task(&e, "Writer").await;
+    let kept = write(&e, &t, json!({"summary": "hello never shouts, says Ana"})).await;
+    let twin = write(&e, &t, json!({"summary": "do not make hello shout"})).await;
+    let same = verdict(&twin, "duplicate", "both say so");
+    let same = NewVerdict {
+        canonical: Some(RecordId(uuid(&kept))),
+        ..same
+    };
+    let same = e.store.insert_verdict(same).await.unwrap().id;
+    e.store
+        .add_verdict_review(same, "owner", None, true, &json!([]))
+        .await
+        .unwrap();
+    let shown = async || {
+        let at = "/v1/repos/demo/records/at?path=app/greeter.py";
+        let (status, at) = call(&e.app, "GET", at, None).await;
+        assert_eq!(status, StatusCode::OK, "{at}");
+        let (_, pack) = call(&e.app, "GET", "/v1/repos/demo/context?budget=2000", None).await;
+        [at, pack].map(|v| {
+            v["markdown"]
+                .as_str()
+                .unwrap()
+                .contains("do not make hello shout")
+        })
+    };
+    assert_eq!(shown().await, [false, false], "the other one speaks for it");
+
+    remove(&e, &kept).await;
+    assert_eq!(shown().await, [true, true]);
+    let d = json!({"agent": "dreamer", "mode": "review"});
+    let d = post(&e, "/v1/repos/demo/dreams", d).await;
+    let listed = d["dream"]["worklist"]["records"].as_array().unwrap();
+    assert!(listed.contains(&twin["id"]), "{d}");
+}

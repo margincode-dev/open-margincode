@@ -12,6 +12,7 @@
 //! entry, and keeps the file as it was before av as `*.bak` ([`write_with_backup`]). Each entry's `X-Av-Agent` header is the caller's agent name (`--agent`, `AV_AGENT`),
 //! else that CLI's own (`codex`, `grok` and so on).
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -23,7 +24,8 @@ pub const SERVER: &str = "av";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Agent {
-    /// Claude Code: hooks in ~/.claude/settings.json, MCP through `claude mcp add`.
+    /// Claude Code: hooks in $CLAUDE_CONFIG_DIR/settings.json (default ~/.claude), MCP through
+    /// `claude mcp add`.
     Claude,
     /// OpenAI Codex CLI: MCP in $CODEX_HOME/config.toml (default ~/.codex), hooks in hooks.json.
     Codex,
@@ -79,7 +81,7 @@ impl Agent {
         xdg_config_home: Option<PathBuf>,
     ) -> Option<PathBuf> {
         let path = match self {
-            Agent::Claude => home.join(".claude/settings.json"),
+            Agent::Claude => crate::local::claude_dir(home).join("settings.json"),
             Agent::Codex => codex_home
                 .unwrap_or_else(|| home.join(".codex"))
                 .join("config.toml"),
@@ -401,12 +403,30 @@ pub enum Undo {
     Delete,
 }
 
+/// Writes `text` into the file at `path`, which keeps its link, owner and mode. A full disk would
+/// leave half of it there, so it is tried beside the file first.
+pub(crate) fn write_into(path: &Path, text: &str) -> std::io::Result<()> {
+    let unchanged = |e| std::io::Error::other(format!("{e}; nothing changed"));
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Some(dir) = real.parent() {
+        match tempfile::NamedTempFile::new_in(dir) {
+            Ok(trial) => trial
+                .as_file()
+                .write_all(text.as_bytes())
+                .map_err(unchanged)?,
+            Err(e) if e.kind() == std::io::ErrorKind::StorageFull => return Err(unchanged(e)),
+            Err(_) => {} // a folder nothing can be added to
+        }
+    }
+    std::fs::write(path, text)
+}
+
 /// Applies `undo` to `path`. No `.bak` is made: the one `av init` kept may be the only copy of the
 /// file as it was before av.
 pub fn apply_undo(path: &Path, undo: &Undo) -> Result<()> {
     let done = match undo {
         Undo::Unchanged => Ok(()),
-        Undo::Rewrite(text) => std::fs::write(path, text),
+        Undo::Rewrite(text) => write_into(path, text),
         Undo::Delete if path.is_dir() => std::fs::remove_dir(path),
         Undo::Delete => std::fs::remove_file(path),
     };
@@ -536,7 +556,7 @@ fn write_config(path: &Path, text: &str, private: bool) -> Result<()> {
     if private {
         restrict_to_owner(path)?;
     }
-    std::fs::write(path, text).map_err(|e| local(format!("cannot write {}: {e}", path.display())))
+    write_into(path, text).map_err(|e| local(format!("cannot write {}: {e}", path.display())))
 }
 
 /// Whether a config file's text already holds an entry av wrote: every hook av writes runs

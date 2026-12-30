@@ -247,6 +247,34 @@ async fn rebase_writes_markers_then_a_fix_merges() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_folder_replaced_by_a_file_can_be_settled_by_writing_the_file() {
+    let e = env().await;
+    let h1 = e
+        .task("t1", &[("pkg/b.py", "def b():\n    return 3\n")])
+        .await;
+    e.vcs.create_workspace("demo", "t2").await.unwrap();
+    let pkg = e.ws.path().join("demo/t2/pkg");
+    std::fs::remove_dir_all(&pkg).unwrap();
+    e.write("t2", "pkg", "one file now\n");
+    e.vcs.snapshot("demo", "t2").await.unwrap();
+    merged(e.merge("t1", &h1).await);
+
+    let rebased = e.vcs.rebase_workspace("demo", "t2").await.unwrap();
+    assert_eq!(rebased.conflicts, vec!["pkg"]);
+    // nothing written yet: what the workspace says about the conflict is not a file's text
+    let again = e.vcs.rebase_workspace("demo", "t2").await.unwrap();
+    assert_eq!(again.conflicts, vec!["pkg"]);
+
+    e.write("t2", "pkg", "one file, 3 kept\n");
+    let fixed = e.vcs.rebase_workspace("demo", "t2").await.unwrap();
+    assert!(fixed.conflicts.is_empty(), "{:?}", fixed.conflicts);
+    e.write("t2", "pkg", "one file, 4 now\n");
+    let head = e.vcs.snapshot("demo", "t2").await.unwrap();
+    merged(e.merge("t2", &head).await);
+    assert_eq!(e.main_file("pkg").await, "one file, 4 now\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_conflicted_head_reads_as_its_workspace_holds_it() {
     let e = env().await;
     let h1 = e
@@ -670,4 +698,96 @@ async fn trunk_branch_is_the_branch_the_import_took_its_trunk_from() {
     e.vcs.init_repo("other", src.path()).await.unwrap();
     assert_eq!(e.vcs.trunk_branch("other").await.unwrap(), "trunk-line");
     assert!(e.vcs.trunk_branch("nope").await.is_err());
+}
+
+/// Stops the `nth` write of workspace `slug`'s files before it begins, as a daemon killed there.
+fn stop_at(slug: &'static str, nth: usize) -> impl Fn(&str) + Send + Sync + 'static {
+    let seen = std::sync::atomic::AtomicUsize::new(0);
+    move |s: &str| {
+        let first = s == slug && seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == nth;
+        assert!(!first, "stopped here by the test");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebase_that_stops_before_writing_files_does_not_take_back_mains_work() {
+    let e = env_with(|v| v.with_write_hook(stop_at("t2", 1))).await;
+    let h1 = e
+        .task("t1", &[("a.py", "one = 10\ntwo = 2\nthree = 3\n")])
+        .await;
+    e.task("t2", &[("d.py", "d = 4\n")]).await;
+    merged(e.merge("t1", &h1).await);
+    e.vcs.rebase_workspace("demo", "t2").await.unwrap_err();
+
+    let head = e.vcs.snapshot("demo", "t2").await.unwrap();
+    merged(e.merge("t2", &head).await);
+    assert_eq!(e.main_file("a.py").await, "one = 10\ntwo = 2\nthree = 3\n");
+    assert_eq!(e.main_file("d.py").await, "d = 4\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_that_stops_before_writing_files_is_finished_not_taken_for_deletions() {
+    let e = env_with(|v| v.with_write_hook(stop_at("t1", 1))).await;
+    let head = e.task("t1", &[("c.py", "c = 3\n")]).await;
+    e.vcs.remove_workspace("demo", "t1").await.unwrap();
+    e.vcs
+        .restore_workspace("demo", "t1", &head)
+        .await
+        .unwrap_err();
+
+    e.write("t1", "d.py", "d = 4\n");
+    let now = e.vcs.snapshot("demo", "t1").await.unwrap();
+    assert_eq!(
+        e.vcs.changed_paths("demo", &e.main, &now).await.unwrap(),
+        vec!["c.py", "d.py"]
+    );
+    assert_eq!(e.read("t1", "c.py"), "c = 3\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_where_only_gits_main_moved_takes_merges_again() {
+    let e = env().await;
+    let h1 = e.task("t1", &[("c.py", "c = 3\n")]).await;
+    // what a daemon killed inside the merge leaves: git's main moved, jj's did not
+    let (pre, lost) = merged(e.merge("t1", &h1).await);
+    e.vcs.undo_merge("demo", &pre, &lost).await.unwrap();
+    let git_dir = e.store.path().join("demo/git");
+    git(&git_dir, &["update-ref", "refs/heads/main", &lost.0]);
+
+    let vcs = JjVcs::new(e.store.path().to_path_buf(), e.ws.path().to_path_buf());
+    let backup = TempDir::new().unwrap();
+    git(backup.path(), &["init", "-q", "--bare"]);
+    let url = backup.path().to_string_lossy().into_owned();
+    let pushed = vcs.push_backup("demo", &url, None).await.unwrap();
+    assert_eq!(pushed, e.main, "the lost merge is not sent");
+    let (_, main) = merged(vcs.merge_task("demo", "t1", &h1, "again").await.unwrap());
+    assert_eq!(e.git_ref(), main.0);
+    assert_eq!(e.main_file("c.py").await, "c = 3\n");
+    vcs.push_backup("demo", &url, None).await.unwrap();
+    assert_eq!(
+        git(backup.path(), &["rev-parse", "refs/heads/main"]),
+        main.0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_somebody_put_on_gits_main_is_not_dropped() {
+    let e = env().await;
+    let h1 = e.task("t1", &[("c.py", "c = 3\n")]).await;
+    let git_dir = e.store.path().join("demo/git");
+    let tree = format!("{}^{{tree}}", e.main.0);
+    let args = ["commit-tree", &tree, "-p", &e.main.0, "-m", "theirs"];
+    let theirs = git(&git_dir, &args);
+    git(&git_dir, &["update-ref", "refs/heads/main", &theirs]);
+
+    let vcs = JjVcs::new(e.store.path().to_path_buf(), e.ws.path().to_path_buf());
+    assert_eq!(vcs.trunk("demo").await.unwrap(), e.main);
+    let merge = vcs.merge_task("demo", "t1", &h1, "merge t1").await;
+    assert!(merge.is_err(), "{merge:?}");
+    assert_eq!(e.git_ref(), theirs);
+    // brought in as any other branch, it is main's, and merges pass
+    let url = git_dir.to_string_lossy().into_owned();
+    vcs.advance_trunk("demo", &url, "main").await.unwrap();
+    assert_eq!(vcs.trunk("demo").await.unwrap().0, theirs);
+    merged(vcs.merge_task("demo", "t1", &h1, "merge t1").await.unwrap());
 }

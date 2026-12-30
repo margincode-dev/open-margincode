@@ -61,6 +61,30 @@ pub(crate) fn env_path(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Claude Code's folder in `home`: `$CLAUDE_CONFIG_DIR` when this person moved it, else
+/// `~/.claude`.
+pub(crate) fn claude_dir(home: &Path) -> PathBuf {
+    moved_claude_dir(home).unwrap_or_else(|| home.join(".claude"))
+}
+
+/// The file with Claude Code's MCP servers: beside `~/.claude`, but in a folder that was moved.
+pub(crate) fn claude_json(home: &Path) -> PathBuf {
+    moved_claude_dir(home)
+        .unwrap_or_else(|| home.to_path_buf())
+        .join(".claude.json")
+}
+
+/// Whether that is another folder than `~/.claude`: the variable may name that very one.
+fn claude_is_elsewhere(home: &Path) -> bool {
+    let (now, usual) = (claude_dir(home), home.join(".claude"));
+    now != usual && real(&now).is_none_or(|now| real(&usual) != Some(now))
+}
+
+/// The variable speaks of this person's home alone, not of another `home`.
+fn moved_claude_dir(home: &Path) -> Option<PathBuf> {
+    env_path("CLAUDE_CONFIG_DIR").filter(|_| home_dir().as_deref() == Some(home))
+}
+
 fn local(m: impl Into<String>) -> CliError {
     CliError::Local(m.into())
 }
@@ -357,8 +381,13 @@ pub(crate) fn checkout_root(dir: &Path) -> Option<&Path> {
 /// The name the project of the git root `root` should have at the address `url`: the one given to
 /// `av login --name`, else its folder's, or for a linked worktree that of the main checkout.
 pub(crate) fn project_name(url: &str, root: &Path) -> String {
-    crate::login::chosen_name(root, url)
-        .unwrap_or_else(|| repo_name(main_checkout(root).as_deref().unwrap_or(root)))
+    crate::login::chosen_name(root, url).unwrap_or_else(|| folder_name(root))
+}
+
+/// The name of the folder of the git root `root`, or for a linked worktree that of its main
+/// checkout.
+pub(crate) fn folder_name(root: &Path) -> String {
+    repo_name(main_checkout(root).as_deref().unwrap_or(root))
 }
 
 /// Whether the daemon `av up` runs on this machine holds the project of the git root `root`, read
@@ -516,7 +545,7 @@ fn name_for(repos: &Value, root: &Path) -> String {
 /// commits is in `root`: two projects whose folders share a name would share one memory. (A
 /// daemon on this machine is asked which checkout it imported instead: [`repo_in`].)
 pub(crate) fn refuse_another_project(client: &Client, url: &str, root: &Path) -> Result<()> {
-    let repo = repo_name(root);
+    let repo = folder_name(root);
     let log = match local_port(url) {
         None => client.get(&format!("/v1/repos/{repo}/log"), &[("limit", "200")]),
         Some(_) => return Ok(()),
@@ -549,7 +578,7 @@ fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<
     }
     let wanted = name
         .map(str::to_owned)
-        .or_else(|| root.map(|root| repo_name(&root)));
+        .or_else(|| root.map(|root| folder_name(&root)));
     if let Some(repo) = &wanted
         && client
             .get(&format!("/v1/repos/{repo}/log"), &[("limit", "1")])
@@ -668,7 +697,7 @@ pub(crate) fn wire(
     let codex_home = env_path("CODEX_HOME");
     let xdg_config_home = env_path("XDG_CONFIG_HOME");
     let claude_plugin =
-        claude_plugin || claude_plugin_enabled(&home().join(".claude/settings.json"));
+        claude_plugin || claude_plugin_enabled(&claude_dir(&home()).join("settings.json"));
     for &agent in agents {
         let path = match agent {
             Agent::McpJson => mcp_json
@@ -715,7 +744,10 @@ pub(crate) fn wire(
                 agents::install_grok(&path, &mcp_url, named.unwrap_or("grok"), entry_token)?;
                 let home_dir = home();
                 let hooks_path = home_dir.join(".grok/hooks/av.json");
-                let claude_hooks = agents.contains(&Agent::Claude).then_some(!claude_plugin);
+                // Grok reads ~/.claude, wherever Claude Code's own folder is
+                let claude_hooks = (agents.contains(&Agent::Claude)
+                    && !claude_is_elsewhere(&home_dir))
+                .then_some(!claude_plugin);
                 let more = if install_grok_hooks(&home_dir, claude_hooks)? {
                     String::new()
                 } else {
@@ -856,7 +888,6 @@ fn add_repo(
 ) -> Result<String> {
     let root = git_root()?;
     let from_here = source.is_none();
-    let source = source.map_or_else(|| root.to_string_lossy().into_owned(), str::to_owned);
     if !healthy(client) {
         if local_port(url).is_none() {
             return Err(CliError::Unreachable {
@@ -866,6 +897,13 @@ fn add_repo(
         }
         up(client, url)?;
     }
+    // a linked worktree is its main checkout's project, unless it was added as one of its own
+    let main = main_checkout(&root).filter(|_| from_here && name.is_none());
+    let root = match main {
+        Some(main) if imported_from(&client.get("/v1/repos", &[])?, &root).is_none() => main,
+        _ => root,
+    };
+    let source = source.map_or_else(|| root.to_string_lossy().into_owned(), str::to_owned);
     let name = match name {
         Some(name) => name.to_owned(),
         None if from_here => {
@@ -913,20 +951,32 @@ fn add_repo(
 }
 
 pub fn git_root() -> Result<PathBuf> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .map_err(|e| local(format!("cannot run git: {e}")))?;
-    if !out.status.success() {
-        return Err(local(
+    find_git_root()?.ok_or_else(|| {
+        local(
             "this folder is not inside a git repository. Go to your project's folder (cd) and run \
              this again. If the project is not in git yet, run `git init` there and commit its files \
              first",
-        ));
+        )
+    })
+}
+
+/// The git root this folder is in, if any. The error is git's own for one it refuses, such as a
+/// folder of another user.
+pub fn find_git_root() -> Result<Option<PathBuf>> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|e| local(format!("cannot run git: {e}")))?;
+    if out.status.success() {
+        let root = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        return Ok(Some(root.into()));
     }
-    Ok(PathBuf::from(
-        String::from_utf8_lossy(&out.stdout).trim().to_owned(),
-    ))
+    let why = String::from_utf8_lossy(&out.stderr);
+    if why.contains("not a git repository (or any") {
+        return Ok(None);
+    }
+    Err(local(format!("git refuses this folder: {}", why.trim())))
 }
 
 fn has_commit(root: &Path) -> bool {
@@ -949,6 +999,19 @@ fn ours(entry: &Value) -> bool {
     entry["hooks"]
         .as_array()
         .is_some_and(|hooks| hooks.iter().any(our_command))
+}
+
+/// `entry` without av's commands, for a person may have added theirs to it; `None` when av's were
+/// all it had.
+fn without_ours(mut entry: Value) -> Option<Value> {
+    if ours(&entry) {
+        let commands = entry["hooks"].as_array_mut()?;
+        commands.retain(|h| !our_command(h));
+        if commands.is_empty() {
+            return None;
+        }
+    }
+    Some(entry)
 }
 
 /// The directory to find this `av` in later: the one on `PATH` that leads to it (a package
@@ -1084,7 +1147,7 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
             .or_insert_with(|| json!([]));
         let mut kept: Vec<Value> = list
             .as_array()
-            .map(|a| a.iter().filter(|e| !ours(e)).cloned().collect())
+            .map(|a| a.iter().cloned().filter_map(without_ours).collect())
             .unwrap_or_default();
         kept.extend(entries);
         *list = Value::Array(kept);
@@ -1385,7 +1448,7 @@ fn write_cursor_hooks(
     }
     let text = serde_json::to_string_pretty(&doc).expect("serializable") + "\n";
     if tracked_by_git(&path) {
-        std::fs::write(&path, &text)
+        agents::write_into(&path, &text)
             .map_err(|e| local(format!("cannot write {}: {e}", path.display())))?;
     } else {
         agents::write_with_backup(&path, &text)?;
@@ -1499,7 +1562,7 @@ fn merge_hook_entries(path: &Path, add: &[(&str, Value)]) -> Result<()> {
             .or_insert_with(|| json!([]));
         let mut kept: Vec<Value> = list
             .as_array()
-            .map(|a| a.iter().filter(|e| !ours(e)).cloned().collect())
+            .map(|a| a.iter().cloned().filter_map(without_ours).collect())
             .unwrap_or_default();
         kept.push(entry.clone());
         *list = Value::Array(kept);
@@ -1632,7 +1695,7 @@ pub fn plan_uninstall(
                     what: "av's hooks",
                     undo,
                 });
-                steps.extend(install_sh_steps(&home.join(".claude/av-hooks")));
+                steps.extend(install_sh_steps(&claude_dir(home).join("av-hooks")));
             }
             Agent::Codex | Agent::Grok => {
                 let hooks_path = path
@@ -1824,6 +1887,15 @@ pub fn uninstall(
         agents,
         mcp_json,
     );
+    if agents.contains(&Agent::Claude) && claude_is_elsewhere(&home) {
+        // releases up to 0.0.17 wrote there wherever Claude Code's folder was
+        let path = home.join(".claude/settings.json");
+        steps.push(Step {
+            undo: hooks_without_ours(&path),
+            path,
+            what: "av's hooks",
+        });
+    }
     let mut project_left = None;
     if cursor_project {
         let root =
@@ -3157,6 +3229,40 @@ mod tests {
     }
 
     /// Every script install.sh copies is one `av uninstall` takes out, `outside.sh` included.
+    #[test]
+    fn installing_again_keeps_a_command_the_person_added_to_an_av_hook_entry() {
+        type Install = fn(&Path);
+        let each: [(&str, Install); 3] = [
+            (".claude/settings.json", |home| {
+                install_claude_hooks(&home.join(".claude/settings.json")).unwrap()
+            }),
+            (".codex/hooks.json", |home| {
+                install_codex_hooks(&home.join(".codex")).unwrap();
+            }),
+            (".grok/hooks/av.json", |home| {
+                install_grok_hooks(home, None).unwrap();
+            }),
+        ];
+        for (file, install) in each {
+            let home = tempfile::tempdir().unwrap();
+            let path = home.path().join(file);
+            install(home.path());
+            let mut v: Value = agents::read_json_object(&path).unwrap();
+            let mine = json!({"type": "command", "command": "say done"});
+            let stop = v["hooks"]["Stop"][0]["hooks"].as_array_mut().unwrap();
+            stop.push(mine.clone());
+            std::fs::write(&path, v.to_string()).unwrap();
+            for _ in 0..2 {
+                install(home.path());
+                let v: Value = agents::read_json_object(&path).unwrap();
+                let stop = v["hooks"]["Stop"].as_array().unwrap();
+                assert_eq!(stop.len(), 2, "{file}: {v}");
+                assert_eq!(stop[0]["hooks"], json!([mine]), "{file}");
+                assert!(ours(&stop[1]), "{file}");
+            }
+        }
+    }
+
     #[test]
     fn uninstall_knows_every_script_install_sh_copies() {
         let dir =

@@ -89,6 +89,22 @@ pub fn render_one(out: &mut Vec<u8>, d: &FileDiff) {
     if before == after {
         return;
     }
+    // git takes a change between a link and a file only as one going and the other coming
+    if let (Some(o), Some(n)) = (before, after)
+        && (o.mode == SYMLINK) != (n.mode == SYMLINK)
+    {
+        for (before, after) in [(Some(o), None), (None, Some(n))] {
+            render_one(
+                out,
+                &FileDiff {
+                    path: d.path.clone(),
+                    before: before.cloned(),
+                    after: after.cloned(),
+                },
+            );
+        }
+        return;
+    }
     let a = quote(&format!("a/{}", d.path));
     let b = quote(&format!("b/{}", d.path));
     line(out, &format!("diff --git {a} {b}"));
@@ -715,6 +731,29 @@ fn id_matches(id: &str, bytes: &[u8]) -> bool {
     id.len() < 7 || id.bytes().all(|b| b == b'0') || git_blob_id(bytes).starts_with(id)
 }
 
+/// The one path a file of a patch is about: a rename is refused.
+fn one_path(f: &FilePatch) -> Result<String> {
+    Ok(match (&f.old_path, &f.new_path) {
+        (Some(Some(a)), Some(Some(b))) if a != b => {
+            return Err(bad(
+                "renames and copies are not supported; make the patch with `git diff --no-renames`",
+            ));
+        }
+        (_, Some(Some(p))) | (Some(Some(p)), _) => p.clone(),
+        _ => f.header_path.clone(),
+    })
+}
+
+fn deletes(f: &FilePatch) -> bool {
+    f.deleted.is_some() || matches!(f.new_path, Some(None))
+}
+
+/// The paths `patch` deletes.
+pub fn deleted(patch: &[u8]) -> Result<HashSet<String>> {
+    let files = parse(patch)?;
+    files.iter().filter(|f| deletes(f)).map(one_path).collect()
+}
+
 /// `None` from `current` means no such file. Nothing is returned unless every file of the patch
 /// applies; paths come back in patch order.
 pub fn apply(
@@ -724,27 +763,19 @@ pub fn apply(
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for f in parse(patch)? {
-        let path = match (&f.old_path, &f.new_path) {
-            (Some(Some(a)), Some(Some(b))) if a != b => {
-                return Err(bad(
-                    "renames and copies are not supported; make the patch with `git diff --no-renames`",
-                ));
-            }
-            (_, Some(Some(p))) | (Some(Some(p)), _) => p.clone(),
-            _ => f.header_path.clone(),
-        };
+        let path = one_path(&f)?;
         check_path(&path)?;
-        if !seen.insert(path.clone()) {
-            return Err(bad(format!("{path} appears twice")));
-        }
         for m in [f.new_file, f.deleted, f.old_mode, f.new_mode]
             .into_iter()
             .flatten()
         {
             check_mode(&path, m)?;
         }
+        if !seen.insert(path.clone()) {
+            return Err(bad(format!("{path} appears twice")));
+        }
         let adds = f.new_file.is_some() || matches!(f.old_path, Some(None));
-        let deletes = f.deleted.is_some() || matches!(f.new_path, Some(None));
+        let deletes = deletes(&f);
         let now = current(&path)?;
         if let Some(b) = &now {
             check_mode(&path, b.mode)?;

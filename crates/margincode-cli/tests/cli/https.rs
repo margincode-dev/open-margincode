@@ -94,7 +94,7 @@ fn read_head(conn: &mut impl Read) -> String {
     String::from_utf8(head).unwrap()
 }
 
-fn tunnel(client: TcpStream, to: u16) {
+pub(super) fn tunnel(client: TcpStream, to: u16) {
     let server = TcpStream::connect(("127.0.0.1", to)).unwrap();
     let copy = |mut from: TcpStream, mut to: TcpStream| {
         let _ = std::io::copy(&mut from, &mut to);

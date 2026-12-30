@@ -35,13 +35,7 @@ pub struct Project {
 impl Project {
     /// `notes_only`: a shallow clone will do, as nothing of it is sent.
     pub fn here(name: Option<&str>, notes_only: bool) -> Result<Project> {
-        let root = local::git_root().map_err(|e| match e {
-            CliError::Local(_) => fail(
-                "this directory is not in a git repository: go to your project's directory, \
-                 or make it one with `git init` and a first commit",
-            ),
-            e => e,
-        })?;
+        let root = local::git_root()?;
         let git = |args: &[&str]| git(&root, args);
         if git(&["rev-parse", "--verify", "--quiet", "HEAD"]).is_none() {
             return Err(fail(
@@ -69,7 +63,7 @@ impl Project {
         Ok(Project {
             name: match name {
                 Some(n) => n.to_owned(),
-                None => local::repo_name(local::main_checkout(&root).as_deref().unwrap_or(&root)),
+                None => local::folder_name(&root),
             },
             files: files.len(),
             commits: git(&["rev-list", "--count", &from])
@@ -156,8 +150,11 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
 fn default_branch(git: &impl Fn(&[&str]) -> Option<String>) -> Option<(String, String)> {
     let exists = |full: &str| git(&["show-ref", "--verify", "--quiet", full]).is_some();
     let local = |name: &str| format!("refs/heads/{name}");
+    let at_origin = |name: &str| format!("refs/remotes/origin/{name}");
+    // it can still name a branch that was renamed on the web since the clone
     let of_remote = git(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-        .and_then(|r| r.strip_prefix("origin/").map(str::to_owned));
+        .and_then(|r| r.strip_prefix("origin/").map(str::to_owned))
+        .filter(|name| exists(&at_origin(name)) || exists(&local(name)));
     let name = of_remote
         .or_else(|| {
             ["main", "master"]
@@ -166,7 +163,7 @@ fn default_branch(git: &impl Fn(&[&str]) -> Option<String>) -> Option<(String, S
                 .map(str::to_owned)
         })
         .or_else(|| git(&["symbolic-ref", "--short", "HEAD"]))?;
-    let (mine, theirs) = (local(&name), format!("refs/remotes/origin/{name}"));
+    let (mine, theirs) = (local(&name), at_origin(&name));
     let behind = || git(&["merge-base", "--is-ancestor", &mine, &theirs]).is_some();
     let from = if exists(&theirs) && (!exists(&mine) || behind()) {
         theirs

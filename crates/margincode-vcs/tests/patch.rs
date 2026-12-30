@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 use margincode_core::AvError;
-use margincode_vcs::patch::{self, Applied, Blob, EXECUTABLE, FILE, FileDiff};
+use margincode_vcs::patch::{self, Applied, Blob, EXECUTABLE, FILE, FileDiff, SYMLINK};
 use tempfile::TempDir;
 
 fn git(dir: &Path, args: &[&str]) -> Vec<u8> {
@@ -216,6 +216,37 @@ fn a_rendered_patch_applies_with_git_and_with_apply() {
     git(fresh.path(), &["add", "-A"]);
     let want = String::from_utf8(git(fresh.path(), &["write-tree"])).unwrap();
     assert_eq!(tree, want);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_became_a_file_and_back_applies_with_git() {
+    let link = Blob {
+        mode: SYMLINK,
+        bytes: b"AGENTS.md".to_vec(),
+    };
+    let (a, b) = (Some(blob(b"rules\n")), Some(link));
+    let change = |path: &str, before: &Option<Blob>, after: &Option<Blob>| FileDiff {
+        path: path.into(),
+        before: before.clone(),
+        after: after.clone(),
+    };
+    let dir = TempDir::new().unwrap();
+    git(dir.path(), &["init", "-q"]);
+    let file = dir.path().join(".git/p.diff");
+    let mut trees = vec![];
+    for (from, to) in [(&None, &a), (&a, &b), (&b, &a)] {
+        let p = patch::render(&[change("CLAUDE.md", from, to), change("GEMINI.md", from, to)]);
+        std::fs::write(&file, &p).unwrap();
+        git(dir.path(), &["apply", "--index", file.to_str().unwrap()]);
+        trees.push(git(dir.path(), &["write-tree"]));
+    }
+    assert_eq!(trees[0], trees[2]);
+    assert_ne!(trees[0], trees[1]);
+
+    let files = Files::from([("CLAUDE.md".into(), blob(b"rules\n"))]);
+    let p = patch::render(&[change("CLAUDE.md", &a, &b)]);
+    assert!(invalid(apply_to(&files, &p)).contains("symlink"));
 }
 
 #[test]

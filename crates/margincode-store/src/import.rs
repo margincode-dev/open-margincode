@@ -50,6 +50,8 @@ pub struct ImportRecord {
     pub held: Option<String>,
     /// The file says so, not only the screen here: a record that was here is held then too.
     pub held_there: bool,
+    /// The file says that something replaced it, which the file need not hold.
+    pub replaced: bool,
     /// For a note read from a source (a commit, a rule file) that this repository may have read
     /// too, the last lines its body would have here, whole and once removed: the two are one note.
     pub sources: Vec<String>,
@@ -99,6 +101,10 @@ pub struct ImportCounts {
     pub verdicts_left_out: usize,
     /// Of `verdicts`, the proposed rules that wait for a person here.
     pub rules_waiting: usize,
+    /// Records that were replaced where the file was written, by one that does not come in: they
+    /// are left out, for here they would say what no longer holds.
+    #[serde(skip)]
+    pub replaced: Vec<RecordId>,
 }
 
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
@@ -223,8 +229,24 @@ impl PgStore {
             }
         }
 
+        // newest first: what replaced a record is newer than it, and may be left out itself
+        let mut replacing: HashSet<Uuid> = HashSet::new();
+        for r in file.records.iter().rev() {
+            if r.replaced && !replacing.contains(&r.id) && !ids.contains_key(&r.id) {
+                out.replaced.push(RecordId(r.id));
+            } else {
+                replacing.extend(r.record.supersedes.map(|old| old.0));
+            }
+        }
+        let left: HashSet<Uuid> = out.replaced.iter().map(|id| id.0).collect();
+        let records: Vec<&ImportRecord> = file
+            .records
+            .iter()
+            .filter(|r| !left.contains(&r.id))
+            .collect();
+
         let mut added: Vec<(&ImportRecord, NewRecord)> = vec![];
-        for r in &file.records {
+        for r in records.iter().copied() {
             if ids.contains_key(&r.id) {
                 continue;
             }
@@ -286,7 +308,7 @@ impl PgStore {
 
         let new: HashSet<Uuid> = added.iter().map(|(r, _)| ids[&r.id]).collect();
         let mut held: HashMap<Uuid, &str> = HashMap::new();
-        for r in &file.records {
+        for r in records.iter().copied() {
             let (id, Some(reason)) = (ids[&r.id], r.held.as_deref()) else {
                 continue;
             };
@@ -299,7 +321,7 @@ impl PgStore {
         }
         out.held = held.len();
 
-        import_verdicts(&mut tx, file, &ids, &here.removed, &held, &mut out).await?;
+        import_verdicts(&mut tx, &records, &ids, &here.removed, &held, &mut out).await?;
 
         // last: from its first event on, this keeps every other writer of one waiting
         for (id, reason) in held {
@@ -377,19 +399,18 @@ async fn hold(tx: &mut Tx<'_>, repo: &str, record: Uuid, reason: &str) -> Result
     Ok(true)
 }
 
-/// The verdicts of `file` on records that are here now. `ids`: the file's ids to ours;
+/// The verdicts of the file on `records`, which are here now. `ids`: the file's ids to ours;
 /// `removed`: the records a person removed, which get none and whose words the others lose;
 /// `held`: the records this import holds.
 async fn import_verdicts(
     tx: &mut Tx<'_>,
-    file: &ImportFile,
+    records: &[&ImportRecord],
     ids: &HashMap<Uuid, Uuid>,
     removed: &HashSet<Uuid>,
     held: &HashMap<Uuid, &str>,
     out: &mut ImportCounts,
 ) -> Result<()> {
-    let all: Vec<(Uuid, &ImportVerdict)> = file
-        .records
+    let all: Vec<(Uuid, &ImportVerdict)> = records
         .iter()
         .filter(|r| !removed.contains(&ids[&r.id]))
         .flat_map(|r| r.verdicts.iter().map(|v| (ids[&r.id], v)))

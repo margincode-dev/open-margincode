@@ -601,6 +601,15 @@ async fn failed_init_leaves_nothing_behind_so_a_retry_works() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_tag_named_like_the_default_branch_does_not_stop_an_import() {
+    let src = fixture_git_repo();
+    git(src.path(), &["tag", "main"]);
+    let e = env_of(src).await;
+    let task = e.vcs.create_workspace("demo", "t").await.unwrap();
+    assert_eq!(task.base_change, e.main);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn list_repos_names_every_imported_repo_sorted() {
     let e = env().await;
     let other = fixture_git_repo();
@@ -810,6 +819,45 @@ async fn apply_patch_writes_the_workspace_and_a_snapshot_records_it() {
         let m = std::fs::metadata(w.path.join("tools/run.sh")).unwrap();
         assert_eq!(m.permissions().mode() & 0o111, 0o111);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn apply_patch_puts_a_file_in_a_folders_place_and_a_folder_in_a_files() {
+    use margincode_vcs::patch::{FileDiff, render};
+    let e = env().await;
+    let w = e.vcs.create_workspace("demo", "swap").await.unwrap();
+    let a = "def a():\n    return 1\n";
+    let change = |path: &str, before: Option<&str>, after: Option<&str>| FileDiff {
+        path: path.into(),
+        before: before.map(text_blob),
+        after: after.map(text_blob),
+    };
+    // in the order git writes them
+    let p = render(&[
+        change("a.py", Some(a), None),
+        change("a.py/__init__.py", None, Some(a)),
+        change("pkg", None, Some("one file\n")),
+        change("pkg/b.py", Some("def b():\n    return 2\n"), None),
+    ]);
+
+    std::fs::write(w.path.join("pkg/untracked.py"), "mine\n").unwrap();
+    let r = e.vcs.apply_patch("demo", "swap", &p).await;
+    assert!(
+        matches!(r, Err(margincode_core::AvError::Invalid(_))),
+        "{r:?}"
+    );
+    assert!(
+        w.path.join("a.py").is_file(),
+        "a file the patch does not name is in the way: nothing was written"
+    );
+
+    std::fs::remove_file(w.path.join("pkg/untracked.py")).unwrap();
+    e.vcs.apply_patch("demo", "swap", &p).await.unwrap();
+    let head = e.vcs.snapshot("demo", "swap").await.unwrap();
+    assert_eq!(
+        e.vcs.list_files("demo", &head).await.unwrap(),
+        vec![".gitignore", "a.py/__init__.py", "pkg"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

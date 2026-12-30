@@ -240,6 +240,10 @@ check and the write screen, whatever the file says. So:
 - a record that is refused (a key in its text, a summary over 200 characters, a kind this version
   does not know) is left out and named with its reason (`refused`); the rest come in.
 
+**A record that was replaced never comes in as one that holds.** When what replaced it does not come
+in (it was removed for good where the file was written, or it is refused here), the replaced record
+is left out too and named under `refused`.
+
 **What is this project's own to decide or has nothing to stand on:**
 
 - tasks come in closed, with no workspace: `abandoned` when the task was, or when its merge was

@@ -84,6 +84,32 @@ the conversation's id, so that others stop hearing of its edits.
 - **`av start` opens OpenCode with its first job.** It told you to open OpenCode and paste the job yourself. OpenCode
   2.7 can be opened with a prompt; for an older one it still says to paste it.
 
+**Fixed, from a night of trying to break it.**
+
+- **Nothing is lost when something stops half way.** A merge, undo or revert is finished when the one who asked is
+  gone. A merge works again after the daemon was killed inside one, and one that was cut off, also by 0.0.17, is
+  finished by the next try and can be undone. A sync that stops half way keeps main's work, and work done after it
+  reaches main too.
+- **A workspace is whole.** One whose files were not all written is finished before an agent gets it. It keeps its
+  task when several hooks run at once and when the disk is full. A folder that became a file, a file that became a
+  folder and a link that became a file all come through a checkpoint, a patch and a merge.
+- **`av init` leaves your settings alone.** Setting up again keeps the hooks you added beside av's, a settings file
+  that is a link stays a link, a full disk no longer empties it, and `av init` follows Claude Code to the folder
+  `CLAUDE_CONFIG_DIR` names (`av uninstall` too).
+- **`av login` waits.** It goes on when the server restarts, the network drops or the workspace is asleep. Two at the
+  same time both keep their project, a second `av start` line adds no second key, and in a linked worktree it connects
+  the project of the main checkout. A server that is out of reach is no longer answered with "start one with `av up`".
+- **Notes are found where they should be.** A note about many files is shown at each of them. A note, an answer or a
+  correction about a file that moved is shown at the file's new place, and a dream reads the file there. A note left
+  out as the double of another comes back when that one is removed. A search finds a word that stands inside a path or
+  a dotted name, a very long search is no error, and a note written while `av reindex` runs is found by meaning too.
+- **Notes are kept.** A decision that quotes a validation rule is recorded. A drafted note with a password in it loses
+  the password, not the whole note. A note reaches the conversation and each agent it sends. `av import` leaves out a
+  note that was replaced when what replaced it does not come in, and says so.
+- **Projects come in.** One with a tag named like its main branch can be added, `av send` finds the default branch
+  after it was renamed on the web, a folder that git refuses is named as such, and `av show` and `av runner` read a
+  file whose name has a `#`, `?` or `%` in it.
+
 ## 0.0.17 (2026-12-28)
 
 The first minutes with `av` are easier: it sets up as root in a container, says what to do next, and its first

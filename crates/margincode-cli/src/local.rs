@@ -1444,8 +1444,7 @@ fn write_grok_hooks(home_dir: &Path, claude_hooks: Option<bool>, windows: bool) 
         }
         h
     };
-    let own_stop =
-        windows || !claude_hooks.unwrap_or_else(|| claude_settings_have_ours(&settings));
+    let own_stop = windows || !claude_hooks.unwrap_or_else(|| claude_settings_have_ours(&settings));
     let mut add = vec![("PreToolUse", json!({ "hooks": [hook("session-start")] }))];
     if own_stop {
         add.push(("Stop", json!({ "hooks": [hook("stop")] })));

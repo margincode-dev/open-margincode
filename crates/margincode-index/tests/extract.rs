@@ -330,3 +330,24 @@ fn an_expression_of_many_thousand_terms_is_read_to_its_end() {
         assert_eq!(syms[0].refs, ["first", "last"], "{path}");
     }
 }
+
+#[test]
+fn modules_and_classes_nested_thousands_deep_are_read_from_the_top() {
+    let mods = format!(
+        "fn top() {{}}\n{}{}",
+        "mod a {".repeat(30_000),
+        "}".repeat(30_000)
+    );
+    let syms = extract("a.rs", mods.as_bytes()).unwrap();
+    assert_eq!(syms[0].qname, "top");
+
+    let classes: String = (0..900)
+        .map(|n| format!("{}class A:\n", " ".repeat(n)))
+        .collect();
+    let syms = extract(
+        "a.py",
+        format!("{classes}{}pass\n", " ".repeat(900)).as_bytes(),
+    )
+    .unwrap();
+    assert!(syms.len() < 100, "{}", syms.len());
+}

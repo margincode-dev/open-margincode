@@ -89,6 +89,22 @@ pub fn render_one(out: &mut Vec<u8>, d: &FileDiff) {
     if before == after {
         return;
     }
+    // git takes a change between a link and a file only as one going and the other coming
+    if let (Some(o), Some(n)) = (before, after)
+        && (o.mode == SYMLINK) != (n.mode == SYMLINK)
+    {
+        for (before, after) in [(Some(o), None), (None, Some(n))] {
+            render_one(
+                out,
+                &FileDiff {
+                    path: d.path.clone(),
+                    before: before.cloned(),
+                    after: after.cloned(),
+                },
+            );
+        }
+        return;
+    }
     let a = quote(&format!("a/{}", d.path));
     let b = quote(&format!("b/{}", d.path));
     line(out, &format!("diff --git {a} {b}"));
@@ -734,14 +750,14 @@ pub fn apply(
             _ => f.header_path.clone(),
         };
         check_path(&path)?;
-        if !seen.insert(path.clone()) {
-            return Err(bad(format!("{path} appears twice")));
-        }
         for m in [f.new_file, f.deleted, f.old_mode, f.new_mode]
             .into_iter()
             .flatten()
         {
             check_mode(&path, m)?;
+        }
+        if !seen.insert(path.clone()) {
+            return Err(bad(format!("{path} appears twice")));
         }
         let adds = f.new_file.is_some() || matches!(f.old_path, Some(None));
         let deletes = f.deleted.is_some() || matches!(f.new_path, Some(None));

@@ -111,3 +111,127 @@ fn codex_in_a_task_is_asked_to_record_with_avs_tool() {
         "{reason}"
     );
 }
+
+/// What Grok sends with every event: its own names, and Claude Code's beside them.
+fn grok_input(cwd: &Path, session: &str, event: &str, own: Value) -> Value {
+    let own_name = match event {
+        "SessionStart" => "session_start",
+        "PreToolUse" => "pre_tool_use",
+        "PostToolUse" => "post_tool_use",
+        _ => "stop",
+    };
+    let mut v = json!({"hookEventName": own_name, "hook_event_name": event, "sessionId": session,
+                       "session_id": session, "cwd": cwd, "workspaceRoot": cwd,
+                       "permissionMode": "default", "permission_mode": "default",
+                       "timestamp": "2026-12-30T04:34:05Z"});
+    v.as_object_mut()
+        .unwrap()
+        .extend(own.as_object().unwrap().clone());
+    v
+}
+
+/// Grok Build shows its model nothing of a SessionStart hook, and runs that hook beside the first
+/// tool call, or not at all (`grok -p`).
+#[test]
+fn grok_gets_the_brief_once_with_its_first_tool_call() {
+    let (d, _scratch) = memory_only();
+    ok(av(
+        &d,
+        &d.src,
+        &[
+            "record",
+            "--kind",
+            "attempt",
+            "--summary",
+            "caching greetings went stale",
+            "--anchor",
+            "app/greeter.py",
+        ],
+    ));
+    let home = TempDir::new().unwrap();
+    let id = session("grok");
+    let env = [
+        ("GROK_HOOK_EVENT", "x"),
+        ("GROK_SESSION_ID", id.as_str()),
+        ("CLAUDE_PROJECT_DIR", d.src.to_str().unwrap()),
+        ("AV_HOME", home.path().to_str().unwrap()),
+    ];
+    let run = |sub: &str, event: &str, own: Value| {
+        hook(&d, &d.src, &env, sub, &grok_input(&d.src, &id, event, own))
+    };
+    let call = |id: &str| {
+        json!({"tool_name": "run_terminal_command", "tool_use_id": id,
+               "tool_input": {"command": "ls"}})
+    };
+    let last = || std::fs::read_to_string(home.path().join("last-notes.json")).unwrap_or_default();
+
+    let said = run("session-start", "SessionStart", json!({"source": "new"}));
+    assert_eq!(
+        (said.as_str(), last().as_str()),
+        ("", ""),
+        "it reaches nobody"
+    );
+    let first = answer(&run("session-start", "PreToolUse", call("c-1")));
+    let told = &first["hookSpecificOutput"];
+    assert_eq!(told["hookEventName"], "PreToolUse", "{first}");
+    let brief = told["additionalContext"].as_str().unwrap();
+    assert!(
+        brief.contains("caching greetings went stale")
+            && brief.contains("av: before your final message"),
+        "{brief}"
+    );
+    assert!(
+        last().contains("grok") && !last().contains("antigravity"),
+        "{}",
+        last()
+    );
+    assert_eq!(run("session-start", "PreToolUse", call("c-2")), "");
+    let late = run("session-start", "SessionStart", json!({"source": "load"}));
+    assert_eq!(late, "");
+    assert_eq!(run("session-start", "PreToolUse", call("c-3")), "");
+}
+
+#[test]
+fn grok_is_answered_as_claude_code_is_when_it_reads_edits_and_stops() {
+    let (d, _scratch) = memory_only();
+    let args = ["record", "--kind", "note", "--summary", "greet in one line"];
+    ok(av(
+        &d,
+        &d.src,
+        &[&args[..], &["--anchor", "app/greeter.py"]].concat(),
+    ));
+    let id = session("grok");
+    let env = [("GROK_HOOK_EVENT", "x"), ("GROK_SESSION_ID", id.as_str())];
+    let run = |sub: &str, event: &str, own: Value| {
+        hook(&d, &d.src, &env, sub, &grok_input(&d.src, &id, event, own))
+    };
+    let file = d.src.join("app/greeter.py");
+    let read = json!({"tool_name": "read_file", "tool_use_id": "r-1",
+                      "tool_input": {"target_file": file}});
+    let notes = answer(&run("pre-read", "PreToolUse", read));
+    let notes = notes["hookSpecificOutput"]["additionalContext"].as_str();
+    assert!(notes.unwrap().contains("greet in one line"), "{notes:?}");
+
+    run(
+        "session-start",
+        "PreToolUse",
+        json!({"tool_name": "search_replace", "tool_use_id": "e-1",
+        "tool_input": {"file_path": file}}),
+    );
+    std::fs::write(&file, "print('hello')\n").unwrap();
+    let edit = json!({"tool_name": "search_replace", "tool_use_id": "e-1",
+                      "tool_input": {"file_path": file}, "tool_response": {}});
+    assert_eq!(run("post-edit", "PostToolUse", edit), "");
+    let end = |reason: &str| json!({"reason": reason, "stop_hook_active": false});
+    assert_eq!(
+        run("stop", "Stop", end("shutdown")),
+        "",
+        "the session is over"
+    );
+    let asked = answer(&run("stop", "Stop", end("end_turn")));
+    assert_eq!(asked["decision"], "block", "{asked}");
+    assert!(
+        asked["reason"].as_str().unwrap().contains("av record"),
+        "{asked}"
+    );
+}

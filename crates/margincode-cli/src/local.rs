@@ -716,14 +716,13 @@ pub(crate) fn wire(
                 let home_dir = home();
                 let hooks_path = home_dir.join(".grok/hooks/av.json");
                 let claude_hooks = agents.contains(&Agent::Claude).then_some(!claude_plugin);
-                if install_grok_hooks(&home_dir, claude_hooks)? {
-                    println!("Grok Build hooks: {}", hooks_path.display());
+                let more = if install_grok_hooks(&home_dir, claude_hooks)? {
+                    String::new()
                 } else {
-                    println!(
-                        "Grok Build hooks: skipped, already reachable from {}",
-                        home_dir.join(".claude/settings.json").display()
-                    );
-                }
+                    let settings = home_dir.join(".claude/settings.json");
+                    format!(" (it reads the others from {})", settings.display())
+                };
+                println!("Grok Build hooks: {}{more}", hooks_path.display());
             }
             Agent::Gemini => {
                 agents::install_gemini(&path, &mcp_url, named.unwrap_or("gemini"), entry_token)?
@@ -1064,10 +1063,11 @@ pub fn install_claude_hooks(path: &Path) -> Result<()> {
     }
     let text = serde_json::to_string_pretty(&settings).expect("serializable") + "\n";
     agents::write_with_backup(path, &text)?;
-    // Grok reads this file and ~/.grok/hooks/*.json. Drop the copy `av init --for grok` wrote
-    // so the same hook does not fire twice.
-    if let Some(home_dir) = claude_config_home(path) {
-        strip_our_hooks_file(&home_dir.join(".grok/hooks/av.json"))?;
+    // Grok reads this file too: what `av init --for grok` wrote keeps only what is not in it
+    if let Some(home_dir) = claude_config_home(path)
+        && home_dir.join(".grok/hooks/av.json").exists()
+    {
+        install_grok_hooks(&home_dir, Some(true))?;
     }
     Ok(())
 }
@@ -1329,22 +1329,32 @@ fn cursor_hooks_without_ours(path: &Path) -> Result<agents::Undo> {
     Ok(agents::json_undo(&doc))
 }
 
-/// Writes SessionStart (the pack) and Stop into `~/.grok/hooks/av.json`. Returns false, and
-/// removes a previous copy of that file, when Claude's settings will load the av hooks:
-/// `claude_hooks` when this `av init` decides it (it wires Claude Code), else as they are now.
+/// Writes into `~/.grok/hooks/av.json` the brief at a session's first tool call (`starts_here` in
+/// `hook.rs`) and Stop. Returns false, and leaves Stop out, when Claude's settings will load av's
+/// hooks, which Grok runs too: `claude_hooks` when this `av init` decides it (it wires Claude
+/// Code), else as they are now.
 pub fn install_grok_hooks(home_dir: &Path, claude_hooks: Option<bool>) -> Result<bool> {
     let path = home_dir.join(".grok/hooks/av.json");
     let settings = home_dir.join(".claude/settings.json");
-    if claude_hooks.unwrap_or_else(|| claude_settings_have_ours(&settings)) {
-        strip_our_hooks_file(&path)?;
-        return Ok(false);
+    let own_stop = !claude_hooks.unwrap_or_else(|| claude_settings_have_ours(&settings));
+    let mut add = vec![("PreToolUse", json!({ "hooks": [hook("session-start")] }))];
+    if own_stop {
+        add.push(("Stop", json!({ "hooks": [hook("stop")] })));
     }
-    let add = [
-        ("SessionStart", json!({ "hooks": [hook("session-start")] })),
-        ("Stop", json!({ "hooks": [hook("stop")] })),
-    ];
+    // an earlier av wrote other events
+    strip_our_hooks_file(&path)?;
     merge_hook_entries(&path, &add)?;
-    Ok(true)
+    Ok(own_stop)
+}
+
+/// Whether Grok Build has the hook that gives its sessions the brief.
+pub(crate) fn grok_gets_brief(home_dir: &Path) -> bool {
+    let hooks = agents::read_json_object(&home_dir.join(".grok/hooks/av.json"));
+    hooks.is_ok_and(|v| {
+        v["hooks"]["PreToolUse"]
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(ours))
+    })
 }
 
 fn merge_hook_entries(path: &Path, add: &[(&str, Value)]) -> Result<()> {

@@ -4343,9 +4343,12 @@ opens with a warning naming the culprit merge.
   the records of the files an `apply_patch` touches, not of a file it reads
   (`integrations/codex/README.md`). Codex's sandbox gives its shell no network, this computer's own
   addresses included, so its hooks ask for records with the MCP tool `record`, not `av record`; an `av`
-  command that a sandbox stops says so. Grok gets `SessionStart` and `Stop` in `~/.grok/hooks/av.json` unless
-  `~/.claude/settings.json` already loads them, or `av init` is writing them there; the hooks of Claude Code's plugin do not count (Grok runs both; see `integrations/grok/README.md`
-  for the 8-continuation cap and folder trust). The instructions to give an agent are in
+  command that a sandbox stops says so. Grok gets two hooks in `~/.grok/hooks/av.json`: `PreToolUse`, which gives the
+  model the start pack with the session's first tool call (it is never shown what a `SessionStart` hook
+  says), and `Stop`, left out when `~/.claude/settings.json` already loads it, or `av init` is writing
+  it there; the hooks of Claude Code's plugin do not count (Grok runs both files; see
+  `integrations/grok/README.md` for the 8-continuation cap, folder trust and the load errors Grok
+  counts in other tools' hooks). The instructions to give an agent are in
   `integrations/<agent>/README.md`. All of them
   share one memory, so a dead end Claude recorded is in the pack Codex gets.
 - **Antigravity** (`agy`): `av init --for antigravity` merges `mcpServers.av` with the `/mcp` `url`

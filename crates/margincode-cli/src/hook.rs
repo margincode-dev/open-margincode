@@ -185,8 +185,14 @@ fn workspace_of(input: &Value) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Grok Build has a `hookEventName` too, beside Claude Code's `hook_event_name`.
 fn is_antigravity(input: &Value) -> bool {
-    input.get("conversationId").is_some() || input.get("hookEventName").is_some()
+    input.get("conversationId").is_some()
+        || (input.get("hookEventName").is_some() && !is_grok(input))
+}
+
+fn is_grok(input: &Value) -> bool {
+    input.get("hookEventName").is_some() && input.get("hook_event_name").is_some()
 }
 
 /// Every Cursor hook payload carries `cursor_version` (cursor.com/docs/hooks, "Common schema").
@@ -429,10 +435,19 @@ fn patch_paths(input: &Value) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The file a tool call names: `target_file` is what Grok's `read_file` calls it, as the model
+/// wrote it.
+fn named_file(input: &Value) -> Option<PathBuf> {
+    let file = ["file_path", "target_file"]
+        .iter()
+        .find_map(|k| input["tool_input"][k].as_str())?;
+    Some(Path::new(input["cwd"].as_str().unwrap_or_default()).join(file))
+}
+
 /// The files a tool call reads or edits.
 fn tool_files(input: &Value) -> Vec<PathBuf> {
-    match input["tool_input"]["file_path"].as_str() {
-        Some(file) => vec![PathBuf::from(file)],
+    match named_file(input) {
+        Some(file) => vec![file],
         None => patch_paths(input),
     }
 }
@@ -444,12 +459,14 @@ fn repo_path(file: &Path, root: &Path) -> Option<String> {
 }
 
 fn start_dir(input: &Value) -> Option<PathBuf> {
-    let tool_file = input["tool_input"]["file_path"]
-        .as_str()
-        .or_else(|| input["toolCall"]["args"]["Path"].as_str())
-        .or_else(|| input["toolCall"]["args"]["TargetFile"].as_str())
-        .or_else(|| input["toolCall"]["args"]["path"].as_str())
-        .map(PathBuf::from)
+    let args = &input["toolCall"]["args"];
+    let tool_file = named_file(input)
+        .or_else(|| {
+            ["Path", "TargetFile", "path"]
+                .iter()
+                .find_map(|k| args[k].as_str())
+                .map(PathBuf::from)
+        })
         .or_else(|| patch_paths(input).into_iter().next());
     if let Some(dir) = tool_file.and_then(|f| f.parent().map(PathBuf::from)) {
         return Some(dir);
@@ -524,8 +541,8 @@ fn session_start_in(
     max_code: Option<usize>,
     outside_hook: bool,
 ) {
-    let input = hook_input();
-    if !first_copy("session-start", &input) {
+    let mut input = hook_input();
+    if !first_copy("session-start", &input) || !starts_here(&mut input) {
         return;
     }
     prune_session_files();
@@ -631,6 +648,14 @@ fn session_start_in(
         lines.push(line);
     }
     match host {
+        Host::Claude if is_grok(&input) => {
+            if !lines.is_empty() {
+                println!(
+                    "{}",
+                    context_output(&input, "PreToolUse", &lines.join("\n"))
+                );
+            }
+        }
         Host::Claude if shows && !shown.is_empty() => println!(
             "{}",
             json!({"systemMessage": shown.join("\n"), "hookSpecificOutput": {
@@ -657,6 +682,30 @@ fn session_start_in(
     if let Some(session) = session {
         snapshot_footprint(client, &session, start.as_deref(), task_ws_root);
     }
+}
+
+/// Grok Build shows its model nothing of a SessionStart hook, runs that hook beside the first
+/// tool call and in `grok -p` not at all (1.0.122). What a PreToolUse hook says reaches the model
+/// with the call's result, so there a session starts at its first tool call, once.
+fn starts_here(input: &mut Value) -> bool {
+    if !is_grok(input) {
+        return true;
+    }
+    if input["hook_event_name"] != "PreToolUse" {
+        return false;
+    }
+    let Some(told) = session_id_of(input).map(|s| session_file(&s, "briefed")) else {
+        return false;
+    };
+    if let Some(dir) = told.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    input["source"] = json!("startup");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(told)
+        .is_ok()
 }
 
 /// A session of an agent its person opened for their own work: not one that was given a name
@@ -2568,6 +2617,10 @@ fn stop_body(client: &Client, agent: &str, input: &Value, host: Host) -> bool {
         return false;
     }
     if host == Host::Cursor && input["status"].as_str().is_some_and(|s| s != "completed") {
+        return false;
+    }
+    // Grok runs the hook once more when the session closes, and reads no answer
+    if is_grok(input) && input["reason"].as_str().is_some_and(|r| r != "end_turn") {
         return false;
     }
     let found = start_dir(input).and_then(|d| taskfile::find(&d));

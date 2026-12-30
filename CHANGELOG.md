@@ -33,6 +33,10 @@ the conversation's id, so that others stop hearing of its edits.
 - **Codex can save what it learned.** av asked it to run `av record` in its shell, and Codex's sandbox blocks that:
   `cannot reach the Margincode daemon … Operation not permitted … Start one with av up`, with the daemon running. A
   Codex session is now asked to use av's own tool, which works there, and that error says that a sandbox is in the way.
+- **Grok Build gets your project's notes.** It never did: av took Grok for Antigravity and answered in the wrong form,
+  and Grok shows its model nothing of what a hook says when a session starts. The notes now come with the first tool
+  call, once per session, and Grok is asked at the end for what it learned. You saw
+  `stop hook … failed, ignored: unknown decision value 'continue'`, and `av doctor` said that Antigravity had got notes.
 
 ## 0.0.17 (2026-12-28)
 

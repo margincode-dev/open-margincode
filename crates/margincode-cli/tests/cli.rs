@@ -6781,20 +6781,19 @@ fn init_installs_grok_hooks_unless_claude_settings_already_load_them() {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     };
     let v = read(&hooks_path);
-    assert!(
-        v["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap()
-            .contains("av hook session-start"),
-        "{v}"
-    );
+    let brief = |v: &serde_json::Value| {
+        let entry = &v["hooks"]["PreToolUse"][0];
+        let command = entry["hooks"][0]["command"].as_str().unwrap_or_default();
+        command.contains("av hook session-start") && entry.get("matcher").is_none()
+    };
+    assert!(brief(&v), "{v}");
     let stop = &v["hooks"]["Stop"][0]["hooks"][0];
     assert!(
         stop["command"].as_str().unwrap().contains("av hook stop"),
         "{stop}"
     );
     assert_eq!(stop["timeout"], 72, "wait 12 plus the 60s margin");
-    assert!(v["hooks"].get("PreToolUse").is_none(), "{v}");
+    assert!(v["hooks"].get("SessionStart").is_none(), "{v}");
     assert!(v["hooks"].get("PostToolUse").is_none(), "{v}");
     ok(av_env(
         &d.url,
@@ -6805,7 +6804,7 @@ fn init_installs_grok_hooks_unless_claude_settings_already_load_them() {
     let again = read(&hooks_path);
     assert_eq!(again["hooks"]["Stop"].as_array().unwrap().len(), 1);
 
-    // Claude settings already load the hook: do not write a second copy Grok would also run.
+    // Claude settings already load Stop: do not write a second copy Grok would also run.
     let home2 = TempDir::new().unwrap();
     let settings = home2.path().join(".claude/settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
@@ -6824,8 +6823,9 @@ fn init_installs_grok_hooks_unless_claude_settings_already_load_them() {
         &env2,
         &["init", "--name", "demo", "--for", "grok", "--no-claude"],
     ));
-    assert!(skipped.contains("already reachable"), "{skipped}");
-    assert!(!home2.path().join(".grok/hooks/av.json").exists());
+    assert!(skipped.contains("reads the others from"), "{skipped}");
+    let v = read(&home2.path().join(".grok/hooks/av.json"));
+    assert!(brief(&v) && v["hooks"].get("Stop").is_none(), "{v}");
     assert!(
         std::fs::read_to_string(home2.path().join(".grok/config.toml"))
             .unwrap()
@@ -6835,7 +6835,9 @@ fn init_installs_grok_hooks_unless_claude_settings_already_load_them() {
     let claude = ok(av_env(&d.url, &d.src, &env, &["init", "--name", "demo"]));
     assert!(claude.contains("Claude Code hooks:"), "{claude}");
     assert!(claude.contains("AV_HOOK_WAIT_SECS=0"), "{claude}");
-    assert!(!hooks_path.exists(), "both files would fire the Stop hook");
+    let v = read(&hooks_path);
+    assert!(v["hooks"].get("Stop").is_none(), "both files would fire it");
+    assert!(brief(&v), "{v}");
     let installed = read(&home.path().join(".claude/settings.json"));
     assert!(
         installed["hooks"]["Stop"][0]["hooks"][0]["command"]

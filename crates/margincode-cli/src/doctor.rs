@@ -361,6 +361,9 @@ fn tool(agent: Agent, target: &Target, cwd: &Path, reached: bool) -> Option<(boo
         }
         Some(_) => {}
     }
+    if agent == Agent::Grok && !local::grok_gets_brief(&home) {
+        return broken("its hooks are an older av's, so it starts without the notes".into());
+    }
     let tool = match agent {
         Agent::Claude => "claude-code".to_owned(),
         _ => value_name(agent),

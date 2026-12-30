@@ -357,8 +357,13 @@ pub(crate) fn checkout_root(dir: &Path) -> Option<&Path> {
 /// The name the project of the git root `root` should have at the address `url`: the one given to
 /// `av login --name`, else its folder's, or for a linked worktree that of the main checkout.
 pub(crate) fn project_name(url: &str, root: &Path) -> String {
-    crate::login::chosen_name(root, url)
-        .unwrap_or_else(|| repo_name(main_checkout(root).as_deref().unwrap_or(root)))
+    crate::login::chosen_name(root, url).unwrap_or_else(|| folder_name(root))
+}
+
+/// The name of the folder of the git root `root`, or for a linked worktree that of its main
+/// checkout.
+pub(crate) fn folder_name(root: &Path) -> String {
+    repo_name(main_checkout(root).as_deref().unwrap_or(root))
 }
 
 /// Whether the daemon `av up` runs on this machine holds the project of the git root `root`, read
@@ -516,7 +521,7 @@ fn name_for(repos: &Value, root: &Path) -> String {
 /// commits is in `root`: two projects whose folders share a name would share one memory. (A
 /// daemon on this machine is asked which checkout it imported instead: [`repo_in`].)
 pub(crate) fn refuse_another_project(client: &Client, url: &str, root: &Path) -> Result<()> {
-    let repo = repo_name(root);
+    let repo = folder_name(root);
     let log = match local_port(url) {
         None => client.get(&format!("/v1/repos/{repo}/log"), &[("limit", "200")]),
         Some(_) => return Ok(()),
@@ -549,7 +554,7 @@ fn remote_repo(client: &Client, url: &str, name: Option<&str>) -> Result<Option<
     }
     let wanted = name
         .map(str::to_owned)
-        .or_else(|| root.map(|root| repo_name(&root)));
+        .or_else(|| root.map(|root| folder_name(&root)));
     if let Some(repo) = &wanted
         && client
             .get(&format!("/v1/repos/{repo}/log"), &[("limit", "1")])
@@ -846,7 +851,6 @@ fn add_repo(
 ) -> Result<String> {
     let root = git_root()?;
     let from_here = source.is_none();
-    let source = source.map_or_else(|| root.to_string_lossy().into_owned(), str::to_owned);
     if !healthy(client) {
         if local_port(url).is_none() {
             return Err(CliError::Unreachable {
@@ -856,6 +860,13 @@ fn add_repo(
         }
         up(client, url)?;
     }
+    // a linked worktree is its main checkout's project, unless it was added as one of its own
+    let main = main_checkout(&root).filter(|_| from_here && name.is_none());
+    let root = match main {
+        Some(main) if imported_from(&client.get("/v1/repos", &[])?, &root).is_none() => main,
+        _ => root,
+    };
+    let source = source.map_or_else(|| root.to_string_lossy().into_owned(), str::to_owned);
     let name = match name {
         Some(name) => name.to_owned(),
         None if from_here => {

@@ -1097,3 +1097,24 @@ fn a_login_with_a_name_waits_for_a_sleeping_workspace() {
         "{said}"
     );
 }
+
+#[test]
+fn a_login_in_a_linked_worktree_connects_the_project_of_its_main_checkout() {
+    for host in ["127.0.0.1", "127.0.0.2"] {
+        let d = start_daemon_on(host, Some(FAKE_LOGIN_TOKEN));
+        let s = setup_server(&d);
+        let repo = git_repo();
+        let (_dir, wt) = linked_worktree(repo.path());
+        let homes = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+        if host == "127.0.0.2" {
+            signed_in(&d, homes[0].path(), repo.path());
+            ok(av_signed(homes[0].path(), repo.path(), &[], &["send"]));
+        }
+        let args = ["login", &s.url, "--no-claude"];
+        let said = ok(av_signed(homes[1].path(), &wt, &[], &args));
+        let name = name_of(&repo);
+        assert!(said.contains(&format!("repo {name} ")), "{host}: {said}");
+        let listed = repo_names(&d, homes[1].path(), &wt);
+        assert!(!listed.contains("wt-feature"), "{host}: {listed}");
+    }
+}

@@ -63,7 +63,7 @@ impl Project {
         Ok(Project {
             name: match name {
                 Some(n) => n.to_owned(),
-                None => local::repo_name(local::main_checkout(&root).as_deref().unwrap_or(&root)),
+                None => local::folder_name(&root),
             },
             files: files.len(),
             commits: git(&["rev-list", "--count", &from])

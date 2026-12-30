@@ -1876,6 +1876,8 @@ async fn expired_lease_can_be_claimed_by_another_agent() {
 /// record the merge.
 struct CrashAfterMerge {
     inner: Arc<dyn margincode_core::Vcs>,
+    /// The first merge is one of av 0.0.17, which did not write what it merged.
+    older: bool,
     crashed: std::sync::atomic::AtomicBool,
 }
 
@@ -1950,11 +1952,15 @@ impl margincode_core::Vcs for CrashAfterMerge {
         h: &margincode_core::ChangeId,
         m: &str,
     ) -> margincode_core::Result<margincode_core::MergeOutcome> {
-        let out = self.inner.merge_task(r, s, h, m).await?;
-        if !self.crashed.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            return Err(margincode_core::AvError::Vcs("daemon died here".into()));
+        if self.crashed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return self.inner.merge_task(r, s, h, m).await;
         }
-        Ok(out)
+        let m = match m.split_once("\nAv-Head: ") {
+            Some((before, _)) if self.older => before,
+            _ => m,
+        };
+        self.inner.merge_task(r, s, h, m).await?;
+        Err(margincode_core::AvError::Vcs("daemon died here".into()))
     }
     async fn rebase_workspace(
         &self,
@@ -1981,6 +1987,7 @@ async fn a_merge_interrupted_after_main_moved_completes_without_merging_twice() 
             *inner.lock().unwrap() = Some(v.clone());
             Arc::new(CrashAfterMerge {
                 inner: v,
+                older: false,
                 crashed: Default::default(),
             })
         },
@@ -2051,6 +2058,76 @@ async fn what_moved_main_is_finished_when_the_one_who_asked_is_gone() {
         })
         .await;
     }
+}
+
+/// av 0.0.17 did not write into a merge commit what it merged.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interrupted_merge_of_an_older_av_is_finished_and_can_be_undone() {
+    let e = env_with_vcs(
+        |v| {
+            Arc::new(CrashAfterMerge {
+                inner: v,
+                older: true,
+                crashed: Default::default(),
+            })
+        },
+        |s| s,
+    )
+    .await;
+    let before = trunk_head(&e).await;
+    let t = ready_to_merge(&e, "Upper names", UPPER).await;
+    let (status, body) = post(&e, &t, "merge", json!({"agent": "merger"})).await;
+    assert_ne!(status, StatusCode::OK, "the first attempt dies: {body}");
+    let moved = trunk_head(&e).await;
+    assert_ne!(moved, before);
+
+    let (status, body) = post(&e, &t, "merge", json!({"agent": "merger"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["recovered"], true, "{body}");
+    assert_eq!(body["main"], json!(moved), "no second merge: {body}");
+    let (status, body) = post(&e, &t, "undo", json!({"agent": "merger"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(trunk_head(&e).await, before);
+    assert_ne!(main_file(&e, "app/util.py").await, UPPER);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_done_after_an_interrupted_merge_reaches_main_too() {
+    for older in [false, true] {
+        work_after_an_interrupted_merge(older).await;
+    }
+}
+
+async fn work_after_an_interrupted_merge(older: bool) {
+    let e = env_with_vcs(
+        |v| {
+            Arc::new(CrashAfterMerge {
+                inner: v,
+                older,
+                crashed: Default::default(),
+            })
+        },
+        |s| s,
+    )
+    .await;
+    let t = ready_to_merge(&e, "Upper names", UPPER).await;
+    let (status, body) = post(&e, &t, "merge", json!({"agent": "merger"})).await;
+    assert_ne!(status, StatusCode::OK, "the first attempt dies: {body}");
+
+    let (status, body) = review(&e, &t, "reviewer", "request_changes").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    write_file(&e, &t, "app/later.py", "later = 1\n");
+    assert_eq!(submit(&e, &t).await.0, StatusCode::OK);
+    validate(&e, &t, 0).await;
+    let (status, body) = review(&e, &t, "reviewer", "approve").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = post(&e, &t, "merge", json!({"agent": "merger"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "merged");
+    assert_eq!(body["changed"], json!(["app/later.py"]), "{body}");
+    assert_eq!(main_file(&e, "app/later.py").await, "later = 1\n");
+    assert_eq!(main_file(&e, "app/util.py").await, UPPER);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -6989,6 +7066,7 @@ async fn merge_message_names_owner_reviewer_and_merger() {
     let e = env().await;
     let (t, _) = merged_task(&e, "Upper names", "app/util.py", UPPER).await;
     let msg = last_commit_message(&e).await;
+    let head = task_json(&e, &t).await["task"]["head_change"].clone();
     let marker = format!("av task {} (", id(&t));
     let (before, trailers) = msg
         .split_once("\n\nAv-Owner: ")
@@ -6996,7 +7074,10 @@ async fn merge_message_names_owner_reviewer_and_merger() {
     assert!(before.contains(&marker), "the marker stays above: {msg}");
     assert_eq!(
         trailers.trim_end(),
-        "claude\nAv-Reviewer: reviewer\nAv-Merged-By: merger",
+        format!(
+            "claude\nAv-Reviewer: reviewer\nAv-Merged-By: merger\nAv-Head: {}",
+            head.as_str().unwrap()
+        ),
         "{msg}"
     );
 }
@@ -7024,8 +7105,9 @@ async fn a_line_break_in_an_agent_name_adds_no_marker_line() {
         "{msg}"
     );
     assert!(
-        msg.trim_end()
-            .ends_with("Av-Merged-By: merger av task 00000000-0000-0000-0000-000000000000 (x)"),
+        msg.contains(
+            "\nAv-Merged-By: merger av task 00000000-0000-0000-0000-000000000000 (x)\nAv-Head: "
+        ),
         "{msg}"
     );
 }

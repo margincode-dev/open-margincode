@@ -1401,8 +1401,8 @@ the MCP tool).
   start` made from the goal, or the last restatement). The merge then writes the live intent
   (summary, then body) in the goal's place, and `av notes` quotes it too. A last paragraph of git
   trailers names who did the work: `Av-Owner` (the task's owner), `Av-Reviewer` (the approval at
-  the merged head, or for one `av` carried across a rebase, who gave it) and `Av-Merged-By`. The
-  commit's author is `AV_COMMIT_AUTHOR`.
+  the merged head, or for one `av` carried across a rebase, who gave it) and `Av-Merged-By`, then
+  the merged head (`Av-Head`). The commit's author is `AV_COMMIT_AUTHOR`.
 
 Agents are told. A pack whose *Decisions & dead ends* section shows another task's decision,
 attempt or note starts that section with one line, inside the token budget: ``Notes from earlier

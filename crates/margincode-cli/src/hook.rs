@@ -1835,7 +1835,7 @@ fn footprint_reason(added: &[(PathBuf, u64)], total: u64, task_dir: Option<&Path
 }
 
 /// What other tasks recorded about the file about to be read or edited (each file of a Codex
-/// `apply_patch`), as `additionalContext`, each record once per session.
+/// `apply_patch`), as `additionalContext`, each record once per session and `reader`.
 pub fn pre_read(client: &Client) {
     budgeted(
         client,
@@ -1876,6 +1876,7 @@ fn pre_read_in(client: &Client) {
             (root, route, memory_ledger(&session, None))
         }
     };
+    let session = reader(&input, session);
     let who = Who::of(&input);
     let (by, checkout) = (by(&input).unwrap_or_default(), checkout_id(&dir));
     let mut found = Vec::new();
@@ -2307,7 +2308,7 @@ fn post_edit_body(client: &Client, agent: &str, input: &Value) -> Option<String>
 /// else is changing them.
 fn report_edits(client: &Client, input: &Value, start: &Path) -> Option<String> {
     let by = by(input)?;
-    let session = memory_ledger(&session_id_of(input)?, None);
+    let session = reader(input, memory_ledger(&session_id_of(input)?, None));
     let (root, repo) = crate::local::known_repo(client, start).ok()??;
     let route = format!("/v1/repos/{}/edits", crate::urlencode(&repo));
     let checkout = checkout_id(&root);
@@ -2360,14 +2361,18 @@ pub fn session_end(client: &Client) {
     );
 }
 
-/// Which agent this is among those that edit without a task: the conversation, with the agent
-/// behind it for one that conversation sent (Claude Code's `agent_id`).
+/// Which agent this is among those that edit without a task (`reader`).
 fn by(input: &Value) -> Option<String> {
-    let session = session_id_of(input)?;
-    Some(match input["agent_id"].as_str() {
+    Some(reader(input, session_id_of(input)?))
+}
+
+/// Who reads in `session`: the conversation, or behind it the agent that it sent (Claude Code's
+/// `agent_id`). Neither sees what the other was shown.
+fn reader(input: &Value, session: String) -> String {
+    match input["agent_id"].as_str() {
         Some(agent) => format!("{session}/{agent}"),
         None => session,
-    })
+    }
 }
 
 /// Names the folder `root` on this machine without telling its path: two sessions with one id

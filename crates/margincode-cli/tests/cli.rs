@@ -4030,6 +4030,67 @@ fn hook_pre_read_outside_a_task_shows_the_memory_once_per_conversation() {
     }
 }
 
+/// Claude Code runs the hooks of an agent that the conversation sent under the conversation's
+/// `session_id`, with an `agent_id`; what one of the two is shown the other does not see.
+#[test]
+fn a_note_reaches_the_conversation_and_each_agent_it_sends() {
+    let note = |d: &Daemon, cwd: &Path| {
+        let summary = "caching greetings went stale";
+        ok(av(
+            d,
+            cwd,
+            &[
+                "record",
+                "--kind",
+                "attempt",
+                "--summary",
+                summary,
+                "--anchor",
+                "app/greeter.py",
+            ],
+        ))
+    };
+    let session = format!("cc-{}", uuid::Uuid::new_v4().simple());
+    let reads = |d: &Daemon, dir: &Path, agent: Option<&str>| {
+        let mut input = serde_json::json!({
+            "session_id": session, "hook_event_name": "PreToolUse", "tool_name": "Read",
+            "tool_input": {"file_path": dir.join("app/greeter.py")}, "cwd": dir,
+        });
+        if let Some(agent) = agent {
+            input["agent_id"] = agent.into();
+        }
+        let printed = ok(av_stdin(d, dir, &["hook", "pre-read"], &input.to_string()));
+        printed.contains("caching greetings went stale")
+    };
+    let each_once = |d: &Daemon, dir: &Path| {
+        for who in [Some("explorer"), None, Some("editor")] {
+            assert!(reads(d, dir, who), "{who:?}");
+            assert!(!reads(d, dir, who), "{who:?} again");
+        }
+    };
+    let (d, _scratch) = memory_only();
+    note(&d, &d.src);
+    each_once(&d, &d.src);
+
+    let (d, ws, scratch) = started();
+    ok(av(
+        &d,
+        scratch.path(),
+        &[
+            "task",
+            "start",
+            "--repo",
+            "demo",
+            "--title",
+            "Earlier try",
+            "--goal",
+            "Cache names",
+        ],
+    ));
+    note(&d, &d.ws.join("demo/earlier-try"));
+    each_once(&d, &ws);
+}
+
 /// The last edits of an agent fall inside post-edit's debounce, so what they clash with is said by
 /// whatever checkpoints next.
 #[test]

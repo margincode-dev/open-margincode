@@ -110,6 +110,9 @@ your own daemon, that is only the one you set up, if any.
 - **Projects come in.** One with a tag named like its main branch can be added, `av send` finds the default branch
   after it was renamed on the web, a folder that git refuses is named as such, and `av show` and `av runner` read a
   file whose name has a `#`, `?` or `%` in it.
+- **`av` inside other programs.** `av send` and `av start` from a git hook in a linked worktree leave your branches
+  alone; `main` could move there. `av log | head` ends without the words of a crash, and a hook works when what your
+  tool sends it holds half an emoji.
 
 ## 0.0.17 (2026-12-28)
 

@@ -275,6 +275,36 @@ async fn a_folder_replaced_by_a_file_can_be_settled_by_writing_the_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn what_takes_the_place_of_a_folder_with_a_conflict_is_kept() {
+    let e = env().await;
+    let h1 = e
+        .task("t1", &[("pkg/b.py", "def b():\n    return 3\n")])
+        .await;
+    for slug in ["file", "link"] {
+        e.task(slug, &[("pkg/b.py", "def b():\n    return 4\n")])
+            .await;
+    }
+    merged(e.merge("t1", &h1).await);
+    for slug in ["file", "link"] {
+        let rebased = e.vcs.rebase_workspace("demo", slug).await.unwrap();
+        assert_eq!(rebased.conflicts, vec!["pkg/b.py"]);
+        std::fs::remove_dir_all(e.ws.path().join("demo").join(slug).join("pkg")).unwrap();
+    }
+
+    e.write("file", "pkg", "one file now\n");
+    std::os::unix::fs::symlink("a.py", e.ws.path().join("demo/link/pkg")).unwrap();
+    for slug in ["link", "file"] {
+        let head = e.vcs.snapshot("demo", slug).await.unwrap();
+        let files = e.vcs.list_files("demo", &head).await.unwrap();
+        assert_eq!(files, vec!["a.py", "pkg"], "{slug}");
+        assert_eq!(e.vcs.snapshot("demo", slug).await.unwrap(), head);
+    }
+    let head = e.vcs.snapshot("demo", "file").await.unwrap();
+    merged(e.merge("file", &head).await);
+    assert_eq!(e.main_file("pkg").await, "one file now\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_conflicted_head_reads_as_its_workspace_holds_it() {
     let e = env().await;
     let h1 = e
@@ -774,8 +804,9 @@ async fn a_store_where_only_gits_main_moved_takes_merges_again() {
 async fn a_commit_somebody_put_on_gits_main_is_not_dropped() {
     let e = env().await;
     let h1 = e.task("t1", &[("c.py", "c = 3\n")]).await;
+    let h2 = e.task("t2", &[("d.py", "d = 4\n")]).await;
     let git_dir = e.store.path().join("demo/git");
-    let tree = format!("{}^{{tree}}", e.main.0);
+    let tree = format!("{}^{{tree}}", h2.0);
     let args = ["commit-tree", &tree, "-p", &e.main.0, "-m", "theirs"];
     let theirs = git(&git_dir, &args);
     git(&git_dir, &["update-ref", "refs/heads/main", &theirs]);
@@ -790,4 +821,5 @@ async fn a_commit_somebody_put_on_gits_main_is_not_dropped() {
     vcs.advance_trunk("demo", &url, "main").await.unwrap();
     assert_eq!(vcs.trunk("demo").await.unwrap().0, theirs);
     merged(vcs.merge_task("demo", "t1", &h1, "merge t1").await.unwrap());
+    assert_eq!(e.main_file("d.py").await, "d = 4\n");
 }

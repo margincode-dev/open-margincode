@@ -163,7 +163,8 @@ static STANDS_FOR: LazyLock<Regex> = LazyLock::new(|| {
         r"(?ix) \A[$%@*/~.\[({<] | \$\{ | \{ | \.\.\. | …
             | pass | secret | token | key | xxx | \*\*\*
             | \Apostgres\z | your | example | sample | dummy | fake | placeholder | change.?me | redacted | value
-            | \Atest | \A(?:foo|bar|abc|none|null|true|false|string|undefined|required)\b
+            | \Atest | \A(?:foo|bar|abc|none|null|true|false|string|undefined)\b
+            | \Arequired(?:\z|[|,;:])
             | \Ahttps?://
             | \A(?:sha|md|aes|utf|base|hs|rs|es|ed|x)-?[0-9]+\z
             | \A(?:argon2|pbkdf2|oauth2|uuid|bcrypt|scrypt)[a-z0-9_-]*\z
@@ -435,6 +436,7 @@ mod tests {
             "password=hunter2",
             "password=Max2024",
             "password: max123456",
+            "password=required-2024",
             "the staging login is password=hunter2.",
             "`password=hunter2` works",
             "password = hunter2",

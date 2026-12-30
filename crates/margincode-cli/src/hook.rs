@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use margincode_core::{MAX_SUMMARY_CHARS, fit_summary, secretscan};
+use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -161,13 +162,32 @@ fn hook_input() -> Value {
     INPUT
         .get_or_init(|| {
             let stdin = std::io::stdin();
-            let mut text = String::new();
-            if stdin.is_terminal() || stdin.lock().read_to_string(&mut text).is_err() {
+            let mut bytes = Vec::new();
+            if stdin.is_terminal() || stdin.lock().read_to_end(&mut bytes).is_err() {
                 return Value::Null;
             }
-            serde_json::from_str(&text).unwrap_or(Value::Null)
+            parse_payload(&String::from_utf8_lossy(&bytes))
         })
         .clone()
+}
+
+/// A host written in JavaScript that cuts a long text between the two halves of an emoji sends one
+/// half as `\ud83d`, which serde_json refuses with the whole payload: that half is read as `\ufffd`.
+fn parse_payload(text: &str) -> Value {
+    static ESCAPE: OnceLock<Regex> = OnceLock::new();
+    serde_json::from_str(text)
+        .or_else(|_| {
+            let escape = ESCAPE.get_or_init(|| {
+                let pair = r"\\u[dD][89abAB]\w\w\\u[dD][c-fC-F]\w\w";
+                Regex::new(&format!(r"{pair}|(?<half>\\u[dD][89a-fA-F]\w\w)|\\.")).unwrap()
+            });
+            let whole = escape.replace_all(text, |c: &regex::Captures| match c.name("half") {
+                Some(_) => r"\ufffd".to_owned(),
+                None => c[0].to_owned(),
+            });
+            serde_json::from_str(&whole)
+        })
+        .unwrap_or(Value::Null)
 }
 
 /// The directory the agent works in, as this hook's payload names it.

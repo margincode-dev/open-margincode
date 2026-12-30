@@ -4,11 +4,11 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::client::{CliError, Client, Result};
 use crate::local;
-use crate::send::{fail, git, keeps_only_notes, run_git};
+use crate::send::{fail, git, git_at, keeps_only_notes, run_git};
 
 #[derive(Debug, PartialEq)]
 pub enum Place {
@@ -320,8 +320,7 @@ pub fn bring(client: &Client, project: &str, from: &str, folder: &Path) -> Resul
 
 /// Files in Git LFS stay pointers: getting them asks for a sign-in, and nobody could answer here.
 fn write_files(to: &Path) -> Result<()> {
-    let out = Command::new("git")
-        .current_dir(to)
+    let out = git_at(to)
         .args(["reset", "--quiet", "--hard"])
         .env("GIT_LFS_SKIP_SMUDGE", "1")
         .stdin(Stdio::null())

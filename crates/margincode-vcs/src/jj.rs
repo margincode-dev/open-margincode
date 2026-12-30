@@ -15,7 +15,7 @@
 //! `ChangeId` carries the jj *commit id* hex in v1 (immutable reads); stable
 //! change-id semantics are deferred to Plan 3.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -42,7 +42,7 @@ use jj_lib::merged_tree::MergedTree;
 use jj_lib::merged_tree_builder::MergedTreeBuilder;
 use jj_lib::object_id::{HexPrefix, ObjectId as _, PrefixResolution};
 use jj_lib::op_store::RefTarget;
-use jj_lib::ref_name::{RefName, WorkspaceNameBuf};
+use jj_lib::ref_name::{RefName, WorkspaceName, WorkspaceNameBuf};
 use jj_lib::repo::{ReadonlyRepo, Repo as _, RepoLoader};
 use jj_lib::repo_path::{RepoPath, RepoPathBuf};
 use jj_lib::rewrite::rebase_commit;
@@ -827,14 +827,14 @@ impl Inner {
         if !dir.exists() {
             return Err(AvError::NotFound(format!("workspace {slug}")));
         }
-        let (mut ws, ro) = self.load_workspace(repo, &dir)?;
+        let (mut ws, mut ro) = self.load_workspace(repo, &dir)?;
         let name = ws.workspace_name().to_owned();
         let wc_id = ro
             .view()
             .get_wc_commit_id(&name)
             .ok_or_else(|| AvError::Vcs(format!("workspace {slug} has no working-copy commit")))?
             .clone();
-        let wc_commit = ro.store().get_commit(&wc_id).map_err(verr)?;
+        let mut wc_commit = ro.store().get_commit(&wc_id).map_err(verr)?;
         let none = ro.store().empty_merged_tree();
         let on_disk = ws.working_copy().tree().map_err(verr)?;
         if on_disk.tree_ids() == none.tree_ids() && wc_commit.tree().tree_ids() != none.tree_ids() {
@@ -842,6 +842,10 @@ impl Inner {
             block_on(ws.check_out(ro.op_id().clone(), None, &wc_commit)).map_err(verr)?;
         }
         let mut locked = block_on(ws.start_working_copy_mutation()).map_err(verr)?;
+        if let Some(tree) = without_replaced_folders(&wc_commit.tree(), &dir)? {
+            (ro, wc_commit) = set_wc_tree(&ro, &name, &wc_commit, tree)?;
+            block_on(locked.locked_wc().reset(&wc_commit)).map_err(verr)?;
+        }
         if Self::task_workspace(slug).is_ok() {
             refresh_sparse(locked.locked_wc(), &wc_commit.tree(), &dir, true)?;
         }
@@ -858,26 +862,12 @@ impl Inner {
         let settled = settled_by_a_file(&snapshot, &dir)?;
         let by_hand = settled.is_some();
         let new_tree = settled.unwrap_or(snapshot);
-        let ro = if new_tree.tree_ids() != wc_commit.tree().tree_ids() {
-            let mut tx = ro.start_transaction();
-            let new_commit = block_on(
-                tx.repo_mut()
-                    .rewrite_commit(&wc_commit)
-                    .set_tree(new_tree)
-                    .write(),
-            )
-            .map_err(verr)?;
+        if new_tree.tree_ids() != wc_commit.tree().tree_ids() {
+            (ro, wc_commit) = set_wc_tree(&ro, &name, &wc_commit, new_tree)?;
             if by_hand {
-                block_on(locked.locked_wc().reset(&new_commit)).map_err(verr)?;
+                block_on(locked.locked_wc().reset(&wc_commit)).map_err(verr)?;
             }
-            tx.repo_mut()
-                .set_wc_commit(name.clone(), new_commit.id().clone())
-                .map_err(verr)?;
-            block_on(tx.repo_mut().rebase_descendants()).map_err(verr)?;
-            block_on(tx.commit("snapshot working copy")).map_err(verr)?
-        } else {
-            ro
-        };
+        }
         block_on(locked.finish(ro.op_id().clone())).map_err(verr)?;
         let head = ro
             .view()
@@ -1331,6 +1321,49 @@ fn refresh_sparse(
         block_on(locked.set_sparse_patterns(want)).map_err(verr)?;
     }
     Ok(())
+}
+
+/// The workspace's commit `old` with `tree` in its place, and the repository after that.
+fn set_wc_tree(
+    ro: &Arc<ReadonlyRepo>,
+    name: &WorkspaceName,
+    old: &Commit,
+    tree: MergedTree,
+) -> Result<(Arc<ReadonlyRepo>, Commit)> {
+    let mut tx = ro.start_transaction();
+    let new = block_on(tx.repo_mut().rewrite_commit(old).set_tree(tree).write()).map_err(verr)?;
+    tx.repo_mut()
+        .set_wc_commit(name.to_owned(), new.id().clone())
+        .map_err(verr)?;
+    block_on(tx.repo_mut().rebase_descendants()).map_err(verr)?;
+    let ro = block_on(tx.commit("snapshot working copy")).map_err(verr)?;
+    Ok((ro, new))
+}
+
+/// `tree` without the folders that have a conflict and are a file or a link on disk now; `None`
+/// when there is none. jj's snapshot loses what is there: it takes the folder's conflict for it.
+fn without_replaced_folders(tree: &MergedTree, dir: &Path) -> Result<Option<MergedTree>> {
+    let replaced: BTreeSet<RepoPathBuf> = tree
+        .conflicts()
+        .flat_map(|(path, _)| {
+            path.ancestors()
+                .skip(1)
+                .map(|p| p.to_owned())
+                .collect::<Vec<_>>()
+        })
+        .filter(|folder| {
+            std::fs::symlink_metadata(dir.join(folder.as_internal_file_string()))
+                .is_ok_and(|m| !m.is_dir())
+        })
+        .collect();
+    if replaced.is_empty() {
+        return Ok(None);
+    }
+    let mut rest = MergedTreeBuilder::new(tree.clone());
+    for folder in replaced {
+        rest.set_or_remove(folder, Merge::absent());
+    }
+    block_on(rest.write_tree()).map(Some).map_err(verr)
 }
 
 /// `tree` with each conflict that is not between plain files (a file against a folder or a

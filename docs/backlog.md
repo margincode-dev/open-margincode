@@ -13,8 +13,8 @@ the suspected cause, marked as a guess; the status.
 - **Seen.** 25 of 192 runs on main at 51e5184, four at a time: `context_receipts` is missing from the tables that hold
   the note's word before it is removed, so none of the four small packs listed the note as left out.
 - **Ruled out.** Load alone: it fails as often when it runs by itself (7 of 44).
-- **Guess.** Records of equal weight are ordered by their random ids, so which one is left out changes from run to run.
-- **Status.** Open. The removal itself is not in doubt: the check that fails comes before it.
+- **Status.** Fixed the same day. The smallest budget was at the edge: a random id costs a token more or less, so
+  sometimes the note was in no pack at all, or in each of them. The test asks with other budgets now (96 of 96 runs pass).
 
 ## 2026-12-30: what a night of trying to break it left open
 

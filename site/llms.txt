@@ -107,6 +107,7 @@ Open problems:
 
 ## Optional
 
+- Every user guide in one file (long): https://open.margincode.dev/llms-full.txt
 - How it works, the brief and many agents on one repo: https://open.margincode.dev/how-it-works
 - Every benchmark, and a comparison with other tools: https://open.margincode.dev/benchmarks
 - Guide, handing a task between agents: https://open.margincode.dev/guides/handoff-between-ai-coding-agents

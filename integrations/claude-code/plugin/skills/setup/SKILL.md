@@ -40,7 +40,8 @@ curl -fsSL https://raw.githubusercontent.com/margincode-dev/open-margincode/main
 ```
 
 When `~/.local/bin` is not on `PATH`, the installer adds it in the start-up file of zsh or bash and names
-that file: tell the user, and do not add it again. In this session, run
+that file: tell the user, and do not add it again. For another shell it prints the line to add instead:
+offer to add it. In this session, run
 `export PATH="$HOME/.local/bin:$PATH"` before each later command. Ignore the installer's other lines about
 what to do next: the steps below replace them.
 

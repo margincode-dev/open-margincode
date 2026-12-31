@@ -9,10 +9,10 @@ changes code, and adds a line when you ask or agree. It is project documentation
 plain text about the code, which you, your team and later Claude sessions can read.
 
 ```markdown
-## src/client.py
+## src/client.js
 
-- 2026-05-14 **Dead end:** `tenacity` for the retries in `fetch`. It is not in the production image.
-- 2026-05-14 **Decision:** `fetch` retries with exponential backoff. The API bans clients that retry at once.
+- 2026-05-14 **Dead end:** a retry library for `loadPage`. It is not in the production image.
+- 2026-05-14 **Decision:** `loadPage` retries with exponential backoff. The API bans clients that retry at once.
 ```
 
 ## Try it
@@ -28,8 +28,9 @@ Two skills, which are instructions for Claude in plain text:
 - `notes` looks notes up and writes them down.
 - `check-notes` compares the notes with the code, and proposes changes for the ones that no longer hold.
 
-There is no program, script, hook or server in it, and it installs nothing. Claude reads and edits
-`MARGIN.md` with its own file tools, under the permissions you gave it.
+The plugin is only text and an icon: nothing in it runs, and it adds nothing to your computer or to Claude besides
+these two skills. Claude reads and edits `MARGIN.md` with its own file tools, under the permissions you
+gave it.
 
 ## Good to know
 

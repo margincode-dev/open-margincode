@@ -257,6 +257,62 @@ async fn one_function_changed_twice_without_a_conflict_is_told_to_the_later_one(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_submit_stops_once_for_a_clash_that_can_be_settled_now() {
+    let e = env().await;
+    let a = start_as(&e, "Make hello polite", "codex").await;
+    let b = start_as(&e, "Translate greetings", "claude").await;
+    for (t, hello) in [(&a, "'Dear ' + name"), (&b, "'Hola ' + name")] {
+        record_decision(&e, t).await;
+        std::fs::write(ws_dir(&e, t).join(GREETER), greeter(hello, None)).unwrap();
+    }
+    let (status, body) = submit(&e, &a).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = submit(&e, &b).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let said = body["error"].as_str().unwrap();
+    assert!(
+        said.contains("`av sync --onto make-hello-polite`"),
+        "{said}"
+    );
+    let (status, body) = submit(&e, &b).await;
+    assert_eq!(status, StatusCode::OK, "it may be left: {body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clash_with_handed_in_work_can_be_settled_at_once() {
+    let e = env().await;
+    let a = start_as(&e, "Make hello polite", "codex").await;
+    let b = start_as(&e, "Translate greetings", "claude").await;
+    edit(&e, &a, &greeter("'Dear ' + name", None)).await;
+    let told = edit(&e, &b, &greeter("'Hola ' + name", None)).await;
+    assert!(
+        !told[0].contains("--onto"),
+        "not while it changes: {told:?}"
+    );
+    assert!(!opens(&e, &b, GREETER, "sb").await.contains("--onto"));
+
+    record_decision(&e, &a).await;
+    let uri = format!("/v1/tasks/{}/submit", id(&a));
+    let (status, body) = call(&e.app, "POST", &uri, Some(json!({"agent": "codex"}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let command = "`av sync --onto make-hello-polite`";
+    let told = checkpoint(&e, &b).await;
+    assert_eq!(told.len(), 1, "news, now that it is handed in: {told:?}");
+    assert!(told[0].contains(command), "{told:?}");
+    let told = opens(&e, &b, GREETER, "sb").await;
+    assert!(told.contains(command), "{told}");
+
+    let uri = format!("/v1/tasks/{}/sync", id(&b));
+    let onto = json!({"agent": "claude", "onto": "make-hello-polite"});
+    let (status, body) = call(&e.app, "POST", &uri, Some(onto)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let told = edit(&e, &b, &greeter("'Dear Hola ' + name", None)).await;
+    assert!(told.is_empty(), "settled: {told:?}");
+    let told = opens(&e, &b, GREETER, "sb2").await;
+    assert!(!told.contains("is being changed"), "{told}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn main_moving_under_a_task_is_told_while_the_sync_is_small() {
     let e = env().await;
     let b = start_as(&e, "Translate greetings", "claude").await;

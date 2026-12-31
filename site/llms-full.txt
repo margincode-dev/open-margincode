@@ -1438,7 +1438,8 @@ agents that follow the process, not a sandbox. A pipeline's exit status is its l
 so `sh -c 'cargo test | tail'` passes when the tests fail: `av validate` (for its command and
 each check it runs) and `av convention add` warn about a script that pipes outside quotes without
 `pipefail` (a heuristic, so they warn and carry on). A change with nothing to build (docs, say)
-can attest `av validate -- av diff --check`: much like `git diff --check` (a task workspace has
+can attest `av validate -- av diff --check` (plain `av diff` in a task prints the task's own change, as
+of its last checkpoint): much like `git diff --check` (a task workspace has
 no `.git`), it checks the lines the task added since its base for trailing whitespace, a CRLF
 line ending (an `av` commit applies no `.gitattributes`, so nothing else turns one into LF),
 leftover conflict markers (labelled ones, as the submit check reads them: a bare `=======` underlines a
@@ -2491,6 +2492,7 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   the project's top folders is not in this pack: the agent stands in them. `--focus` steers the pack like a
   task's. `--fresh` starts a new session, `--session`/`AV_SESSION` or not.
 - `av expand <id>` shows a `rec:` or `sym:` id the memory pack, the `prompt` or the `pre-read` hook named.
+  `av show rec:…` prints a note too, since agents type it.
 - The pack at session start is made before anyone has asked for anything, so the `prompt` hook looks again at
   each message (`POST /v1/repos/{name}/records/about` with `text`, `session`, `tool` and `model`; the same
   answer as `records/at`). It adds at most 3 records not sent yet and 400 tokens, agents' records before notes from git and
@@ -3056,7 +3058,7 @@ The reserve window, review order and `--max-open` are in the next section.
 
 Each task has its own workspace, so two agents never overwrite each other. What can be lost is work:
 both change one function, and the second finds out at the merge. So `av` says it earlier. Nothing is
-locked and nothing is refused; it is a line of text to the agent.
+locked; it is a line of text to the agent, and one hand-in refused once (below).
 
 - **When a task starts**, its pack has a `live:` line for each unmerged task that changes a file this
   one changed or its goal names, with the functions being changed.
@@ -3069,6 +3071,15 @@ locked and nothing is refused; it is a line of text to the agent.
   changing that would still merge is told to the later one only. The hook checkpoints at most every
   two seconds, so what the last edits meet is told by `av validate`, `av submit` or the Stop hook,
   whichever comes next.
+- **When the other task is handed in** and not merged yet, the later one can settle the clash at once:
+  `av sync --onto TASK` (MCP `sync` with `onto`) puts it on top of that task's version, with conflict
+  markers where the two meet. Make them one, test, `av checkpoint`. The warnings name the command, and
+  a hand-in that will not merge with such a task is refused once with it; handing in again as it is
+  goes through. A task built on another merges after it (`av merge` answers which one it waits for,
+  and `av next` offers its merge only then), and a plain `av sync` keeps it there: on that task's
+  newest version while it is in review, on main once it is merged or abandoned. One already approved
+  when the other is abandoned is still offered, and `av merge` says to send it back. While the other is being changed again, `av sync` says so and
+  changes nothing. `av sync --onto main` leaves it.
 - **After an edit without a task**, the `post-edit` hook sends the file's path and the names of the
   functions to `POST /v1/repos/{name}/edits`, with a hash that tells this folder from another (a
   random id kept in `$AV_HOME/machine`, hashed with the folder's path). No code, no prompt. Another

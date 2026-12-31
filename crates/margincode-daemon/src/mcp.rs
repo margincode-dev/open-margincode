@@ -226,8 +226,8 @@ fn tools() -> Value {
                     "convention_id": {"type": "integer"}, "exit_code": {"type": "integer"},
                     "output_tail": {"type": "string"}}}},
             "task_id": task_id}}},
-        {"name": "sync", "description": "Rebase the task onto the current main (after a merge conflict, or to pick up merged work). Conflicts are left as markers in the workspace files.",
-         "inputSchema": {"type": "object", "properties": {"task_id": task_id}}},
+        {"name": "sync", "description": "Rebase the task onto the current main, or `onto` a task that is in review (its slug). Conflicts are left as markers in the files.",
+         "inputSchema": {"type": "object", "properties": {"onto": {"type": "string"}, "task_id": task_id}}},
         {"name": "abandon", "description": "End the task for good (owner only); its records stay searchable.",
          "inputSchema": {"type": "object", "properties": {"task_id": task_id}}},
         {"name": "list_conventions", "description": "Every convention of the repo: path glob, whether it is required, its check command, and the rule.",
@@ -1433,18 +1433,19 @@ async fn run_tool(
                 "sync" => (
                     "POST",
                     format!("/v1/tasks/{t}/sync"),
-                    Some(json!({"agent": agent})),
+                    Some(json!({"agent": agent, "onto": args.get("onto")})),
                     generation,
                     |r| {
                         let conflicts = r["conflicts"].as_array().cloned().unwrap_or_default();
                         let status = r["status"].as_str().unwrap_or_default();
+                        let onto = r["onto"].as_str().unwrap_or("main");
                         if conflicts.is_empty() {
-                            format!("synced onto main: no conflicts (task {status})")
+                            format!("synced onto {onto}: no conflicts (task {status})")
                         } else {
                             let paths: Vec<&str> =
                                 conflicts.iter().filter_map(Value::as_str).collect();
                             format!(
-                                "synced onto main with conflicts in {}: fix the markers, then \
+                                "synced onto {onto} with conflicts in {}: fix the markers, then \
                                  checkpoint and submit (task {status})",
                                 paths.join(", ")
                             )

@@ -53,6 +53,8 @@ pub(crate) struct Live {
     /// What each listener last heard, by subject, so it is said once.
     said: HashMap<String, (Instant, HashMap<String, BTreeSet<String>>)>,
     pub(crate) searched: crate::outdated::Searched,
+    /// The tasks whose hand-in was refused for a clash that they could settle.
+    refused: HashSet<TaskId>,
 }
 
 /// Something to say: `what` is new to its listener, or it is not said again.
@@ -176,14 +178,18 @@ struct Other {
     functions: Vec<String>,
     /// The command that shows its change.
     see: Option<String>,
+    /// The command that builds the reader's task on it.
+    build_on: Option<String>,
     same_folder: bool,
 }
 
 impl Other {
-    /// What is said about it, for `Live::news`: a change in no function counts too.
+    /// What is said about it, for `Live::news`: a change in no function counts too, and so does
+    /// that it can be built on now.
     fn news(&self) -> BTreeSet<String> {
         let whole = self.functions.is_empty().then(String::new);
-        self.functions.iter().cloned().chain(whole).collect()
+        let more = whole.into_iter().chain(self.build_on.clone());
+        self.functions.iter().cloned().chain(more).collect()
     }
 }
 
@@ -193,6 +199,28 @@ pub(crate) fn quiet(task: &Task) -> bool {
         && task
             .lease_expires
             .is_some_and(|until| until < chrono::Utc::now())
+}
+
+/// Whether another task can be built on this one now (`av sync --onto`).
+pub(crate) fn handed_in(task: &Task) -> bool {
+    task.status == TaskStatus::InReview
+}
+
+/// The command that puts a task on this one's version; none while its name is held for a person.
+fn build_on(task: &Task) -> Option<String> {
+    (handed_in(task) && task.slug != screen::HELD_SLUG)
+        .then(|| format!("`av sync --onto {}`", task.slug))
+}
+
+/// Whether to refuse this hand-in: a notice names a command that settles a clash now, and it was
+/// not refused before. Others may hand in on the same lines without end.
+pub(crate) fn refuse_once(st: &AppState, task: &Task, notices: &[String]) -> bool {
+    notices.iter().any(|n| n.contains("Settle it now: ")) && live(st).refused.insert(task.id)
+}
+
+/// The task is handed in: its next hand-in may be refused again.
+pub(crate) fn went_in(st: &AppState, task: &Task) {
+    live(st).refused.remove(&task.id);
 }
 
 /// `slug (owner, in review)`.
@@ -260,7 +288,8 @@ async fn others_at(
         .store
         .live_tasks_touching(repo, &[path.to_owned()], me)
         .await?;
-    tasks.retain(|t| !quiet(t));
+    let mine = st.store.builds_on(me).await?;
+    tasks.retain(|t| !quiet(t) && mine != Some(t.id));
     tasks.truncate(MAX_OTHERS);
     screen::shown_tasks(&*st.store, tasks.iter_mut()).await?;
     let mut others = vec![];
@@ -271,6 +300,10 @@ async fn others_at(
             title: Some(title(t)),
             functions: changes(st, t, path).await?,
             see: Some(see(t)),
+            build_on: match reader {
+                Reader::Task(_) => build_on(t),
+                Reader::Session { .. } => None,
+            },
             same_folder: false,
         });
     }
@@ -321,6 +354,7 @@ fn sessions_at(st: &AppState, repo: &str, path: &str, reader: Reader<'_>) -> Vec
                 title: None,
                 functions: e.functions.iter().cloned().collect(),
                 see: None,
+                build_on: None,
                 same_folder,
             })
         })
@@ -358,9 +392,17 @@ fn tell(path: &str, others: &[Other]) -> String {
              not yours: do not revert, reformat or commit them. Its tests may fail until it is done.",
         );
     }
-    out.push_str(
-        "\nStay out of those functions if you can; else look at its version and keep off its lines.",
-    );
+    match others.iter().find_map(|o| o.build_on.as_ref()) {
+        Some(build_on) => out.push_str(&format!(
+            "\nIt is handed in. If your change is in the same function, build on it: {build_on} \
+             before you edit, read the file again, and write your change into its version so that \
+             both do their job. Yours then merges after it. Else stay out of those functions."
+        )),
+        None => out.push_str(
+            "\nStay out of those functions if you can; else look at its version and keep off its \
+             lines.",
+        ),
+    }
     out
 }
 
@@ -621,7 +663,8 @@ async fn with_main(
     let repo = &task.repo;
     let main = st.vcs.trunk(repo).await?;
     let mut found = vec![];
-    if main == task.base_change {
+    // while the task it is built on is not merged, main lacks that one's change by right
+    if main == task.base_change || crate::flow::waits_for(st, task).await?.is_some() {
         return Ok(found);
     }
     let moved = st.vcs.changed_paths(repo, &task.base_change, &main).await?;
@@ -681,7 +724,15 @@ async fn with_tasks(
     }
     screen::shown_tasks(&*st.store, others.iter_mut().map(|(_, t)| t)).await?;
     let main = st.vcs.trunk(repo).await?;
+    let mine = st.store.builds_on(task.id).await?;
     for (first, other) in &others {
+        if st.store.builds_on(other.id).await? == Some(task.id) {
+            continue;
+        }
+        if mine == Some(other.id) {
+            found.extend(moved_on(st, task, other).await?);
+            continue;
+        }
         let touched = st.store.touched_paths(other.id).await?;
         for path in touched
             .iter()
@@ -705,7 +756,14 @@ async fn with_tasks(
             let see = see(other);
             let lines = clash(&on_main, (&base, &ours), (&their_base, &theirs));
             if !lines.is_empty() {
-                let turn = if *first {
+                let build_on = build_on(other);
+                let turn = if let Some(build_on) = &build_on {
+                    format!(
+                        "which was first and is handed in. Settle it now: {build_on} puts your \
+                         change on top of its version. Make the marked places do what both tasks \
+                         ask, test, `av checkpoint`. Yours then merges after it."
+                    )
+                } else if *first {
                     format!(
                         "which was first. Look at its version ({see}) and put your change on other \
                          lines, so that both fit and are right together. If that would bend the \
@@ -718,7 +776,8 @@ async fn with_tasks(
                 };
                 found.push(Finding {
                     subject,
-                    what: BTreeSet::from([CLASH.to_owned()]),
+                    // said again once it can be settled
+                    what: build_on.into_iter().chain([CLASH.to_owned()]).collect(),
                     text: format!(
                         "{} will not merge with {name}, {turn}",
                         place(path, &ours, &lines)
@@ -745,6 +804,30 @@ async fn with_tasks(
         }
     }
     Ok(found)
+}
+
+/// The task this one is built on was handed in again with another version.
+async fn moved_on(st: &AppState, task: &Task, other: &Task) -> Result<Option<Finding>> {
+    let Some(build_on) = build_on(other) else {
+        return Ok(None);
+    };
+    let (base, now) = (&task.base_change, &other.head_change);
+    if st
+        .vcs
+        .changed_paths(&task.repo, base, now)
+        .await?
+        .is_empty()
+    {
+        return Ok(None);
+    }
+    Ok(Some(Finding {
+        subject: format!("{} moved on", other.id),
+        what: BTreeSet::from([now.0.clone()]),
+        text: format!(
+            "{}, which you built on, has changed since: {build_on} again.",
+            who(other)
+        ),
+    }))
 }
 
 async fn with_sessions(

@@ -1309,6 +1309,26 @@ impl IntentStore for PgStore {
         Ok(())
     }
 
+    async fn builds_on(&self, task: TaskId) -> Result<Option<TaskId>> {
+        let on: Option<Option<uuid::Uuid>> =
+            sqlx::query_scalar("SELECT builds_on FROM tasks WHERE id = $1")
+                .bind(task.0)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(serr)?;
+        Ok(on.flatten().map(TaskId))
+    }
+
+    async fn set_builds_on(&self, task: TaskId, on: Option<TaskId>) -> Result<()> {
+        sqlx::query("UPDATE tasks SET builds_on = $2 WHERE id = $1")
+            .bind(task.0)
+            .bind(on.map(|t| t.0))
+            .execute(&self.pool)
+            .await
+            .map_err(serr)?;
+        Ok(())
+    }
+
     async fn create_task(&self, mut t: NewTask) -> Result<Task> {
         let seen = margincode_core::hidden::strip;
         t.title = private::strip(&seen(&t.title)).into_owned();

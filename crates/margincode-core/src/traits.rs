@@ -142,6 +142,18 @@ pub trait Vcs: Send + Sync {
     async fn rebase_workspace(&self, _repo: &str, _slug: &str) -> Result<RebaseOutcome> {
         Err(AvError::Vcs("rebase is not supported by this Vcs".into()))
     }
+    /// `rebase_workspace` onto the content of `head`, another task's commit that is not on trunk.
+    /// The answer's `base` is a copy of `head` that never moves with that task.
+    async fn rebase_workspace_onto(
+        &self,
+        _repo: &str,
+        _slug: &str,
+        _head: &ChangeId,
+    ) -> Result<RebaseOutcome> {
+        Err(AvError::Vcs(
+            "building on another task is not supported by this Vcs".into(),
+        ))
+    }
     /// Writes a new commit on trunk that inverts `merge_commit` (a single-parent commit of trunk's
     /// history): trunk + (its parent − it). A conflict writes nothing and returns `Conflicted`.
     async fn revert_merge(
@@ -305,6 +317,9 @@ pub trait IntentStore: Send + Sync {
     async fn merge_state(&self, task: TaskId) -> Result<MergeState>;
     /// Overwrites the merge columns; `merged_at` follows `merge_commit`.
     async fn set_merge_state(&self, task: TaskId, state: &MergeState) -> Result<()>;
+    /// The task whose version `task`'s base is, set by `av sync --onto`.
+    async fn builds_on(&self, task: TaskId) -> Result<Option<TaskId>>;
+    async fn set_builds_on(&self, task: TaskId, on: Option<TaskId>) -> Result<()>;
     /// Generates a unique slug from the title (`fix-login`, `fix-login-2`, ...).
     async fn create_task(&self, t: NewTask) -> Result<Task>;
     async fn get_task(&self, id: TaskId) -> Result<Task>;

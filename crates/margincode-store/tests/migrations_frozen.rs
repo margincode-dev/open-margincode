@@ -185,6 +185,10 @@ const FROZEN: &[(&str, &str)] = &[
         "0045_removed.sql",
         "a6552b8269b423042798ba5b13d8ce57fbd6f33757467a958d955e2a417347ad",
     ),
+    (
+        "0046_builds_on.sql",
+        "30d839870e2974410e48ee813afb6437de48cfa6485aeb93a797068e417b2eab",
+    ),
 ];
 
 #[test]

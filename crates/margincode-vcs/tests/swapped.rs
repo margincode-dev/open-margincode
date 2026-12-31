@@ -5,7 +5,7 @@
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use margincode_core::Vcs;
@@ -280,4 +280,33 @@ async fn a_rebase_writes_through_no_directory_swapped_for_a_symlink() {
     let env = env().await;
     rebase_writes_nothing_in(&env, env.outside.path()).await;
     rebase_writes_nothing_in(&env, &env.store.path().join("demo")).await;
+}
+
+/// The races above seldom meet a write that nothing confines, so here one is tried at the point
+/// where each kind of rebase starts to write the workspace's files.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_rebase_is_kept_to_the_workspace_while_it_writes() {
+    if unconfined() {
+        return;
+    }
+    let env = env().await;
+    let refused = Arc::new(AtomicUsize::new(0));
+    let (outside, count) = (env.outside.path().join("new.txt"), refused.clone());
+    let vcs =
+        JjVcs::new(env.store.path().into(), env.ws.path().into()).with_write_hook(move |_| {
+            if std::fs::write(&outside, "new\n").is_err() {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+    let other = vcs.create_workspace("demo", "t2").await.unwrap();
+    std::fs::write(other.path.join("b.txt"), "b\n").unwrap();
+    let head = vcs.snapshot("demo", "t2").await.unwrap();
+    refused.store(0, Ordering::Relaxed);
+
+    vcs.rebase_workspace_onto("demo", "t1", &head)
+        .await
+        .unwrap();
+    assert_eq!(refused.swap(0, Ordering::Relaxed), 1, "onto a task");
+    vcs.rebase_workspace("demo", "t1").await.unwrap();
+    assert_eq!(refused.load(Ordering::Relaxed), 1, "onto main");
 }

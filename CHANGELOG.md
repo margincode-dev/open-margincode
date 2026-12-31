@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Build on another agent's finished work before it is merged.** When two agents change the same lines and one has
+  handed in, the other can settle the clash at once: `av sync --onto TASK` puts its task on top of that version, and it
+  then merges after it. The warnings name the command, and a hand-in that would conflict with a task in review is
+  refused once with it. A plain `av sync` keeps the task there; `av sync --onto main` leaves it. One new column in the
+  database, added by itself at the start; after that, 0.0.20 and older no longer start on the same data.
 - **The plugin for Claude's plugin directory works on its own.** `margincode-memory` 0.2.0 keeps decisions and dead ends
   in one file of your project, `MARGIN.md`, and checks them against the code. It no longer uses or sets up `av`: the
   directory refuses a plugin that leads to a server it does not declare.

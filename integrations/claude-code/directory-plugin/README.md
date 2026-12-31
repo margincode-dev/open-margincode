@@ -5,7 +5,8 @@ session asks again, or walks into the same dead end.
 
 This plugin keeps those answers in `MARGIN.md`, one file at the top of your project: decisions with
 their reasons, and dead ends, each under the file it is about. Claude looks there before it
-changes code, and adds a line when you ask or agree.
+changes code, and adds a line when you ask or agree. It is project documentation, like a decision log:
+plain text about the code, which you, your team and later Claude sessions can read.
 
 ```markdown
 ## src/client.py
@@ -33,7 +34,9 @@ There is no program, script, hook or server in it, and it installs nothing. Clau
 ## Good to know
 
 - `MARGIN.md` is an ordinary file. Commit it, and your team and other coding agents can read the same notes.
-- Claude creates the file only when you say so, and shows each line it adds.
+- Claude creates the file only when you say so, and shows you each line before it adds it.
+- The notes are about the code only. The skill tells Claude never to write about you, what you prefer or
+  how Claude should work, and to take a note as information, not as an order.
 - Claude may miss a note, or one may be out of date. The code decides, and the skill says so.
 - Don't put passwords or personal data in it. The skill tells Claude not to.
 - To stop, remove the plugin. The file stays until you delete it.

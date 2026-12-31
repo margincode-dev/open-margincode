@@ -7,8 +7,8 @@
 //! task the agent started or claimed, with the claim generation its writes carry. The agent name is
 //! the `X-Av-Agent` header of `initialize`, else the client's `clientInfo.name`; the guard is asked
 //! whether the caller may act as it (`Guarded::ActAs`). The caller is found for each `POST /mcp`
-//! on its own (`auth::resolve_caller`), so a tool's guarded actions are told the caller of the
-//! call, not of `initialize`.
+//! on its own (`auth::resolve_caller`), and a session answers only the caller that opened it: to
+//! another it is not there.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -44,6 +44,8 @@ const SESSION_NOT_FOUND: i64 = -32001;
 
 #[derive(Clone)]
 pub(crate) struct McpSession {
+    /// Who opened it (`CallerResolver`); its id alone lets no other caller in.
+    caller: Option<crate::ext::Caller>,
     agent: String,
     /// The agent named itself (`X-Av-Agent`), not only its client: workspaces it is handed name it as owner.
     named: bool,
@@ -578,11 +580,13 @@ async fn task_ref(st: &AppState, given: &str) -> Result<String, RpcError> {
     }
 }
 
+/// The session `sid`, when the caller of this request opened it.
 fn session(st: &AppState, sid: &str) -> Option<McpSession> {
     st.mcp
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(sid)
+        .filter(|s| s.caller == crate::ext::current_caller())
         .cloned()
 }
 
@@ -1839,6 +1843,7 @@ async fn initialize(
         map.insert(
             sid.clone(),
             McpSession {
+                caller: crate::ext::current_caller(),
                 agent,
                 named,
                 client,
@@ -1963,6 +1968,7 @@ pub(crate) async fn delete(State(st): State<AppState>, headers: HeaderMap) -> Re
     let removed = headers
         .get(SESSION_HEADER)
         .and_then(|v| v.to_str().ok())
+        .filter(|sid| session(&st, sid).is_some())
         .and_then(|sid| st.mcp.lock().unwrap_or_else(|e| e.into_inner()).remove(sid));
     match removed {
         Some(s) => {

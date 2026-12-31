@@ -353,8 +353,9 @@ user can enter one. Results anywhere else it does not look for.
 Last, that user's own home. The harness gives each session a `HOME` of its own, but a program
 can ask the password database instead (`getpwuid`). The preflight reads the home from it
 (`getent passwd NAME`, else `/etc/passwd`) and refuses to run when that directory exists and
-the user can write to it (a session could leave its work there for a later one) or list it. A
-home that does not exist passes: `nobody` on Debian has `/nonexistent`.
+the user can write to it (a session could leave its work there for a later one), owns it (the
+owner can open it again, whatever its mode) or can list it. A home that does not exist passes:
+`nobody` on Debian has `/nonexistent`.
 
 What you set up:
 

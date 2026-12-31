@@ -8,4 +8,6 @@ mod merge;
 mod merge_fuzz;
 mod patch;
 mod sparse;
+#[cfg(unix)]
+mod swapped;
 mod vcs;

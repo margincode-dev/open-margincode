@@ -149,8 +149,9 @@ pub(crate) async fn export(
         .into_response())
 }
 
-/// Evidence is stored as the dream cited it, a quote of code word for word included, without
-/// the checks a record's text has; the export gives each quote those: `<private>` spans become
+/// Evidence is stored as the dream cited it, a quote of code word for word included (key-shaped
+/// strings are blanked in it, but not in older rows); the export gives each quote the checks a
+/// record's text has: `<private>` spans become
 /// `[private]` and key-shaped strings are blanked (unless the secret check is off).
 fn clean_quotes(st: &AppState, evidence: &mut Value) {
     for entry in evidence.as_array_mut().into_iter().flatten() {

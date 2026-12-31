@@ -1078,6 +1078,14 @@ fn the_preflight_refuses_a_home_the_agent_user_can_write_to_or_list() {
     assert!(err.contains("usermod -d"), "how to close it: {err}");
     assert_nothing_launched(&g);
 
+    // that user's, with a mode that shuts it out: its owner can change the mode back
+    for mode in [0o100, 0] {
+        chmod(&home, mode);
+        let err = two_reps(&g).err().expect("the run must be refused");
+        assert!(err.contains(&write) && !err.contains(&list), "{err}");
+        assert_nothing_launched(&g);
+    }
+
     // root's but open to read: nothing can be left there, what is there can still be listed
     std::os::unix::fs::chown(&home, Some(0), Some(0)).unwrap();
     chmod(&home, 0o755);
@@ -1094,9 +1102,9 @@ fn the_preflight_refuses_a_home_the_agent_user_can_write_to_or_list() {
     say(&format!(
         "agent-isolation, the agent user's home: RAN as root with --agent-user {} (uid {}), \
          whose home in the password database is {resolved:?}: a home that user owns was refused \
-         (write, list), one of root's open to read was refused (list), one closed or missing \
-         was accepted. The directory was set on the fixture's user, not in the password \
-         database",
+         (write, list; write alone when its mode shut it out), one of root's open to read was \
+         refused (list), one closed or missing was accepted. The directory was set on the \
+         fixture's user, not in the password database",
         user.name, user.uid
     ));
 }

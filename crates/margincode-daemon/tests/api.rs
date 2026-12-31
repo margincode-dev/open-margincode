@@ -5491,6 +5491,32 @@ async fn an_anchor_on_a_methods_bare_name_covers_that_method_or_says_why_not() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_anchor_on_no_file_of_the_project_is_kept_with_a_warning() {
+    let e = env().await;
+    let t = start_task(&e, "Wave").await;
+    edit_greeter(&e, &t);
+    // no checkpoint yet: the record's own snapshot brings the file in
+    write_file(&e, &t, "app/new.py", "x = 1\n");
+    let body = record_at(&e, &t, "app/new.py", "gone").await;
+    assert!(
+        !body["warnings"].to_string().contains("no such file"),
+        "{body}"
+    );
+    for path in ["app/greter.py", "app"] {
+        let body = json!({"kind": "note", "summary": "a slip", "agent": "claude",
+                          "anchors": [{"path": path}]});
+        let (status, body) = post(&e, &t, "records", body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["warnings"].as_array().unwrap().len(), 1, "{body}");
+        let said = body["warnings"][0].as_str().unwrap();
+        assert!(
+            said.contains(&format!("`{path}`")) && said.contains("no such file"),
+            "{said}"
+        );
+    }
+}
+
 const SCAN: &str = "\"\"\"Whole-collection scans.\"\"\"\n\nfrom __future__ import annotations\n\nfrom .base import RecordStore\n\n\ndef iter_records(\n    store: RecordStore,\n    page_size: int = 100,\n):\n    page = store.list_page(None, page_size)\n    for record in page.records:\n        yield record\n\n\ndef count_records(store: RecordStore) -> int:\n    return sum(1 for _ in iter_records(store))\n";
 
 /// The unrecorded symbols of a task that changed `app/scan.py` from `base` (on main) to `head`.

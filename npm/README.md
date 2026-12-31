@@ -21,9 +21,11 @@ Claude Code · Codex · Gemini CLI · Cursor · Grok Build · Antigravity · Ope
 
 ```bash
 cd your-repo
-npx margincode@latest install                    # installs av and connects Claude Code
+npx margincode@latest install                    # installs av and connects Claude Code, or the agents you have without it
 npx margincode@latest install --for claude --for codex --for cursor   # connect several agents
 ```
+
+On Windows, run it in a [WSL](https://learn.microsoft.com/windows/wsl/install) terminal, and your agent there too.
 
 Restart your agent. Free, open source (MIT), no account, no Docker, no telemetry:
 [what Margincode does on your computer](https://github.com/margincode-dev/open-margincode/blob/main/docs/what-it-does-on-your-computer.md).
@@ -63,7 +65,7 @@ board gives you, installs the same way and then signs in, sends the project you 
 what, and asks first), connects your agent and starts it. Its options are those of `av start`.
 
 **Platforms:** Linux x86_64 and arm64 (Ubuntu 22.04, Debian 12, Amazon Linux 2023 and newer), macOS
-on Apple silicon and Intel, Windows x64 and Arm (CLI only, into `%LOCALAPPDATA%\margincode\bin`; run the daemon in Docker or WSL). Needs
+on Apple silicon and Intel, Windows x64 and Arm (the command only, into `%LOCALAPPDATA%\margincode\bin`; the server runs in WSL or Docker). Needs
 Node 18.17+ and `tar`. Keep `@latest`, or npx may run an older installed copy.
 
 More: [install guide](https://github.com/margincode-dev/open-margincode/blob/main/docs/install.md) ·

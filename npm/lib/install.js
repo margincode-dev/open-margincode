@@ -22,13 +22,34 @@ start (the line a Margincode board gives you) installs them the same way, then r
 \`av start\` with the same arguments: it signs in, sends this project and starts your agent.
 
   --dir PATH      where the binaries go (else MARGINCODE_INSTALL_DIR, else ~/.local/bin;
-                  on Windows %LOCALAPPDATA%\\margincode\\bin); on Linux and macOS one that is
-                  not on PATH is added in your shell's start-up file, unless
-                  MARGINCODE_NO_MODIFY_PATH=1 is set
+                  on Windows %LOCALAPPDATA%\\margincode\\bin); one that is not on PATH is
+                  added (your shell's start-up file; the user PATH on Windows),
+                  unless MARGINCODE_NO_MODIFY_PATH=1 is set
   --version TAG   a release tag such as release/0.0.20 (else MARGINCODE_VERSION, else the
                   release of this package's version)`;
 
+// What is left to do on Windows, which has no server of its own.
+const WINDOWS_NEXT = `
+One step is left: the memory is kept by a small server, which has no Windows version. Pick one:
+
+  WSL (Linux inside Windows), with your agent there too. In a WSL terminal, in your project's folder:
+    ${WSL_LINE}
+    av init
+
+  Docker Desktop, with your agent here on Windows. Start the server, then run \`av init\` in a new terminal:
+    docker run -d --name margincode -p 127.0.0.1:7420:7420 -e AV_LISTEN_OPEN=1 -v margincode:/data ghcr.io/${REPO}
+
+  More: https://github.com/${REPO}/blob/main/docs/install.md#windows
+`;
+
+const BLOCKED = `If av is running, close it and run this again. If not, security software such as Microsoft Defender or Bitdefender may have
+stopped it: av is not signed yet. Leave the protection on and use WSL (Linux inside Windows), with your agent
+there too. In a WSL terminal: ${WSL_LINE}`;
+
 class InstallError extends Error {}
+
+const blocked = (bin, dir, e) =>
+  new InstallError(`Windows did not let ${bin} be put in ${dir} (${e.code || e.message}). ${BLOCKED}`);
 
 // The targets .github/workflows/release.yml builds; Windows gets the CLI only.
 export function targetFor(platform, arch) {
@@ -97,6 +118,34 @@ function addToPath(line, ctx) {
   } catch {
     return null;
   }
+}
+
+// The same on Windows: the folder first in the user's PATH in the registry, as scripts/install.ps1
+// does it and for its reasons. PowerShell takes it from the environment: a folder's name is no code.
+export const WINDOWS_PATH = `
+$ErrorActionPreference = 'Stop'
+$dir = $env:MARGINCODE_NEW_PATH_DIR
+$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+try {
+  $path = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+  $entries = @($path -split ';' | Where-Object { $_.Trim() })
+  $rest = @($entries | Where-Object {
+    [Environment]::ExpandEnvironmentVariables($_.Trim().Trim([char]34)).Replace('/', '\\').TrimEnd('\\') -ne $dir
+  })
+  $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+  if ($key.GetValueNames() -contains 'Path') { $kind = $key.GetValueKind('Path') }
+  $key.SetValue('Path', ((@($dir) + $rest) -join ';'), $kind)
+  [Environment]::SetEnvironmentVariable('MARGINCODE_INSTALL_BROADCAST', '1', 'User')
+  [Environment]::SetEnvironmentVariable('MARGINCODE_INSTALL_BROADCAST', $null, 'User')
+} finally { $key.Close() }
+`;
+
+function addToWindowsPath(dir, env) {
+  const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", WINDOWS_PATH];
+  return new Promise((resolve) => {
+    const opts = { env: { ...env, MARGINCODE_NEW_PATH_DIR: dir }, timeout: 30_000 };
+    execFile("powershell", args, opts, (err) => resolve(!err)).stdin?.end();
+  });
 }
 
 function binaries(target) {
@@ -211,17 +260,27 @@ async function fetchBinaries(opts, ctx) {
     const unpacked = path.join(out, archiveStem(tag, target));
     for (const bin of bins) {
       const st = fs.lstatSync(path.join(unpacked, bin), { throwIfNoEntry: false });
-      if (!st?.isFile()) throw new InstallError(`the archive has no ${bin}`);
+      if (!st?.isFile()) throw new InstallError(`the archive has no ${bin}${target.windows ? `. ${BLOCKED}` : ""}`);
     }
     fs.mkdirSync(dir, { recursive: true });
     const staged = (bin) => path.join(dir, `${bin}.tmp`);
     for (const bin of bins) {
-      fs.copyFileSync(path.join(unpacked, bin), staged(bin));
-      fs.chmodSync(staged(bin), 0o755);
+      try {
+        fs.copyFileSync(path.join(unpacked, bin), staged(bin));
+        fs.chmodSync(staged(bin), 0o755);
+      } catch (e) {
+        throw target.windows ? blocked(bin, dir, e) : e;
+      }
     }
     try {
       if (!target.windows) await checkRuns(staged("margincode"));
-      for (const bin of bins) fs.renameSync(staged(bin), path.join(dir, bin));
+      for (const bin of bins) {
+        try {
+          fs.renameSync(staged(bin), path.join(dir, bin));
+        } catch (e) {
+          throw target.windows ? blocked(bin, dir, e) : e;
+        }
+      }
     } finally {
       for (const bin of bins) fs.rmSync(staged(bin), { force: true });
     }
@@ -230,10 +289,12 @@ async function fetchBinaries(opts, ctx) {
   }
   say(`installed ${bins.join(", ")} into ${dir}`);
   const found = onPath(dir, ctx.env, ctx.platform);
-  if (found || target.windows) {
-    if (!found) say(`${dir} is not on PATH; add it in the user environment variables`);
-    return { dir, windows: target.windows };
+  if (target.windows) {
+    const added = !found && ctx.env.MARGINCODE_NO_MODIFY_PATH !== "1" && (await ctx.addToWindowsPath(dir, ctx.env));
+    if (added) say(`added ${dir} to your user PATH: a new terminal finds av`);
+    else if (!found) say(`${dir} is not on PATH; add it in the user environment variables`);
   }
+  if (found || target.windows) return { dir, windows: target.windows };
   const line = `export PATH="${dir}:$PATH"`;
   const file = addToPath(line, ctx);
   say(file
@@ -269,8 +330,7 @@ async function install(opts, ctx) {
   const { dir, windows, line } = await fetchBinaries(opts, ctx);
   let code = 0;
   if (windows) {
-    say(`this is the copy for Windows; WSL has one of its own, which you install or update there: ${WSL_LINE}`);
-    say("Windows gets the CLI only: run the daemon elsewhere (Docker or WSL), set AV_URL, then run: av init");
+    ctx.log(WINDOWS_NEXT);
   } else if (opts["no-init"]) {
     say("next: if a page gave you this line, go back to it. Otherwise, in your project's folder, run: av init");
   } else {
@@ -299,6 +359,7 @@ export async function main(argv, ctx = {}) {
     tmpdir: os.tmpdir(),
     env: process.env,
     log: (line) => process.stderr.write(`${line}\n`),
+    addToWindowsPath,
     ...ctx,
   };
   if (argv[0] === "start" && !argv.includes("--help") && !argv.includes("-h")) {

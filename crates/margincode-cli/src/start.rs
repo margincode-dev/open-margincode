@@ -447,6 +447,43 @@ fn program(agent: Agent) -> Option<&'static str> {
     })
 }
 
+/// Every agent CLI of `--for` whose command this computer has.
+fn installed() -> Vec<Agent> {
+    <Agent as clap::ValueEnum>::value_variants()
+        .iter()
+        .copied()
+        // Cursor's app and its CLI read the same files
+        .filter(|a| program(*a).is_some_and(on_path) || (*a == Agent::Cursor && on_path("cursor")))
+        .collect()
+}
+
+pub(crate) fn installed_but(wired: &[Agent]) -> Vec<Agent> {
+    let mut here = installed();
+    here.retain(|a| !wired.contains(a));
+    here
+}
+
+/// The agents to connect when none is named. Claude Code has no command of its own on a computer
+/// where only an editor or the desktop app runs it, but its folder is there.
+pub(crate) fn agents_here() -> Vec<Agent> {
+    let here = installed();
+    let claude = here.contains(&Agent::Claude)
+        || local::home_dir().is_some_and(|home| local::claude_dir(&home).join("projects").is_dir());
+    if claude || here.is_empty() {
+        return vec![Agent::Claude];
+    }
+    println!(
+        "Claude Code is not on this computer: connecting {}",
+        names(&here)
+    );
+    here
+}
+
+pub(crate) fn names(agents: &[Agent]) -> String {
+    let names: Vec<&str> = agents.iter().map(|a| board_name(*a)).collect();
+    names.join(", ")
+}
+
 /// `value` in the column beside `what`, in lines of up to 78 characters; a longer word stays whole.
 fn in_column(what: &str, value: &str) -> String {
     const START: usize = 13;

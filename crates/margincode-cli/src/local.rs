@@ -128,11 +128,25 @@ fn daemon_bin() -> Result<PathBuf> {
         .chain(on_path)
         .find(|p| p.is_file())
         .ok_or_else(|| {
-            local(format!(
-                "cannot find {name} next to this program or on PATH (set AV_DAEMON_BIN)"
-            ))
+            local(if cfg!(windows) {
+                NO_SERVER_ON_WINDOWS.to_owned()
+            } else {
+                format!("cannot find {name} next to this program or on PATH (set AV_DAEMON_BIN)")
+            })
         })
 }
+
+const NO_SERVER_ON_WINDOWS: &str = "\
+Margincode's memory is kept by a small server, which has no Windows version. Pick one:
+
+  WSL (Linux inside Windows), with your agent there too. In a WSL terminal, in your project's folder:
+    curl -fsSL https://open.margincode.dev/install.sh | sh
+    av init
+
+  Docker Desktop, with your agent here on Windows. Start the server, then run `av init` again:
+    docker run -d --name margincode -p 127.0.0.1:7420:7420 -e AV_LISTEN_OPEN=1 -v margincode:/data ghcr.io/margincode-dev/open-margincode
+
+More: https://github.com/margincode-dev/open-margincode/blob/main/docs/install.md#windows";
 
 /// Whether the process in `daemon.pid` is the daemon `av up` started: the file stays when the
 /// machine stops, and another program may have the number by then.
@@ -669,11 +683,20 @@ pub fn init(
             "A one-shot run (claude -p) waits at its end for more work: run it with AV_HOOK_WAIT_SECS=0"
         );
     }
-    println!(
-        "Other MCP clients: streamable HTTP at {}, or\n  \
-         av --agent NAME init --for mcp-json --path FILE",
-        mcp_url(url)
-    );
+    let others = crate::start::installed_but(agents);
+    if others.is_empty() {
+        println!("Another agent later: `av init --for NAME` (the names: `av init --help`)");
+    } else {
+        let flags: String = others
+            .iter()
+            .map(|a| format!(" --for {}", crate::doctor::value_name(*a)))
+            .collect();
+        println!(
+            "Also on this computer: {}. To share this memory with {}: av init{flags}",
+            crate::start::names(&others),
+            if others.len() == 1 { "it" } else { "them" },
+        );
+    }
     Ok(repo)
 }
 
@@ -2184,22 +2207,25 @@ pub fn seed_memory(
 fn seed_report(r: &Value, rules: bool) -> String {
     let count = |v: &Value| v.as_u64().unwrap_or(0);
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let noted = |what: &str, n: &Value| {
+        let n = count(n);
+        format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+    };
     let mut parts = Vec::new();
     if rules {
         let files: Vec<String> = list(&r["files"])
             .iter()
             .filter_map(|f| f.as_str().map(str::to_owned))
             .collect();
-        let notes = count(&r["notes"]);
-        let from = if files.is_empty() {
-            "rule files (none on main)".to_owned()
+        let mut part = if files.is_empty() {
+            "no rule file (such as CLAUDE.md) to read".to_owned()
         } else {
-            files.join(", ")
+            format!(
+                "{} from {}",
+                noted("draft note", &r["notes"]),
+                files.join(", ")
+            )
         };
-        let mut part = format!(
-            "{notes} draft note{} from {from}",
-            if notes == 1 { "" } else { "s" }
-        );
         for (n, what) in [
             (count(&r["already"]), "already there"),
             (list(&r["refused"]).len() as u64, "refused"),
@@ -2214,7 +2240,7 @@ fn seed_report(r: &Value, rules: bool) -> String {
     if !r["mined"].is_null() {
         parts.push(format!(
             "{} from git commit messages",
-            count(&r["mined"]["records"])
+            noted("note", &r["mined"]["records"])
         ));
     }
     let mut out = format!("Memory: {}", parts.join("; "));

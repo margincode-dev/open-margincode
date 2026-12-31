@@ -77,6 +77,7 @@ function Install-Margincode {
     # Resolved against PowerShell's location, which `cd` changes and [IO.Path]::GetFullPath ignores.
     $dir = Get-PathEntry $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Get-PathEntry $dir))
 
+    $blocked = 'If av is running, close it and paste the line again. If not, security software such as Microsoft Defender or Bitdefender may have stopped it: av is not signed yet. Leave the protection on and use WSL (Linux inside Windows), with your agent there too. In a WSL terminal: curl -fsSL https://open.margincode.dev/install.sh | sh'
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("margincode-" + [guid]::NewGuid())
     New-Item -ItemType Directory -Path $tmp | Out-Null
     try {
@@ -95,11 +96,15 @@ function Install-Margincode {
 
         Expand-Archive -Path $zip -DestinationPath $tmp
         foreach ($bin in 'margincode.exe', 'av.exe') {
-            if (-not (Test-Path (Join-Path $tmp "$name\$bin"))) { throw "margincode install: $bin is missing from $name.zip" }
+            if (-not (Test-Path (Join-Path $tmp "$name\$bin"))) { throw "margincode install: $bin is missing from the unpacked $name.zip. $blocked" }
         }
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         foreach ($bin in 'margincode.exe', 'av.exe') {
-            Copy-Item -Force (Join-Path $tmp "$name\$bin") (Join-Path $dir $bin)
+            try {
+                Copy-Item -Force (Join-Path $tmp "$name\$bin") (Join-Path $dir $bin)
+            } catch {
+                throw "margincode install: Windows did not let $bin be put in $dir ($($_.Exception.Message)) $blocked"
+            }
         }
     } finally {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

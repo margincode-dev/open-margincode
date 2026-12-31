@@ -49,7 +49,7 @@ reads your other files.
 
 ## Who makes it
 
-[Margincode](https://margincode.dev), an open source project about memory for coding agents. This
+[Margincode](https://open.margincode.dev), an open source project about memory for coding agents. This
 plugin works on its own and does not need the Margincode program.
 
 If a note isn't found or lands in the wrong place, tell Claude which file it is about. Questions and

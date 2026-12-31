@@ -34,10 +34,11 @@ starts where Claude stopped.
 In your repository:
 
 ```bash
-npx margincode@latest install                              # Claude Code
-npx margincode@latest install --for codex --for cursor     # or the agents you use
+npx margincode@latest install
 ```
 
+That connects Claude Code. For others, name every agent you use at the end of the line:
+`--for claude --for cursor --for codex`.
 Then restart your agent and ask it: *what do you remember about this project?* Day one is not empty: the
 memory starts with notes from your `CLAUDE.md`, `AGENTS.md`, Cursor rules and git history. To look yourself:
 `av search retry`, or the dashboard at `http://localhost:7420/ui`.
@@ -48,6 +49,11 @@ Free, open source, no account, no Docker. **What it puts on your machine:** thre
 `~/.local/bin`, a daemon on `127.0.0.1:7420` with its own Postgres (data in `~/.margincode`), and av's entries
 in each agent's settings. `av uninstall` takes those entries out again, and
 [the rest is a few deletes](https://github.com/margincode-dev/open-margincode/blob/main/docs/install.md#uninstall).
+
+**Before you install:** the notes are in that database, not in git, so a teammate sees them only on a daemon you
+share. The programs are not signed and nobody outside has audited them. The daemon asks for no password unless you
+set `AV_TOKEN`: without one, any program on your computer can read and change the notes
+([every file and address](https://github.com/margincode-dev/open-margincode/blob/main/docs/what-it-does-on-your-computer.md)).
 
 <details>
 <summary><b>As a Claude Code or Hermes Agent plugin</b></summary>
@@ -112,7 +118,7 @@ examples/wrong-note/run.sh   # a wrong note is corrected for the next agent
 2. **The next agent gets a brief, not a re-read.** At session start each agent receives a small
    pack built from those notes, cut to a token budget (800 tokens by default). It is
    deterministic: no model call, no extra spend.
-3. **Memory stays right as it grows.** Agents correct a wrong note with `av record --supersedes`,
+3. **A wrong note can be replaced.** Agents correct one with `av record --supersedes`,
    and an optional *dream* pass gives old records a second look.
 
 ## What you get
@@ -124,7 +130,7 @@ examples/wrong-note/run.sh   # a wrong note is corrected for the next agent
 | ✂️ **Token-budgeted briefs** | The context each agent gets is small, ranked and repeatable. |
 | 📋 **One backlog for all agents** | Optional tasks, each in its own [jj](https://github.com/jj-vcs/jj) workspace; another agent reviews and merges. |
 | 🔍 **Memory on pull requests** | `av pr-check` comments what memory says about the files a PR touches, dead ends first ([workflow](https://github.com/margincode-dev/open-margincode/blob/main/integrations/github/README.md#memory-on-any-pull-request-av-pr-check)). |
-| 🛡️ **Guarded against bad notes** | A record that tries to steer other agents is held for a person ([what to do](https://github.com/margincode-dev/open-margincode/blob/main/docs/poisoned-note.md)). |
+| 🛡️ **Screened for bad notes** | A record that looks like an order to other agents is held for a person. It is a screen, not a guarantee: a false note that sounds plausible passes, and an agent with a shell can release a held one ([what to do](https://github.com/margincode-dev/open-margincode/blob/main/docs/poisoned-note.md)). |
 | 📦 **Your data, open format** | `av export` writes every record as [documented NDJSON](https://github.com/margincode-dev/open-margincode/blob/main/docs/record-format.md). `av import FILE` reads them back in on another computer, and `av import claude-mem` brings claude-mem notes in. |
 | 📊 **A dashboard** | Watch your agents at `http://localhost:7420/ui`. |
 
@@ -143,7 +149,7 @@ Everything (repositories, tasks, records, briefs) stays in the local daemon on `
 and its Postgres, unless you connect a project to a server elsewhere (`av login`, `av start`,
 `av send`): then its notes go there, its code if you send it, and what the page below lists. **No telemetry.** The installers contact GitHub, for the
 archive and its checksum. Before that, npx gets the installer from npm's registry, and
-`open.margincode.dev/install.sh` sends you to the script on GitHub. Margincode never sees your model keys.
+`open.margincode.dev/install.sh` sends you to the script on GitHub. This edition never sees your model keys.
 Every file it changes, every address it contacts and how to check both:
 [What Margincode does on your computer](https://github.com/margincode-dev/open-margincode/blob/main/docs/what-it-does-on-your-computer.md).
 
@@ -230,7 +236,8 @@ after an install can be Margincode's own CLI rather than this package.
 
 - It downloads the release archive and its `.sha256` from this repository's GitHub releases, and
   nothing else: no GitHub API call, no telemetry. The release is `release/<package version>`, so a
-  given package version always installs the same binaries; `--version TAG` or
+  given package version installs that release's binaries (a maintainer can rebuild a release's files,
+  which changes their checksums); `--version TAG` or
   `MARGINCODE_VERSION` picks another.
 - It checks the archive's SHA-256 before unpacking it; on a mismatch nothing is installed.
 - It copies `margincode`, `av` and `margincode-daemon` (the same binaries the script installs)
@@ -3832,8 +3839,8 @@ its runner sets `AV_TRUST_CHECKS=1` inside the cell.
 
 ### Keys in records
 
-A record cannot be edited or deleted, and every agent on the daemon reads it (packs, search,
-`av notes`, the dashboard). So the daemon refuses, with `400`, a record whose text looks like it
+A record cannot be edited, comes out only with `av remove`, and every agent on the daemon
+reads it (packs, search, `av notes`, the dashboard). So the daemon refuses, with `400`, a record whose text looks like it
 holds a credential: its summary, body, or an anchor's path or symbol. The same check covers a
 task's title and goal, a backlog item's title, goal and `why`, a target's title and detail
 (`av target add`, `POST /v1/targets`), a review's findings, a revert's reason, a question and a
@@ -5074,6 +5081,8 @@ Homebrew, Scoop, Windows and Docker: see [Uninstall](https://github.com/marginco
   code, but we haven't watched them the same way.
 - **It runs as you.** Like any program you start, it could read what you can read. The list above is what it
   does, not what your system prevents.
+- **The port on your computer has no password** unless you set `AV_TOKEN`. Without one, any program or user on
+  this computer can read and change the memory. Web pages of other sites are refused.
 - **The memory is not encrypted** in `~/.margincode`. Anyone who can read your home folder can read it.
 
 Found something that doesn't match this page? That is a bug: tell us the way

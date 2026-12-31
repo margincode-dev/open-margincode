@@ -77,7 +77,8 @@ after an install can be Margincode's own CLI rather than this package.
 
 - It downloads the release archive and its `.sha256` from this repository's GitHub releases, and
   nothing else: no GitHub API call, no telemetry. The release is `release/<package version>`, so a
-  given package version always installs the same binaries; `--version TAG` or
+  given package version installs that release's binaries (a maintainer can rebuild a release's files,
+  which changes their checksums); `--version TAG` or
   `MARGINCODE_VERSION` picks another.
 - It checks the archive's SHA-256 before unpacking it; on a mismatch nothing is installed.
 - It copies `margincode`, `av` and `margincode-daemon` (the same binaries the script installs)

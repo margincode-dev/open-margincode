@@ -117,7 +117,7 @@ Flash for about $0.03; it shows the loop working, not token savings. What change
 
 **Ask Claude to set it up**: `claude plugin marketplace add margincode-dev/open-margincode`, then `claude plugin
 install margincode@margincode`, then say *"set up Margincode for this repo"* (`/margincode:setup`; `/margincode:team`
-for several agents, `/margincode:doctor` when something is broken; without the plugin, `av doctor`). The plugin, in
+for several agents, `/margincode:learn` for [notes from old conversations](#notes-from-old-conversations), `/margincode:doctor` when something is broken; without the plugin, `av doctor`). The plugin, in
 `integrations/claude-code/plugin/`, carries the skills, Claude Code's four av hooks
 (`hooks/hooks.json`) and the `av` MCP server (`.mcp.json`; for Margincode Cloud, give it your
 organisation's address and a member token when Claude Code asks); setup installs the binaries and runs `av init --claude-plugin`, which
@@ -2693,6 +2693,24 @@ The route is `POST /v1/repos/{name}/import/notes` with `{"source": "claude-mem",
 a body is kept to 8,000 characters and the first 100 of each path list are looked at; behind the
 token like every route). It answers `{imported, already, refused: [{key, reason}], unanchored,
 task}`.
+
+### Notes from old conversations
+
+`/margincode:learn`, a skill of the Claude Code plugin, looks through the conversations Claude Code keeps of this
+project on this computer (a git repository, its worktrees included; `~/.claude/projects`, 30 days by default) and proposes at most 8 notes: corrections you
+made more than once, dead ends, decisions with their reason. Nothing runs until you ask for it.
+
+- **The cost first.** It counts the conversations without reading them to Claude, names the tokens, and waits
+  for your yes. It reads the newest 10 conversations and at most 60,000 characters (about 15,000 tokens in English, more in other scripts); checking
+  the notes against the code comes on top, roughly 10,000 to 20,000 (an estimate). More only when you ask.
+- **What Claude gets to read.** A script, `conversations.py`, takes your messages and the agent's last words before
+  each. It leaves out what tools printed, subagents' work and `<private>` text, and takes out what looks like a key,
+  a password or an email address. That goes by the words' shape, so it can miss one. The script needs `python3`, writes
+  no file and opens no connection; what it prints goes to Claude, as the conversation did.
+- **Checked against the code.** A note the code no longer bears out is dropped, and so is one `av search` finds already.
+  When a decision changed later, the last word counts.
+- **You pick.** Every note is shown whole, with when it was said and the line that shows it still holds. Only the ones
+  you pick are saved, with `av record`. Claude is told to propose nothing about a person and nothing secret.
 
 ### Export (`av export`)
 

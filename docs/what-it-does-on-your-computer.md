@@ -59,6 +59,11 @@ changed by `av`. When a server on another machine holds the project, a task's co
 **What it reads.** Your repository's committed files and its commit messages. Files git ignores, such as
 `.env`, are not copied. If your agent starts a task, its changes in that task's folder are saved too.
 
+**Your old conversations, only when you ask.** `/margincode:learn` in the Claude Code plugin looks through the
+conversations Claude Code keeps of this project in `~/.claude/projects`. A script prints your messages and the agent's
+last words before each to Claude, without what looks like a key, a password or an email address (by their shape, so it
+can miss one). It keeps no copy. Only the notes you pick are saved.
+
 **What its hooks see.** Your agent runs `av` when a session starts, when it opens or edits a file, when
 it finishes, and when the session ends. `av` then learns which file it was. Claude Code and Codex also run it when
 you send a message: outside a task, `av` looks for notes about the message's first 2,000 characters, and keeps none

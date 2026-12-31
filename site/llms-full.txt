@@ -2816,6 +2816,24 @@ a body is kept to 8,000 characters and the first 100 of each path list are looke
 token like every route). It answers `{imported, already, refused: [{key, reason}], unanchored,
 task}`.
 
+### Notes from old conversations
+
+`/margincode:learn`, a skill of the Claude Code plugin, looks through the conversations Claude Code keeps of this
+project on this computer (a git repository, its worktrees included; `~/.claude/projects`, 30 days by default) and proposes at most 8 notes: corrections you
+made more than once, dead ends, decisions with their reason. Nothing runs until you ask for it.
+
+- **The cost first.** It counts the conversations without reading them to Claude, names the tokens, and waits
+  for your yes. It reads the newest 10 conversations and at most 60,000 characters (about 15,000 tokens in English, more in other scripts); checking
+  the notes against the code comes on top, roughly 10,000 to 20,000 (an estimate). More only when you ask.
+- **What Claude gets to read.** A script, `conversations.py`, takes your messages and the agent's last words before
+  each. It leaves out what tools printed, subagents' work and `<private>` text, and takes out what looks like a key,
+  a password or an email address. That goes by the words' shape, so it can miss one. The script needs `python3`, writes
+  no file and opens no connection; what it prints goes to Claude, as the conversation did.
+- **Checked against the code.** A note the code no longer bears out is dropped, and so is one `av search` finds already.
+  When a decision changed later, the last word counts.
+- **You pick.** Every note is shown whole, with when it was said and the line that shows it still holds. Only the ones
+  you pick are saved, with `av record`. Claude is told to propose nothing about a person and nothing secret.
+
 ### Export (`av export`)
 
 `av export` writes every record of a repository (every task, the holding tasks without a
@@ -4951,6 +4969,11 @@ changed by `av`. When a server on another machine holds the project, a task's co
 
 **What it reads.** Your repository's committed files and its commit messages. Files git ignores, such as
 `.env`, are not copied. If your agent starts a task, its changes in that task's folder are saved too.
+
+**Your old conversations, only when you ask.** `/margincode:learn` in the Claude Code plugin looks through the
+conversations Claude Code keeps of this project in `~/.claude/projects`. A script prints your messages and the agent's
+last words before each to Claude, without what looks like a key, a password or an email address (by their shape, so it
+can miss one). It keeps no copy. Only the notes you pick are saved.
 
 **What its hooks see.** Your agent runs `av` when a session starts, when it opens or edits a file, when
 it finishes, and when the session ends. `av` then learns which file it was. Claude Code and Codex also run it when

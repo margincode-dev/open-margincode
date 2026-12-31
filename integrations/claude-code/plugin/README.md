@@ -24,6 +24,9 @@ another computer.
 - *"What did earlier agents record about this file? Were there dead ends?"*
 - *"Record that we chose exponential backoff because the API bans clients that retry at once."*
 
+`/margincode:learn` starts you with notes from your old Claude Code conversations of this project: what you had to
+say more than once, what was decided, what did not work. It says first what the reading costs (about 15,000
+tokens of your Claude plan for English, plus the check against the code), and saves only the notes you pick.
 `/margincode:team` lets several agents share one backlog and review each other's work.
 `/margincode:doctor` finds and fixes a setup that is not working.
 
@@ -49,6 +52,10 @@ answer. The plugin also connects the `av` MCP server, at `http://127.0.0.1:7420`
 another address.
 
 ## Your data
+
+`/margincode:learn` reads the conversations Claude Code keeps on this computer, only when you ask for it. Before
+Claude sees them, a script takes out what tools printed and what looks like a key, a password or an email
+address.
 
 Notes, briefs and Margincode's copy of the repository stay in the daemon on your machine. There is no
 account and no telemetry, and Margincode never sees your model keys. If you set the server address to a

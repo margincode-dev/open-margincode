@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Start with notes from your old conversations.** `/margincode:learn` in the Claude Code plugin (0.4.0) looks through
+  what you and Claude said about this project before, and proposes up to 8 notes: what you had to say more than
+  once, what was decided and why, what did not work. It says the cost in tokens first, checks each note against the
+  code as it is now, and saves only the ones you pick.
 - **Build on another agent's finished work before it is merged.** When two agents change the same lines and one has
   handed in, the other can settle the clash at once: `av sync --onto TASK` puts its task on top of that version, and it
   then merges after it. The warnings name the command, and a hand-in that would conflict with a task in review is

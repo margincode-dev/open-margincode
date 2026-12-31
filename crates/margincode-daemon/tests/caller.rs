@@ -25,8 +25,9 @@ impl CallerResolver for HeaderKey {
 }
 
 /// Notes every question with its caller; only the caller `mallory` may act as `mallory` or
-/// write the profile `mallory`, and only the caller `admin` changes a repository's settings,
-/// reads its held records (an export without them is anyone's) or lists its sessions.
+/// write the profile `mallory`, the caller `eve` moves no main, and only the caller `admin` changes
+/// a repository's settings, reads its held records (an export without them is anyone's) or lists
+/// its sessions.
 #[derive(Default)]
 struct Seen(Mutex<Vec<(String, Option<String>)>>);
 
@@ -90,6 +91,11 @@ impl MergeGuard for Seen {
             && caller.is_none_or(|c| c.id != "mallory")
         {
             return Err("this caller may not act as mallory".into());
+        }
+        if let Guarded::Merge { .. } = action
+            && caller.is_some_and(|c| c.id == "eve")
+        {
+            return Err("eve moves no main".into());
         }
         if let Guarded::ProfileWrite {
             agent: "mallory", ..
@@ -400,6 +406,116 @@ async fn the_guard_can_refuse_a_caller_acting_as_an_agent() {
     let (status, body) = start_as(&e, "mallory", "mallory").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(seen.saw("act as mallory", Some("mallory")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_on_a_task_names_only_an_agent_its_caller_may_act_as() {
+    let (e, _) = guarded(true).await;
+    let (status, t) = start_as(&e, "mallory", "mallory").await;
+    assert_eq!(status, StatusCode::OK, "{t}");
+    edit_greeter(&e, &t);
+    let task = format!("/v1/tasks/{}", id(&t));
+    let note = json!({"kind": "note", "summary": "greets by name", "agent": "mallory"});
+    let writes = [
+        ("records", note.clone()),
+        (
+            "validate",
+            json!({"agent": "mallory", "command": "pytest", "exit_code": 0}),
+        ),
+        (
+            "questions",
+            json!({"agent": "mallory", "question": "Which greeting?", "options": ["hi", "hello"],
+                   "recommended": "hi", "why": "short", "depends": "the greeter",
+                   "undo": "workspace"}),
+        ),
+        ("submit", json!({"agent": "mallory", "records": [note]})),
+        (
+            "handoff",
+            json!({"agent": "mallory", "done": "the greeter", "remaining": "tests"}),
+        ),
+        ("abandon", json!({"agent": "mallory"})),
+    ];
+    for (route, body) in &writes {
+        let (status, answer) =
+            as_key(&e, "eve", "POST", &format!("{task}/{route}"), body.clone()).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{route}: {answer}"
+        );
+        assert_eq!(
+            answer["error"],
+            "not allowed now: cannot act as mallory: this caller may not act as mallory",
+            "{route}"
+        );
+    }
+    let (_, now) = call(&e.app, "GET", &task, None).await;
+    assert_eq!(now["task"]["status"], "open", "{now}");
+    let (_, kept) = call(&e.app, "GET", &format!("{task}/records"), None).await;
+    let kinds: Vec<_> = kept["records"].as_array().unwrap().iter().collect();
+    assert_eq!(kinds.len(), 1, "the intent alone: {kept}");
+
+    for route in ["records", "abandon"] {
+        let body = writes.iter().find(|(r, _)| *r == route).unwrap().1.clone();
+        let (status, answer) =
+            as_key(&e, "mallory", "POST", &format!("{task}/{route}"), body).await;
+        assert_eq!(status, StatusCode::OK, "{route}: {answer}");
+    }
+}
+
+/// A patch sent to a task names no agent: it is asked for as the task's owner.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checkouts_patch_is_a_write_as_the_tasks_owner() {
+    let (e, _) = guarded(true).await;
+    let (status, t) = start_as(&e, "mallory", "mallory").await;
+    assert_eq!(status, StatusCode::OK, "{t}");
+    let task = format!("/v1/tasks/{}", id(&t));
+    let (_, now) = call(&e.app, "GET", &task, None).await;
+    let base = now["task"]["head_change"].as_str().unwrap().to_owned();
+    let path = format!("{task}/checkpoint?base={base}");
+    let patch = "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n\
+                 +++ b/new.txt\n@@ -0,0 +1 @@\n+hello\n";
+    for (key, want) in [
+        ("eve", StatusCode::UNPROCESSABLE_ENTITY),
+        ("mallory", StatusCode::OK),
+    ] {
+        let req = Request::builder()
+            .method("POST")
+            .uri(&path)
+            .header(KEY, key)
+            .body(Body::from(patch))
+            .unwrap();
+        let answer = e.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(answer.status(), want, "{key}");
+        let (_, now) = call(&e.app, "GET", &task, None).await;
+        let moved = now["task"]["head_change"] != json!(base);
+        assert_eq!(moved, want == StatusCode::OK, "{key}: {now}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_guard_is_asked_before_a_merge_is_taken_out_of_main() {
+    let (e, _) = guarded(true).await;
+    for route in ["revert", "undo"] {
+        let t = start_task(&e, &format!("Greet, then {route}")).await;
+        edit_greeter(&e, &t);
+        merge_task(&e, &t, "app/greeter.py").await;
+        let task = format!("/v1/tasks/{}", id(&t));
+        let by = json!({"agent": "merger"});
+
+        let (status, body) =
+            as_key(&e, "eve", "POST", &format!("{task}/{route}"), by.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(
+            body["error"],
+            format!("not allowed now: cannot {route}: eve moves no main")
+        );
+        let (_, now) = call(&e.app, "GET", &task, None).await;
+        assert_eq!(now["task"]["status"], "merged", "{now}");
+
+        let (status, body) = as_key(&e, "merger", "POST", &format!("{task}/{route}"), by).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

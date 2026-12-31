@@ -113,6 +113,9 @@ pub fn is_indexable(path: &str) -> bool {
     Lang::for_path(path).is_some()
 }
 
+/// How deep symbols are looked for in nested classes, impls and modules. People's code nests a few.
+const MAX_NESTING: usize = 64;
+
 /// Extracts symbols from one file. Unknown extensions, binary / non-UTF8 files, files over
 /// `MAX_FILE_BYTES` and files that are mostly syntax errors yield `Ok(vec![])`, never an error.
 pub fn extract(path: &str, bytes: &[u8]) -> Result<Vec<Symbol>> {
@@ -140,6 +143,7 @@ pub fn extract(path: &str, bytes: &[u8]) -> Result<Vec<Symbol>> {
         src: bytes,
         path,
         lang,
+        depth: 0,
         out: vec![],
     };
     match lang {
@@ -150,22 +154,26 @@ pub fn extract(path: &str, bytes: &[u8]) -> Result<Vec<Symbol>> {
     Ok(w.out)
 }
 
-/// Bytes covered by outermost ERROR / MISSING nodes.
-fn error_bytes(node: Node) -> usize {
-    if node.is_error() || node.is_missing() {
-        return node.end_byte() - node.start_byte();
+/// Bytes covered by outermost ERROR / MISSING nodes. A list of what is left, as in `collect_refs`.
+fn error_bytes(root: Node) -> usize {
+    let (mut bytes, mut left) = (0, vec![root]);
+    while let Some(node) = left.pop() {
+        if node.is_error() || node.is_missing() {
+            bytes += node.end_byte() - node.start_byte();
+        } else if node.has_error() {
+            let mut cursor = node.walk();
+            left.extend(node.children(&mut cursor));
+        }
     }
-    if !node.has_error() {
-        return 0;
-    }
-    let mut cursor = node.walk();
-    node.children(&mut cursor).map(error_bytes).sum()
+    bytes
 }
 
 struct Walker<'a> {
     src: &'a [u8],
     path: &'a str,
     lang: Lang,
+    /// How many classes, impls and modules the walk is in.
+    depth: usize,
     out: Vec<Symbol>,
 }
 
@@ -219,16 +227,19 @@ impl<'a> Walker<'a> {
         });
     }
 
-    fn collect_refs(&self, node: Node, until: usize, out: &mut BTreeSet<String>) {
-        if node.start_byte() >= until {
-            return;
-        }
-        if self.lang.ref_kinds().contains(&node.kind()) {
-            out.insert(self.text(node).to_owned());
-        }
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            self.collect_refs(child, until, out);
+    /// Not recursive: a sum of 5,000 terms is a tree 5,000 deep, and a thread that runs out of
+    /// stack ends the whole process.
+    fn collect_refs(&self, root: Node, until: usize, out: &mut BTreeSet<String>) {
+        let mut left = vec![root];
+        while let Some(node) = left.pop() {
+            if node.start_byte() >= until {
+                continue;
+            }
+            if self.lang.ref_kinds().contains(&node.kind()) {
+                out.insert(self.text(node).to_owned());
+            }
+            let mut cursor = node.walk();
+            left.extend(node.children(&mut cursor));
         }
     }
 
@@ -285,6 +296,15 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// The members of a class, impl or module, found by `walk`; none below `MAX_NESTING`.
+    fn nested(&mut self, walk: impl FnOnce(&mut Self)) {
+        if self.depth < MAX_NESTING {
+            self.depth += 1;
+            walk(self);
+            self.depth -= 1;
+        }
+    }
+
     fn py_block(&mut self, parent: Node, prefix: &str, in_class: bool) {
         let mut cursor = parent.walk();
         let children: Vec<Node> = parent.named_children(&mut cursor).collect();
@@ -327,7 +347,7 @@ impl<'a> Walker<'a> {
                 if let Some(q) = self.push_container(node, prefix)
                     && let Some(body) = node.child_by_field_name("body")
                 {
-                    self.py_block(body, &q, true);
+                    self.nested(|w| w.py_block(body, &q, true));
                 }
             }
             _ => {}
@@ -339,7 +359,7 @@ impl<'a> Walker<'a> {
         let children: Vec<Node> = parent.named_children(&mut cursor).collect();
         for child in children {
             match child.kind() {
-                "export_statement" => self.ts_block(child, prefix),
+                "export_statement" => self.nested(|w| w.ts_block(child, prefix)),
                 "function_declaration" | "generator_function_declaration" => {
                     self.push_callable(child, prefix, SymbolKind::Function)
                 }
@@ -472,7 +492,7 @@ impl<'a> Walker<'a> {
                     if let Some(q) = self.push_container(child, prefix)
                         && let Some(body) = child.child_by_field_name("body")
                     {
-                        self.rs_block(body, &q);
+                        self.nested(|w| w.rs_block(body, &q));
                     }
                 }
                 "impl_item" => {
@@ -481,12 +501,12 @@ impl<'a> Walker<'a> {
                     };
                     let name = self.rs_type_name(ty).to_owned();
                     if let Some(body) = child.child_by_field_name("body") {
-                        self.rs_block(body, &name);
+                        self.nested(|w| w.rs_block(body, &name));
                     }
                 }
                 "mod_item" => {
                     if let Some(body) = child.child_by_field_name("body") {
-                        self.rs_block(body, prefix);
+                        self.nested(|w| w.rs_block(body, prefix));
                     }
                 }
                 _ => {}

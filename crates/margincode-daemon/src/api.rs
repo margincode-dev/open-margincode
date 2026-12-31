@@ -973,6 +973,8 @@ async fn checkpoint(
     let task = st.store.get_task(task_id(id)).await?;
     fence(&st, &task, &headers).await?;
     if let Some(base) = q.base.as_deref().filter(|b| !b.trim().is_empty()) {
+        // it names no agent: its files become the work of the task's own
+        st.may_act_as(&task.owner_agent).await?;
         return crate::remote::checkpoint(&st, task, base, &body).await;
     }
     let (head, changed, warnings) = snapshot_and_index(&st, &task).await?;
@@ -1376,6 +1378,7 @@ async fn add_record(
     Json(mut b): Json<RecordBody>,
 ) -> ApiResult<Value> {
     st.own_name(&mut b.agent).await?;
+    st.may_act_as(&b.agent).await?;
     refuse_question(b.kind)?;
     margincode_core::check_draft(b.draft, b.kind, b.supersedes.is_some())?;
     let _guard = st.lock_task(task_id(id)).await;

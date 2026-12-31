@@ -123,6 +123,12 @@ edit a file with nothing uncommitted, a mark that says so goes with the file's p
   tool sends it holds half an emoji.
 - **A file in the place of a folder stays in the task.** When a folder had a conflict after a sync and the agent
   settled it by putting one file there, the task went on without that file, and nobody was told.
+- **Very deep files are indexed.** A file with an expression of thousands of terms, or with thousands of nested
+  modules, no longer ends the daemon.
+- **One odd entry no longer stops the rest.** A question with a hidden character in it can be asked and read, and a
+  task that waits with a very long list of names to reserve no longer keeps `av next` from answering.
+- **A server that decides who may do what is asked about more.** Undo, revert, a checkout's patch and more writes on a
+  task go through the same check as a merge. Nothing changes for `av`'s own server on your computer.
 
 ## 0.0.17 (2026-12-28)
 

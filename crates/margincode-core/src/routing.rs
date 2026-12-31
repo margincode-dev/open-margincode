@@ -329,8 +329,10 @@ pub fn rank(item: &BacklogItem, profiles: &[Profile]) -> Vec<String> {
 }
 
 fn reserved_for(item: &BacklogItem, ranked: &[String], now: DateTime<Utc>) -> Option<String> {
-    let open = item.created_at + Duration::seconds(item.reserve_secs.max(0));
-    if now >= open {
+    // a reserve of more seconds than a date holds never ends
+    let open = Duration::try_seconds(item.reserve_secs.max(0))
+        .and_then(|reserve| item.created_at.checked_add_signed(reserve));
+    if open.is_some_and(|open| now >= open) {
         return None;
     }
     ranked.first().cloned()
@@ -459,6 +461,17 @@ mod tests {
         assert_eq!(rank(&item(1, &["image"]), &p), ["grok"]);
         assert_eq!(rank(&item(1, &["math"]), &p), ["codex"]);
         assert_eq!(rank(&item(1, &["code"]), &p), ["claude", "muse", "codex"]);
+    }
+
+    #[test]
+    fn a_reserve_longer_than_a_date_holds_never_ends() {
+        let p = profiles();
+        let mut it = item(1, &["code"]);
+        for reserve_secs in [i64::MAX, i64::MAX / 1000, 10_000_000_000_000] {
+            it.reserve_secs = reserve_secs;
+            assert!(eligible("claude", &it, &p, t0()));
+            assert!(!eligible("codex", &it, &p, t0() + Duration::days(1000)));
+        }
     }
 
     #[test]

@@ -201,6 +201,31 @@ async fn a_question_is_checked_before_anything_is_written() {
     );
 }
 
+/// The question is kept as JSON in its record's body, where the store sees a hidden character
+/// only as an escape; and Postgres reads no JSON that has a NUL.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_keeps_no_hidden_characters() {
+    let e = env().await;
+    let t = start_task(&e, "Cache greetings").await;
+    let mut body = question("outside");
+    body["question"] = json!("Which\u{0} store?");
+    body["options"] = json!(["Postgres\u{0}", "SQLite\u{1b}"]);
+    body["why"] = json!("the file starts with a\u{0}b");
+    body["depends"] = json!("the\u{202e} schema");
+    body["state"] = json!({"done": "\u{0}none", "remaining": "all\u{7f}"});
+    let (status, q) = ask(&e, &t, body).await;
+    assert_eq!(status, StatusCode::OK, "{q}");
+    let all = records(&e, &t).await;
+    let asked = all.iter().find(|r| r["kind"] == "question").unwrap();
+    assert_eq!(asked["summary"], "Which store?");
+    let kept = asked["body"].as_str().unwrap();
+    assert!(
+        !kept.contains("\\u") && !kept.contains('\u{202e}'),
+        "{kept}"
+    );
+    assert!(kept.contains("the file starts with ab"), "{kept}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fourth_open_question_waits_for_an_answer_or_a_withdrawal() {
     let e = env().await;

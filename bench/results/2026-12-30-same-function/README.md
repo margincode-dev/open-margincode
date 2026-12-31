@@ -30,7 +30,8 @@ Its control, two jobs in different functions of one file, was good in 2 of 2 on 
 - **It costs time.** The median agent took 21 seconds with Margincode and 12.5 without in round 3 (20 and 12 in round 2), and read about 3,700 more characters.
 - Small invented Python projects, jobs of under a minute, one model, one try for each project and side in rounds 2 and 3.
 - The agents were Claude subagents working through a script that calls av's real hooks. They were not Claude Code sessions.
-- **Our script had two faults in round 2**, both repaired before round 3. When an agent sent two edits in one call, the script left conflict marks in the file, on every side; those agents rewrote the file before they handed in.
+- **Our script had two faults in round 2**, both repaired before round 3. When an agent sent two edits in one call, the script left conflict marks in the file.
+  The logs show such marks for three of Margincode's agents. For the other sides they don't record what was in the file, so we can't say from them how often it happened there.
   And some failed test runs printed the path of a hidden test. The agents who mentioned it said they did not open it, and no log shows that anyone did.
 - Margincode's warnings were tuned in December on three projects of this kind.
 - This is the free edition, release 0.0.17. It says nothing about Margincode Cloud.

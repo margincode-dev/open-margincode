@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use crate::agents::{self, Agent};
 use crate::client::{CliError, Client, Result, VERSION, older};
 use crate::ready::is_opencode_1;
-use crate::start::find;
+use crate::send::Project;
+use crate::start::{self, find};
 
 /// First start may unpack Postgres and run initdb.
 const UP_TIMEOUT: Duration = Duration::from_secs(180);
@@ -929,12 +930,21 @@ fn add_repo(
                  again",
             ));
         }
-        client
-            .post(
-                "/v1/repos",
-                &json!({"name": name, "git_source": source, "wait": false}),
-            )
-            .map_err(|e| crate::with_msys_hint(e, &source))?;
+        let added = client.post(
+            "/v1/repos",
+            &json!({"name": name, "git_source": source, "wait": false}),
+        );
+        match added {
+            Err(CliError::Api {
+                status: 400,
+                message,
+                ..
+            }) if from_here && message.contains("on the daemon's side") => {
+                send_instead(client, url, &root, &name)?;
+                return Ok(name);
+            }
+            added => added.map_err(|e| crate::with_msys_hint(e, &source))?,
+        };
         let r = crate::wait_import(client, &name)?;
         println!(
             "repo {name} added from {source} (main {}, {} files indexed)",
@@ -948,6 +958,31 @@ fn add_repo(
         );
     }
     Ok(name)
+}
+
+/// The daemon at this computer's address cannot read `root`: it runs in Docker, or as another
+/// user. So the project is sent to it, once a person says yes: behind that address may also be a
+/// tunnel to another machine.
+fn send_instead(client: &Client, url: &str, root: &Path, name: &str) -> Result<()> {
+    let project = Project::here(Some(name), false)?;
+    let question = format!(
+        "The server at {url} cannot read this folder: it runs in Docker, or as another user.\n\
+         Send it {}, with the whole history and its authors' names and email addresses?",
+        project.contents()
+    );
+    if !start::can_ask() || !start::yes(&question)? {
+        let named = if name == folder_name(root) {
+            String::new()
+        } else {
+            format!(" --name {name}")
+        };
+        return Err(local(format!(
+            "nothing was sent, and the server at {url} cannot read this folder. To send it the \
+             project, run `av send{named}`, then `av init{named}`"
+        )));
+    }
+    println!("{}", crate::send::send(client, &project, false)?);
+    Ok(())
 }
 
 pub fn git_root() -> Result<PathBuf> {

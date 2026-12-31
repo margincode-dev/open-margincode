@@ -6,11 +6,38 @@
   handed in, the other can settle the clash at once: `av sync --onto TASK` puts its task on top of that version, and it
   then merges after it. The warnings name the command, and a hand-in that would conflict with a task in review is
   refused once with it. A plain `av sync` keeps the task there; `av sync --onto main` leaves it. One new column in the
-  database, added by itself at the start; after that, 0.0.19 and older no longer start on the same data.
+  database, added by itself at the start; after that, 0.0.20 and older no longer start on the same data.
+- **The plugin for Claude's plugin directory works on its own.** `margincode-memory` 0.2.0 keeps decisions and dead ends
+  in one file of your project, `MARGIN.md`, and checks them against the code. It no longer uses or sets up `av`: the
+  directory refuses a plugin that leads to a server it does not declare.
+
+## 0.0.20 (2026-12-31)
+
+A small release with one more security fix: please update every computer and server that runs `av`. After the update run
+`av up`, as always. Your notes stay, and there is no change to the database.
+
+- **A task's files are read apart from the project's store.** A link put in a task's directory while `av` takes a
+  checkpoint or applies a patch can no longer bring in what the store holds of another task (Linux 5.19 and later).
+- **`av init` works beside a server in Docker.** A server in a container, or of another user, cannot read your
+  project's folder, and `av init` stopped with an error. It now says so and asks whether to send the project there,
+  as `av send` does. Without a terminal it sends nothing and names the commands to run.
+- **A server without a project says what to do.** Every MCP tool of a new, empty server on your computer now answers
+  with the line that sets up a project, `npx margincode@latest install`, instead of `not found`.
+- **The first brief says where the notes from git are.** In a project whose commits don't say why, a new session
+  was told that nothing is learned yet, right after `av init` had counted its notes. The line now names
+  `av search WORDS`.
+- **A place to ask.** The installers end with the address of our Discussions, and the README links the post for the
+  first ten people who try `av` for a week.
 - **Margincode in the MCP directories.** Each release is now published to the official MCP Registry as
   `io.github.margincode-dev/open-margincode`, and Gemini CLI can install the `av` tools as an extension:
   `gemini extensions install https://github.com/margincode-dev/open-margincode`.
   A Cursor plugin (`integrations/cursor/plugin`) sets Margincode up when you ask the agent to.
+- **The Claude Code plugin says all it does.** Its README names the note lookup when you send a message, the draft
+  note, the check for leftovers, the wait for a next task and what goes to a server, and `/margincode:setup` no
+  longer offers to star the project.
+- **A small plugin for Claude's plugin directory.** `integrations/claude-code/directory-plugin` (`margincode-memory`) has
+  two skills, one that looks notes up and records them and one that helps set Margincode up. It has no hooks and no
+  server of its own, as that directory asks. The full plugin stays as it is.
 
 ## 0.0.19 (2026-12-31)
 

@@ -42,6 +42,8 @@ Then restart your agent and ask it: *what do you remember about this project?* D
 memory starts with notes from your `CLAUDE.md`, `AGENTS.md`, Cursor rules and git history. To look yourself:
 `av search retry`, or the dashboard at `http://localhost:7420/ui`.
 
+**New here?** [Tell us how your first week goes](https://github.com/margincode-dev/open-margincode/discussions/314): the first ten people get an answer within a day.
+
 Free, open source, no account, no Docker. **What it puts on your machine:** three programs in
 `~/.local/bin`, a daemon on `127.0.0.1:7420` with its own Postgres (data in `~/.margincode`), and av's entries
 in each agent's settings. `av uninstall` takes those entries out again, and
@@ -203,7 +205,7 @@ Then point `av` at a daemon. One of:
 
 - **Margincode Cloud:** `av login https://ADDRESS`, with the address in your invitation, then
   `av send` in your repository.
-- **Docker Desktop:** the [Docker](#docker) command below, then `av init` in your repository; see
+- **Docker Desktop:** the [Docker](#docker) command below, then `av send` and `av init` in your repository; see
   "Native av.exe on Windows" in the [reference](https://github.com/margincode-dev/open-margincode/blob/main/docs/reference.md) for the mounts a Windows checkout
   needs.
 - **WSL:** it has a copy of `av` of its own, which this does not touch. Run everything in Linux instead: `curl -fsSL https://open.margincode.dev/install.sh | sh`
@@ -304,7 +306,13 @@ to start. Publish the port wider only with a token.
 The image holds `margincode-daemon`, `margincode` and `av`. With no `AV_DATABASE_URL` the daemon runs
 its own Postgres under `/data/pg` (lite mode); keep `/data` on a volume. The dashboard is at
 `http://localhost:7420/ui`. To use Compose with a separate Postgres and Qdrant, see
-`deploy/docker-compose.yml`. Tags: the release version (e.g. `0.0.19`) and `latest`.
+`deploy/docker-compose.yml`.
+
+Then run `av send` in your repository, and `av init`: the daemon in the container cannot read your folders, so
+the project is sent to it (its default branch, with the history). Later commits follow when an agent session
+starts. From 0.0.20 on `av init` alone will do: it asks whether to send the project.
+
+Tags: the release version (e.g. `0.0.20`) and `latest`.
 
 ## Update
 
@@ -753,7 +761,10 @@ anchored near the task (not marked degraded).
 directory (as an import job it polls, so size is no problem) and wires the named agent CLIs
 (default: Claude Code). `--for mcp-json` also needs `--path FILE`. `--source PATH` imports PATH
 as the daemon sees it instead of this directory's git root: a daemon in Docker reads its own
-mounts, so give it `/import/NAME`. A repo already added is left as it is. When the daemon has a
+mounts, so give it `/import/NAME`. From 0.0.20 on, without `--source`, when a daemon at this computer's address cannot read
+this directory (it runs in Docker, or as another user), `av init` asks at the terminal whether to
+[send it the project](#sending-a-project-av-send); without a terminal it sends nothing and names the two
+commands. A repo already added is left as it is. When the daemon has a
 repo of this folder's name that was imported from another checkout on this machine, one that shares no commit with
 this one, that is another project: `av init` says so and adds this one with the parent folder's
 name in front (`client-b-app`), and until then the hooks and `av` find no project here. Another
@@ -821,7 +832,7 @@ run in the project's folder, checks the way from each agent to the project's not
 line a check, with the repair under each line marked `!!`:
 
 ```text
-av 0.0.19 in /home/ana/shop
+av 0.0.20 in /home/ana/shop
 ok  project shop at https://daemon.example.com: 214 notes (200 from git history), signed in until 2027-03-05
 ok  Claude Code: last got notes 3 hours ago
 !!  Codex: its hooks look for av in /home/ana/.nvm/versions/node/v20.11.0/bin, where it no longer is, so they do nothing
@@ -2470,7 +2481,7 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   takes), superseded ones left out and hidden or disputed ones as in a task's pack. A commit's note is
   one of them only when the commit undid another one (which did not come back) or its message says
   why, and a file it is about is still in the project; `av search` finds the others. With none of all
-  these the pack says `Nothing learned yet`. The 3 newest
+  these the pack says `Nothing learned yet` and names `av search`. The 3 newest
   an agent or a person wrote come first, whatever their kind (not mined notes, imports, rule-file
   notes or drafts, nor a disputed record or one of abandoned or reverted work), and when the list
   of what did not fit is cut, its last line names `av search`. While agents and people have written
@@ -4883,7 +4894,7 @@ changes, every address it contacts, what we can't promise, and how to check each
 - If you sign in to a server, it sends that server what [this list](#if-you-connect-to-margincode-cloud) says.
 - `av uninstall`, `av down` and three deletes remove it.
 
-This describes version 0.0.19. We recorded every file and every connection of version 0.0.14 during real
+This describes version 0.0.20. We recorded every file and every connection of version 0.0.14 during real
 installs, agent sessions, sign-ins and removals on Linux. What is new since then comes from its code and from
 tries of each new part, not from a new recording. We have not recorded macOS or Windows.
 
@@ -4907,7 +4918,7 @@ Your coding agent (Claude Code, Codex and so on) keeps its own connections. Thos
 | Step | Files |
 |---|---|
 | Install | `margincode`, `av` and `margincode-daemon` in `~/.local/bin`, and one line in the start-up file of zsh or bash (`~/.zshrc`, `~/.bashrc` or, on a Mac, bash's login file) when a new terminal would not find `av`. `MARGINCODE_NO_MODIFY_PATH=1` leaves that file alone |
-| `av init` | `~/.margincode` (its database, its log and a copy of your repository's committed files), `~/ws` (where tasks get their own copy of the code), and the settings of the agents you name |
+| `av init` | `~/.margincode` (its database, its log and a copy of your repository's committed files), `~/ws` (where tasks get their own copy of the code), and the settings of the agents you name. From 0.0.20 on, when the server at this computer's address cannot read your folder, because it runs in Docker or as another user, `av init` asks before it sends the project there, as `av send` does |
 | `av start`, with a line from a website you signed in to | the same settings, and, when the line is for a project this computer doesn't have, a new folder with that project and its whole history. Before that it looks for a copy you have (see "Where it looks"). It shows the folder and asks first, and it never writes into a folder that has files in it. When Claude Code is missing, it offers to run Claude Code's own installer (`https://claude.ai/install.sh`, on Windows `https://claude.ai/install.ps1`), and only after your yes. That installer leaves its folder out of the `PATH` on Windows, so `av` then adds `%USERPROFILE%\.local\bin` at the end of your user `PATH`, unless `MARGINCODE_NO_MODIFY_PATH=1`, and says so. `av uninstall` leaves that entry: it is Claude Code's |
 | Working | more in those two folders, and edits your agent makes itself |
 
@@ -4990,7 +5001,7 @@ your computer:
 - in any folder, a request for the list of your workspace's projects, to see whether that folder is one
   of them.
 
-**If you send a project** (`av start` or `av send`), its main branch goes with its whole history: old versions
+**If you send a project** (`av start`, `av send`, or, from 0.0.20 on, a yes to `av init` beside a server in Docker), its main branch goes with its whole history: old versions
 of files, deleted files, and the names and email addresses of the people who made its commits. A password that was
 once committed is in there, so change it first. New commits of that branch follow when a later agent session starts.
 Files git ignores, changes you have not committed and other branches stay here. `av send --stop` ends the sending,

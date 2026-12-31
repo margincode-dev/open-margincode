@@ -12,16 +12,17 @@ fails, stop, show the error and go to "If something fails".
 
 - `git rev-parse --show-toplevel` must succeed: Margincode adds the repository of the current
   directory. If it fails, ask the user which repository to set up.
-- On Linux and macOS, `id -u` must not print `0`: Margincode's own Postgres refuses to run as root.
+- Linux or macOS. Margincode's background program has no Windows build: on Windows, ask the user to
+  open the project from WSL in Cursor, and run every command there.
+- `id -u` must not print `0`: Margincode's own Postgres refuses to run as root.
 
 ## 2. Say what will change, and ask
 
 Tell the user this, and go on only when they agree:
 
 - It contacts npm and GitHub, downloads `margincode`, `av` and `margincode-daemon` from the
-  project's GitHub release, checks their SHA-256 and puts them in `~/.local/bin` (on Windows
-  `%LOCALAPPDATA%\margincode\bin`). If that folder is not on `PATH` on Linux or macOS, it adds it
-  in the shell's start-up file.
+  project's GitHub release, checks their SHA-256 and puts them in `~/.local/bin`. If that folder is not
+  on `PATH`, it adds it in the shell's start-up file.
 - It starts a program in the background on this computer, at `http://localhost:7420`, with its
   data in `~/.margincode`. Tasks get their own copy of the code under `~/ws`. It needs
   no account and sends no telemetry.
@@ -43,7 +44,7 @@ Otherwise:
 npx --yes margincode@latest install --for cursor
 ```
 
-Without Node on Linux or macOS, this installs the same files; then run `av init --for cursor`:
+Without Node, this installs the same files; then run `av init --for cursor`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/margincode-dev/open-margincode/main/scripts/install.sh | sh

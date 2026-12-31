@@ -174,7 +174,8 @@ test("installs the three binaries, runs av init in a git repository and cleans u
   assert.deepEqual(fs.readdirSync(s.tmp), []);
   assert.ok(s.stderr.slice(0, -1).every((l) => l.startsWith("margincode install: ")));
   assert.ok(s.stderr.some((l) => l.includes("is not on PATH")));
-  assert.ok(s.stderr.at(-3).includes("https://github.com/margincode-dev/open-margincode"));
+  assert.match(s.stderr.at(-4), /stuck.*github\.com\/margincode-dev\/open-margincode\/discussions$/);
+  assert.match(s.stderr.at(-3), /a star helps.*github\.com\/margincode-dev\/open-margincode$/);
   assert.equal(s.stderr.at(-1), `\n    export PATH="${s.bin}:$PATH"\n`);
   assert.deepEqual(s.server.requests, [
     `/${TAG}/${archiveName(TAG, ownTarget)}`,

@@ -27,7 +27,9 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.19:** security fixes (update every computer and server), `av show rec:…` prints a note, and a bare
+**New in 0.0.20:** one more security fix (update every computer and server), `av init` works beside a server in Docker,
+and an empty server says how to set up a project.
+**In 0.0.19:** security fixes (update every computer and server), `av show rec:…` prints a note, and a bare
 `av diff` in a task prints its own change.
 **In 0.0.18:** notes about what you ask when you ask it (Claude Code and Codex, with `av`'s server on your
 computer), the project's notes for Grok Build and Gemini CLI, hooks of Cursor and Grok Build on Windows, a session
@@ -646,7 +648,10 @@ anchored near the task (not marked degraded).
 directory (as an import job it polls, so size is no problem) and wires the named agent CLIs
 (default: Claude Code). `--for mcp-json` also needs `--path FILE`. `--source PATH` imports PATH
 as the daemon sees it instead of this directory's git root: a daemon in Docker reads its own
-mounts, so give it `/import/NAME`. A repo already added is left as it is. When the daemon has a
+mounts, so give it `/import/NAME`. From 0.0.20 on, without `--source`, when a daemon at this computer's address cannot read
+this directory (it runs in Docker, or as another user), `av init` asks at the terminal whether to
+[send it the project](#sending-a-project-av-send); without a terminal it sends nothing and names the two
+commands. A repo already added is left as it is. When the daemon has a
 repo of this folder's name that was imported from another checkout on this machine, one that shares no commit with
 this one, that is another project: `av init` says so and adds this one with the parent folder's
 name in front (`client-b-app`), and until then the hooks and `av` find no project here. Another
@@ -714,7 +719,7 @@ run in the project's folder, checks the way from each agent to the project's not
 line a check, with the repair under each line marked `!!`:
 
 ```text
-av 0.0.19 in /home/ana/shop
+av 0.0.20 in /home/ana/shop
 ok  project shop at https://daemon.example.com: 214 notes (200 from git history), signed in until 2027-03-05
 ok  Claude Code: last got notes 3 hours ago
 !!  Codex: its hooks look for av in /home/ana/.nvm/versions/node/v20.11.0/bin, where it no longer is, so they do nothing
@@ -2363,7 +2368,7 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   takes), superseded ones left out and hidden or disputed ones as in a task's pack. A commit's note is
   one of them only when the commit undid another one (which did not come back) or its message says
   why, and a file it is about is still in the project; `av search` finds the others. With none of all
-  these the pack says `Nothing learned yet`. The 3 newest
+  these the pack says `Nothing learned yet` and names `av search`. The 3 newest
   an agent or a person wrote come first, whatever their kind (not mined notes, imports, rule-file
   notes or drafts, nor a disputed record or one of abandoned or reverted work), and when the list
   of what did not fit is cut, its last line names `av search`. While agents and people have written

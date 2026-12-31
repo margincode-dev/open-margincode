@@ -3079,6 +3079,18 @@ fn init_against_a_daemon_on_another_host_needs_no_repo_here() {
         said.contains("--name") && said.contains("--source"),
         "{said}"
     );
+
+    // a path of the other machine that it cannot read: nothing of this one is offered instead
+    let unread = init_as(
+        &d.url,
+        &same,
+        &env,
+        &["init", "--name", "new", "--source", "/not/there"],
+    );
+    assert!(!unread.status.success());
+    let said = err(&unread);
+    assert!(said.contains("on the daemon's side"), "{said}");
+    assert!(!said.contains("av send"), "{said}");
 }
 
 #[test]

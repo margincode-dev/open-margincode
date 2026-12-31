@@ -150,6 +150,74 @@ async fn a_snapshot_follows_no_directory_swapped_for_a_symlink() {
     .await;
 }
 
+/// The repository's store is outside too: it holds the other tasks' work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_takes_no_file_from_the_repositorys_store() {
+    if unconfined() {
+        return;
+    }
+    let env = env().await;
+    let store = env.store.path().join("demo/kept");
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("f.txt"), OUTSIDE).unwrap();
+    race(&env, &store, swap_directory, async |vcs| {
+        snapshot_keeps_out(vcs, "d/f.txt").await
+    })
+    .await;
+}
+
+/// A file written all the time, such as a log, and one replaced all the time, such as a build's
+/// output, fail no snapshot.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_takes_files_that_keep_changing() {
+    let env = env().await;
+    let write = |dir: &Path, _: &Path| {
+        use std::io::Write as _;
+        let mut log = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(dir.join("run.log"))
+            .unwrap();
+        for _ in 0..20 {
+            log.write_all(&[b'x'; 64]).unwrap();
+        }
+        if log.metadata().unwrap().len() > 500_000 {
+            log.set_len(0).unwrap();
+        }
+        // made beside the workspace: jj fails on a file that goes while it looks
+        let made = dir.with_file_name("out.new");
+        std::fs::write(&made, format!("{:?}\n", Instant::now())).unwrap();
+        std::fs::rename(&made, dir.join("out.bin")).unwrap();
+    };
+    race(&env, env.outside.path(), write, async |vcs| {
+        let head = vcs.snapshot("demo", "t1").await.unwrap();
+        vcs.read_file("demo", &head, "run.log").await.is_ok()
+            && vcs.read_file("demo", &head, "out.bin").await.is_ok()
+    })
+    .await;
+}
+
+/// A patch that fits only the outside file never applies: nobody reads its words that way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_patch_reads_nothing_from_the_repositorys_store() {
+    if unconfined() {
+        return;
+    }
+    let env = env().await;
+    let store = env.store.path().join("demo/kept");
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("f.txt"), OUTSIDE).unwrap();
+    let patch = format!(
+        "diff --git a/d/f.txt b/d/f.txt\n--- a/d/f.txt\n+++ b/d/f.txt\n@@ -1 +1,2 @@\n {OUTSIDE}+more\n"
+    );
+    race(&env, &store, swap_directory, async |vcs| {
+        let applied = vcs.apply_patch("demo", "t1", patch.as_bytes()).await;
+        assert!(applied.is_err(), "it read the store");
+        true
+    })
+    .await;
+}
+
 async fn patch_writes_nothing_in(env: &Env, to: &Path) {
     let patch = b"diff --git a/d/new.txt b/d/new.txt\nnew file mode 100644\n--- /dev/null\n\
                   +++ b/d/new.txt\n@@ -0,0 +1 @@\n+new\n";

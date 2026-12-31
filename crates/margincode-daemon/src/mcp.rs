@@ -634,6 +634,11 @@ async fn target(
         .ok_or_else(|| invalid(NO_TASK))
 }
 
+/// Every tool's answer on a server without a project, as one started from an MCP registry's entry is.
+const NO_PROJECT: &str = "This server has no project yet, so it can remember nothing. Ask the \
+     person to run this in the project's folder, and then to start a new session there: \
+     npx margincode@latest install";
+
 const NO_TASK: &str = "no task: pass `task_id`, or call start_task or claim_task first";
 
 /// `target`, with `None` where the session and its agent hold no task at all. With `repo`, only
@@ -1753,6 +1758,10 @@ async fn call_tool(
         return Err(invalid(format!("unknown tool: {name}")));
     };
     check_args(&tool["inputSchema"], &args)?;
+    // a server with a token may be another machine's, and takes a project with `av send`
+    if st.token.is_none() && st.store.list_repos().await.is_ok_and(|r| r.is_empty()) {
+        return Ok(json!({"content": [{"type": "text", "text": NO_PROJECT}], "isError": true}));
+    }
     let mut args = args;
     let fit_note = fit_tool_summaries(name, &mut args);
     check_sizes(&args)?;

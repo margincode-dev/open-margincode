@@ -4,7 +4,7 @@
 #   curl -fsSL https://open.margincode.dev/install.sh | sh
 #   curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start URL CODE   # then av start
 #
-# MARGINCODE_VERSION   a release tag (`release/0.0.19`, `v0.1.0`); default: the newest release,
+# MARGINCODE_VERSION   a release tag (`release/0.0.20`, `v0.1.0`); default: the newest release,
 #                    pre-releases included
 # MARGINCODE_INSTALL_DIR  where the binaries go; default: ~/.local/bin
 # MARGINCODE_NO_MODIFY_PATH=1  leaves the shell's start-up file alone; else a line there puts that
@@ -141,5 +141,6 @@ if [ "${1:-}" = start ]; then
 fi
 say "next: if a page gave you this line, go back to it. Otherwise, in your project's folder, run: av init"
 say "or, in Claude Code: claude plugin marketplace add margincode-dev/open-margincode && claude plugin install margincode@margincode, then ask Claude to set up Margincode"
+say "stuck, or a question? Ask us: https://github.com/margincode-dev/open-margincode/discussions"
 say "if Margincode helps, a star helps others find it: https://github.com/margincode-dev/open-margincode"
 this_terminal # last, where it is seen

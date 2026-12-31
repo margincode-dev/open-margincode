@@ -12,7 +12,7 @@ changes, every address it contacts, what we can't promise, and how to check each
 - If you sign in to a server, it sends that server what [this list](#if-you-connect-to-margincode-cloud) says.
 - `av uninstall`, `av down` and three deletes remove it.
 
-This describes version 0.0.19. We recorded every file and every connection of version 0.0.14 during real
+This describes version 0.0.20. We recorded every file and every connection of version 0.0.14 during real
 installs, agent sessions, sign-ins and removals on Linux. What is new since then comes from its code and from
 tries of each new part, not from a new recording. We have not recorded macOS or Windows.
 
@@ -36,7 +36,7 @@ Your coding agent (Claude Code, Codex and so on) keeps its own connections. Thos
 | Step | Files |
 |---|---|
 | Install | `margincode`, `av` and `margincode-daemon` in `~/.local/bin`, and one line in the start-up file of zsh or bash (`~/.zshrc`, `~/.bashrc` or, on a Mac, bash's login file) when a new terminal would not find `av`. `MARGINCODE_NO_MODIFY_PATH=1` leaves that file alone |
-| `av init` | `~/.margincode` (its database, its log and a copy of your repository's committed files), `~/ws` (where tasks get their own copy of the code), and the settings of the agents you name |
+| `av init` | `~/.margincode` (its database, its log and a copy of your repository's committed files), `~/ws` (where tasks get their own copy of the code), and the settings of the agents you name. From 0.0.20 on, when the server at this computer's address cannot read your folder, because it runs in Docker or as another user, `av init` asks before it sends the project there, as `av send` does |
 | `av start`, with a line from a website you signed in to | the same settings, and, when the line is for a project this computer doesn't have, a new folder with that project and its whole history. Before that it looks for a copy you have (see "Where it looks"). It shows the folder and asks first, and it never writes into a folder that has files in it. When Claude Code is missing, it offers to run Claude Code's own installer (`https://claude.ai/install.sh`, on Windows `https://claude.ai/install.ps1`), and only after your yes. That installer leaves its folder out of the `PATH` on Windows, so `av` then adds `%USERPROFILE%\.local\bin` at the end of your user `PATH`, unless `MARGINCODE_NO_MODIFY_PATH=1`, and says so. `av uninstall` leaves that entry: it is Claude Code's |
 | Working | more in those two folders, and edits your agent makes itself |
 
@@ -119,7 +119,7 @@ your computer:
 - in any folder, a request for the list of your workspace's projects, to see whether that folder is one
   of them.
 
-**If you send a project** (`av start` or `av send`), its main branch goes with its whole history: old versions
+**If you send a project** (`av start`, `av send`, or, from 0.0.20 on, a yes to `av init` beside a server in Docker), its main branch goes with its whole history: old versions
 of files, deleted files, and the names and email addresses of the people who made its commits. A password that was
 once committed is in there, so change it first. New commits of that branch follow when a later agent session starts.
 Files git ignores, changes you have not committed and other branches stay here. `av send --stop` ends the sending,

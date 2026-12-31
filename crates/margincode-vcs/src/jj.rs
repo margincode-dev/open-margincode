@@ -57,6 +57,7 @@ use margincode_core::{
 };
 use pollster::block_on;
 
+use crate::apart::{self, in_store};
 use crate::confined;
 use crate::patch::{self, Blob, EXECUTABLE, FILE, FileDiff, SYMLINK};
 use crate::sparse;
@@ -538,10 +539,21 @@ impl Inner {
 
     /// Opens a task workspace on the shared loader (as `Workspace::load` would, minus a new store).
     fn load_workspace(&self, repo: &str, root: &Path) -> Result<(Workspace, Arc<ReadonlyRepo>)> {
+        let store = self.store(repo)?;
+        self.load_workspace_on(repo, root, store)
+    }
+
+    /// As [`Inner::load_workspace`], with its files read into and written from `store`.
+    fn load_workspace_on(
+        &self,
+        repo: &str,
+        root: &Path,
+        store: Arc<Store>,
+    ) -> Result<(Workspace, Arc<ReadonlyRepo>)> {
         let loader = self.loader(repo)?;
         let working_copy = default_working_copy_factory()
             .load_working_copy(
-                loader.store().clone(),
+                store,
                 root.to_path_buf(),
                 root.join(".jj").join("working_copy"),
                 &settings(self.exec_bit, self.author.as_ref())?,
@@ -844,18 +856,41 @@ impl Inner {
         confined::within(&[&self.ws_dir(repo, slug)], &[&self.repo_dir(repo)], f)
     }
 
-    fn snapshot(&self, repo: &str, slug: &str) -> Result<ChangeId> {
-        self.confined(repo, slug, || self.take_snapshot(repo, slug))
+    /// `f`, which reads the workspace's files, kept to it: the repo's store, where the other
+    /// tasks' work is, is reached only through a store of [`Inner::with_store_apart`].
+    fn reading_files<T: Send>(
+        &self,
+        repo: &str,
+        slug: &str,
+        f: impl FnOnce() -> Result<T> + Send,
+    ) -> Result<T> {
+        confined::within(&[&self.ws_dir(repo, slug)], &[], f)
     }
 
-    fn take_snapshot(&self, repo: &str, slug: &str) -> Result<ChangeId> {
+    fn with_store_apart<T>(
+        &self,
+        repo: &str,
+        f: impl FnOnce(&Arc<Store>) -> Result<T>,
+    ) -> Result<T> {
+        apart::with_store(&self.store(repo)?, f)
+    }
+
+    fn snapshot(&self, repo: &str, slug: &str) -> Result<ChangeId> {
         valid_component("workspace", slug)?;
+        self.confined(repo, slug, || {
+            self.with_store_apart(repo, |apart| self.take_snapshot(repo, slug, apart))
+        })
+    }
+
+    /// The working copy's trees are of the store `apart`, the repository's of its own.
+    fn take_snapshot(&self, repo: &str, slug: &str, apart: &Arc<Store>) -> Result<ChangeId> {
         let dir = self.ws_dir(repo, slug);
         if !dir.exists() {
             return Err(AvError::NotFound(format!("workspace {slug}")));
         }
-        let (mut ws, mut ro) = self.load_workspace(repo, &dir)?;
+        let (mut ws, mut ro) = self.load_workspace_on(repo, &dir, apart.clone())?;
         let name = ws.workspace_name().to_owned();
+        let on_disk_as = |c: &Commit| apart.get_commit(c.id()).map_err(verr);
         let wc_id = ro
             .view()
             .get_wc_commit_id(&name)
@@ -867,15 +902,17 @@ impl Inner {
         if on_disk.tree_ids() == none.tree_ids() && wc_commit.tree().tree_ids() != none.tree_ids() {
             // `write_files` stopped half way: what it did not write is not deleted
             self.writing_files(repo, slug, || {
-                block_on(ws.check_out(ro.op_id().clone(), None, &wc_commit)).map_err(verr)
+                let commit = on_disk_as(&wc_commit)?;
+                block_on(ws.check_out(ro.op_id().clone(), None, &commit)).map_err(verr)
             })?;
         }
         let mut locked = block_on(ws.start_working_copy_mutation()).map_err(verr)?;
         // the tree the files are from: a daemon killed before `finish` below finds it again
         if let Some(tree) = without_replaced_folders(&on_disk, &dir)? {
+            let tree = in_store(ro.store(), &tree);
             (ro, wc_commit) = set_wc_tree(&ro, &name, &wc_commit, tree)?;
             self.before_write(slug);
-            block_on(locked.locked_wc().reset(&wc_commit)).map_err(verr)?;
+            block_on(locked.locked_wc().reset(&on_disk_as(&wc_commit)?)).map_err(verr)?;
         }
         if Self::task_workspace(slug).is_ok() {
             self.writing_files(repo, slug, || {
@@ -891,14 +928,17 @@ impl Inner {
             force_tracking_matcher: &NothingMatcher,
             max_new_file_size: MAX_NEW_FILE_SIZE,
         };
-        let (snapshot, _stats) = block_on(locked.locked_wc().snapshot(&options)).map_err(verr)?;
-        let settled = settled_by_a_file(&snapshot, &dir)?;
+        let (snapshot, settled) = self.reading_files(repo, slug, || {
+            let (tree, _stats) = block_on(locked.locked_wc().snapshot(&options)).map_err(verr)?;
+            let settled = settled_by_a_file(&tree, &dir)?;
+            Ok((tree, settled))
+        })?;
         let by_hand = settled.is_some();
-        let new_tree = settled.unwrap_or(snapshot);
+        let new_tree = in_store(ro.store(), &settled.unwrap_or(snapshot));
         if new_tree.tree_ids() != wc_commit.tree().tree_ids() {
             (ro, wc_commit) = set_wc_tree(&ro, &name, &wc_commit, new_tree)?;
             if by_hand {
-                block_on(locked.locked_wc().reset(&wc_commit)).map_err(verr)?;
+                block_on(locked.locked_wc().reset(&on_disk_as(&wc_commit)?)).map_err(verr)?;
             }
         }
         block_on(locked.finish(ro.op_id().clone())).map_err(verr)?;
@@ -917,14 +957,21 @@ impl Inner {
         if !dir.is_dir() {
             return Err(AvError::NotFound(format!("workspace {slug}")));
         }
-        let off_disk = self.off_disk(repo, &dir)?;
+        let mut off_disk = self.off_disk(repo, &dir)?;
         let deleted = patch::deleted(patch)?;
-        let applied = patch::apply(patch, |path| match read_ws_file(&dir, path, &deleted)? {
-            None => match &off_disk {
-                Some(o) if !o.covers(path) => o.blob(path),
-                _ => Ok(None),
-            },
-            on_disk => Ok(on_disk),
+        let applied = self.with_store_apart(repo, |apart| {
+            if let Some(o) = &mut off_disk {
+                o.tree = in_store(apart, &o.tree);
+            }
+            self.reading_files(repo, slug, || {
+                patch::apply(patch, |path| match read_ws_file(&dir, path, &deleted)? {
+                    None => match &off_disk {
+                        Some(o) if !o.covers(path) => o.blob(path),
+                        _ => Ok(None),
+                    },
+                    on_disk => Ok(on_disk),
+                })
+            })
         })?;
         let gone: Vec<RepoPathBuf> = applied
             .iter()

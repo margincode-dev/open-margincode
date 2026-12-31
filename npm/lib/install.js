@@ -25,7 +25,7 @@ start (the line a Margincode board gives you) installs them the same way, then r
                   on Windows %LOCALAPPDATA%\\margincode\\bin); on Linux and macOS one that is
                   not on PATH is added in your shell's start-up file, unless
                   MARGINCODE_NO_MODIFY_PATH=1 is set
-  --version TAG   a release tag such as release/0.0.19 (else MARGINCODE_VERSION, else the
+  --version TAG   a release tag such as release/0.0.20 (else MARGINCODE_VERSION, else the
                   release of this package's version)`;
 
 class InstallError extends Error {}
@@ -242,6 +242,9 @@ async function fetchBinaries(opts, ctx) {
   return { dir, windows: false, line };
 }
 
+const sayAsk = (ctx) =>
+  ctx.log(`margincode install: stuck, or a question? Ask us: https://github.com/${REPO}/discussions`);
+
 const sayStar = (ctx) =>
   ctx.log(`margincode install: if Margincode helps, a star helps others find it: https://github.com/${REPO}`);
 
@@ -281,6 +284,7 @@ async function install(opts, ctx) {
       if (code !== 0) say(`av init failed (exit ${code}); the binaries are installed, run it again with: av init`);
     }
   }
+  sayAsk(ctx);
   sayStar(ctx);
   sayLine(line, ctx);
   return code;

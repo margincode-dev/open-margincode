@@ -15,11 +15,11 @@
       "sizes": ["any"]
     }
   ],
-  "version": "0.0.19",
+  "version": "0.0.20",
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/margincode-dev/open-margincode:0.0.19",
+      "identifier": "ghcr.io/margincode-dev/open-margincode:0.0.20",
       "runtimeHint": "docker",
       "runtimeArguments": [
         {

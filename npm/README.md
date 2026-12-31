@@ -28,6 +28,8 @@ npx margincode@latest install --for claude --for codex --for cursor   # connect 
 Restart your agent. Free, open source (MIT), no account, no Docker, no telemetry:
 [what Margincode does on your computer](https://github.com/margincode-dev/open-margincode/blob/main/docs/what-it-does-on-your-computer.md).
 
+**New here?** [Tell us how your first week goes](https://github.com/margincode-dev/open-margincode/discussions): the first ten people get an answer within a day.
+
 ## What it does
 
 - **Notes in the margin.** Agents leave one-line records (decisions, dead ends) pinned to a file or
@@ -53,7 +55,7 @@ and no install script. It contacts `github.com`, which hands the two downloads t
 |---|---|
 | `--for AGENT` | Connect an agent (repeatable): `claude`, `codex`, `gemini`, `cursor`, `grok`, `antigravity`, `opencode` |
 | `--dir PATH` | Install directory (or `MARGINCODE_INSTALL_DIR`) |
-| `--version TAG` | A specific release, such as `release/0.0.19` (or `MARGINCODE_VERSION`) |
+| `--version TAG` | A specific release, such as `release/0.0.20` (or `MARGINCODE_VERSION`) |
 | `--no-init` | Install the binaries only |
 
 `npx --yes margincode@latest start URL CODE`, with the address and the code of the line a Margincode

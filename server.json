@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.margincode-dev/open-margincode",
   "title": "Margincode",
-  "description": "Shared memory for Claude Code, Codex, Cursor and Gemini: decisions and dead ends, pinned to code",
+  "description": "Shared memory for your coding agents, pinned to the code. Start with: npx margincode@latest install",
   "repository": {
     "url": "https://github.com/margincode-dev/open-margincode",
     "source": "github"

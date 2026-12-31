@@ -5,6 +5,11 @@
 - **Two commands that agents guess now work.** `av diff` in a task, with neither `--from` nor `--to`, prints the
   task's own change as of its last checkpoint; it was refused before. `av show rec:…` prints that note, as
   `av expand` does, and so does the id without `rec:` when no file has that name.
+- **Build on another agent's finished work before it is merged.** When two agents change the same lines and one has
+  handed in, the other can settle the clash at once: `av sync --onto TASK` puts its task on top of that version, and it
+  then merges after it. The warnings name the command, and a hand-in that would conflict with a task in review is
+  refused once with it. A plain `av sync` keeps the task there; `av sync --onto main` leaves it. One new column in the
+  database, added by itself at the start.
 
 ## 0.0.18 (2026-12-31)
 

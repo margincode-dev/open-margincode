@@ -254,7 +254,7 @@ pub(crate) async fn submit(
     fence(&st, &task, &headers).await?;
     if task.status == TaskStatus::Conflicted {
         // Bring main in first; the owner must clear any conflict markers before review.
-        let conflicts = sync_workspace(&st, &task).await?;
+        let conflicts = sync_workspace(&st, &task, None).await?;
         if !conflicts.is_empty() {
             return Err(AvError::IllegalState(format!(
                 "rebased onto main; resolve the conflict markers in {} and submit again",
@@ -312,6 +312,15 @@ pub(crate) async fn submit(
     if let Err(reason) = st.ask_guard(action).await {
         return Err(AvError::IllegalState(format!("cannot submit: {reason}")).into());
     }
+    // the last moment to settle it: a task in review cannot sync
+    let notices = crate::live::notices(&st, &task, &head, &changed).await;
+    if crate::live::refuse_once(&st, &task, &notices) {
+        return Err(AvError::IllegalState(format!(
+            "not handed in yet. {} To leave the clash for later, submit again as it is",
+            notices.join("\n")
+        ))
+        .into());
+    }
     // written before the gate, so they count toward it
     let mut recorded = Vec::with_capacity(inline.len());
     let mut warnings = vec![];
@@ -323,10 +332,16 @@ pub(crate) async fn submit(
         warnings.extend(said);
         written.push(rec);
     }
-    let unrecorded = gate(&st, &task, "submitting").await?;
+    let unrecorded = gate(&st, &task, "submitting").await.map_err(|e| match e {
+        // each notice is given out once
+        AvError::IllegalState(why) if !notices.is_empty() => {
+            AvError::IllegalState(format!("{why}\n{}", notices.join("\n")))
+        }
+        e => e,
+    })?;
     let status = st.store.transition(task.id, Event::Submit).await?;
+    crate::live::went_in(&st, &task);
     carry_approval(&st, &st.store.get_task(task.id).await?).await?;
-    let notices = crate::live::notices(&st, &task, &head, &changed).await;
     Ok(Json(SubmitReport {
         status: status.as_str().to_owned(),
         head: head.0,
@@ -340,13 +355,23 @@ pub(crate) async fn submit(
     }))
 }
 
-async fn sync_workspace(st: &AppState, task: &Task) -> Result<Vec<String>> {
-    let rebased = st.vcs.rebase_workspace(&task.repo, &task.slug).await?;
+/// Onto main, or onto the version of `on`, a task that is handed in.
+async fn sync_workspace(st: &AppState, task: &Task, on: Option<&Task>) -> Result<Vec<String>> {
+    let (repo, slug) = (&task.repo, &task.slug);
+    let rebased = match on {
+        None => st.vcs.rebase_workspace(repo, slug).await?,
+        Some(on) => {
+            st.vcs
+                .rebase_workspace_onto(repo, slug, &on.head_change)
+                .await?
+        }
+    };
+    st.store.set_builds_on(task.id, on.map(|t| t.id)).await?;
     st.store
         .set_workspace(task.id, &task.workspace_path, &rebased.base)
         .await?;
     let task = st.store.get_task(task.id).await?;
-    // After rebase B = T; O is exactly the task's remaining diff against trunk.
+    // O is the diff against trunk: the task's remaining one, with that of the task it is built on.
     let head = st.vcs.snapshot(&task.repo, &task.slug).await?;
     let changed = st
         .vcs
@@ -365,12 +390,69 @@ pub(crate) struct AgentBody {
     agent: String,
 }
 
-/// Rebases onto the current main; conflicts stay in the workspace as markers and are listed.
+#[derive(Deserialize)]
+pub(crate) struct SyncBody {
+    /// A task handed in and not merged, by slug or `task:<slug>`: its version instead of main's.
+    /// `main` leaves the task it was put on.
+    #[serde(default)]
+    onto: Option<String>,
+}
+
+/// The task that `task`'s version was put on and that is not merged yet.
+pub(crate) async fn waits_for(st: &AppState, task: &Task) -> Result<Option<Task>> {
+    let Some(on) = st.store.builds_on(task.id).await? else {
+        return Ok(None);
+    };
+    let on = st.store.get_task(on).await?;
+    Ok((on.status != TaskStatus::Merged).then_some(on))
+}
+
+/// What a sync that names nothing keeps the task on: main again only when nothing else is meant,
+/// or a clash settled on another task's version would be back.
+async fn still_on(st: &AppState, task: &Task) -> Result<Option<Task>> {
+    match waits_for(st, task).await? {
+        Some(on) if on.status == TaskStatus::Abandoned => Ok(None),
+        Some(on) if !crate::live::handed_in(&on) => Err(AvError::IllegalState(format!(
+            "this task is built on task {}, which is being changed again ({}): sync once it is \
+             handed in, or leave it with `av sync --onto main`",
+            on.slug,
+            on.status.as_str().replace('_', " ")
+        ))),
+        on => Ok(on),
+    }
+}
+
+async fn task_to_build_on(st: &AppState, task: &Task, name: &str) -> Result<Task> {
+    let slug = name.trim().trim_start_matches("task:");
+    let on = st.store.task_by_slug(&task.repo, slug).await?;
+    if !crate::live::handed_in(&on) {
+        return Err(AvError::IllegalState(format!(
+            "task {} is {}: only one that is handed in and not merged can be built on; `av sync` \
+             alone brings in what is merged",
+            on.slug,
+            on.status.as_str().replace('_', " ")
+        )));
+    }
+    let mut below = Some(on.clone());
+    while let Some(t) = below {
+        if t.id == task.id {
+            return Err(AvError::IllegalState(format!(
+                "task {} is itself built on this one",
+                on.slug
+            )));
+        }
+        below = waits_for(st, &t).await?;
+    }
+    Ok(on)
+}
+
+/// Rebases onto the current main, or onto the task it is built on; conflicts stay in the workspace as
+/// markers and are listed.
 pub(crate) async fn sync(
     State(st): State<AppState>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
-    Json(_body): Json<AgentBody>,
+    Json(body): Json<SyncBody>,
 ) -> ApiResult<Value> {
     let _guard = st.lock_task(TaskId(id)).await;
     let task = st.store.get_task(TaskId(id)).await?;
@@ -382,10 +464,16 @@ pub(crate) async fn sync(
         ))
         .into());
     }
-    let conflicts = sync_workspace(&st, &task).await?;
+    let on = match body.onto.as_deref().map(str::trim) {
+        Some("main") => None,
+        Some(name) => Some(task_to_build_on(&st, &task, name).await?),
+        None => still_on(&st, &task).await?,
+    };
+    let conflicts = sync_workspace(&st, &task, on.as_ref()).await?;
     let task = st.store.get_task(task.id).await?;
     Ok(Json(json!({
         "status": task.status.as_str(),
+        "onto": on.map(|t| format!("task:{}", t.slug)),
         "base": task.base_change,
         "head": task.head_change,
         "conflicts": conflicts,
@@ -1343,6 +1431,17 @@ pub(crate) async fn merge(
         drop((_task_guard, _guard));
         crate::outcomes::after_merge(&st, task.id).await;
         return Ok(Json(answer));
+    }
+    if let Some(on) = waits_for(&st, &task).await? {
+        return Err(AvError::IllegalState(format!(
+            "task {} is built on task {}, which is {}: merge that one first. If it will not be \
+             merged, send this one back (`av review --verdict request_changes`): `av sync --onto \
+             main` then puts it on main",
+            task.slug,
+            on.slug,
+            on.status.as_str().replace('_', " ")
+        ))
+        .into());
     }
     guard_main(&st, &task, &b.agent, "merge").await?;
     let reviewer = match reviewer.as_str() {

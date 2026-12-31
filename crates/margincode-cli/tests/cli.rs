@@ -1342,6 +1342,8 @@ fn a_bare_diff_is_the_tasks_own_change() {
     );
     let to_task = ok(av(&d, &ws, &["diff", "--to", "task:improve-greeting"]));
     assert_eq!(to_task, own, "--to alone starts at main");
+    let o = av(&d, &ws, &["diff", "--repo", "demo"]);
+    assert!(err(&o).contains("--from or --to"), "{}", err(&o));
     let o = av(&d, scratch.path(), &["diff"]);
     assert!(!o.status.success(), "outside a task there is no own change");
 }

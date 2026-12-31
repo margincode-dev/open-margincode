@@ -249,13 +249,7 @@ async fn submitted_as(e: &Env, agent: &str, title: &str, text: &str) -> Value {
     assert_eq!(status, StatusCode::OK, "{t}");
     std::fs::write(ws_dir(e, &t).join("app/greeter.py"), text).unwrap();
     record_decision(e, &t).await;
-    let (status, b) = call(
-        &e.app,
-        "POST",
-        &format!("/v1/tasks/{}/submit", id(&t)),
-        Some(json!({"agent": agent})),
-    )
-    .await;
+    let (status, b) = submit_anyway(e, &t).await;
     assert_eq!(status, StatusCode::OK, "{b}");
     t
 }

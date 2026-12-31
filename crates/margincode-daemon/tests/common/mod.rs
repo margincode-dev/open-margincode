@@ -301,6 +301,18 @@ pub async fn submit(e: &Env, t: &Value) -> (StatusCode, Value) {
     .await
 }
 
+/// Hands in as it is a change that will not merge with a task in review, which is refused once.
+pub async fn submit_anyway(e: &Env, t: &Value) -> (StatusCode, Value) {
+    let uri = format!("/v1/tasks/{}/submit", id(t));
+    let by = json!({"agent": t["task"]["owner_agent"]});
+    let (status, body) = call(&e.app, "POST", &uri, Some(by.clone())).await;
+    let why = body["error"].as_str().unwrap_or_default();
+    if why.contains("not handed in yet") {
+        return call(&e.app, "POST", &uri, Some(by)).await;
+    }
+    (status, body)
+}
+
 pub fn edit_greeter(e: &Env, t: &Value) {
     std::fs::write(
         ws_dir(e, t).join("app/greeter.py"),
@@ -571,7 +583,8 @@ pub async fn merge_task(e: &Env, t: &Value, path: &str) {
                "anchors": [{"path": path}]}),
     )
     .await;
-    step("submit", json!({"agent": owner})).await;
+    let (status, b) = submit_anyway(e, t).await;
+    assert_eq!(status, StatusCode::OK, "submit: {b}");
     step(
         "validate",
         json!({"agent": owner, "command": "pytest", "exit_code": 0}),

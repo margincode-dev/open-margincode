@@ -62,12 +62,8 @@ async fn agent_run(e: &Env, n: usize) -> Value {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, body) = post(
-        e,
-        &format!("/v1/tasks/{tid}/submit"),
-        json!({"agent": agent}),
-    )
-    .await;
+    // refused once at most, however many hand in on these lines meanwhile
+    let (status, body) = submit_anyway(e, &t).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["status"], "in_review", "{body}");
     t

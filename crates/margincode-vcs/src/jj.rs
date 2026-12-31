@@ -1803,25 +1803,53 @@ impl Inner {
         })
     }
 
-    fn rebase_workspace(&self, repo: &str, slug: &str) -> Result<RebaseOutcome> {
+    /// Onto trunk, or onto a copy of `on`. A child of `on` itself would be rewritten with it when
+    /// its task goes on (`rebase_descendants`), under the feet of this workspace.
+    fn rebase_workspace(
+        &self,
+        repo: &str,
+        slug: &str,
+        on: Option<&ChangeId>,
+    ) -> Result<RebaseOutcome> {
         let head = self.snapshot(repo, slug)?;
         let (mut ws, ro) = self.load_workspace(repo, &self.ws_dir(repo, slug))?;
         let name = ws.workspace_name().to_owned();
         let wc = self.commit_in_repo(&ro, &head)?;
-        let trunk = self.trunk_commit(repo, &ro)?;
-        let base = ChangeId(trunk.id().hex());
-        if wc.parent_ids() == [trunk.id().clone()] {
+        let mut tx = ro.start_transaction();
+        let target = match on {
+            None => self.trunk_commit(repo, &ro)?,
+            Some(on) => {
+                let on = self.commit_in_repo(&ro, on)?;
+                let under = block_on(wc.parents()).map_err(verr)?;
+                match under.first() {
+                    // still on a copy of it: another one would only move this task's head
+                    Some(p)
+                        if p.parent_ids() == on.parent_ids() && p.tree_ids() == on.tree_ids() =>
+                    {
+                        p.clone()
+                    }
+                    _ => block_on(
+                        tx.repo_mut()
+                            .new_commit(on.parent_ids().to_vec(), on.tree())
+                            .set_description(on.description())
+                            .write(),
+                    )
+                    .map_err(verr)?,
+                }
+            }
+        };
+        let base = ChangeId(target.id().hex());
+        if wc.parent_ids() == [target.id().clone()] {
             return Ok(RebaseOutcome {
                 conflicts: conflict_paths(&wc.tree()),
                 head,
                 base,
             });
         }
-        let mut tx = ro.start_transaction();
         let rebased = block_on(rebase_commit(
             tx.repo_mut(),
             wc.clone(),
-            vec![trunk.id().clone()],
+            vec![target.id().clone()],
         ))
         .map_err(verr)?;
         // The files before the operation: stopped in between, the task is still on its old base,
@@ -2082,7 +2110,18 @@ impl Vcs for JjVcs {
 
     async fn rebase_workspace(&self, repo: &str, slug: &str) -> Result<RebaseOutcome> {
         let (name, slug) = (repo.to_owned(), slug.to_owned());
-        self.run(repo, move |i| i.rebase_workspace(&name, &slug))
+        self.run(repo, move |i| i.rebase_workspace(&name, &slug, None))
+            .await
+    }
+
+    async fn rebase_workspace_onto(
+        &self,
+        repo: &str,
+        slug: &str,
+        head: &ChangeId,
+    ) -> Result<RebaseOutcome> {
+        let (name, slug, head) = (repo.to_owned(), slug.to_owned(), head.clone());
+        self.run(repo, move |i| i.rebase_workspace(&name, &slug, Some(&head)))
             .await
     }
 

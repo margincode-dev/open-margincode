@@ -1191,7 +1191,7 @@ async fn start_edit_submit(e: &Env, agent: &str, title: &str, text: &str) -> Val
     assert_eq!(status, StatusCode::OK, "{t}");
     std::fs::write(ws_dir(e, &t).join("app/greeter.py"), text).unwrap();
     record_decision(e, &t).await;
-    let (status, b) = task_op(e, &id(&t), "submit", json!({"agent": agent})).await;
+    let (status, b) = submit_anyway(e, &t).await;
     assert_eq!(status, StatusCode::OK, "{b}");
     t
 }

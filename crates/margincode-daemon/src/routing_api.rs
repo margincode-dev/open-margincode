@@ -1079,6 +1079,10 @@ async fn review_choices(
             st.store.latest_verdict(task.id, &task.head_change).await?,
             Some((_, Verdict::Approve))
         );
+        // its merge is refused until the task it is built on is merged
+        if approved && crate::flow::waits_for(st, &task).await?.is_some() {
+            continue;
+        }
         out.push(Choice::Review { task, approved });
     }
     Ok(out)

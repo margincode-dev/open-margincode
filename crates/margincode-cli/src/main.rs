@@ -479,7 +479,13 @@ enum Cmd {
         task_id: Option<String>,
     },
     /// Rebase the task onto the current main; conflicts are left as markers in the workspace.
-    Sync,
+    /// With --onto, onto another task that is handed in and not merged yet: settle a clash with
+    /// it now. This task then merges after that one, and `av sync` keeps it there.
+    Sync {
+        /// The other task: its slug, or task:<slug>. `main` goes back to main.
+        #[arg(long, value_name = "TASK")]
+        onto: Option<String>,
+    },
     /// Write paths the workspace leaves out (the repo's `.av/sparse`) to its disk: files or
     /// directories of the task's last checkpoint. What main adds there later is written on sync.
     Widen {
@@ -4187,24 +4193,31 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
                 ));
             }
         }
-        Cmd::Sync => {
+        Cmd::Sync { onto } => {
             let (task, _) = resolve_task(&cli)?;
             let here = cwd()?;
             let pushed =
                 remote::push_if_remote(&client, &task, generation_for(&cli, &task)?, &here)?;
             let r = client.post_as(
                 &format!("/v1/tasks/{task}/sync"),
-                &json!({"agent": cli.agent}),
+                &json!({"agent": cli.agent, "onto": onto}),
                 generation_for(&cli, &task)?,
             )?;
             println!(
-                "on main {} · head {}",
+                "on {} {} · head {}",
+                r["onto"].as_str().unwrap_or("main"),
                 s(&r["base"]).chars().take(12).collect::<String>(),
                 s(&r["head"]).chars().take(12).collect::<String>()
             );
             let conflicts = strings(&r["conflicts"]);
             if !conflicts.is_empty() {
                 println!("conflicts ({}): {}", conflicts.len(), conflicts.join(", "));
+                if r["onto"].is_string() {
+                    println!(
+                        "both versions are in the file between conflict markers: make them one \
+                         that does what both tasks ask, then `av checkpoint`"
+                    );
+                }
             }
             if pushed && let Some((dir, _)) = taskfile::find(&here) {
                 // the rebase moved the head: bring the checkout onto it (markers included)
@@ -4715,6 +4728,11 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
         }
         Cmd::Diff { from, to, repo, .. } => {
             let own = from.is_none() && to.is_none();
+            if own && repo.is_some() {
+                return Err(CliError::Local(
+                    "--repo needs --from or --to: which two versions to compare".into(),
+                ));
+            }
             let r = if own {
                 task_diff(&cli, &client)?
             } else {

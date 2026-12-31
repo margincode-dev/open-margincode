@@ -247,6 +247,22 @@ async fn rebase_writes_markers_then_a_fix_merges() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_second_sync_onto_the_same_work_keeps_the_head() {
+    let e = env().await;
+    let theirs = e.task("t1", &[("theirs.py", "x = 1\n")]).await;
+    e.task("t2", &[("ours.py", "y = 2\n")]).await;
+    let onto = |head| e.vcs.rebase_workspace_onto("demo", "t2", head);
+    let first = onto(&theirs).await.unwrap();
+    let again = onto(&theirs).await.unwrap();
+    assert_eq!((&again.head, &again.base), (&first.head, &first.base));
+
+    e.write("t1", "theirs.py", "x = 11\n");
+    let theirs = e.vcs.snapshot("demo", "t1").await.unwrap();
+    let moved = onto(&theirs).await.unwrap();
+    assert_ne!(moved.base, first.base);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_folder_replaced_by_a_file_can_be_settled_by_writing_the_file() {
     let e = env().await;
     let h1 = e

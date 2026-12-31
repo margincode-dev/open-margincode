@@ -960,7 +960,7 @@ async fn ready_to_merge(e: &Env, title: &str, body: &str) -> Value {
     let t = start_task(e, title).await;
     write_file(e, &t, "app/util.py", body);
     decide(e, &t).await;
-    let (status, b) = submit(e, &t).await;
+    let (status, b) = submit_anyway(e, &t).await;
     assert_eq!(status, StatusCode::OK, "{b}");
     validate(e, &t, 0).await;
     let (status, b) = review(e, &t, "reviewer", "approve").await;
@@ -1323,6 +1323,124 @@ async fn conflict_then_sync_fix_resubmit_and_merge() {
     assert_eq!(body["status"], "merged");
     assert_ne!(body["main"], main_after_first);
     assert_eq!(main_file(&e, "app/util.py").await, fixed);
+}
+
+/// The titles of the merges `av next` has for an agent that merges.
+async fn merges_offered(e: &Env) -> Vec<String> {
+    let ask = json!({"repo": "demo", "agent": "merger", "session": "s", "take": ["merge"],
+                     "dry_run": true});
+    let (status, body) = call(&e.app, "POST", "/v1/backlog/next", Some(ask)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let waiting = body["waiting"].as_array().cloned().unwrap_or_default();
+    let title = |w: &Value| w["title"].as_str().unwrap_or("?").to_owned();
+    waiting.iter().map(title).collect()
+}
+
+async fn approved(e: &Env, t: &Value) {
+    validate(e, t, 0).await;
+    let (status, body) = submit(e, t).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = review(e, t, "reviewer", "approve").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_built_on_one_that_is_handed_in_settles_the_clash_before_either_merges() {
+    let e = env().await;
+    let second = start_task(&e, "Lower names").await;
+    write_file(&e, &second, "app/util.py", LOWER);
+    record_decision(&e, &second).await;
+    let first = ready_to_merge(&e, "Upper names", UPPER).await;
+    let onto = json!({"agent": "claude", "onto": "upper-names"});
+
+    let (status, body) = post(&e, &second, "sync", onto.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["conflicts"], json!(["app/util.py"]));
+    let both = "def format_name(n):\n    return n.upper().strip()\n";
+    write_file(&e, &second, "app/util.py", both);
+
+    // the first is sent back and changes again: the second's workspace stays as it is
+    let (status, body) = review(&e, &first, "reviewer", "request_changes").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post(&e, &second, "sync", onto.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let plain = json!({"agent": "claude"});
+    let (status, body) = post(&e, &second, "sync", plain.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    write_file(&e, &first, "app/more.py", "x = 1\n");
+    approved(&e, &first).await;
+    let text = std::fs::read_to_string(ws_dir(&e, &second).join("app/util.py")).unwrap();
+    assert_eq!(text, both);
+    // a sync that names nothing keeps the ground it has, so the settled clash does not come back
+    let (status, body) = post(&e, &second, "sync", plain).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["conflicts"], json!([]));
+    assert_eq!(body["onto"], "task:upper-names");
+    assert!(ws_dir(&e, &second).join("app/more.py").exists());
+
+    approved(&e, &second).await;
+    let (_, task) = call(&e.app, "GET", &format!("/v1/tasks/{}", id(&second)), None).await;
+    assert_eq!(
+        task["changed"],
+        json!(["app/util.py"]),
+        "only its own: {task}"
+    );
+    let (status, body) = post(&e, &second, "merge", json!({"agent": "merger"})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("upper-names"),
+        "{body}"
+    );
+    for (t, title) in [(&first, "Upper names"), (&second, "Lower names")] {
+        // the one that waits is not offered: its merge would be refused each time
+        assert_eq!(merges_offered(&e).await, [title]);
+        let (status, body) = post(&e, t, "merge", json!({"agent": "merger"})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "merged", "{body}");
+    }
+    assert_eq!(main_file(&e, "app/util.py").await, both);
+    assert_eq!(main_file(&e, "app/more.py").await, "x = 1\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_whose_ground_is_given_up_goes_back_to_main() {
+    let e = env().await;
+    let first = ready_to_merge(&e, "Add a file", UPPER).await;
+    let second = start_task(&e, "Another file").await;
+    let onto = json!({"agent": "claude", "onto": "task:add-a-file"});
+    let (status, body) = post(&e, &second, "sync", onto).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    write_file(&e, &second, "app/more.py", "x = 1\n");
+    record_decision(&e, &second).await;
+    let to_main = json!({"agent": "claude", "onto": "main"});
+    let (status, body) = post(&e, &second, "sync", to_main).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let util = ws_dir(&e, &second).join("app/util.py");
+    assert_ne!(std::fs::read_to_string(&util).unwrap(), UPPER);
+    let onto = json!({"agent": "claude", "onto": "task:add-a-file"});
+    let (status, body) = post(&e, &second, "sync", onto).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    approved(&e, &second).await;
+
+    // no ring: the first cannot be built on what stands on it
+    let (status, body) = review(&e, &first, "reviewer", "request_changes").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ring = json!({"agent": "claude", "onto": "another-file"});
+    let (status, body) = post(&e, &first, "sync", ring).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    let (status, body) = post(&e, &first, "abandon", json!({"agent": "claude"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post(&e, &second, "merge", json!({"agent": "merger"})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = review(&e, &second, "reviewer", "request_changes").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post(&e, &second, "sync", json!({"agent": "claude"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    approved(&e, &second).await;
+    let (status, body) = post(&e, &second, "merge", json!({"agent": "merger"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_ne!(main_file(&e, "app/util.py").await, UPPER);
 }
 
 async fn task_next(e: &Env, t: &Value) -> (String, Value) {
@@ -3374,7 +3492,7 @@ async fn conflicted_after_approval(
         write_file(e, &b, path, b_text);
     }
     decide(e, &b).await;
-    assert_eq!(submit(e, &b).await.0, StatusCode::OK);
+    assert_eq!(submit_anyway(e, &b).await.0, StatusCode::OK);
     validate(e, &b, 0).await;
     assert_eq!(review(e, &b, "reviewer", "approve").await.0, StatusCode::OK);
     let (status, body) = post(e, &b, "merge", json!({"agent": "merger"})).await;
@@ -6033,11 +6151,11 @@ async fn a_hold_after_the_submit_blocks_no_merge_and_no_carry() {
     assert_eq!(v["reviewer"], "av", "a carry asks no submit guard: {v}");
     let (_, body) = post(&e, &a, "merge", json!({"agent": "merger"})).await;
     assert_eq!(body["status"], "merged", "{body}");
+    let asked = guard.asked.lock().unwrap();
     assert_eq!(
-        guard.asked.lock().unwrap().len(),
-        5,
-        "asked at the five submits only: {:?}",
-        guard.asked.lock().unwrap()
+        asked.len(),
+        6,
+        "at the submits only, B's was two: {asked:?}"
     );
 }
 

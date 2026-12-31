@@ -11,6 +11,7 @@ The project website: a static page, no build step. Everything is in this folder.
 | `metro.css` | The look of every page here, light and dark: colours, type, section markers. |
 | `fonts/` | Overpass and JetBrains Mono (SIL Open Font License, `OFL.txt`), Latin only. |
 | `llms.txt` | The same story in Markdown for agents ([llmstxt.org](https://llmstxt.org)); the page's "agent view" shows it. |
+| `llms-full.txt` | Every user guide in one file for agents, also at `/llms-full.md`. Built from `README.md` and `docs/` by `crates/margincode-core/tests/llms_full.rs`, which fails when it is out of date; do not edit it by hand. After a change to a doc: `AV_BLESS=1 cargo test -p margincode-core --test it llms_full`. |
 | `guides/` | Plain how-to pages aimed at search (handoffs between agents, agent memory). Use real commands and recorded output only. |
 | `demo.html` | `/demo`: plays back `demo-replay.json`, a recorded run of three agents on a toy repo. |
 | `demo-replay.json` | Written by `scripts/demo-replay.py` from a real daemon; do not edit by hand. |

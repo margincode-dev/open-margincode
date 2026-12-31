@@ -1,0 +1,13 @@
+{
+  "name": "margincode",
+  "version": "0.0.19",
+  "description": "Shared memory for Claude Code, Codex, Cursor and Gemini: decisions and dead ends, pinned to code",
+  "contextFileName": "integrations/gemini/EXTENSION.md",
+  "mcpServers": {
+    "av": {
+      "type": "http",
+      "url": "http://127.0.0.1:7420/mcp",
+      "headers": { "X-Av-Agent": "gemini" }
+    }
+  }
+}

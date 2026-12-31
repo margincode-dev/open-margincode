@@ -63,3 +63,14 @@ jobs:
             io.modelcontextprotocol.server.name=io.github.margincode-dev/open-margincode
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  registry:
+    needs: image
+    # a rebuild by hand of an older image leaves the registry alone
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/mcp-registry.yml
+    with:
+      tag: ${{ github.ref_name }}

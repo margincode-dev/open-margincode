@@ -36,6 +36,16 @@ Checked against `cursor-agent` 2026.10.22 on 2026-10-31:
 - A headless run (`-p`) needs the server approved: `cursor-agent mcp enable av` once, or
   `--approve-mcps` per run.
 
+## The plugin
+
+[`plugin/`](plugin/) is a Cursor plugin, listed by `.cursor-plugin/marketplace.json` at the
+repository's root. It holds one skill, `setup`, which installs `av` and runs
+`av init --for cursor`. It has no MCP server or hooks of its own: beside the ones `av init` writes,
+each tool would be listed twice. To try it from a clone, copy the folder to
+`~/.cursor/plugins/local/margincode`. Both manifests were checked on 2026-12-31 against the schemas in
+`cursor/plugins`, and the skill's commands were run on Linux with av 0.0.18; the plugin was **not
+run in Cursor**.
+
 ## Hooks
 
 Checked against Cursor's hooks documentation on 2026-12-12 (cursor.com/docs/hooks, which now

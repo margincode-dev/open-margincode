@@ -145,7 +145,7 @@ av repo add myrepo /import/myrepo                              # path inside the
 | | Margincode | Claude Code memory | claude-mem | Beads | Entire | `NOTES.md` by hand |
 |---|---|---|---|---|---|---|
 | Agents from other vendors share it | yes: an MCP server for any client; hooks for Claude Code, Codex, Grok Build, Cursor, Gemini CLI and Antigravity, a hooks plugin for OpenCode and Hermes Agent | `CLAUDE.md` can be an `AGENTS.md` other agents read; auto memory is Claude Code's and machine-local | yes: Claude Code, Codex, Cursor, OpenCode and more | yes: `bd setup` for Codex, Claude, Cursor and more | records Claude Code, Codex, Cursor and more; resuming in another agent not stated | yes, if each agent is told to read it |
-| Notes anchored to code | yes: a path or `path:Symbol`, marked when that code changes | rules scoped by path glob; auto memory not stated | not stated | not stated | to commits, by a trailer | no |
+| Notes anchored to code | yes: a path or `path:Symbol`, marked when that code changes | rules scoped by path glob; auto memory not stated | only with line anchors turned on (off by default): a note then says at which line its code is now, or `(code changed since)` | not stated | to commits, by a trailer | no |
 | A wrong note is corrected or retired | yes: `av record --supersedes` | you or Claude edit or delete the files | not stated | `bd close`, `bd update`, a `supersedes` link | not stated | edit the file |
 | Brief cut to a token budget, no model call | yes: 800 tokens by default, deterministic | first 200 lines or 25 KB of `MEMORY.md`; Claude writes auto memory | a second agent writes observations and summaries; a count limit, no token budget stated | `bd prime`; no token budget stated | not stated | no: the agent reads the whole file |
 | Works with no daemon or server | **no**: a daemon with its own Postgres | yes: plain files, built in | no: a local HTTP worker and SQLite | yes: Dolt runs in-process (a server mode exists) | hooks and git; no daemon mentioned | yes |
@@ -155,7 +155,8 @@ av repo add myrepo /import/myrepo                              # path inside the
 
 From each project's own page, read on 2026-11-28:
 [Claude Code memory](https://code.claude.com/docs/en/memory),
-[claude-mem](https://github.com/thedotmack/claude-mem),
+[claude-mem](https://github.com/thedotmack/claude-mem) (and, read on 2026-12-30, its
+[line anchors](https://docs.claude-mem.ai/file-read-gate#line-anchors)),
 [Beads](https://github.com/gastownhall/beads), [Entire](https://github.com/entireio/cli).
 "Not stated" means that page does not say; "not measured here" means this repository has no run
 of it.

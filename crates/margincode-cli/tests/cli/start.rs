@@ -1297,7 +1297,9 @@ fn init_beside_a_daemon_in_docker_asks_and_sends_the_project() {
     let (went, said) = answer("n");
     assert!(!went, "{said}");
     assert!(
-        said.contains("Send it 2 files and 1 commit of main"),
+        said.contains(
+            "Send it 2 files and 1 commit of main, with the whole history and its authors' names"
+        ),
         "{said}"
     );
     assert!(said.contains("nothing was sent"), "{said}");

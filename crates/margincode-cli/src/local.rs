@@ -967,7 +967,7 @@ fn send_instead(client: &Client, url: &str, root: &Path, name: &str) -> Result<(
     let project = Project::here(Some(name), false)?;
     let question = format!(
         "The server at {url} cannot read this folder: it runs in Docker, or as another user.\n\
-         Send it {}, with the history?",
+         Send it {}, with the whole history and its authors' names and email addresses?",
         project.contents()
     );
     if !start::can_ask() || !start::yes(&question)? {

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **The plugin for Claude's plugin directory works on its own.** `margincode-memory` 0.2.0 keeps decisions and dead ends
+  in one file of your project, `MARGIN.md`, and checks them against the code. It no longer uses or sets up `av`: the
+  directory refuses a plugin that leads to a server it does not declare.
+
 ## 0.0.20 (2026-12-31)
 
 A small release with one more security fix: please update every computer and server that runs `av`. After the update run

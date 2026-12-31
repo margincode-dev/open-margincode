@@ -15,6 +15,10 @@ jj-lib = "=0.46.0"
 flate2 = "1"
 sha1 = "0.10"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4.8"
+rayon = "1"
+
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 tempfile = "3"

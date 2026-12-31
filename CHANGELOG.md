@@ -16,6 +16,10 @@
   out of a quote, as it is from a command's output.
 - **`av validate` shows what a command printed as text.** Colours are dropped and other control characters are written
   out (`\x1b`), so the output of a test cannot move the cursor or rewrite lines `av` printed.
+- **The server stays inside a task's directory.** While `av` took a checkpoint, synced a task or applied a patch, a
+  program at work in that directory could swap a file or a folder for a symbolic link, and the server read or wrote
+  what the link named. On Linux 5.19 and later the kernel (Landlock) now keeps that work to the task's directory and
+  the repository's own store. On other systems nothing changes: there the programs run as you, on your computer.
 
 ## 0.0.18 (2026-12-31)
 

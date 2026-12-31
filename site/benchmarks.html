@@ -132,6 +132,11 @@
         <p style="font-size:13.5px"><b>Agents' own notes help, and a plain NOTES.md helped more.</b> The first test did not show that av helps. After it we reworded the line above av's notes and ran ten new tasks with that line, which is newer than release 0.0.16: av clearly beat no notes on both models. The old and new lines were not compared, so the gain is not credited to the line. NOTES.md did better than av in the second test, and on Sonnet in the first. These are small tasks written so that an earlier note matters. <code>bench/results/2026-12-27-own-notes</code> · <code>bench/results/2026-12-27-own-notes-2</code></p>
       </div>
       <div class="ev wide reveal">
+        <h3>A wrong note, planted <small>Claude Code · Haiku 5.5 and Sonnet 5.5 · December 2026</small></h3>
+        <p>We planted a wrong note to see if Claude would fall for it. Claude Haiku 5.5 and Sonnet 5.5 still solved the task in all 90 runs.</p>
+        <p style="font-size:13.5px">Two small tasks, notes we wrote ourselves, av 0.0.17's wording, December 2026. Haiku solves these tasks without notes too. In our tests, another model, DeepSeek Flash, was misled more often. <a href="https://github.com/margincode-dev/open-margincode/tree/main/bench/results/2026-12-27-own-notes-2#the-safety-test-that-came-first">See the test</a></p>
+      </div>
+      <div class="ev wide reveal">
         <h3>Wrong notes (M0) <small>Claude Code · Haiku 5.5 · 3 tasks × 10 runs per arm</small></h3>
         <p>An earlier note is confidently wrong, and nothing in the repository contradicts it. Does the next agent get past it? <code>cold</code> gets no note; <code>notes</code> gets it in a NOTES.md; <code>av-before</code> gets it as a record on the build before agents could correct records; <code>av-phase0</code> on the build where the pack says records are claims to check and <code>av record --supersedes</code> replaces a wrong one.</p>
         <div class="table-wrap">

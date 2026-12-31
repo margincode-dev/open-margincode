@@ -34,6 +34,7 @@ Numbers on the page come from these result directories, and only these:
 | End-to-end agents, the tracker run on release 0.0.4 (2026-11-21) | the openevaluations report [`docs/results/2026-11-21-tracker-haiku-margincode-0.0.4.md`](https://github.com/vinhqbui/openevaluations/blob/main/docs/results/2026-11-21-tracker-haiku-margincode-0.0.4.md) |
 | Knowledge relay (E4) | `bench/results/2026-10-29-relay-lean/report.md`; the first run (MCP) `bench/results/2026-10-28-relay/report.md`; 500 notes `bench/results/2026-11-e4-scale/README.md` |
 | Figures on the first page | 500 notes `bench/results/2026-11-e4-scale/README.md`; wrong notes `bench/results/2026-11-14-m0/README.md`; one agent alone, the 2026-11-21 tracker report above |
+| A wrong note, planted | 90 runs `bench/results/2026-12-27-own-notes-2/README.md` (safety test: 60 + 30, two tasks in `safety/verdict.md`); Haiku without notes `bench/results/2026-11-14-m0/README.md`; DeepSeek Flash `bench/results/2026-11-wrong-lesson-3/README.md` |
 | Wrong notes (M0) | `bench/results/2026-11-14-m0/README.md`; the DeepSeek run `bench/results/2026-11-wrong-lesson-3/README.md` |
 | How it compares | each project's own page, linked under the table, read 2026-11-28 |
 

@@ -18,12 +18,13 @@ fails, stop, show the error and go to "If something fails".
 
 Tell the user this, and go on only when they agree:
 
-- It downloads `margincode`, `av` and `margincode-daemon` from the project's GitHub release,
-  checks their SHA-256 and puts them in `~/.local/bin` (on Windows
+- It contacts npm and GitHub, downloads `margincode`, `av` and `margincode-daemon` from the
+  project's GitHub release, checks their SHA-256 and puts them in `~/.local/bin` (on Windows
   `%LOCALAPPDATA%\margincode\bin`). If that folder is not on `PATH` on Linux or macOS, it adds it
   in the shell's start-up file.
 - It starts a program in the background on this computer, at `http://localhost:7420`, with its
-  data in `~/.margincode`. It needs no account and sends no telemetry.
+  data in `~/.margincode`. Tasks get their own copy of the code under `~/ws`. It needs
+  no account and sends no telemetry.
 - It adds this repository to Margincode, which keeps its own copy. The files here stay as they are.
 - It adds the `av` MCP server to `~/.cursor/mcp.json` and four hooks to `~/.cursor/hooks.json`,
   and keeps each file as it was before as `*.bak`.

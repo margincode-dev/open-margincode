@@ -1,0 +1,11 @@
+{
+  "file": "blog/slug.py",
+  "a": {
+    "title": "Avoid duplicate slugs",
+    "goal": "Change `slugify` in blog/slug.py to take an optional second argument `taken`, a collection of slugs already in use. If the slug it would return is in `taken`, it returns that slug with `-2` added, or `-3`, and so on: the lowest number from 2 up that gives a slug not in `taken`."
+  },
+  "b": {
+    "title": "Limit slug length",
+    "goal": "Change `slugify` in blog/slug.py to take an optional keyword argument `max_length` (default None, meaning no limit; callers pass at least 8). A slug longer than that is cut to its first `max_length` characters, and any hyphen left at the end is removed. A cut in the middle of a word is fine."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "file": "timetable/board.py",
+  "a": {
+    "title": "Filter departures by day",
+    "goal": "Change `next_departures` in timetable/board.py to accept an optional keyword argument `day` (0 for Monday to 6 for Sunday, default None). When it is given, only services whose `days` contain it are listed. When it is None, all services are listed as now. Having no train on that day is not an error; an unknown station still raises KeyError."
+  },
+  "b": {
+    "title": "Carry on into the next morning",
+    "goal": "Change `next_departures` in timetable/board.py so that when fewer than `limit` trains are left at or after `after`, the list is filled up with the following day's trains, starting from the earliest, until it has `limit` entries or every train at the station is listed once."
+  }
+}

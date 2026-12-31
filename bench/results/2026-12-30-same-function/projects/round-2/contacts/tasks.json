@@ -1,0 +1,11 @@
+{
+  "file": "importer/cleaning.py",
+  "a": {
+    "title": "Drop duplicate addresses",
+    "goal": "Change `clean_rows` in importer/cleaning.py so that each email address is imported only once. Addresses are compared after tidying and lower-casing; the first row with an address is kept and later ones are left out."
+  },
+  "b": {
+    "title": "Require a name",
+    "goal": "Change `clean_rows` in importer/cleaning.py so that a row whose name is empty after tidying (missing, blank or only spaces) is left out."
+  }
+}

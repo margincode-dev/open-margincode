@@ -1,0 +1,11 @@
+{
+  "file": "allotment/watering.py",
+  "a": {
+    "title": "Allow for rainfall",
+    "goal": "Change `day_plan` in allotment/watering.py to take an optional argument `rain_mm` (whole millimetres, default 0). Each millimetre of rain gives every bed one litre per square metre, so that much is taken off what the bed needs; a bed left needing nothing is not listed."
+  },
+  "b": {
+    "title": "Limited water supply",
+    "goal": "Change `day_plan` in allotment/watering.py to take an optional argument `available` (whole litres, default None, meaning unlimited). Beds are filled in watering order until the water runs out: the bed that cannot be filled completely gets what is left, and beds after it are not listed."
+  }
+}

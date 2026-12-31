@@ -1,0 +1,11 @@
+{
+  "file": "observatory/queue.py",
+  "a": {
+    "title": "Keep clear of the Moon",
+    "goal": "Change `observing_queue` in observatory/queue.py so that a target less than 30 degrees from the Moon (`night.moon_ra`, `night.moon_dec`, measured with `separation`) is not observed. A target exactly 30 degrees away or more is allowed."
+  },
+  "b": {
+    "title": "Allow time to slew",
+    "goal": "Change `observing_queue` in observatory/queue.py to count the time the telescope takes to move: every target after the first one in the queue costs 5 minutes on top of its `minutes`. A target fits if that whole cost is no more than the time left."
+  }
+}

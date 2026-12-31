@@ -1,0 +1,11 @@
+{
+  "file": "register/bands.py",
+  "a": {
+    "title": "Count people of unknown age",
+    "goal": "Change `age_band_counts` in register/bands.py so that people whose `born` is None no longer cause an error but are counted under an extra key \"unknown\". The key is always present, with 0 when there are none."
+  },
+  "b": {
+    "title": "Leave out people who have moved away",
+    "goal": "Change `age_band_counts` in register/bands.py so that anyone whose `left` date is on or before `reference` is not counted. Someone who leaves after `reference` is still counted."
+  }
+}

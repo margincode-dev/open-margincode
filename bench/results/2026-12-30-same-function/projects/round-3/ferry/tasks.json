@@ -1,0 +1,11 @@
+{
+  "file": "deck/loading.py",
+  "a": {
+    "title": "Board emergency vehicles first",
+    "goal": "Change `plan_loading` in deck/loading.py so that vehicles with `emergency` set are considered before all others. Among emergency vehicles, and among the others, booking order is kept. Both returned lists are in the order the vehicles were considered."
+  },
+  "b": {
+    "title": "Respect the deck weight limit",
+    "goal": "Change `plan_loading` in deck/loading.py so that the total weight of the boarded vehicles never exceeds `deck.max_kg` (equal to it is allowed). A vehicle that would take the deck over the limit waits, and later ones may still board."
+  }
+}

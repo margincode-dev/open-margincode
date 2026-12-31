@@ -1,0 +1,11 @@
+{
+  "file": "hiking/routes.py",
+  "a": {
+    "title": "Slower going in winter",
+    "goal": "Change `estimate_minutes` in hiking/routes.py so that routes with `winter` set take 25% longer. The 25% applies on top of the walker's pace, before rounding."
+  },
+  "b": {
+    "title": "Allow for rest stops",
+    "goal": "Change `estimate_minutes` in hiking/routes.py to add 10 minutes of rest for every full 60 minutes of moving time (59 minutes gets none, 60 gets one, 120 gets two). Count the hours from the unrounded moving time, and round after adding the rests."
+  }
+}

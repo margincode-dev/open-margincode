@@ -1,0 +1,11 @@
+{
+  "file": "payroll/commission.py",
+  "a": {
+    "title": "Accelerator above target",
+    "goal": "Change `monthly_commission` in payroll/commission.py so that the part of the month's total above 2,000,000 cents earns 8% instead of 5%: keep 5% on the whole total and add a further 3% of the part above 2,000,000, each rounded down. A total of exactly 2,000,000 earns no extra."
+  },
+  "b": {
+    "title": "No commission on returns",
+    "goal": "Change `monthly_commission` in payroll/commission.py so that sales with `returned` set are left out of the total on which commission is paid."
+  }
+}

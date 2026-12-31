@@ -1,0 +1,11 @@
+{
+  "file": "kennel/pricing.py",
+  "a": {
+    "title": "Sibling discount",
+    "goal": "Change `stay_cost` in kennel/pricing.py so that when a booking has more than one dog, only the dog with the highest nightly rate pays it in full. Every other dog gets 25% off its nightly rate."
+  },
+  "b": {
+    "title": "Charge for giving medication",
+    "goal": "Change `stay_cost` in kennel/pricing.py so that each dog with `medication` set is charged an extra 300 cents for every night of the stay."
+  }
+}

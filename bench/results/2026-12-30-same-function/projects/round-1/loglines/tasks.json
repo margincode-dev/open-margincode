@@ -1,0 +1,11 @@
+{
+  "file": "logs/lines.py",
+  "a": {
+    "title": "Mask secrets in messages",
+    "goal": "Change `format_entry` in logs/lines.py so that in the message, the value of every `password=`, `token=` or `api_key=` (the run of non-space characters after the `=`) is replaced by `***`, keeping the name and the `=`. Other text is unchanged."
+  },
+  "b": {
+    "title": "Limit line length",
+    "goal": "Give `format_entry` in logs/lines.py an optional argument `max_length=None` (at least 3 when given). When the finished line is longer than `max_length`, return its first `max_length - 3` characters followed by `...`; otherwise return it unchanged."
+  }
+}

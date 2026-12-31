@@ -1,0 +1,11 @@
+{
+  "file": "parking/fees.py",
+  "a": {
+    "title": "Apply the daily maximum",
+    "goal": "Change `parking_fee` in parking/fees.py so that the tariff's `day_max` is honoured. The stay is split into 24 hour periods counted from arrival: each complete period, and the remaining part period, costs its started hours at the hourly rate but never more than `day_max`. The free grace period stays as it is."
+  },
+  "b": {
+    "title": "Accept shop validation",
+    "goal": "Change `parking_fee` in parking/fees.py to accept an optional argument `validated_minutes` (default 0), the free time a shop has stamped on the ticket. It is subtracted from the length of the stay before the started hours are counted, and the fee is 0 if nothing is left. A stay within the grace period stays free; the grace check is made on the actual length of the stay."
+  }
+}

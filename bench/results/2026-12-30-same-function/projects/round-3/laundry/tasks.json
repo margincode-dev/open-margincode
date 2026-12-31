@@ -1,0 +1,11 @@
+{
+  "file": "washing/sorter.py",
+  "a": {
+    "title": "Wash delicates separately",
+    "goal": "Change `sort_loads` in washing/sorter.py so that items with `delicate` set are never put in a load with items that are not delicate, and a load of delicates weighs at most half of `capacity_g` (rounded down). Delicates are still grouped by colour and temperature."
+  },
+  "b": {
+    "title": "Use fewer loads",
+    "goal": "Change `sort_loads` in washing/sorter.py so that each item goes into the first load of its group that still has room for it, in the order the loads were opened, and a new load is opened only when none has room. Items are still taken in the order given."
+  }
+}

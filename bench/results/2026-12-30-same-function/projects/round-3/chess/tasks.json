@@ -1,0 +1,11 @@
+{
+  "file": "club/ratings.py",
+  "a": {
+    "title": "Faster changes for new players",
+    "goal": "Change `rate_game` in club/ratings.py so that a player with fewer than 30 games (`games` before this one) has a K factor of 40; everyone else keeps `K_FACTOR` (20). Each player uses their own K factor, so the two changes need not be equal in size."
+  },
+  "b": {
+    "title": "Add a rating floor",
+    "goal": "Change `rate_game` in club/ratings.py so that no player leaves a game with a rating below 1000. A rating that would fall lower is set to 1000; the opponent's change is not affected."
+  }
+}

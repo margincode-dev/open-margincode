@@ -1,0 +1,11 @@
+{
+  "file": "layers/config.py",
+  "a": {
+    "title": "Let a layer remove a setting",
+    "goal": "Change `merge` in layers/config.py so that a value of None (JSON null) in `override` removes that key from the result instead of setting it to None. This applies at every depth of nested objects that are being merged; removing a key that is not there does nothing. None values that are inside lists, or inside an object that has no counterpart object in `base`, are left as they are."
+  },
+  "b": {
+    "title": "Lock settings against overrides",
+    "goal": "Change `merge` in layers/config.py so that it accepts a new keyword argument `locked` (default empty): a collection of dotted paths such as 'server.port'. A setting at a locked path keeps whatever `base` has there, including being absent: `override` cannot change or add it. Locking a path that names an object locks everything under it. Other keys next to a locked one still merge as usual, at any depth."
+  }
+}

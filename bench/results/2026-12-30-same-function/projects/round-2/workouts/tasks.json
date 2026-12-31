@@ -1,0 +1,11 @@
+{
+  "file": "workouts/log.py",
+  "a": {
+    "title": "Count pound plates correctly",
+    "goal": "Change `weekly_volume` in workouts/log.py so that sets whose `unit` is 'lb' are converted to kilograms (1 lb = 0.45359237 kg) before being added. Sets with unit 'kg' are used as they are, and any other unit raises ValueError."
+  },
+  "b": {
+    "title": "Count bodyweight exercises",
+    "goal": "Change `weekly_volume` in workouts/log.py so that it accepts a new keyword argument `bodyweight_kg` (default None). A set with a `weight` of 0 is a bodyweight set: when `bodyweight_kg` is given, its load is `bodyweight_kg`. When it is None, or the weight is not 0, the behaviour is unchanged."
+  }
+}

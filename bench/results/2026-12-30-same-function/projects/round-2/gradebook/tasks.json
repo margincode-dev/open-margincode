@@ -1,0 +1,11 @@
+{
+  "file": "gradebook/marks.py",
+  "a": {
+    "title": "Drop the lowest quiz",
+    "goal": "Change `final_grade` in gradebook/marks.py so that the single lowest quiz mark is left out of the quizzes average, provided there are at least two quiz marks. Work not handed in counts as 0 and can be the one dropped. Other categories are unchanged."
+  },
+  "b": {
+    "title": "Support excused work",
+    "goal": "Change `final_grade` in gradebook/marks.py so that a score equal to the string \"excused\" is left out of its category's average. If a category has scores and all of them are excused, leave that category out altogether and divide by the weights of the remaining categories. If that leaves no category, return 0.0. A category with no scores at all still counts as 0, as now."
+  }
+}

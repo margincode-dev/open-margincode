@@ -1,0 +1,11 @@
+{
+  "file": "rota/schedule.py",
+  "a": {
+    "title": "One shift per person per day",
+    "goal": "Change `fill_rota` in rota/schedule.py so that nobody is given more than one shift on the same date. If the only people who could cover a shift already have one that day, that shift is left as None."
+  },
+  "b": {
+    "title": "Cap the number of shifts per volunteer",
+    "goal": "Change `fill_rota` in rota/schedule.py to take a new keyword argument `max_shifts` (default None, meaning no limit): no volunteer is given more than that many shifts in one rota. A shift that only people at the limit could cover is left as None."
+  }
+}

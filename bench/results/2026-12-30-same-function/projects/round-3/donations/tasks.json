@@ -1,0 +1,11 @@
+{
+  "file": "charity/gifts.py",
+  "a": {
+    "title": "Count the tax reclaim",
+    "goal": "Change `campaign_total` in charity/gifts.py so that each counted gift with `declared` set also adds 25% of its amount, rounded down to a whole penny for each gift separately."
+  },
+  "b": {
+    "title": "Sponsor match",
+    "goal": "Change `campaign_total` in charity/gifts.py to take a keyword argument `match_limit` in pence (default 0). A sponsor matches the campaign's gifts pound for pound up to that limit, so the result is the total of the gifts plus the smaller of that total and `match_limit`."
+  }
+}

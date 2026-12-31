@@ -1,0 +1,11 @@
+{
+  "file": "scheduler/jobs.py",
+  "a": {
+    "title": "Skip weekends",
+    "goal": "Change `next_run` in scheduler/jobs.py so that a job with `weekdays_only` set never runs on a Saturday or Sunday: the result is the first run strictly after `now` that falls Monday to Friday."
+  },
+  "b": {
+    "title": "Show the timeout",
+    "goal": "Change `describe` in scheduler/jobs.py so that a job with a non-zero `timeout_minutes` gets `, stops after X` after the time, where X is like `1h 30m`, `2h` or `45m` (zero parts left out)."
+  }
+}

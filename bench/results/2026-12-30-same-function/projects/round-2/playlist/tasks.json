@@ -1,0 +1,11 @@
+{
+  "file": "mixtape/builder.py",
+  "a": {
+    "title": "Limit tracks per artist",
+    "goal": "Change `build_playlist` in mixtape/builder.py to take an optional argument `max_per_artist` (default None, meaning no limit). No artist may have more than that many tracks picked; further tracks by them are skipped and the next ones are considered."
+  },
+  "b": {
+    "title": "Pinned tracks",
+    "goal": "Change `build_playlist` in mixtape/builder.py to take an optional argument `pinned` (default empty): a sequence of track ids, all present in the library. Those tracks open the playlist in the order given and are always included, even if together they run longer than `max_seconds`. The rest is filled by preference in the time left, without repeating a pinned track."
+  }
+}

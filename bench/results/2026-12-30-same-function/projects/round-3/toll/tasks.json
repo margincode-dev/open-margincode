@@ -1,0 +1,11 @@
+{
+  "file": "tolls/charges.py",
+  "a": {
+    "title": "Night discount",
+    "goal": "Change `toll_charge` in tolls/charges.py so that a trip whose `entered` time is at night, as `is_night` defines it, costs NIGHT_PERCENT_OFF percent less, rounded down to a whole cent. Emergency vehicles stay free."
+  },
+  "b": {
+    "title": "Charge for video tolling",
+    "goal": "Change `toll_charge` in tolls/charges.py so that a trip with `tag` set to False costs VIDEO_FEE cents more, once per trip, because its number plate has to be read from camera pictures. Emergency vehicles stay free."
+  }
+}

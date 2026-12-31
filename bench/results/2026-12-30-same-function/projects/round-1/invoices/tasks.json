@@ -1,0 +1,11 @@
+{
+  "file": "billing/invoice.py",
+  "a": {
+    "title": "Charge a late fee",
+    "goal": "Change `amount_due` in billing/invoice.py so that when `today` is more than 30 days after `invoice.due` (31 days or more), a late fee of 2% of the outstanding balance is added to the result. At 30 days or fewer there is no fee."
+  },
+  "b": {
+    "title": "Apply credit notes",
+    "goal": "Change `amount_due` in billing/invoice.py so that every entry in `invoice.credits` dated on or before `today` reduces what the customer owes, in the same way a payment does."
+  }
+}

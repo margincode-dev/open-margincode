@@ -1,0 +1,11 @@
+{
+  "file": "payroll/payslip.py",
+  "a": {
+    "title": "Pay overtime",
+    "goal": "Change `build_payslip` in payroll/payslip.py so that each hour beyond STANDARD_HOURS (40) in the week is paid at one and a half times `employee.hourly_rate`. Hours up to 40 are paid as now. `gross` includes the overtime pay, with part pence dropped."
+  },
+  "b": {
+    "title": "Deduct pension contributions",
+    "goal": "Change `build_payslip` in payroll/payslip.py so that `employee.pension_percent` percent of the employee's basic pay is taken as `pension`, with part pence dropped. It comes off before tax: tax is worked out on gross minus pension, and net is gross minus pension minus tax."
+  }
+}

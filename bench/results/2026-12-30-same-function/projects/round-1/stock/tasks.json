@@ -1,0 +1,11 @@
+{
+  "file": "warehouse/reorder.py",
+  "a": {
+    "title": "Order whole packs",
+    "goal": "Change `reorder_quantity` in warehouse/reorder.py so that it only returns multiples of `item.pack_size` (the supplier sells whole packs), rounding the shortfall up to the next full pack."
+  },
+  "b": {
+    "title": "Respect shelf capacity",
+    "goal": "Change `reorder_quantity` in warehouse/reorder.py so that stock on hand plus on order plus the new order never exceeds `item.max_stock`."
+  }
+}

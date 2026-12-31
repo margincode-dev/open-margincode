@@ -1,0 +1,11 @@
+{
+  "file": "docshare/access.py",
+  "a": {
+    "title": "Make archived documents read-only",
+    "goal": "Change `can` in docshare/access.py so that when `doc.archived` is true, nobody may `write` or `delete` the document. `read` and `comment` are decided as before."
+  },
+  "b": {
+    "title": "Honour group sharing",
+    "goal": "Change `can` in docshare/access.py so that a user may also perform any action listed in `doc.group_actions[group]` for any group in `user.groups`."
+  }
+}

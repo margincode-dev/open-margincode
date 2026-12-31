@@ -1,0 +1,11 @@
+{
+  "file": "subtitles/cues.py",
+  "a": {
+    "title": "Do not end lines on small words",
+    "goal": "Change `split_line` in subtitles/cues.py so that when a line is about to be closed and its last word is in `WEAK_WORDS` (ignoring case), that word moves down to start the next line. Do this only if the line being closed keeps at least one other word and the moved word plus the next word fit within `width`. Move at most one word per break; the last line of the text is left as it is."
+  },
+  "b": {
+    "title": "Break very long words",
+    "goal": "Change `split_line` in subtitles/cues.py so that a word longer than `width` no longer raises an error. Close the current line, then cut the word into pieces of `width - 1` characters followed by a hyphen, each on its own line, until what is left is at most `width` long. That remainder starts a new line that later words may join."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "file": "newsdesk/headlines.py",
+  "a": {
+    "title": "Ignore thin samples",
+    "goal": "Change `choose_headline` in newsdesk/headlines.py so that only candidates with at least 100 views compete on click rate. If no candidate has 100 views, return the text of the first one in the editor's order. An empty list still gives None."
+  },
+  "b": {
+    "title": "Block banned words",
+    "goal": "Change `choose_headline` in newsdesk/headlines.py to take an optional second argument `banned`, a collection of words (default empty). A candidate containing any of them as a whole word, ignoring case and punctuation, is never chosen. If every candidate is banned, return None."
+  }
+}

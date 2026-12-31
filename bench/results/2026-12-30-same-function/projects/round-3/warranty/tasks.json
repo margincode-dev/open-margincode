@@ -1,0 +1,11 @@
+{
+  "file": "warranty/claims.py",
+  "a": {
+    "title": "Goodwill just after expiry",
+    "goal": "Change `assess_claim` in warranty/claims.py so that a claim reported in the three months after the warranty ends (age in months from `warranty_months` up to but not including `warranty_months + 3`) is approved with reason \"goodwill\" and pays half of what it would have paid inside the warranty (half of the capped amount). Excluded faults are still declined."
+  },
+  "b": {
+    "title": "Deduct an excess",
+    "goal": "Change `assess_claim` in warranty/claims.py so that every approved claim has an excess of 2500 cents taken off the payout, after the cap at the product price. The payout does not go below zero, and the claim stays approved with its reason even when the payout is zero."
+  }
+}

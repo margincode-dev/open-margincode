@@ -1,0 +1,11 @@
+{
+  "file": "bakery/oven.py",
+  "a": {
+    "title": "Allow for temperature changes",
+    "goal": "Change `plan_oven` in bakery/oven.py so that when a batch needs a different `celsius` from the batch before it, its slot begins CHANGE_MINUTES after that batch comes out. The first batch has no such delay, and batches at the same temperature follow each other directly."
+  },
+  "b": {
+    "title": "Wait for the dough",
+    "goal": "Change `plan_oven` in bakery/oven.py so that no batch goes in before its `ready` minute. A batch begins at the later of the moment the oven is free and `batch.ready`; later batches follow from there."
+  }
+}

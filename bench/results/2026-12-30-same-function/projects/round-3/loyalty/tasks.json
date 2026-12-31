@@ -1,0 +1,11 @@
+{
+  "file": "loyalty/points.py",
+  "a": {
+    "title": "Better rates for higher tiers",
+    "goal": "Change `points_for` in loyalty/points.py so that silver members earn at 125% and gold members at 150% of the basic rate. Other tiers stay at 100%. Apply the rate to the qualifying spend and round down only once, so a gold member spending 199 cents earns 2 points."
+  },
+  "b": {
+    "title": "Big basket bonus",
+    "goal": "Change `points_for` in loyalty/points.py so that a basket whose qualifying spend (after excluded categories and the voucher) is 5000 cents or more earns a flat 25 extra points."
+  }
+}

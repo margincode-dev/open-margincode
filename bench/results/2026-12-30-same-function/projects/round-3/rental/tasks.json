@@ -1,0 +1,11 @@
+{
+  "file": "hire/charges.py",
+  "a": {
+    "title": "Charge the weekly rate",
+    "goal": "Change `hire_charge` in hire/charges.py so that every full 7 days of a hire is charged at `tool.week_rate`. The days left over are charged at `tool.day_rate` each, but together never more than one `tool.week_rate`."
+  },
+  "b": {
+    "title": "Offer a damage waiver",
+    "goal": "Change `hire_charge` in hire/charges.py to take an optional argument `waiver` (default False). When it is true, 10% of the hire charge, rounded down to a whole cent, is added to the result."
+  }
+}

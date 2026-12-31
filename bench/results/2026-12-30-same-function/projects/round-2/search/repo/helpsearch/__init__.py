@@ -1,0 +1,1 @@
+"""The helpsearch package."""

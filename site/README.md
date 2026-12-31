@@ -28,6 +28,7 @@ Numbers on the page come from these result directories, and only these:
 
 | Section | Source |
 |---|---|
+| Two agents, one function (also on the first page) | `bench/results/2026-12-30-same-function/README.md` |
 | Retrieval (E1), 4000-token rows | `bench/retrieval/results/2026-10-28-packer-rrf/report.md` |
 | Retrieval (E1), 800-token caption | `bench/retrieval/results/2026-10-29-budget-800/report.md` |
 | End-to-end agents (Haiku) | `bench/results/2026-10-27-haiku/` (the `04-final-shipped-*` runs) |

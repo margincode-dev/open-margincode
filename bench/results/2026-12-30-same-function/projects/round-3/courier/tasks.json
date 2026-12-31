@@ -1,0 +1,11 @@
+{
+  "file": "courier/rounds.py",
+  "a": {
+    "title": "Send express parcels first",
+    "goal": "Change `plan_rounds` in courier/rounds.py so that all parcels with `express` true are loaded before all other parcels. Within the express group and within the rest, keep street order. Rounds are still filled in that order and split by weight as now."
+  },
+  "b": {
+    "title": "Keep an address in one round",
+    "goal": "Change `plan_rounds` in courier/rounds.py so that all parcels for the same address (same street, case ignored, and same house number) go in the same round, listed together. Fill rounds address by address in street order. If the parcels for one address together weigh more than `capacity`, raise `ValueError` with their refs in the message."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "file": "quiz/scoring.py",
+  "a": {
+    "title": "Bonus for a streak",
+    "goal": "Change `score_round` in quiz/scoring.py to reward streaks. Each correct answer that is the third or later in an unbroken run of correct answers earns 1 bonus point on top of the question's points. A wrong answer or a pass ends the run. The returned keys stay the same."
+  },
+  "b": {
+    "title": "Penalty for wrong answers",
+    "goal": "Change `score_round` in quiz/scoring.py so that it accepts a new keyword argument `penalty` (default 0): the number of points taken off for each wrong answer. Passes are not penalised. The round's score must not be below zero."
+  }
+}

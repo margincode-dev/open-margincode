@@ -1,0 +1,11 @@
+{
+  "file": "auction/bidding.py",
+  "a": {
+    "title": "Require a minimum bid step",
+    "goal": "Change `place_bid` in auction/bidding.py so that when there is already a leading bid, a new bid must be at least that amount plus a step, or `BidError` is raised. The step is 100 cents when the leading bid is under 10000 cents and 500 cents from 10000 upwards. The first bid on a lot only has to meet the starting price."
+  },
+  "b": {
+    "title": "Honour the buy-now price",
+    "goal": "Change `place_bid` in auction/bidding.py so that when `lot.buy_now` is set and a bid is at or above it, the bid is recorded at exactly `lot.buy_now` and the lot closes at once, by setting `lot.closes` to `now`."
+  }
+}

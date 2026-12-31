@@ -1,0 +1,11 @@
+{
+  "file": "savings/interest.py",
+  "a": {
+    "title": "Pay the bonus rate",
+    "goal": "Change `interest_earned` in savings/interest.py to pay the account's bonus: on each day, the part of the closing balance above `account.bonus_threshold` earns `account.bonus_rate` in addition to the normal rate. A threshold of 0 means the account has no bonus."
+  },
+  "b": {
+    "title": "Follow rate changes",
+    "goal": "Change `interest_earned` in savings/interest.py to honour `account.rate_changes`, a list of `(date, rate)` pairs in no particular order. Each day uses the rate of the latest change dated on or before that day, and `account.rate` before the first change."
+  }
+}

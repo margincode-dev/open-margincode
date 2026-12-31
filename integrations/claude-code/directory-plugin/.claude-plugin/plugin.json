@@ -2,7 +2,7 @@
   "name": "margincode-memory",
   "displayName": "Margincode Memory",
   "description": "Keep why the code is the way it is, and what did not work, in MARGIN.md, a file in your project. Claude adds a note when you ask or agree, and reads the file in later sessions",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": {
     "name": "Margincode",
     "email": "hello@margincode.dev"

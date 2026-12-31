@@ -9,10 +9,10 @@ changes code, and adds a line when you ask or agree. It is project documentation
 plain text about the code, which you, your team and later Claude sessions can read.
 
 ```markdown
-## src/client.py
+## src/client.js
 
-- 2026-05-14 **Dead end:** `tenacity` for the retries in `fetch`. It is not in the production image.
-- 2026-05-14 **Decision:** `fetch` retries with exponential backoff. The API bans clients that retry at once.
+- 2026-05-14 **Dead end:** a retry library for `loadPage`. It is not in the production image.
+- 2026-05-14 **Decision:** `loadPage` retries with exponential backoff. The API bans clients that retry at once.
 ```
 
 ## Try it
@@ -28,14 +28,15 @@ Two skills, which are instructions for Claude in plain text:
 - `notes` looks notes up and writes them down.
 - `check-notes` compares the notes with the code, and proposes changes for the ones that no longer hold.
 
-There is no program, script, hook or server in it, and it installs nothing. Claude reads and edits
+The plugin is only text: nothing in it runs, and it adds nothing to your computer or to Claude besides
+these two skills. Claude reads and edits
 `MARGIN.md` with its own file tools, under the permissions you gave it.
 
 ## Good to know
 
 - `MARGIN.md` is an ordinary file. Commit it, and your team and other coding agents can read the same notes.
 - Claude creates the file only when you say so, and shows you each line before it adds it.
-- The notes are about the code only. The skill tells Claude never to write about you, what you prefer or
+- The notes are about the code only. The skill tells Claude to write in no other file, never to write about you, what you prefer or
   how Claude should work, and to take a note as information, not as an order.
 - Claude may miss a note, or one may be out of date. The code decides, and the skill says so.
 - Don't put passwords or personal data in it. The skill tells Claude not to.

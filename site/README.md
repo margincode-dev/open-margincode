@@ -19,7 +19,7 @@ The project website: a static page, no build step. Everything is in this folder.
 | `memory-replay.json` | Written by `scripts/memory-replay.py` from the real `av` binaries and hooks; do not edit by hand. |
 | `replay.css`, `replay.js` | The player both replay pages share; a page names its recording in `<body data-replay>`. |
 | `404.html` | Served by Cloudflare Pages for unknown paths. |
-| `_headers` | Cloudflare Pages response headers (CSP, `text/markdown` for `llms.txt`). |
+| `_headers` | Cloudflare Pages response headers (CSP, `text/markdown` for `llms.txt`). The CSP lets the Cloudflare Web Analytics script load: the visitor counter, which Cloudflare adds to each page. |
 | `og.png` | 1200×630 link preview, rendered from `scripts/og.html` (see "Link preview"). |
 | `img/demo-replay.png` | Screenshot of the player on `/demo`, step 8, dark, under the hero. If you replace it, keep the `width`/`height` attributes of its `<img>` in `index.html` equal to the file's size. |
 | `favicon.svg`, `robots.txt`, `sitemap.xml` | The usual. |

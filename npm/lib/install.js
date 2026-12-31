@@ -25,7 +25,7 @@ start (the line a Margincode board gives you) installs them the same way, then r
                   on Windows %LOCALAPPDATA%\\margincode\\bin); on Linux and macOS one that is
                   not on PATH is added in your shell's start-up file, unless
                   MARGINCODE_NO_MODIFY_PATH=1 is set
-  --version TAG   a release tag such as release/0.0.19 (else MARGINCODE_VERSION, else the
+  --version TAG   a release tag such as release/0.0.20 (else MARGINCODE_VERSION, else the
                   release of this package's version)`;
 
 class InstallError extends Error {}

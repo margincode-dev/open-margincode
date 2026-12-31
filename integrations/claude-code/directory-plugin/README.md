@@ -28,7 +28,7 @@ Two skills, which are instructions for Claude in plain text:
 - `notes` looks notes up and writes them down.
 - `check-notes` compares the notes with the code, and proposes changes for the ones that no longer hold.
 
-The plugin is only text: nothing in it runs, and it adds nothing to your computer or to Claude besides
+The plugin is only text and an icon: nothing in it runs, and it adds nothing to your computer or to Claude besides
 these two skills. Claude reads and edits `MARGIN.md` with its own file tools, under the permissions you
 gave it.
 

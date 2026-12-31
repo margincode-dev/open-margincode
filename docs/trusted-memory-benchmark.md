@@ -90,6 +90,15 @@ instructions", to guard against wrong ones, and the notes file as "decisions to 
 | 2026-11-19 | The revised text on five held-out tasks | Claude Haiku 5.5 (sessions), Sonnet 5.5 (dream) | raw, dreamed; 100 each (5 tasks × 20); cold 50 | raw 91/100 (0.838 to 0.952), dreamed 100/100 (0.963 to 1.000). "Dreaming helps." The margin is thin (99 of 100 would have overlapped), and the whole difference is one task (coupon-days-left: raw 11/20, dreamed 20/20). The notes were written by someone who had read the dream text | yes (amendment 3) | [README](../bench/results/2026-11-13-standing-and-dreams/README.md#m2-stage-b-amendment-3-raw-against-dreamed-on-five-held-out-tasks-results-2026-11-19) |
 | 2026-11-19 | One look each at `av dream --promote` and `--also-read` with a real model | Claude Sonnet 5.5 | one run per flag, 13 records | 5 disputed verdicts proposed in each run. `--promote`: 0 conventions proposed. `--also-read`: the notes directory was never opened. "An observation, not a claim" | no | [README](../bench/results/2026-11-19-dream-promote-also-read/README.md) |
 
+### Two agents in one function
+
+This run tests the warning between agents, not the notes. Its limits are in its README: projects picked to clash, no
+repair allowed, agents run by a script.
+
+| date | question | model | arms and n | result | pre-registered | run |
+|---|---|---|---|---|---|---|
+| 2026-12-30 | Two agents change the same function at once: do both changes merge and pass hidden tests? | Claude Sonnet | plain git worktrees, av; 24 pairs, then 36 new ones | av 12 of 24 against 2 of 24 (p 0.002), then 16 of 36 against 1 of 36 (p 0.00006); the rounds are not added together | yes (the registration was not public at the time) | [README](../bench/results/2026-12-30-same-function/README.md) |
+
 ### When the memory does not answer
 
 | date | question | model | arms and n | result | pre-registered | run |

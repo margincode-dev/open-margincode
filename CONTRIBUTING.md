@@ -1,7 +1,8 @@
 # Contributing to Margincode
 
-Thanks for looking. Margincode is a small, vibe-coded experiment (see "How this was built" in the
-README), so expect rough edges, and say so in issues when you hit one.
+Thanks for looking. Margincode is young, and AI coding agents wrote almost all of it with one person
+steering and reviewing ([how this was built](docs/reference.md#how-this-was-built)). Expect rough
+edges, and say so in issues when you hit one.
 
 ## Setup
 

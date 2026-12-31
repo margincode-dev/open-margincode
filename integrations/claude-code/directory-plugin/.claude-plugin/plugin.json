@@ -2,12 +2,12 @@
   "name": "margincode-memory",
   "displayName": "Margincode Memory",
   "description": "Keep why the code is the way it is, and what did not work, in MARGIN.md, a file in your project. Claude adds a note when you ask or agree, and reads the file in later sessions",
-  "version": "0.2.1",
+  "version": "0.2.3",
   "author": {
     "name": "Margincode",
     "email": "hello@margincode.dev"
   },
-  "homepage": "https://github.com/margincode-dev/open-margincode/tree/main/integrations/claude-code/directory-plugin",
+  "homepage": "https://margincode.dev",
   "repository": "https://github.com/margincode-dev/open-margincode",
   "license": "MIT",
   "privacyPolicyUrl": "https://github.com/margincode-dev/open-margincode/blob/main/integrations/claude-code/directory-plugin/README.md#your-data",

@@ -197,6 +197,8 @@ Homebrew, Scoop, Windows and Docker: see [Uninstall](install.md#uninstall).
   code, but we haven't watched them the same way.
 - **It runs as you.** Like any program you start, it could read what you can read. The list above is what it
   does, not what your system prevents.
+- **The port on your computer has no password** unless you set `AV_TOKEN`. Without one, any program or user on
+  this computer can read and change the memory. Web pages of other sites are refused.
 - **The memory is not encrypted** in `~/.margincode`. Anyone who can read your home folder can read it.
 
 Found something that doesn't match this page? That is a bug: tell us the way

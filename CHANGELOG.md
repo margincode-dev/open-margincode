@@ -6,6 +6,12 @@
   `io.github.margincode-dev/open-margincode`, and Gemini CLI can install the `av` tools as an extension:
   `gemini extensions install https://github.com/margincode-dev/open-margincode`.
   A Cursor plugin (`integrations/cursor/plugin`) sets Margincode up when you ask the agent to.
+- **The Claude Code plugin says all it does.** Its README names the note lookup when you send a message, the draft
+  note, the check for leftovers, the wait for a next task and what goes to a server, and `/margincode:setup` no
+  longer offers to star the project.
+- **A small plugin for Claude's plugin directory.** `integrations/claude-code/directory-plugin` (`margincode-memory`) has
+  two skills, one that looks notes up and records them and one that helps set Margincode up. It has no hooks and no
+  server of its own, as that directory asks. The full plugin stays as it is.
 
 ## 0.0.19 (2026-12-31)
 

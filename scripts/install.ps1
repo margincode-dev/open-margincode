@@ -59,9 +59,12 @@ function Install-Margincode {
     # `/releases/latest` skips pre-releases, so take the first (newest) entry of the list instead.
     $tag = $env:MARGINCODE_VERSION
     if (-not $tag) {
-        $releases = (Get-Web "https://api.github.com/repos/$repo/releases?per_page=1").Content | ConvertFrom-Json
-        $tag = @($releases)[0].tag_name
-        if (-not $tag) { throw "margincode install: cannot find a release of $repo" }
+        # GitHub answers this 60 times an hour for one address, which an office or a VPN shares.
+        try {
+            $releases = (Get-Web "https://api.github.com/repos/$repo/releases?per_page=1").Content | ConvertFrom-Json
+            $tag = @($releases)[0].tag_name
+        } catch { }
+        if (-not $tag) { $tag = 'release/0.0.20' }
     }
 
     # As release.yml names archives: release/0.1.0 -> v0.1.0

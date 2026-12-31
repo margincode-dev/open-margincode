@@ -65,6 +65,10 @@ npx margincode@latest install
 
 That connects Claude Code. For others, name every agent you use at the end of the line:
 `--for claude --for cursor --for codex`.
+
+On Windows, run it in a [WSL](https://learn.microsoft.com/windows/wsl/install) terminal, and your agent there too
+([other ways](docs/install.md#windows)).
+
 Then restart your agent and ask it: *what do you remember about this project?* Day one is not empty: the
 memory starts with notes from your `CLAUDE.md`, `AGENTS.md`, Cursor rules and git history. To look yourself:
 `av search retry`, or the dashboard at `http://localhost:7420/ui`.

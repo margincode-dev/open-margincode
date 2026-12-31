@@ -7,7 +7,7 @@ description: Install Margincode, one memory for all the coding agents you pay fo
 
 When you are done, these should all be true: the Margincode daemon answers on
 `http://localhost:7420`, this repository has been added, Claude Code has the `av` MCP server,
-and the user knows that their next session starts from the notes of this one. Claude Code's four
+and the user knows that their next session starts from the notes of this one. Claude Code's
 hooks come with this plugin: they do nothing until `av` is installed, and `av init` does not write
 them again.
 
@@ -39,9 +39,11 @@ Margincode's release binaries from GitHub, checks their checksums and puts `marg
 curl -fsSL https://raw.githubusercontent.com/margincode-dev/open-margincode/main/scripts/install.sh | sh
 ```
 
-If `~/.local/bin` is not on `PATH`, run `export PATH="$HOME/.local/bin:$PATH"` before each later
-command in this session. Then offer to add that line to the user's shell profile. Ask before you
-edit the profile.
+When `~/.local/bin` is not on `PATH`, the installer adds it in the start-up file of zsh or bash and names
+that file: tell the user, and do not add it again. For another shell it prints the line to add instead:
+offer to add it. In this session, run
+`export PATH="$HOME/.local/bin:$PATH"` before each later command. Ignore the installer's other lines about
+what to do next: the steps below replace them.
 
 ## 3. Connect Claude Code
 
@@ -56,8 +58,7 @@ Before you run `av init`, tell the user what it changes:
 - It adds this repository to Margincode. Margincode keeps its own copy; the user's checkout is not
   changed.
 - It registers the `av` MCP server with `claude mcp add` (user scope). The hooks
-  (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, `SessionEnd`) are this plugin's, so `av init
-  --claude-plugin` writes none into `~/.claude/settings.json`. If an earlier `av init` put av's
+  are this plugin's, so `av init --claude-plugin` writes none into `~/.claude/settings.json`. If an earlier `av init` put av's
   hooks there, it takes them out, so no hook runs twice, and keeps the file as it was before av
   first changed it as `settings.json.bak` (an existing `.bak` is never written over).
 - If other agents were named, it adds the `av` server to each one's config file, and hooks for

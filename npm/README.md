@@ -28,7 +28,7 @@ npx margincode@latest install --for claude --for codex --for cursor   # connect 
 Restart your agent. Free, open source (MIT), no account, no Docker, no telemetry:
 [what Margincode does on your computer](https://github.com/margincode-dev/open-margincode/blob/main/docs/what-it-does-on-your-computer.md).
 
-**New here, or stuck?** [Tell us how your first week goes](https://github.com/margincode-dev/open-margincode/discussions).
+**New here?** [Tell us how your first week goes](https://github.com/margincode-dev/open-margincode/discussions): the first ten people get an answer within a day.
 
 ## What it does
 

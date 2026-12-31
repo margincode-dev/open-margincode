@@ -978,8 +978,7 @@ fn leave_out_weak_records(query: Option<&str>, parts: &mut Structural) {
 pub(crate) const NOTHING_KNOWN: &str =
     "- Nothing known here: no recorded decision or dead end fits this task.";
 /// For a session with no task.
-const NOTHING_LEARNED: &str =
-    "- Nothing learned yet: no decision or dead end is recorded for this project.";
+const NOTHING_LEARNED: &str = "- Nothing learned yet: no decision or dead end is recorded for this project; what its commits say: `av search WORDS`";
 
 /// When no record is left for History or Conflicts, the pack says so in one line rather than
 /// leaving an agent to wonder whether memory was searched.

@@ -2365,7 +2365,7 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   takes), superseded ones left out and hidden or disputed ones as in a task's pack. A commit's note is
   one of them only when the commit undid another one (which did not come back) or its message says
   why, and a file it is about is still in the project; `av search` finds the others. With none of all
-  these the pack says `Nothing learned yet`. The 3 newest
+  these the pack says `Nothing learned yet` and names `av search`. The 3 newest
   an agent or a person wrote come first, whatever their kind (not mined notes, imports, rule-file
   notes or drafts, nor a disputed record or one of abandoned or reverted work), and when the list
   of what did not fit is cut, its last line names `av search`. While agents and people have written

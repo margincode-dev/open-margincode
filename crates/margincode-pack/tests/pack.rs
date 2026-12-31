@@ -4882,7 +4882,14 @@ async fn a_first_brief_with_only_commit_titles_says_that_nothing_is_learned_yet(
     }
     let md = session_start(&fx, &memory, 800, "first").await;
     assert_eq!(history_lines(&md), Vec::<&str>::new(), "{md}");
-    assert!(md.contains("Nothing learned yet"), "{md}");
+    let line = md
+        .lines()
+        .find(|l| l.contains("Nothing learned yet"))
+        .expect(&md);
+    assert!(
+        line.ends_with("what its commits say: `av search WORDS`"),
+        "{line}"
+    );
 
     let mut r = record(git.id, RecordKind::Note, "Retry the page", why, vec![]);
     r.anchors = vec![anchor("src/gone.py", None), anchor("app/greeter.py", None)];

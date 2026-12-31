@@ -64,7 +64,7 @@ Then restart your agent and ask it: *what do you remember about this project?* D
 memory starts with notes from your `CLAUDE.md`, `AGENTS.md`, Cursor rules and git history. To look yourself:
 `av search retry`, or the dashboard at `http://localhost:7420/ui`.
 
-**New here, or stuck?** [Tell us how your first week goes](https://github.com/margincode-dev/open-margincode/discussions).
+**New here?** [Tell us how your first week goes](https://github.com/margincode-dev/open-margincode/discussions/314): the first ten people get an answer within a day.
 
 Free, open source, no account, no Docker. **What it puts on your machine:** three programs in
 `~/.local/bin`, a daemon on `127.0.0.1:7420` with its own Postgres (data in `~/.margincode`), and av's entries

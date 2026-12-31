@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Margincode in the MCP directories.** Each release is now published to the official MCP Registry as
+  `io.github.margincode-dev/open-margincode`, and Gemini CLI can install the `av` tools as an extension:
+  `gemini extensions install https://github.com/margincode-dev/open-margincode`.
+
 ## 0.0.19 (2026-12-31)
 
 A security release: please update every computer and server that runs `av`. After the update run `av up`, as always. The

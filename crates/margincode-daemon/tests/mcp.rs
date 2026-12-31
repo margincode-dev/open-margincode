@@ -1782,6 +1782,8 @@ fn server_json_and_the_image_name_this_release() {
     let name = "io.github.margincode-dev/open-margincode";
     assert_eq!(server["name"], name);
     assert_eq!(server["version"], env!("CARGO_PKG_VERSION"));
+    let gemini: Value = serde_json::from_str(&read("gemini-extension.json")).unwrap();
+    assert_eq!(gemini["version"], env!("CARGO_PKG_VERSION"));
     let image = format!(
         "ghcr.io/margincode-dev/open-margincode:{}",
         env!("CARGO_PKG_VERSION")

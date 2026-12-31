@@ -301,8 +301,9 @@ async fn named_repo(st: &AppState, repo: &str) -> margincode_core::Result<()> {
 }
 
 /// Posts a backlog item, queued or proposed. A post is an agent's when `from_agent` is set (every
-/// post through the MCP tool) or `posted_by` names an agent profile (by name or alias). In a repo
-/// whose `agent_posts` is `propose`, an agent's post is proposed whatever it asked; anyone's
+/// post through the MCP tool), when `posted_by` names an agent profile (by name or alias), or when
+/// the daemon finds its callers (`CallerResolver`) and found none: an agent could leave its
+/// credential out. In a repo whose `agent_posts` is `propose`, an agent's post is proposed whatever it asked; anyone's
 /// `propose: true` is always honoured. An unknown repo is 404: every `next` would take the item, make no
 /// workspace and put it back.
 async fn post_backlog(
@@ -319,6 +320,7 @@ async fn post_backlog(
     let mut propose = b.propose;
     if !propose && st.store.repo_settings(b.repo.trim()).await?.agent_posts == AgentPosts::Propose {
         propose = b.from_agent
+            || (st.callers_bound && crate::current_caller().is_none())
             || routing::resolve(&st.store.list_profiles().await?, &posted_by).is_some();
     }
     let entry = st

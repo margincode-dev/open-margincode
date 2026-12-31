@@ -13,7 +13,9 @@
 
 use std::io::{BufRead, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -232,6 +234,19 @@ pub fn clean(text: &str, newlines: bool) -> String {
         }
     }
     margincode_core::hidden::strip(&out).into_owned()
+}
+
+/// What a command run here printed, as a terminal may print it: `clean`, but tabs and line ends
+/// (CRLF too) stay and colours are dropped, since compilers and test runners print those.
+pub fn output(text: &str) -> String {
+    static COLOUR: LazyLock<Regex> = LazyLock::new(|| Regex::new("\x1b\\[[0-9;:]*m").unwrap());
+    COLOUR
+        .replace_all(text, "")
+        .replace("\r\n", "\n")
+        .split('\t')
+        .map(|part| clean(part, true))
+        .collect::<Vec<_>>()
+        .join("\t")
 }
 
 /// A name, handle, time or repository from the daemon, cleaned, on one line of at most

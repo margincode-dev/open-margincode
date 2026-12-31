@@ -490,6 +490,12 @@ pub async fn build_state(cfg: &Config, database_url: &str) -> Result<AppState> {
     if let Some((name, email)) = &cfg.commit_author {
         jj = jj.with_author(name, email);
     }
+    if cfg!(target_os = "linux") && !margincode_vcs::confinement_available() {
+        tracing::warn!(
+            "no Landlock here (Linux 5.19 or later, and a container that allows it): the work on \
+             a workspace is not kept to its files"
+        );
+    }
     let vcs = Arc::new(jj);
     let state = AppState::new(
         vcs,

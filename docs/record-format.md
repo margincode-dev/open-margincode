@@ -54,10 +54,11 @@ with `AV_RECORD_SECRET_CHECK` off). A verdict's `reason` is exported as stored t
 
 The export reads no code and no workspace files, but a verdict's `evidence` (and a review's)
 can quote some: a dream cites what it judged by, and a `{code, quote}` entry is a short quote of
-a file of the repository, word for word as it was at the dream's commit (`commit` names another
-one when given); `{record, quote}` quotes a record of the same repository and `{rule, quote}` a
-rule's title or text. Evidence is stored as cited, without the checks a record's text has, so the
-export applies them to each `quote`: `<private>` spans become `[private]` and key-shaped strings
+a file of the repository, word for word as it was at the dream's commit (an older verdict's
+`commit` can name another one); `{record, quote}` quotes a record of the same repository and
+`{rule, quote}` a rule's title or text. Evidence is stored as cited (key-shaped strings are
+replaced in it, but not in older rows), so the export applies the checks a record's text has to
+each `quote`: `<private>` spans become `[private]` and key-shaped strings
 are replaced by `[removed: looks like ...]` (not when the secret check is off). Only `quote` is
 cleaned: an evidence entry's other keys (`code`, `commit`, `record`, `rule`, `event`) are
 exported as stored.
@@ -157,7 +158,7 @@ a person makes it take effect.
 | `against` | For `conflict`: the rule it names (`org:N`, `art:N` or `conv:ID`); absent otherwise. |
 | `holds` | For `suspect`: `true` when it held its record for a person; absent otherwise. |
 | `anchor_hashes` | The hashes of the record's anchored code that it was judged against: per anchor, in the same order, SHA-256 (hex) or `null`. |
-| `evidence` | What it cites: `{code, quote}` (a file of the repository, `commit` when not the dream's), `{record, quote}`, `{rule, quote}` or `{event}` entries; each `quote` with `<private>` spans and key-shaped strings removed (see above). |
+| `evidence` | What it cites: `{code, quote}` (a file of the repository, an older verdict's may name its `commit`), `{record, quote}`, `{rule, quote}` or `{event}` entries; each `quote` with `<private>` spans and key-shaped strings removed (see above). |
 | `reviews` | Its reviews, oldest first (the newest decides its state): `reviewer`, `agree`, `created_at`, `dream` (the verify run, or `null` for a person) and `evidence`. |
 
 A record is hidden from packs while its verdict in effect is `duplicate` or `outdated`, and

@@ -1490,7 +1490,8 @@ fn bisect(
     Ok(())
 }
 
-/// Runs `cmd` in `dir`, prints its output, and returns its exit code and last 20 lines.
+/// Runs `cmd` in `dir`, prints its output (`trust::output`), and returns its exit code and last
+/// 20 lines.
 fn run_capturing(
     cmd: &mut std::process::Command,
     dir: &std::path::Path,
@@ -1502,7 +1503,7 @@ fn run_capturing(
         .map_err(|e| CliError::Local(format!("cannot run {name}: {e}")))?;
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
-    print!("{text}");
+    print!("{}", trust::output(&text));
     let lines: Vec<&str> = text.lines().collect();
     let tail = lines[lines.len().saturating_sub(20)..].join("\n");
     Ok((out.status.code().unwrap_or(-1), tail))

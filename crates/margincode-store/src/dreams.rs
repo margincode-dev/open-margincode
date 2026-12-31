@@ -1378,10 +1378,10 @@ impl PgStore {
         row.as_ref().map(convention_from_row).transpose()
     }
 
-    pub async fn event_in_repo(&self, repo: &str, id: i64) -> Result<bool> {
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM events WHERE id = $1 AND repo = $2)")
+    pub async fn event_of_task(&self, task: TaskId, id: i64) -> Result<bool> {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM events WHERE id = $1 AND task_id = $2)")
             .bind(id)
-            .bind(repo)
+            .bind(task.0)
             .fetch_one(self.pool())
             .await
             .map_err(serr)

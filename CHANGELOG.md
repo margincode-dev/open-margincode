@@ -2,14 +2,36 @@
 
 ## Unreleased
 
-- **Two commands that agents guess now work.** `av diff` in a task, with neither `--from` nor `--to`, prints the
-  task's own change as of its last checkpoint; it was refused before. `av show rec:…` prints that note, as
-  `av expand` does, and so does the id without `rec:` when no file has that name.
 - **Build on another agent's finished work before it is merged.** When two agents change the same lines and one has
   handed in, the other can settle the clash at once: `av sync --onto TASK` puts its task on top of that version, and it
   then merges after it. The warnings name the command, and a hand-in that would conflict with a task in review is
   refused once with it. A plain `av sync` keeps the task there; `av sync --onto main` leaves it. One new column in the
   database, added by itself at the start.
+
+## 0.0.19 (2026-12-31)
+
+A security release: please update every computer and server that runs `av`. After the update run `av up`, as always. The
+fixes matter most on a server that several people or agents share. Your notes stay, and there is no change to the
+database.
+
+- **Two commands that agents guess now work.** `av diff` in a task, with neither `--from` nor `--to`, prints the
+  task's own change as of its last checkpoint; it was refused before. `av show rec:…` prints that note, as
+  `av expand` does, and so does the id without `rec:` when no file has that name.
+- **An MCP session answers only the one who opened it.** On a server that tells its callers apart, the session's id
+  let another caller read that session's task and end it. To anyone else the session is now not found; a client that
+  signs in again opens a new one.
+- **A task posted by nobody known waits for a person.** Where a repository's agents may only propose tasks and the
+  server tells its callers apart, a post without a caller went straight into the list. It is now a proposal too.
+- **A dream's evidence is about the code and the task it judges.** `av` accepted a quote from any commit and an event
+  of any task in the repository as evidence on a note. A quote now has to be in the code the dream judged by, and an
+  event has to be of the note's task. Only what was checked is stored, and anything that looks like a key is taken
+  out of a quote, as it is from a command's output.
+- **`av validate` shows what a command printed as text.** Colours are dropped and other control characters are written
+  out (`\x1b`), so the output of a test cannot move the cursor or rewrite lines `av` printed.
+- **The server stays inside a task's directory.** While `av` took a checkpoint, synced a task or applied a patch, a
+  program at work in that directory could swap a file or a folder for a symbolic link, and the server read or wrote
+  what the link named. On Linux 5.19 and later the kernel (Landlock) now keeps that work to the task's directory and
+  the repository's own store. On other systems nothing changes: there the programs run as you, on your computer.
 
 ## 0.0.18 (2026-12-31)
 

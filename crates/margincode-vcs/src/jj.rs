@@ -57,6 +57,7 @@ use margincode_core::{
 };
 use pollster::block_on;
 
+use crate::confined;
 use crate::patch::{self, Blob, EXECUTABLE, FILE, FileDiff, SYMLINK};
 use crate::sparse;
 
@@ -821,7 +822,33 @@ impl Inner {
         Ok((made, ChangeId(base.hex())))
     }
 
+    /// `f`, which writes to the repo's store and works on the workspace, kept to those two.
+    fn confined<T: Send>(
+        &self,
+        repo: &str,
+        slug: &str,
+        f: impl FnOnce() -> Result<T> + Send,
+    ) -> Result<T> {
+        confined::within(&[&self.repo_dir(repo), &self.ws_dir(repo, slug)], &[], f)
+    }
+
+    /// `f`, which writes the workspace's files, kept to it: the repo's store is for reading.
+    fn writing_files<T: Send>(
+        &self,
+        repo: &str,
+        slug: &str,
+        f: impl FnOnce() -> Result<T> + Send,
+    ) -> Result<T> {
+        // jj completes its operation log and index on the first look, which writes to the store
+        self.head(repo)?;
+        confined::within(&[&self.ws_dir(repo, slug)], &[&self.repo_dir(repo)], f)
+    }
+
     fn snapshot(&self, repo: &str, slug: &str) -> Result<ChangeId> {
+        self.confined(repo, slug, || self.take_snapshot(repo, slug))
+    }
+
+    fn take_snapshot(&self, repo: &str, slug: &str) -> Result<ChangeId> {
         valid_component("workspace", slug)?;
         let dir = self.ws_dir(repo, slug);
         if !dir.exists() {
@@ -839,7 +866,9 @@ impl Inner {
         let on_disk = ws.working_copy().tree().map_err(verr)?.clone();
         if on_disk.tree_ids() == none.tree_ids() && wc_commit.tree().tree_ids() != none.tree_ids() {
             // `write_files` stopped half way: what it did not write is not deleted
-            block_on(ws.check_out(ro.op_id().clone(), None, &wc_commit)).map_err(verr)?;
+            self.writing_files(repo, slug, || {
+                block_on(ws.check_out(ro.op_id().clone(), None, &wc_commit)).map_err(verr)
+            })?;
         }
         let mut locked = block_on(ws.start_working_copy_mutation()).map_err(verr)?;
         // the tree the files are from: a daemon killed before `finish` below finds it again
@@ -849,7 +878,9 @@ impl Inner {
             block_on(locked.locked_wc().reset(&wc_commit)).map_err(verr)?;
         }
         if Self::task_workspace(slug).is_ok() {
-            refresh_sparse(locked.locked_wc(), &wc_commit.tree(), &dir, true)?;
+            self.writing_files(repo, slug, || {
+                refresh_sparse(locked.locked_wc(), &wc_commit.tree(), &dir, true)
+            })?;
         }
         let options = SnapshotOptions {
             base_ignores: GitIgnoreFile::empty()
@@ -1856,15 +1887,18 @@ impl Inner {
         // and main's new files are what main holds. The other way round, the next snapshot takes
         // the old base's files for the task's change and puts main back.
         self.before_write(slug);
-        let mut locked = block_on(ws.start_working_copy_mutation()).map_err(verr)?;
-        block_on(locked.locked_wc().check_out(&rebased)).map_err(verr)?;
-        refresh_sparse(
-            locked.locked_wc(),
-            &rebased.tree(),
-            &self.ws_dir(repo, slug),
-            false,
-        )?;
-        block_on(locked.finish(ro.op_id().clone())).map_err(verr)?;
+        self.writing_files(repo, slug, || {
+            let mut locked = block_on(ws.start_working_copy_mutation()).map_err(verr)?;
+            block_on(locked.locked_wc().check_out(&rebased)).map_err(verr)?;
+            refresh_sparse(
+                locked.locked_wc(),
+                &rebased.tree(),
+                &self.ws_dir(repo, slug),
+                false,
+            )?;
+            block_on(locked.finish(ro.op_id().clone())).map_err(verr)?;
+            Ok(())
+        })?;
         tx.repo_mut()
             .set_wc_commit(name, rebased.id().clone())
             .map_err(verr)?;
@@ -2110,8 +2144,10 @@ impl Vcs for JjVcs {
 
     async fn rebase_workspace(&self, repo: &str, slug: &str) -> Result<RebaseOutcome> {
         let (name, slug) = (repo.to_owned(), slug.to_owned());
-        self.run(repo, move |i| i.rebase_workspace(&name, &slug, None))
-            .await
+        self.run(repo, move |i| {
+            i.confined(&name, &slug, || i.rebase_workspace(&name, &slug, None))
+        })
+        .await
     }
 
     async fn rebase_workspace_onto(
@@ -2121,8 +2157,12 @@ impl Vcs for JjVcs {
         head: &ChangeId,
     ) -> Result<RebaseOutcome> {
         let (name, slug, head) = (repo.to_owned(), slug.to_owned(), head.clone());
-        self.run(repo, move |i| i.rebase_workspace(&name, &slug, Some(&head)))
-            .await
+        self.run(repo, move |i| {
+            i.confined(&name, &slug, || {
+                i.rebase_workspace(&name, &slug, Some(&head))
+            })
+        })
+        .await
     }
 
     async fn revert_merge(
@@ -2175,8 +2215,10 @@ impl Vcs for JjVcs {
 
     async fn off_disk(&self, repo: &str, slug: &str) -> Result<Vec<String>> {
         let (name, slug) = (repo.to_owned(), slug.to_owned());
-        self.run(repo, move |i| i.off_disk_prefixes(&name, &slug))
-            .await
+        self.run(repo, move |i| {
+            i.writing_files(&name, &slug, || i.off_disk_prefixes(&name, &slug))
+        })
+        .await
     }
 
     async fn widen_workspace(
@@ -2186,14 +2228,18 @@ impl Vcs for JjVcs {
         paths: &[String],
     ) -> Result<Vec<String>> {
         let (name, slug, paths) = (repo.to_owned(), slug.to_owned(), paths.to_vec());
-        self.read(repo, move |i| i.widen(&name, &slug, &paths))
-            .await
+        self.read(repo, move |i| {
+            i.writing_files(&name, &slug, || i.widen(&name, &slug, &paths))
+        })
+        .await
     }
 
     async fn apply_patch(&self, repo: &str, slug: &str, patch: &[u8]) -> Result<Vec<String>> {
         let (name, slug, patch) = (repo.to_owned(), slug.to_owned(), patch.to_vec());
-        self.run(repo, move |i| i.apply_patch(&name, &slug, &patch))
-            .await
+        self.run(repo, move |i| {
+            i.writing_files(&name, &slug, || i.apply_patch(&name, &slug, &patch))
+        })
+        .await
     }
 
     async fn diff_patch(

@@ -134,6 +134,8 @@ pub struct AppState {
     task_locks: Arc<Mutex<HashMap<TaskId, Arc<tokio::sync::Mutex<()>>>>>,
     guard: Arc<dyn MergeGuard>,
     pub(crate) callers: Arc<dyn ext::CallerResolver>,
+    /// A `CallerResolver` was set: a request without a caller is then nobody this daemon knows.
+    pub(crate) callers_bound: bool,
     /// Agent names callers were given in place of the ones they asked for (`own_name`), in memory:
     /// `av` reads them (`GET /v1/agents`) right after the request that was given one.
     given_names: Arc<Mutex<Vec<GivenName>>>,
@@ -223,6 +225,7 @@ impl AppState {
             task_locks: Arc::default(),
             guard: Arc::new(AllowAll),
             callers: Arc::new(ext::NoCaller),
+            callers_bound: false,
             given_names: Arc::default(),
             checkpoint_hook: Arc::new(ext::NoCheckpointHook),
             starts: Arc::new(tokio::sync::Semaphore::new(starts)),
@@ -457,6 +460,7 @@ impl AppState {
     /// Finds the caller of every request behind the token; the guard is told it (`check_as`).
     pub fn with_caller_resolver(mut self, resolver: Arc<dyn ext::CallerResolver>) -> Self {
         self.callers = resolver;
+        self.callers_bound = true;
         self
     }
 

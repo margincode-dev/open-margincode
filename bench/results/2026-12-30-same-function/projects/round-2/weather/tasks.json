@@ -1,0 +1,11 @@
+{
+  "file": "weather/summary.py",
+  "a": {
+    "title": "Reject faulty sensor readings",
+    "goal": "Change `summarise_day` in weather/summary.py so that readings whose `temp_c` is below -40 or above 50 are treated as sensor faults: their temperature, rain and wind are all ignored. The limits themselves are valid. Add a key `rejected` holding the number of readings ignored. If no valid reading remains, raise ValueError."
+  },
+  "b": {
+    "title": "Flag partial days",
+    "goal": "Change `summarise_day` in weather/summary.py so that the result has a key `partial`, True when the readings cover fewer than 18 different hours of the day and False otherwise. Several readings in the same hour count as one hour."
+  }
+}

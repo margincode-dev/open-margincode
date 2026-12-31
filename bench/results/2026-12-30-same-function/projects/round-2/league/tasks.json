@@ -1,0 +1,11 @@
+{
+  "file": "league/table.py",
+  "a": {
+    "title": "Break ties on goals",
+    "goal": "Change `standings` in league/table.py so that teams level on points are ordered by goal difference (scored minus conceded, higher first), then by goals scored (higher first), and only then by name."
+  },
+  "b": {
+    "title": "Support points deductions",
+    "goal": "Change `standings` in league/table.py to take an optional second argument `deductions`, a dict mapping a team name to the number of points the committee has taken off it. The points in that team's row are reduced by that number (they may go below zero). Every team named in it has played at least one match. With no argument the table is as before."
+  }
+}

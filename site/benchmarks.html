@@ -72,6 +72,20 @@
 <section id="benchmarks">
   <div class="wrap">
     <div class="evidence">
+      <div class="ev wide reveal">
+        <h3>Two agents, one function <small>Claude Sonnet · release 0.0.17 · December 2026</small></h3>
+        <p>Two agents change the same function at the same time. Do both changes merge with no repair, and pass hidden tests? Shown in a small test: 16 of 36 pairs did with Margincode, and 1 of 36 with plain git worktrees.</p>
+        <div class="table-wrap">
+          <table style="min-width:0">
+            <thead><tr><th>good pairs</th><th class="num">Margincode</th><th class="num">Worktrees</th></tr></thead>
+            <tbody>
+              <tr><td>Earlier, 24 projects</td><td class="num">12/24</td><td class="num">2/24</td></tr>
+              <tr class="us"><td>Latest, 36 new projects</td><td class="num">16/36</td><td class="num">1/36</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p style="font-size:13.5px"><b>We picked projects that were likely to clash, and Margincode still missed 20 of 36.</b> So this is not how often agents clash in daily work. The projects are small and in Python, a script ran the agents, and nobody was allowed to repair a conflict. Agents took longer with Margincode: 21 seconds against 12.5. A first try with 10 pairs, 7 against 2, was too small to show anything. This is the free edition. <a href="https://github.com/margincode-dev/open-margincode/tree/main/bench/results/2026-12-30-same-function">See the test</a></p>
+      </div>
       <div class="ev reveal">
         <h3>Retrieval (E1) <small>42 tasks · 6 public repos · 4k-token budget</small></h3>
         <p>Can a method show an agent the code a real fix touched? Commits from click, httpx, ripgrep, fd, ky and hono; every method cut to the same budget.</p>

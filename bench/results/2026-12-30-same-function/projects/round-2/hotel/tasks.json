@@ -1,0 +1,11 @@
+{
+  "file": "guesthouse/rates.py",
+  "a": {
+    "title": "Long-stay discount",
+    "goal": "Change `stay_price` in guesthouse/rates.py so that a stay of 7 nights or more gets 10% off (the discount amount rounded down to a whole cent). Stays of 6 nights or fewer are priced as now."
+  },
+  "b": {
+    "title": "Breakfast supplement",
+    "goal": "Change `stay_price` in guesthouse/rates.py to take an optional argument `breakfast_guests` (default 0): the number of guests taking breakfast. Each of them adds 1200 cents for every night of the stay."
+  }
+}

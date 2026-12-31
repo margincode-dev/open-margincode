@@ -1,0 +1,1 @@
+"""The auction package."""

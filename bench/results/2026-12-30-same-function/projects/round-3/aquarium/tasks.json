@@ -1,0 +1,11 @@
+{
+  "file": "shop/stocking.py",
+  "a": {
+    "title": "Plan for adult size",
+    "goal": "Change `max_addable` in shop/stocking.py so that each new fish takes room according to its adult length (`adult_cm`) instead of its length at sale (`sale_cm`)."
+  },
+  "b": {
+    "title": "Do not leave schooling fish short",
+    "goal": "Change `max_addable` in shop/stocking.py so that it returns 0 when the fish of that species already in the tank plus the most that could be added would still be fewer than `species.min_group`. Otherwise the result is unchanged."
+  }
+}

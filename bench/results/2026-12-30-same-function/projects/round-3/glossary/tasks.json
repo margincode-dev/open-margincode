@@ -1,0 +1,11 @@
+{
+  "file": "glossary/linker.py",
+  "a": {
+    "title": "Link each term once",
+    "goal": "Change `link_terms` in glossary/linker.py so that only the first occurrence of each term in the text is linked and later ones stay plain. Different capitalisations count as the same term; each different term still gets its own first link."
+  },
+  "b": {
+    "title": "Leave code spans alone",
+    "goal": "Change `link_terms` in glossary/linker.py so that nothing inside an inline code span (text between a pair of single backticks) is linked; the span is returned exactly as written. Text outside code spans is linked as before."
+  }
+}

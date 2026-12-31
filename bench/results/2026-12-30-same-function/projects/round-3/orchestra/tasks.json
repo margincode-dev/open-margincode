@@ -1,0 +1,11 @@
+{
+  "file": "orchestra/rehearsal.py",
+  "a": {
+    "title": "Give the players breaks",
+    "goal": "Change `plan_rehearsal` in orchestra/rehearsal.py so that no stretch of playing is longer than 75 minutes. Before a piece that would take the current stretch over 75, add a 15-minute slot titled \"Break\" (use `BREAK_TITLE` and `BREAK_MINUTES`); a stretch of exactly 75 is fine, and a new stretch starts after each break. The break uses up rehearsal time. If the break and the piece do not both fit in the time left, add neither and carry on with the following pieces."
+  },
+  "b": {
+    "title": "Use the time at the end",
+    "goal": "Change `plan_rehearsal` in orchestra/rehearsal.py so that a piece that does not fit in full is given whatever time is left instead of being dropped, as long as that is at least 10 minutes. With less than 10 minutes available, leave it out and carry on with the following pieces. Pieces that fit in full are planned as now, however short they are."
+  }
+}

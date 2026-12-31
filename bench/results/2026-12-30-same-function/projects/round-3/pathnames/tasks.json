@@ -1,0 +1,11 @@
+{
+  "file": "tidy/names.py",
+  "a": {
+    "title": "Keep accented letters readable",
+    "goal": "Change `clean_name` in tidy/names.py so that accented letters are kept as their plain letter instead of turning into hyphens: for example \"R\u00e9sum\u00e9 Zo\u00eb.doc\" becomes \"resume-zoe.doc\". This must work whether the accent is part of the character or a separate combining mark."
+  },
+  "b": {
+    "title": "Limit how long names get",
+    "goal": "Change `clean_name` in tidy/names.py so that the cleaned stem is at most `MAX_STEM` characters. A longer stem is cut off at that length, and any hyphen then left at the end is removed. The extension does not count towards the limit."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "file": "helpsearch/ranking.py",
+  "a": {
+    "title": "Boost recently updated articles",
+    "goal": "Change `rank` in helpsearch/ranking.py to take an optional argument `today` (a date, default None). When it is given, an article updated 30 days before `today` or less gets its score raised by 50% (the increase rounded down). Without `today` nothing changes."
+  },
+  "b": {
+    "title": "Reward exact phrases in titles",
+    "goal": "Change `rank` in helpsearch/ranking.py so that, for a query of two or more words, an article whose title contains those words next to each other and in the same order (compared as `words` splits them) scores 5 extra points, once."
+  }
+}

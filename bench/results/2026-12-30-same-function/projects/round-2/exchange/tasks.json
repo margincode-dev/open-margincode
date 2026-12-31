@@ -1,0 +1,11 @@
+{
+  "file": "exchange/convert.py",
+  "a": {
+    "title": "Convert through US dollars",
+    "goal": "Change `convert` in exchange/convert.py so that when there is no rate for (source, target) but there are rates for both (source, 'USD') and ('USD', target), the amount is converted with the product of those two rates, with no rounding in between. A direct rate is always preferred. If neither way is possible, raise `UnknownRate` as now. Inverse rates are not used."
+  },
+  "b": {
+    "title": "Charge commission",
+    "goal": "Change `convert` in exchange/convert.py so that it accepts a new keyword argument `fee_percent` (a Decimal, default Decimal('0')). The fee is that percentage of the source amount, taken off before converting, without rounding the fee itself. No fee is charged when source and target are the same currency."
+  }
+}

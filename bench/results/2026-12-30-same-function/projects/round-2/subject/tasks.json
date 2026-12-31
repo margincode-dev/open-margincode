@@ -1,0 +1,11 @@
+{
+  "file": "mail/subject.py",
+  "a": {
+    "title": "Flag urgent notices",
+    "goal": "Change `subject_for` in mail/subject.py so that when `notice.urgent` is true the subject starts with `[Action needed] ` (with one space after the bracket), followed by the subject as it is built now, name and all."
+  },
+  "b": {
+    "title": "Keep subjects short",
+    "goal": "Change `subject_for` in mail/subject.py so that no subject is longer than 60 characters. A longer one is cut to its first 59 characters, any trailing spaces are removed, and the single character `\u2026` is added. Subjects of 60 characters or fewer are unchanged."
+  }
+}

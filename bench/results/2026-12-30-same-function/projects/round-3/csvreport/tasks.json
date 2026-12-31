@@ -1,0 +1,11 @@
+{
+  "file": "csvreport/table.py",
+  "a": {
+    "title": "Right-align numbers",
+    "goal": "Change `format_row` in csvreport/table.py so that int and float values are right-aligned in their column. Everything else, including strings that contain digits, booleans and None, stays left-aligned."
+  },
+  "b": {
+    "title": "Show when a value does not fit",
+    "goal": "Change `format_row` in csvreport/table.py so that a value longer than its column is no longer silently cut. Text keeps its first width - 1 characters followed by \"~\". An int or float that is too long is replaced by \"#\" repeated to the column width, because part of a number is misleading. Values that fit are unchanged."
+  }
+}

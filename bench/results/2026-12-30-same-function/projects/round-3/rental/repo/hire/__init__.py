@@ -1,0 +1,1 @@
+"""The hire package."""

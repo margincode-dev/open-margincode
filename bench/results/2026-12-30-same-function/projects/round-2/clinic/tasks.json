@@ -1,0 +1,11 @@
+{
+  "file": "clinic/slots.py",
+  "a": {
+    "title": "Keep staff breaks free",
+    "goal": "Change `free_slots` in clinic/slots.py to take an optional keyword argument `breaks`, a list of `Span`s when staff are away (default: none). A slot that overlaps any break is not offered."
+  },
+  "b": {
+    "title": "Leave turnaround time",
+    "goal": "Change `free_slots` in clinic/slots.py to take an optional keyword argument `turnaround`, a number of minutes (default 0) needed to clean the room after each booked appointment. A slot that overlaps the `turnaround` minutes following a booking's end is not offered. No time is needed before a booking: a slot may end exactly when a booking starts."
+  }
+}

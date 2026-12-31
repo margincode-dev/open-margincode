@@ -1,0 +1,11 @@
+{
+  "file": "netcall/retry.py",
+  "a": {
+    "title": "Back off exponentially",
+    "goal": "Change `call_with_retry` in netcall/retry.py to back off exponentially: the wait after the n-th failed attempt is `delay * 2 ** (n - 1)` seconds, but never more than a new keyword argument `max_delay`, which defaults to 30.0."
+  },
+  "b": {
+    "title": "Honour Retry-After",
+    "goal": "Change `call_with_retry` in netcall/retry.py so that when the error being retried has a `retry_after` that is not None (seconds, on `HttpError`), it waits exactly that long instead of its usual wait. Other errors are waited on as before."
+  }
+}

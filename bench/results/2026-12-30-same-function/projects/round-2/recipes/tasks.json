@@ -1,0 +1,11 @@
+{
+  "file": "recipes/scaling.py",
+  "a": {
+    "title": "Use larger units when scaling",
+    "goal": "Change `scale_recipe` in recipes/scaling.py so that a scaled amount that has grown large is given in the bigger unit: 1000 g or more becomes kg, 1000 ml or more becomes l, and 3 tsp or more becomes tbsp (3 tsp = 1 tbsp). Convert first and round to two decimals afterwards. Smaller amounts and other units stay as they are; only one step up is made (tbsp is never converted further)."
+  },
+  "b": {
+    "title": "Respect fixed ingredients",
+    "goal": "Change `scale_recipe` in recipes/scaling.py so that an ingredient with `fixed` set is not multiplied: it keeps the quantity and unit it has in the recipe. All other ingredients scale as they do now."
+  }
+}

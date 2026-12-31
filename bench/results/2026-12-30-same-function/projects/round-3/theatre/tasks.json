@@ -1,0 +1,11 @@
+{
+  "file": "boxoffice/seating.py",
+  "a": {
+    "title": "Offer step-free seats",
+    "goal": "Change `best_seats` in boxoffice/seating.py to take an optional `step_free` argument (default False). When it is true, only rows named in `house.step_free` may be offered; if none of them has a block, return None."
+  },
+  "b": {
+    "title": "Stop stranding single seats",
+    "goal": "Change `best_seats` in boxoffice/seating.py so that it avoids blocks that would leave exactly one free seat on its own immediately to the left or right of the block (bounded by a sold seat or the end of the row). Take the front-most row that has a block which strands nothing, and in that row take, of those blocks, the one nearest the middle. Only if no row has one, fall back to the choice the function makes today."
+  }
+}

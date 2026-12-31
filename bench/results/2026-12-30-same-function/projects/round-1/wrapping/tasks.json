@@ -1,0 +1,11 @@
+{
+  "file": "notices/wrap.py",
+  "a": {
+    "title": "Add a hanging indent",
+    "goal": "Give `wrap` in notices/wrap.py an optional argument `indent=\"\"` (shorter than `width`) that is put at the start of every line after the first. The indent counts towards `width`."
+  },
+  "b": {
+    "title": "Hyphenate overlong words",
+    "goal": "Change `wrap` in notices/wrap.py so that a word too long to fit on an empty line is no longer left overlong: end the current line, then cut the word into pieces, one per line, where every piece but the last fills its line exactly and ends in `-`. Later words may join the last piece's line."
+  }
+}

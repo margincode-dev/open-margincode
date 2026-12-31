@@ -1,0 +1,11 @@
+{
+  "file": "compost/mix.py",
+  "a": {
+    "title": "Allow site-specific materials",
+    "goal": "Change `batch_ratio` in compost/mix.py to take a new keyword argument `extra` (default None): a dict from material name to `Material`, used for that call in addition to the built-in table. An entry in `extra` with the same name as a built-in one replaces it for that call. `MATERIALS` itself must not be modified."
+  },
+  "b": {
+    "title": "Give mixing advice",
+    "goal": "Change `batch_ratio` in compost/mix.py to take a new keyword argument `with_advice` (default False). When it is True return a tuple `(ratio, advice)`, where ratio is the same rounded number as before and advice is \"add browns\" if that ratio is below 25, \"add greens\" if it is above 35, and \"balanced\" otherwise (25 and 35 are balanced). When it is False return just the number."
+  }
+}

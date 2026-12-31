@@ -1,0 +1,11 @@
+{
+  "file": "harbour/tides.py",
+  "a": {
+    "title": "Ignore very short windows",
+    "goal": "Change `safe_windows` in harbour/tides.py to take a keyword argument `min_minutes` (default 0). A window whose end minus start is less than `min_minutes` minutes is left out of the result; one lasting exactly `min_minutes` stays."
+  },
+  "b": {
+    "title": "Daylight passages only",
+    "goal": "Change `safe_windows` in harbour/tides.py to take a keyword argument `daylight` (default None), a `(sunrise, sunset)` pair of datetimes. When it is given, each window is cut to that span: its start becomes the later of start and sunrise, its end the earlier of end and sunset. A window whose start is then after its end is left out."
+  }
+}

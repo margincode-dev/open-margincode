@@ -1,0 +1,11 @@
+{
+  "file": "museum/visits.py",
+  "a": {
+    "title": "Show only slots that fit the group",
+    "goal": "Change `free_slots` in museum/visits.py to take a new keyword argument `party_size` (default 1) and list only the slots that have at least `party_size` places left. The places_left figure reported for a listed slot is unchanged."
+  },
+  "b": {
+    "title": "Keep places for walk-ins at weekends",
+    "goal": "Change `free_slots` in museum/visits.py so that on Saturdays and Sundays 5 places in every slot are kept for walk-in visitors: places_left is 5 lower than it would otherwise be, and a slot with nothing left after that is not listed. Weekdays are unchanged."
+  }
+}

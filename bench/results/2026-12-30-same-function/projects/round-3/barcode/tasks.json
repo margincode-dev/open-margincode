@@ -1,0 +1,11 @@
+{
+  "file": "barcode/codes.py",
+  "a": {
+    "title": "Accept codes typed with separators",
+    "goal": "Change `is_valid` in barcode/codes.py so that spaces and hyphens anywhere in the code are ignored before it is checked (people type them as they are printed). No other characters are forgiven."
+  },
+  "b": {
+    "title": "Accept EAN-8 codes",
+    "goal": "Change `is_valid` in barcode/codes.py so that 8 digit EAN-8 codes are accepted as well as EAN-13. An EAN-8 uses the same GS1 check digit as `check_digit` computes. Other lengths are still rejected."
+  }
+}

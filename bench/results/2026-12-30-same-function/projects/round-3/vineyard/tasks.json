@@ -1,0 +1,11 @@
+{
+  "file": "harvest/batches.py",
+  "a": {
+    "title": "Pay a sugar premium",
+    "goal": "Change `batch_payment` in harvest/batches.py so that a batch with `brix` of 24.0 or higher is paid an 8% premium: add 8% of the batch's amount, rounded down to a whole cent. Below 24.0 there is no premium."
+  },
+  "b": {
+    "title": "Do not pay for damaged fruit",
+    "goal": "Change `batch_payment` in harvest/batches.py so that the grams in `batch.damaged_g` are not paid for: take them off the net weight before pricing it. If the damaged grams exceed the net weight, the payment is 0."
+  }
+}

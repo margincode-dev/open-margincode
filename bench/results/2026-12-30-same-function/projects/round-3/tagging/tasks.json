@@ -1,0 +1,11 @@
+{
+  "file": "tagging/suggest.py",
+  "a": {
+    "title": "Understand synonyms",
+    "goal": "Change `suggest_tags` in tagging/suggest.py so that a caption word listed in `vocabulary.synonyms` counts as the tag it maps to. The canonical tag is what is returned, at the position of the word that first produced it. A mapped tag that is not in `vocabulary.tags` is ignored."
+  },
+  "b": {
+    "title": "Add broader tags",
+    "goal": "Change `suggest_tags` in tagging/suggest.py so that each tag matched from the caption is followed by its chain of broader tags from `vocabulary.parents` (parent, then grandparent, and so on). Broader tags are added even if they are not in `vocabulary.tags`, no tag appears twice, and the existing limit applies to the whole list. The \"low-light\" tag gets no broader tags."
+  }
+}

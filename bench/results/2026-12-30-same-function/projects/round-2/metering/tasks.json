@@ -1,0 +1,11 @@
+{
+  "file": "metering/billing.py",
+  "a": {
+    "title": "Handle the meter rolling over",
+    "goal": "Change `bill` in metering/billing.py so that it accepts a new keyword argument `register_max` (default None): the highest value the meter's register can show, for example 99999. When it is given and a reading is lower than the one before it, the meter has rolled over once, and the units for that step are `register_max - previous + current + 1`. When `register_max` is None a lower reading still raises ValueError."
+  },
+  "b": {
+    "title": "Cheaper units after a threshold",
+    "goal": "Change `bill` in metering/billing.py to support two-step pricing. Add two fields to `Tariff`, both defaulting to None: `threshold` (kWh) and `second_rate` (Decimal). When `threshold` is not None, the first `threshold` units of the whole bill are charged at `unit_rate` and every unit above that at `second_rate`. The standing charge and the returned keys stay as they are."
+  }
+}

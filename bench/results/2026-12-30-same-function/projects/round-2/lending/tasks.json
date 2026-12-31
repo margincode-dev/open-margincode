@@ -1,0 +1,11 @@
+{
+  "file": "lending/loans.py",
+  "a": {
+    "title": "Do not fine for closed days",
+    "goal": "Change `fine_for` in lending/loans.py so that only days on which the library is open (as `is_open` says for the given calendar) count as days late. The days counted are those after `loan.due`, up to and including `returned_on`. If there are none, the fine is 0. The daily rate and the replacement-price limit stay as they are."
+  },
+  "b": {
+    "title": "Add a three day grace period",
+    "goal": "Change `fine_for` in lending/loans.py so that an item that is 3 days late or less costs nothing. From 4 days late, the fine is charged for every day late, including the first three. The daily rate and the replacement-price limit stay as they are."
+  }
+}

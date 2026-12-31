@@ -1,0 +1,11 @@
+{
+  "file": "pharmacy/refills.py",
+  "a": {
+    "title": "Never offer a closed day",
+    "goal": "Change `refill_date` in pharmacy/refills.py to take an optional `holidays` argument (a collection of dates, default empty). The counter is closed on Sundays and on those dates. If the date the function would return is closed, return the nearest earlier open day instead. If that earlier day is before `today`, return the first open day on or after `today`."
+  },
+  "b": {
+    "title": "Collect before a trip",
+    "goal": "Change `refill_date` in pharmacy/refills.py to take an optional `trip` argument, a `(leaves, returns)` pair of dates (default None). If the normal collection date (the run-out date less the lead days) falls within the trip, both ends included, the patient collects the day before `leaves` instead. The result is still never before `today`."
+  }
+}

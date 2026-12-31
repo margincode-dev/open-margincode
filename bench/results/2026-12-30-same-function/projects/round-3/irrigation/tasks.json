@@ -1,0 +1,11 @@
+{
+  "file": "garden/valves.py",
+  "a": {
+    "title": "Cycle and soak long runs",
+    "goal": "Change `valve_plan` in garden/valves.py so that no single opening is longer than the zone's `max_cycle_min`. A longer run is split into openings of `max_cycle_min` minutes plus a last shorter one for the remainder, with a pause of 15 minutes between two openings of the same zone. The next zone starts when the previous zone's last opening ends."
+  },
+  "b": {
+    "title": "Finish watering by a set time",
+    "goal": "Change `valve_plan` in garden/valves.py to take an optional argument `stop_by` (a datetime, default None). A zone whose watering would end after `stop_by` is left out of the plan and takes no time; later zones that can still finish by then are watered. Ending exactly at `stop_by` is allowed."
+  }
+}

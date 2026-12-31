@@ -1,0 +1,1 @@
+"""The hiking package."""

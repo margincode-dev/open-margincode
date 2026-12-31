@@ -1,0 +1,11 @@
+{
+  "file": "shipping/labels.py",
+  "a": {
+    "title": "Customs declaration line",
+    "goal": "Change `label_lines` in shipping/labels.py so that a parcel going to a country other than `HOME_COUNTRY` also gets a customs line, directly after the country line: `CUSTOMS: <contents>, <value>`, where contents is `parcel.contents` with surrounding spaces removed and value is `format_value(parcel.value_cents)`. Parcels staying in the home country get no such line."
+  },
+  "b": {
+    "title": "Wrap long lines",
+    "goal": "Change `label_lines` in shipping/labels.py so that no returned line is longer than 30 characters. A longer line is broken at spaces into several lines, in order, each filled with as many whole words as fit (as `textwrap.wrap` does). Shorter lines stay as they are."
+  }
+}

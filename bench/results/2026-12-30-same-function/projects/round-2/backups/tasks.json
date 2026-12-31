@@ -1,0 +1,11 @@
+{
+  "file": "backups/rotation.py",
+  "a": {
+    "title": "Keep a monthly history",
+    "goal": "Change `plan_rotation` in backups/rotation.py so that it accepts a new keyword argument `keep_months` (default 0). For each label, besides the newest `keep_last` backups, also keep the newest backup of each of the `keep_months` most recent calendar months (year and month) in which that label has at least one backup. A month whose newest backup is already among the newest `keep_last` still counts as one of those months. With 0 the behaviour is unchanged."
+  },
+  "b": {
+    "title": "Pinned backups",
+    "goal": "Change `plan_rotation` in backups/rotation.py so that it accepts a new keyword argument `pinned` (default empty): a collection of file names that must never be listed for deletion. Pinned backups do not count towards `keep_last`: the newest `keep_last` backups that are not pinned are kept for each label, as well as every pinned one."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "file": "lift/planner.py",
+  "a": {
+    "title": "Skip closed floors",
+    "goal": "Change `plan_stops` in lift/planner.py to take a keyword argument `closed` (default empty), a collection of floor numbers. Calls for those floors are ignored, so they never appear in the result; the other stops keep their order."
+  },
+  "b": {
+    "title": "Priority call",
+    "goal": "Change `plan_stops` in lift/planner.py to take a keyword argument `priority` (default None), a floor number. When it is given and is not the current floor, it is the first stop, whether or not it is also in `calls`, and appears only once. The other stops keep the order they would have had. A priority equal to the current floor changes nothing."
+  }
+}

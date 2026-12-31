@@ -23,6 +23,8 @@ change, and asks before it changes it.
 ## What is in the plugin
 
 Two skills, and nothing that runs by itself: no hooks, no server, no settings, no downloads.
+It guides you to a separate program, `av`, which adds hooks to your Claude Code settings when you run
+its setup.
 
 - `setup` connects a repository to the Margincode program you installed, and checks it.
 - `notes` looks notes up and records them, with the program's `av` command.

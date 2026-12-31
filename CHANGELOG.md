@@ -7,6 +7,10 @@
   then merges after it. The warnings name the command, and a hand-in that would conflict with a task in review is
   refused once with it. A plain `av sync` keeps the task there; `av sync --onto main` leaves it. One new column in the
   database, added by itself at the start.
+- **Margincode in the MCP directories.** Each release is now published to the official MCP Registry as
+  `io.github.margincode-dev/open-margincode`, and Gemini CLI can install the `av` tools as an extension:
+  `gemini extensions install https://github.com/margincode-dev/open-margincode`.
+  A Cursor plugin (`integrations/cursor/plugin`) sets Margincode up when you ask the agent to.
 
 ## 0.0.19 (2026-12-31)
 

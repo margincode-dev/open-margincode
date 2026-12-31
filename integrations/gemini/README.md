@@ -47,6 +47,15 @@ Timeouts there are in milliseconds. Gemini names the hook that runs (`av session
 it: the agent calls `checkpoint` and `get_context` itself. On Windows, where Gemini runs a hook with
 PowerShell, the command is a PowerShell one.
 
+## The extension
+
+`gemini extensions install https://github.com/margincode-dev/open-margincode` adds the same `av` MCP
+server from `gemini-extension.json` at the repository root, for a daemon on this machine without a
+token, and a few lines that say how to set Margincode up when it is missing
+([`EXTENSION.md`](EXTENSION.md)). It installs no program and no hooks: `av init --for gemini` does, and
+its `av` entry in `settings.json` wins over the extension's, so the tools are there once. Gemini takes
+the extension from the latest GitHub release, so it works from the first release that has the file.
+
 ## Verified
 
 Against Gemini CLI 0.66.0 (`npm install -g @google/gemini-cli@0.66.0`) on 2026-11-04, in a

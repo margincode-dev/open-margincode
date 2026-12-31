@@ -1,0 +1,47 @@
+name: mcp-registry
+
+# Publishes server.json of a release tag to the official MCP Registry (registry.modelcontextprotocol.io),
+# which GitHub, PulseMCP, Glama and other directories read. image.yml calls it once the tag's image is
+# pushed: the registry checks that image's label. A published version cannot be changed, only followed
+# by the next. No secret: GitHub's own identity token shows that the workflow runs in this organisation.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag whose server.json to publish, e.g. release/0.0.20
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  PUBLISHER_VERSION: 1.8.63
+  PUBLISHER_SHA256: f941fe70294f400d98705b584c889d68172409eca22b392cc1e0a59eaf2ae043
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.tag }}
+      - name: Get mcp-publisher
+        run: |
+          curl -fsSL -o /tmp/p.tgz "https://github.com/modelcontextprotocol/registry/releases/download/v$PUBLISHER_VERSION/mcp-publisher_linux_amd64.tar.gz"
+          echo "$PUBLISHER_SHA256  /tmp/p.tgz" | sha256sum -c -
+          tar xzf /tmp/p.tgz -C /tmp mcp-publisher
+      - name: Publish server.json
+        run: |
+          /tmp/mcp-publisher login github-oidc
+          /tmp/mcp-publisher publish --skip-existing server.json

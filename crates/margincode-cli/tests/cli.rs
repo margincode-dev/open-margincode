@@ -1191,6 +1191,18 @@ fn validate_expands_crates_in_a_check_and_prints_what_ran() {
     );
 }
 
+/// What a command printed is text here: it moves no cursor and rewrites no line.
+#[test]
+fn validate_writes_out_the_control_characters_of_what_it_ran() {
+    let (d, ws, _scratch) = started();
+    let script = r"printf 'one\ttwo\r\n\033[32mgreen\033[0m\n\033[2Kthree\rfour\n'";
+    let printed = ok(av(&d, &ws, &["validate", "--", "sh", "-c", script]));
+    assert!(
+        printed.contains("one\ttwo\ngreen\n\\x1b[2Kthree\\x0dfour\n"),
+        "{printed:?}"
+    );
+}
+
 /// A `CARGO_TARGET_DIR` from the user's environment would share one build dir across task workspaces; `av validate` points it at the workspace's own `target/`.
 #[test]
 fn validate_builds_a_cargo_workspace_into_its_own_target_dir() {

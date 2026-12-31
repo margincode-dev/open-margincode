@@ -14,6 +14,8 @@
   of any task in the repository as evidence on a note. A quote now has to be in the code the dream judged by, and an
   event has to be of the note's task. Only what was checked is stored, and anything that looks like a key is taken
   out of a quote, as it is from a command's output.
+- **`av validate` shows what a command printed as text.** Colours are dropped and other control characters are written
+  out (`\x1b`), so the output of a test cannot move the cursor or rewrite lines `av` printed.
 
 ## 0.0.18 (2026-12-31)
 

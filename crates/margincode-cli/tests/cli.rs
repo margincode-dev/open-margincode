@@ -2922,6 +2922,16 @@ fn the_plugin_session_start_hook_says_once_that_setup_is_needed() {
     let (has, _) = header_log(r#"[{"name":"demo","git_source":null}]"#);
     assert!(out(&run(with_av.path(), &has, &command)).is_empty());
 
+    // where the installer puts av, in a terminal opened before it did
+    let own = home.path().join(".local/bin");
+    std::fs::create_dir_all(&own).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_av"), own.join("av")).unwrap();
+    assert_eq!(
+        lines(&run(no_av.path(), "http://127.0.0.1:1", &command)),
+        down
+    );
+    std::fs::remove_file(own.join("av")).unwrap();
+
     let plain = run(
         with_av.path(),
         "http://127.0.0.1:1",
@@ -2942,6 +2952,44 @@ fn the_plugin_session_start_hook_says_once_that_setup_is_needed() {
         lines(&run(no_av.path(), "http://127.0.0.1:1", &local)),
         missing
     );
+}
+
+/// GitHub refuses the 61st question of an hour from one address: the scripts then take the release
+/// they name, which has to be this version's.
+#[cfg(unix)]
+#[test]
+fn the_install_scripts_know_a_release_when_github_does_not_answer() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = TempDir::new().unwrap();
+    let curl = dir.path().join("curl");
+    // refuses every address, and writes down which ones were asked for
+    let log = dir.path().join("asked");
+    std::fs::write(
+        &curl,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 56\n", log.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let o = Command::new("sh")
+        .arg(repo_root().join("scripts/install.sh"))
+        .env("PATH", path)
+        .env("HOME", dir.path())
+        .env_remove("MARGINCODE_VERSION")
+        .env_remove("SCHOLION_VERSION")
+        .output()
+        .unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    let asked = std::fs::read_to_string(&log).unwrap();
+    let wanted = format!("/releases/download/release/{version}/margincode-v{version}-");
+    assert!(asked.contains(&wanted), "{asked}\n{}", err(&o));
+
+    let ps1 = std::fs::read_to_string(repo_root().join("scripts/install.ps1")).unwrap();
+    assert!(ps1.contains(&format!("$tag = 'release/{version}'")));
 }
 
 /// A home for `av init`: every agent CLI's config lands under it.

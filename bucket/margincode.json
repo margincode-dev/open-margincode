@@ -1,6 +1,6 @@
 {
     "version": "0.0.20",
-    "description": "Context-first version control for coding agents (CLI and its av alias; the daemon runs in Docker, WSL or Margincode Cloud)",
+    "description": "One memory for all your coding agents, pinned to the code (the program alone; its server runs in WSL, Docker or Margincode Cloud)",
     "homepage": "https://github.com/margincode-dev/open-margincode",
     "license": "MIT",
     "architecture": {

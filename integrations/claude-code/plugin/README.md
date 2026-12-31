@@ -15,6 +15,9 @@ It downloads the `av` program from this project's GitHub releases, checks its SH
 daemon on your own machine. It tells you what it will change before it changes it. Linux and macOS;
 on Windows, use WSL.
 
+Claude Code says after the install that two options are not set yet. Leave them: they are for a server on
+another computer.
+
 ## Three things to try
 
 - *"Set up Margincode for this repo and check that it works."*

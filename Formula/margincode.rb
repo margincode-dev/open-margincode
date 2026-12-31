@@ -1,5 +1,5 @@
 class Margincode < Formula
-  desc "Context-first version control for coding agents (CLI, av alias and daemon)"
+  desc "One memory for all your coding agents, pinned to the code"
   homepage "https://github.com/margincode-dev/open-margincode"
   version "0.0.20"
   license "MIT"

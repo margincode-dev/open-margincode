@@ -35,9 +35,10 @@ esac
 # `/releases/latest` skips pre-releases, so take the first (newest) entry of the list instead.
 tag=${MARGINCODE_VERSION:-${SCHOLION_VERSION:-}}
 if [ -z "$tag" ]; then
-    tag=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=1" |
+    # GitHub answers this 60 times an hour for one address, which an office or a VPN shares.
+    tag=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=1" 2>/dev/null |
         sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
-    [ -n "$tag" ] || die "cannot find a release of $repo"
+    [ -n "$tag" ] || tag=release/0.0.20
 fi
 
 # As release.yml names archives: release/0.1.0 -> v0.1.0

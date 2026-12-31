@@ -14,6 +14,11 @@
 - **The plugin for Claude's plugin directory works on its own.** `margincode-memory` 0.2.3 keeps decisions and dead ends
   in one file of your project, `MARGIN.md`, and checks them against the code. It no longer uses or sets up `av`: the
   directory refuses a plugin that leads to a server it does not declare.
+- **The install scripts work when GitHub refuses to name the newest release.** GitHub allows 60 questions an hour for
+  one address, which an office or a VPN shares, and the scripts then stopped. They now take the release they came with.
+- **The Claude Code plugin works right after its setup.** Claude Code started again in the same terminal said that `av`
+  is not installed: the plugin's hooks now look in `~/.local/bin` too.
+- **Gemini's extension names one command, not two:** `npx margincode@latest install --for gemini`.
 - **The listings lead to margincode.dev.** The MCP Registry entry, the Cursor plugin and the directory plugin now name
   it as their website. The install addresses on open.margincode.dev stay.
 

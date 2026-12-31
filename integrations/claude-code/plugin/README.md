@@ -29,10 +29,11 @@ on Windows, use WSL.
 | When | What it does |
 |---|---|
 | A session starts | Prints the brief for this repository, 800 tokens by default |
+| You send a message | Outside a task, looks for notes about its first 2,000 characters and keeps none of them. Only with the daemon on your own machine. `AV_HOOK_PROMPT_SECS=0` turns it off |
 | Claude opens or edits a file | Shows what other sessions recorded about it |
 | Claude has edited a file | Checkpoints the edit, inside a Margincode task only |
 | Claude has read outside content (a web page, a command's output, an MCP tool) | Notes that it did, so that later notes can carry that mark |
-| Claude stops | Asks once for a note, if changes have none |
+| Claude stops | Asks once for a note, if changes have none. In a task, it can save up to 4,000 characters of Claude's last message as a draft note; `AV_DRAFT_NOTES=0` turns that off |
 | The session ends | Says so, so that the next session is not told of its edits as another agent's |
 | A session starts and tasks are waiting | Tells you which; Claude takes one only when you say so |
 | The window is idle and someone adds a task | Claude asks once whether to take it. `av hook idle --off` turns that off |

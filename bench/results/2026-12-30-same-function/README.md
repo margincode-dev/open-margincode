@@ -30,10 +30,13 @@ Its control, two jobs in different functions of one file, was good in 2 of 2 on 
 - **It costs time.** The median agent took 21 seconds with Margincode and 12.5 without in round 3 (20 and 12 in round 2), and read about 3,700 more characters.
 - Small invented Python projects, jobs of under a minute, one model, one try for each project and side in rounds 2 and 3.
 - The agents were Claude subagents working through a script that calls av's real hooks. They were not Claude Code sessions.
+- **Our script had two faults in round 2**, both repaired before round 3. When an agent sent two edits in one call, the script left conflict marks in the file, on every side; those agents rewrote the file before they handed in.
+  And some failed test runs printed the path of a hidden test. The agents who mentioned it said they did not open it, and no log shows that anyone did.
 - Margincode's warnings were tuned in December on three projects of this kind.
 - This is the free edition, release 0.0.17. It says nothing about Margincode Cloud.
 - **A third side is left out.** The same rounds also ran another tool that gives agents memory. It is made for something else and does not claim to prevent clashes, so we neither name it nor count it here.
   The rules of rounds 2 and 3 decided on the comparison with that tool. The comparison with plain worktrees was named in the rules as second in line.
+  Round 3's deciding test came out the same way, for Margincode. We withdrew round 2's, because our set-up had kept that tool's own search from its agents.
 
 ## Is it the merge program?
 
@@ -45,4 +48,4 @@ In round 3 git merges 15 of Margincode's 16 good pairs, and the worktrees' work 
 - `rows.jsonl`: one line for each pair: order of handing in, merges, hidden tests, seconds and characters added for each agent.
 - `recount.py`: counts the table again from those lines.
 - `projects/round-N/NAME/`: `repo` (the starting code), `tasks.json` (the two jobs), `hidden` (the tests) and `solution` (the author's answers). `control` in round 1 is not in the counts above.
-- Not here: the script the agents worked through and the sessions' logs, because they hold the third side too.
+- Not here: the script the agents worked through and the sessions' logs, because they hold the third side too. So you can count the results again and run the hidden tests, but you can't repeat the agents' runs from this folder alone.

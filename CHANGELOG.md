@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.0.19 (2026-12-31)
+
+A security release: please update every computer and server that runs `av`. After the update run `av up`, as always. The
+fixes matter most on a server that several people or agents share. Your notes stay, and there is no change to the
+database.
 
 - **Two commands that agents guess now work.** `av diff` in a task, with neither `--from` nor `--to`, prints the
   task's own change as of its last checkpoint; it was refused before. `av show rec:…` prints that note, as

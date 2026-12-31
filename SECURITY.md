@@ -25,7 +25,7 @@ Only the latest release. Releases are tagged `release/X.Y.Z`.
 ## What this project is and is not
 
 Margincode has not had an outside security audit. Most of the code was written by AI coding agents
-(see "How it was built" in the [README](README.md)). Treat it as a tool for your own machine or a
+(see [How this was built](docs/reference.md#how-this-was-built)). Treat it as a tool for your own machine or a
 network you trust. What it does and does not do:
 
 - The daemon listens on `127.0.0.1:7420` by default. A non-loopback `AV_LISTEN` needs `AV_TOKEN`
@@ -35,7 +35,7 @@ network you trust. What it does and does not do:
 - The daemon never runs repository commands. Validations are reported by clients.
 - A record, a task's title and goal, a backlog item, a target, or a dream verdict that looks like
   it holds a credential (an API key, a token, a private key block) is refused before it is stored,
-  since records cannot be edited or deleted. Only prefix-anchored shapes are matched, so this
+  since every agent reads it and only `av remove` takes it out again. Only prefix-anchored shapes are matched, so this
   catches pasted keys, not every secret; constitution amendments, conventions and the post-merge
   check command are not checked (the list is in "Keys in records" in `docs/reference.md`);
   `AV_RECORD_SECRET_CHECK=off` turns it off.

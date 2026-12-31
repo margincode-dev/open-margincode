@@ -148,10 +148,10 @@ av repo add myrepo /import/myrepo                              # path inside the
 
 | | Margincode | Claude Code memory | claude-mem | Beads | Entire | `NOTES.md` by hand |
 |---|---|---|---|---|---|---|
-| Agents from other vendors share it | yes: an MCP server for any client; hooks for Claude Code, Codex, Grok Build, Cursor, Gemini CLI and Antigravity, a hooks plugin for OpenCode and Hermes Agent | `CLAUDE.md` can be an `AGENTS.md` other agents read; auto memory is Claude Code's and machine-local | yes: Claude Code, Codex, Cursor, OpenCode and more | yes: `bd setup` for Codex, Claude, Cursor and more | records Claude Code, Codex, Cursor and more; resuming in another agent not stated | yes, if each agent is told to read it |
+| Agents from other vendors share it | yes: an MCP server for any client; hooks for Claude Code, Codex, Grok Build, Cursor, Gemini CLI and Antigravity, a hooks plugin for OpenCode and Hermes Agent | `CLAUDE.md` can be an `AGENTS.md` other agents read; auto memory is Claude Code's and machine-local | yes, by search: Claude Code, Codex, Cursor, OpenCode and more; at session start each agent gets its own notes unless `CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES` is on | yes: `bd setup` for Codex, Claude, Cursor and more | records Claude Code, Codex, Cursor and more; resuming in another agent not stated | yes, if each agent is told to read it |
 | Notes anchored to code | yes: a path or `path:Symbol`, marked when that code changes | rules scoped by path glob; auto memory not stated | only with line anchors turned on (off by default): a note then says at which line its code is now, or `(code changed since)` | not stated | to commits, by a trailer | no |
-| A wrong note is corrected or retired | yes: `av record --supersedes` | you or Claude edit or delete the files | not stated | `bd close`, `bd update`, a `supersedes` link | not stated | edit the file |
-| Brief cut to a token budget, no model call | yes: 800 tokens by default, deterministic | first 200 lines or 25 KB of `MEMORY.md`; Claude writes auto memory | a second agent writes observations and summaries; a count limit, no token budget stated | `bd prime`; no token budget stated | not stated | no: the agent reads the whole file |
+| A wrong note is corrected or retired | yes: `av record --supersedes` | you or Claude edit or delete the files | a person deletes it in the viewer; replacing it not stated | `bd close`, `bd update`, a `supersedes` link | not stated | edit the file |
+| Brief cut to a token budget, no model call | yes: 800 tokens by default, deterministic | first 200 lines or 25 KB of `MEMORY.md`; Claude writes auto memory | at session start the newest 50 observations by default, a count and not a token budget; a model writes them during the work | `bd prime`; no token budget stated | not stated | no: the agent reads the whole file |
 | Works with no daemon or server | **no**: a daemon with its own Postgres | yes: plain files, built in | no: a local HTTP worker and SQLite | yes: Dolt runs in-process (a server mode exists) | hooks and git; no daemon mentioned | yes |
 | Setup | install script, `npx margincode@latest install`, Homebrew or cargo-binstall, then `av init` per repo (or Docker for the daemon) | none, built in | `npx claude-mem install` | `brew install beads`, then `bd init` | `brew install --cask entireio/tap/entire`, then `entire enable` | none |
 | Changes how you use git | no for memory, which works in your own checkout; **yes** if you use tasks: each has its own workspace, and a merge moves Margincode's `main`, not your checkout | `CLAUDE.md` is a file in the repo, shared through source control; auto memory lives outside it | not stated | `bd init` writes `AGENTS.md`; `--stealth` turns off its git hooks; syncs over `refs/dolt/data` on your remote | git hooks, a commit trailer, checkpoint refs pushed with your code; no commits on your branch | a file in the repo |
@@ -159,8 +159,10 @@ av repo add myrepo /import/myrepo                              # path inside the
 
 From each project's own page, read on 2026-11-28:
 [Claude Code memory](https://code.claude.com/docs/en/memory),
-[claude-mem](https://github.com/thedotmack/claude-mem) (and, read on 2026-12-30, its
-[line anchors](https://docs.claude-mem.ai/file-read-gate#line-anchors)),
+[claude-mem](https://github.com/thedotmack/claude-mem) (read again on 2026-12-31, with its
+[line anchors](https://docs.claude-mem.ai/file-read-gate#line-anchors),
+[settings](https://docs.claude-mem.ai/configuration) and
+[delete button](https://github.com/thedotmack/claude-mem/pull/2925)),
 [Beads](https://github.com/gastownhall/beads), [Entire](https://github.com/entireio/cli).
 "Not stated" means that page does not say; "not measured here" means this repository has no run
 of it.
@@ -3720,8 +3722,8 @@ its runner sets `AV_TRUST_CHECKS=1` inside the cell.
 
 ### Keys in records
 
-A record cannot be edited or deleted, and every agent on the daemon reads it (packs, search,
-`av notes`, the dashboard). So the daemon refuses, with `400`, a record whose text looks like it
+A record cannot be edited, comes out only with `av remove`, and every agent on the daemon
+reads it (packs, search, `av notes`, the dashboard). So the daemon refuses, with `400`, a record whose text looks like it
 holds a credential: its summary, body, or an anchor's path or symbol. The same check covers a
 task's title and goal, a backlog item's title, goal and `why`, a target's title and detail
 (`av target add`, `POST /v1/targets`), a review's findings, a revert's reason, a question and a

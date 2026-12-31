@@ -81,7 +81,7 @@ fn run(args: &StartArgs, base: &str, at: &mut Option<&'static str>) -> Result<()
         )));
     }
     let tool = board_name(args.agent);
-    let asks = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let asks = can_ask();
     let has_tool = on_path(program)
         || (args.launch && !args.yes && asks && args.agent == Agent::Claude && install_claude()?);
     if args.launch
@@ -388,7 +388,12 @@ fn confirmed() -> Result<bool> {
     yes("Go ahead?")
 }
 
-fn yes(question: &str) -> Result<bool> {
+/// Whether a person can answer [`yes`].
+pub(crate) fn can_ask() -> bool {
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+pub(crate) fn yes(question: &str) -> Result<bool> {
     print!("{question} [Y/n] ");
     let mut answer = String::new();
     std::io::stdout()

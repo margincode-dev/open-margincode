@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **`av init` works beside a server in Docker.** A server in a container, or of another user, cannot read your
+  project's folder, and `av init` stopped with an error. It now says so and asks whether to send the project there,
+  as `av send` does. Without a terminal it sends nothing and names the commands to run.
+- **A server without a project says what to do.** Every MCP tool of a new, empty server on your computer now answers
+  with the line that sets up a project, `npx margincode@latest install`, instead of `not found`.
+- **The first brief says where the notes from git are.** In a project whose commits don't say why, a new session
+  was told that nothing is learned yet, right after `av init` had counted its notes. The line now names
+  `av search WORDS`.
+- **A place to ask.** The installers end with the address of our Discussions, and the README links the post for the
+  first ten people who try `av` for a week.
 - **Margincode in the MCP directories.** Each release is now published to the official MCP Registry as
   `io.github.margincode-dev/open-margincode`, and Gemini CLI can install the `av` tools as an extension:
   `gemini extensions install https://github.com/margincode-dev/open-margincode`.

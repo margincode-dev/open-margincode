@@ -141,5 +141,6 @@ if [ "${1:-}" = start ]; then
 fi
 say "next: if a page gave you this line, go back to it. Otherwise, in your project's folder, run: av init"
 say "or, in Claude Code: claude plugin marketplace add margincode-dev/open-margincode && claude plugin install margincode@margincode, then ask Claude to set up Margincode"
+say "stuck, or a question? Ask us: https://github.com/margincode-dev/open-margincode/discussions"
 say "if Margincode helps, a star helps others find it: https://github.com/margincode-dev/open-margincode"
 this_terminal # last, where it is seen

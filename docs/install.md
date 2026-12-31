@@ -52,7 +52,7 @@ Then point `av` at a daemon. One of:
 
 - **Margincode Cloud:** `av login https://ADDRESS`, with the address in your invitation, then
   `av send` in your repository.
-- **Docker Desktop:** the [Docker](#docker) command below, then `av init` in your repository; see
+- **Docker Desktop:** the [Docker](#docker) command below, then `av send` and `av init` in your repository; see
   "Native av.exe on Windows" in the [reference](reference.md) for the mounts a Windows checkout
   needs.
 - **WSL:** it has a copy of `av` of its own, which this does not touch. Run everything in Linux instead: `curl -fsSL https://open.margincode.dev/install.sh | sh`
@@ -153,7 +153,13 @@ to start. Publish the port wider only with a token.
 The image holds `margincode-daemon`, `margincode` and `av`. With no `AV_DATABASE_URL` the daemon runs
 its own Postgres under `/data/pg` (lite mode); keep `/data` on a volume. The dashboard is at
 `http://localhost:7420/ui`. To use Compose with a separate Postgres and Qdrant, see
-`deploy/docker-compose.yml`. Tags: the release version (e.g. `0.0.19`) and `latest`.
+`deploy/docker-compose.yml`.
+
+Then run `av send` in your repository, and `av init`: the daemon in the container cannot read your folders, so
+the project is sent to it (its default branch, with the history). Later commits follow when an agent session
+starts. From 0.0.20 on `av init` alone will do: it asks whether to send the project.
+
+Tags: the release version (e.g. `0.0.19`) and `latest`.
 
 ## Update
 

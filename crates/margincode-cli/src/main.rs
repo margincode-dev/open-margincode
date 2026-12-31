@@ -656,8 +656,10 @@ enum Cmd {
         #[arg(long)]
         soft: bool,
     },
-    /// Print a file at a commit, read from the daemon (no workspace needed).
+    /// Print a file at a commit, read from the daemon (no workspace needed), or a note by its id
+    /// (`av show rec:…`, as `av expand`).
     Show {
+        #[arg(value_name = "PATH|rec:ID")]
         path: String,
         /// main (default), task:<slug> (its last checkpoint) or a commit id.
         #[arg(long, default_value = "main")]
@@ -665,15 +667,18 @@ enum Cmd {
         #[arg(long)]
         repo: Option<String>,
     },
-    /// Unified diff between two commits (each main, task:<slug> or a commit id). With --check,
+    /// Unified diff between two commits (each main, task:<slug> or a commit id); without --from
+    /// and --to, this task's own changes as of its last checkpoint. With --check,
     /// the task's added lines since its base are checked instead, much like `git diff --check`:
     /// trailing whitespace, conflict markers, no final newline (exit 2). For a docs-only task:
     /// `av validate -- av diff --check`.
     Diff {
-        #[arg(long, required_unless_present = "check")]
+        /// Default: main.
+        #[arg(long)]
         from: Option<String>,
-        #[arg(long, default_value = "main")]
-        to: String,
+        /// Default: main.
+        #[arg(long)]
+        to: Option<String>,
         #[arg(long)]
         repo: Option<String>,
         #[arg(long, conflicts_with_all = ["from", "to", "repo"])]
@@ -4672,32 +4677,27 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
             };
             print_notes_about(&client, &repo, path, &shown)?;
         }
+        Cmd::Show { path, .. } if path.starts_with("rec:") => expand(&cli, &client, path)?,
         Cmd::Show { path, at, repo } => {
             let repo = read_repo(&cli, &client, repo)?;
-            let r = client.get(
+            let file = client.get(
                 &format!("/v1/repos/{repo}/files/{}", urlencode_path(path)),
                 &[("at", at.as_str())],
-            )?;
+            );
+            let r = match file {
+                // a note's id as `av search` prints it, without `rec:`
+                Err(e) if is_short_id(path) => {
+                    return expand(&cli, &client, &format!("rec:{path}")).map_err(|_| e);
+                }
+                r => r?,
+            };
             match r["content"].as_str() {
                 Some(text) => print!("{text}"),
                 None => println!("binary file, {} bytes", r["bytes"]),
             }
         }
         Cmd::Diff { check: true, .. } => {
-            let (task, _) = resolve_task(&cli)?;
-            let t = &client.get(&format!("/v1/tasks/{task}"), &[])?["task"];
-            if s(&t["base_change"]).is_empty() {
-                return Err(CliError::Local("the task has no workspace yet".into()));
-            }
-            // what `task:<slug>` names, by commit: a held task is shown with a stand-in slug
-            let head = match s(&t["head_change"]) {
-                "" => s(&t["base_change"]),
-                head => head,
-            };
-            let r = client.get(
-                &format!("/v1/repos/{}/diff", s(&t["repo"])),
-                &[("from", s(&t["base_change"])), ("to", head)],
-            )?;
+            let r = task_diff(&cli, &client)?;
             let files = r["files"].as_array().cloned().unwrap_or_default();
             let found: Vec<String> = files
                 .iter()
@@ -4714,12 +4714,20 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
             );
         }
         Cmd::Diff { from, to, repo, .. } => {
-            let repo = repo_for(&cli, &client, repo)?;
-            let from = from.as_deref().unwrap_or("main");
-            let r = client.get(
-                &format!("/v1/repos/{repo}/diff"),
-                &[("from", from), ("to", to.as_str())],
-            )?;
+            let own = from.is_none() && to.is_none();
+            let r = if own {
+                task_diff(&cli, &client)?
+            } else {
+                let repo = repo_for(&cli, &client, repo)?;
+                let main = |c: &Option<String>| c.clone().unwrap_or_else(|| "main".to_owned());
+                client.get(
+                    &format!("/v1/repos/{repo}/diff"),
+                    &[("from", &main(from)), ("to", &main(to))],
+                )?
+            };
+            if own && r["files"].as_array().is_none_or(Vec::is_empty) {
+                eprintln!("av: this task had no changes at its last checkpoint (`av checkpoint`)");
+            }
             for f in r["files"].as_array().into_iter().flatten() {
                 match f["diff"].as_str() {
                     Some(d) => print!("{d}"),
@@ -5360,31 +5368,57 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
                 show::invite(&client, s(&task["id"]));
             }
         }
-        Cmd::Expand { id } => {
-            let (base, session) = match resolve_task(&cli) {
-                Err(CliError::NoTask) => (
-                    format!("/v1/repos/{}", urlencode(&memory_repo(&client)?)),
-                    cli.session.clone().unwrap_or_default(),
-                ),
-                r => {
-                    let (task, session) = r?;
-                    (format!("/v1/tasks/{task}"), session)
-                }
-            };
-            let r = client.get(
-                &format!("{base}/items/{id}"),
-                &[("session", session.as_str())],
-            )?;
-            println!("{}", s(&r["full"]));
-            if let Some(total) = r["session_expand_tokens"].as_u64() {
-                eprintln!(
-                    "av: expanded {} tokens (session total {total})",
-                    r["tokens"]
-                );
-            }
-        }
+        Cmd::Expand { id } => expand(&cli, &client, id)?,
     }
     Ok(())
+}
+
+/// A note's full text by its id: `av expand`, and `av show rec:…`, which agents type.
+fn expand(cli: &Cli, client: &Client, id: &str) -> Result<()> {
+    let (base, session) = match resolve_task(cli) {
+        Err(CliError::NoTask) => (
+            format!("/v1/repos/{}", urlencode(&memory_repo(client)?)),
+            cli.session.clone().unwrap_or_default(),
+        ),
+        r => {
+            let (task, session) = r?;
+            (format!("/v1/tasks/{task}"), session)
+        }
+    };
+    let r = client.get(
+        &format!("{base}/items/{id}"),
+        &[("session", session.as_str())],
+    )?;
+    println!("{}", s(&r["full"]));
+    if let Some(total) = r["session_expand_tokens"].as_u64() {
+        eprintln!(
+            "av: expanded {} tokens (session total {total})",
+            r["tokens"]
+        );
+    }
+    Ok(())
+}
+
+fn is_short_id(word: &str) -> bool {
+    word.len() >= 8 && word.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+/// The task's changes since its base, as of its last checkpoint.
+fn task_diff(cli: &Cli, client: &Client) -> Result<Value> {
+    let (task, _) = resolve_task(cli)?;
+    let t = &client.get(&format!("/v1/tasks/{task}"), &[])?["task"];
+    if s(&t["base_change"]).is_empty() {
+        return Err(CliError::Local("the task has no workspace yet".into()));
+    }
+    // what `task:<slug>` names, by commit: a held task is shown with a stand-in slug
+    let head = match s(&t["head_change"]) {
+        "" => s(&t["base_change"]),
+        head => head,
+    };
+    client.get(
+        &format!("/v1/repos/{}/diff", s(&t["repo"])),
+        &[("from", s(&t["base_change"])), ("to", head)],
+    )
 }
 
 /// `av check-rules`: never reads a token or a login, never reaches a daemon.

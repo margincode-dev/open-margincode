@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Two commands that agents guess now work.** `av diff` in a task, with neither `--from` nor `--to`, prints the
+  task's own change as of its last checkpoint; it was refused before. `av show rec:…` prints that note, as
+  `av expand` does, and so does the id without `rec:` when no file has that name.
+
 ## 0.0.18 (2026-12-31)
 
 Your agent gets the notes about what you ask, the moment you ask it, more tools get your project's notes, and the

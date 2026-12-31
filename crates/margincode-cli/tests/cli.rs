@@ -1327,6 +1327,43 @@ fn diff_check_fails_on_trailing_whitespace_and_passes_clean() {
     assert!(clean.contains("in 1 text file(s)"), "{clean}");
 }
 
+#[test]
+fn a_bare_diff_is_the_tasks_own_change() {
+    let (d, ws, scratch) = started();
+    let none = av(&d, &ws, &["diff"]);
+    assert!(err(&none).contains("no changes"), "{}", err(&none));
+    assert_eq!(ok(none), "");
+    std::fs::write(ws.join("notes.md"), "one line\n").unwrap();
+    ok(av(&d, &ws, &["checkpoint"]));
+    let own = ok(av(&d, &ws, &["diff"]));
+    assert!(
+        own.contains("notes.md") && own.contains("+one line"),
+        "{own}"
+    );
+    let to_task = ok(av(&d, &ws, &["diff", "--to", "task:improve-greeting"]));
+    assert_eq!(to_task, own, "--to alone starts at main");
+    let o = av(&d, scratch.path(), &["diff"]);
+    assert!(!o.status.success(), "outside a task there is no own change");
+}
+
+#[test]
+fn show_prints_a_note_by_its_id() {
+    let (d, ws, _scratch) = started();
+    let task = task_file(&ws)["task"].as_str().unwrap().to_owned();
+    let recs = get_json(&d, &format!("/v1/tasks/{task}/records"));
+    let id = recs["records"][0]["id"].as_str().unwrap()[..8].to_owned();
+    let note = ok(av(&d, &ws, &["expand", &format!("rec:{id}")]));
+    assert!(!note.is_empty());
+    assert_eq!(ok(av(&d, &ws, &["show", &format!("rec:{id}")])), note);
+    assert_eq!(ok(av(&d, &ws, &["show", &id])), note);
+    let o = av(&d, &ws, &["show", "0000000000"]);
+    assert!(
+        err(&o).contains("not found: file 0000000000"),
+        "{}",
+        err(&o)
+    );
+}
+
 /// A task held after it started is shown with the slug `held-task`, which names no workspace:
 /// `av diff --check` reads its change by commit.
 #[test]

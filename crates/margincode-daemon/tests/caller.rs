@@ -971,6 +971,28 @@ async fn an_mcp_session_answers_only_the_caller_that_opened_it() {
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
+/// Where the daemon finds its callers, a post without one may be an agent's that left its
+/// credential out, so a person accepts it first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_without_a_caller_is_proposed_where_callers_are_known() {
+    let post = json!({"repo": "demo", "title": "Tidy up", "goal": "g"});
+    for (resolver, by_nobody) in [(true, "proposed"), (false, "queued")] {
+        let (e, _) = guarded(resolver).await;
+        let settings = margincode_core::RepoSettings {
+            agent_posts: margincode_core::routing::AgentPosts::Propose,
+            ..Default::default()
+        };
+        margincode_core::IntentStore::set_repo_settings(&*e.store, "demo", &settings)
+            .await
+            .unwrap();
+        let (status, item) = call(&e.app, "POST", "/v1/backlog", Some(post.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{item}");
+        assert_eq!(item["state"], by_nobody, "{item}");
+        let (_, item) = as_key(&e, "m1", "POST", "/v1/backlog", post.clone()).await;
+        assert_eq!(item["state"], "queued", "{item}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_resolver_the_guard_is_told_no_caller() {
     let (e, seen) = guarded(false).await;

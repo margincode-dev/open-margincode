@@ -8,6 +8,8 @@
 - **An MCP session answers only the one who opened it.** On a server that tells its callers apart, the session's id
   let another caller read that session's task and end it. To anyone else the session is now not found; a client that
   signs in again opens a new one.
+- **A task posted by nobody known waits for a person.** Where a repository's agents may only propose tasks and the
+  server tells its callers apart, a post without a caller went straight into the list. It is now a proposal too.
 
 ## 0.0.18 (2026-12-31)
 

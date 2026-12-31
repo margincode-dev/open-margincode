@@ -3195,7 +3195,8 @@ The repo setting `agent_posts` (`PUT /v1/repos/{name}/settings`, `av repo settin
 settings stored now and as they would be: `carry_globs`, `check_command`, `agent_posts`); a
 refusal is a `422` that changes nothing, and without an extension nothing is asked. A post is an agent's when
 it comes through `post_backlog` (the tool sends `from_agent: true`) or its `posted_by` is an agent
-profile's name or alias; anyone's explicit `propose` is always honoured. A proposed item counts
+profile's name or alias. Where an extension's `CallerResolver` finds the callers, a post it finds
+none for counts as an agent's too. Anyone's explicit `propose` is always honoured. A proposed item counts
 toward its target only once accepted (`GET /v1/targets` reports it apart, as `proposed`); an item
 `--after` a proposal waits until the proposal is accepted, taken and merged. `av backlog` marks a
 proposal with who proposed it and why, the dashboard lists proposals under the queue, and `GET

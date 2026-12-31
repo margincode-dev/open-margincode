@@ -907,45 +907,68 @@ async fn over_mcp_each_request_is_resolved_on_its_own() {
     let (status, sid, body) = mcp(&e, &[(KEY, "m1"), ("x-av-agent", "claude")], initialize()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let sid = sid.unwrap();
-    assert!(seen.saw("act as claude", Some("m1")), "{:?}", seen.asked());
-
-    let (status, _, r) = mcp(
-        &e,
-        &[(KEY, "m2"), ("mcp-session-id", &sid)],
-        tool_call(
-            "start_task",
-            json!({"repo": "demo", "title": "Improve greeting", "goal": "Greet by name"}),
-        ),
-    )
-    .await;
+    let m1 = [(KEY, "m1"), ("mcp-session-id", sid.as_str())];
+    let start = tool_call(
+        "start_task",
+        json!({"repo": "demo", "title": "Improve greeting", "goal": "Greet by name"}),
+    );
+    let (status, _, r) = mcp(&e, &m1, start).await;
     assert_eq!(status, StatusCode::OK, "{r}");
     assert_ne!(r["result"]["isError"], true, "{r}");
-    assert!(seen.saw("act as claude", Some("m2")), "{:?}", seen.asked());
+    assert_eq!(
+        seen.asked(),
+        vec![("act as claude".to_owned(), Some("key:m1".to_owned())); 2]
+    );
 
     let (_, tasks) = call(&e.app, "GET", "/v1/tasks?repo=demo", None).await;
-    let t = json!({"task": tasks["tasks"][0].clone()});
-    edit_greeter(&e, &t);
-    let (status, _, r) = mcp(
-        &e,
-        &[(KEY, "m3"), ("mcp-session-id", &sid)],
-        tool_call(
-            "submit",
-            json!({"records": [{"kind": "decision", "summary": "Greet by name",
-                                "anchors": [{"path": "app/greeter.py"}]}]}),
-        ),
-    )
-    .await;
+    edit_greeter(&e, &json!({"task": tasks["tasks"][0].clone()}));
+    let submit = tool_call(
+        "submit",
+        json!({"records": [{"kind": "decision", "summary": "Greet by name",
+                            "anchors": [{"path": "app/greeter.py"}]}]}),
+    );
+    let (status, _, r) = mcp(&e, &m1, submit).await;
     assert_eq!(status, StatusCode::OK, "{r}");
     assert_ne!(r["result"]["isError"], true, "{r}");
-    assert!(seen.saw("submit", Some("m3")), "{:?}", seen.asked());
+    assert!(seen.saw("submit", Some("m1")), "{:?}", seen.asked());
 
+    let status_call = tool_call("status", json!({}));
     let (status, _, body) = mcp(
         &e,
         &[(KEY, "bad"), ("mcp-session-id", &sid)],
-        tool_call("status", json!({})),
+        status_call.clone(),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+}
+
+/// The session's id is no credential: with it another caller neither reads the session's task,
+/// works under its agent's name nor ends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_session_answers_only_the_caller_that_opened_it() {
+    let (e, _) = guarded(true).await;
+    let (_, sid, _) = mcp(&e, &[(KEY, "m1"), ("x-av-agent", "claude")], initialize()).await;
+    let sid = sid.unwrap();
+    let sid = ("mcp-session-id", sid.as_str());
+    let start = json!({"repo": "demo", "title": "Improve greeting", "goal": "Greet by name"});
+    let (_, _, r) = mcp(&e, &[(KEY, "m1"), sid], tool_call("start_task", start)).await;
+    assert_ne!(r["result"]["isError"], true, "{r}");
+
+    for other in [&[(KEY, "m2"), sid][..], &[sid]] {
+        for tool in ["status", "get_context"] {
+            let (status, _, r) = mcp(&e, other, tool_call(tool, json!({}))).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{r}");
+            assert_eq!(r["error"]["code"], -32001, "{r}");
+        }
+        let (status, _) = call_with(&e.app, "DELETE", "/mcp", None, other).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    let (status, _, r) = mcp(&e, &[(KEY, "m1"), sid], tool_call("status", json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_ne!(r["result"]["isError"], true, "{r}");
+    let (status, _) = call_with(&e.app, "DELETE", "/mcp", None, &[(KEY, "m1"), sid]).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test(flavor = "multi_thread")]

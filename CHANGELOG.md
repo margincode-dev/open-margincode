@@ -5,6 +5,9 @@
 - **Two commands that agents guess now work.** `av diff` in a task, with neither `--from` nor `--to`, prints the
   task's own change as of its last checkpoint; it was refused before. `av show rec:…` prints that note, as
   `av expand` does, and so does the id without `rec:` when no file has that name.
+- **An MCP session answers only the one who opened it.** On a server that tells its callers apart, the session's id
+  let another caller read that session's task and end it. To anyone else the session is now not found; a client that
+  signs in again opens a new one.
 
 ## 0.0.18 (2026-12-31)
 

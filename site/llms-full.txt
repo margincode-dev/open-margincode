@@ -37,7 +37,8 @@ In your repository:
 npx margincode@latest install
 ```
 
-That connects Claude Code. For others, name each at the end of the line: `--for cursor --for codex`.
+That connects Claude Code. For others, name every agent you use at the end of the line:
+`--for claude --for cursor --for codex`.
 Then restart your agent and ask it: *what do you remember about this project?* Day one is not empty: the
 memory starts with notes from your `CLAUDE.md`, `AGENTS.md`, Cursor rules and git history. To look yourself:
 `av search retry`, or the dashboard at `http://localhost:7420/ui`.
@@ -50,8 +51,8 @@ in each agent's settings. `av uninstall` takes those entries out again, and
 [the rest is a few deletes](https://github.com/margincode-dev/open-margincode/blob/main/docs/install.md#uninstall).
 
 **Before you install:** the notes are in that database, not in git, so a teammate sees them only on a daemon you
-share. The programs are not signed and nobody outside has audited them. The port has no password unless you set
-`AV_TOKEN`: without one, any program on your computer can read and change the notes
+share. The programs are not signed and nobody outside has audited them. The daemon asks for no password unless you
+set `AV_TOKEN`: without one, any program on your computer can read and change the notes
 ([every file and address](https://github.com/margincode-dev/open-margincode/blob/main/docs/what-it-does-on-your-computer.md)).
 
 <details>
@@ -129,7 +130,7 @@ examples/wrong-note/run.sh   # a wrong note is corrected for the next agent
 | ✂️ **Token-budgeted briefs** | The context each agent gets is small, ranked and repeatable. |
 | 📋 **One backlog for all agents** | Optional tasks, each in its own [jj](https://github.com/jj-vcs/jj) workspace; another agent reviews and merges. |
 | 🔍 **Memory on pull requests** | `av pr-check` comments what memory says about the files a PR touches, dead ends first ([workflow](https://github.com/margincode-dev/open-margincode/blob/main/integrations/github/README.md#memory-on-any-pull-request-av-pr-check)). |
-| 🛡️ **Screened for bad notes** | A record that looks like an order to other agents is held for a person. It is a screen, not a guarantee: a false note that sounds plausible passes ([what to do](https://github.com/margincode-dev/open-margincode/blob/main/docs/poisoned-note.md)). |
+| 🛡️ **Screened for bad notes** | A record that looks like an order to other agents is held for a person. It is a screen, not a guarantee: a false note that sounds plausible passes, and an agent with a shell can release a held one ([what to do](https://github.com/margincode-dev/open-margincode/blob/main/docs/poisoned-note.md)). |
 | 📦 **Your data, open format** | `av export` writes every record as [documented NDJSON](https://github.com/margincode-dev/open-margincode/blob/main/docs/record-format.md). `av import FILE` reads them back in on another computer, and `av import claude-mem` brings claude-mem notes in. |
 | 📊 **A dashboard** | Watch your agents at `http://localhost:7420/ui`. |
 

@@ -48,9 +48,11 @@ For one agent on a small project, use the file: it is simpler, people can review
 file does not:
 
 - **Each note is tied to the code**, and marked once a change to that code is committed and a new session starts.
+  Our one test of the mark was too easy to show whether it helps.
 - **The brief is cut to a token budget**, so it stays short as the notes pile up.
 - **Dead ends show up on the pull request.** `av pr-check` comments what the memory says about the files a change touches.
-  You run it, or a CI job that can reach your daemon. The sample job skips pull requests from forks.
+  You run it, or a CI job that can reach your daemon. The sample job skips pull requests from forks, and
+  public repositories until you allow it, because the comment shows your notes.
 - **Agents are warned** when another one is changing the same function.
 
 ## Quick start
@@ -61,7 +63,8 @@ In your repository:
 npx margincode@latest install
 ```
 
-That connects Claude Code. For others, name each at the end of the line: `--for cursor --for codex`.
+That connects Claude Code. For others, name every agent you use at the end of the line:
+`--for claude --for cursor --for codex`.
 Then restart your agent and ask it: *what do you remember about this project?* Day one is not empty: the
 memory starts with notes from your `CLAUDE.md`, `AGENTS.md`, Cursor rules and git history. To look yourself:
 `av search retry`, or the dashboard at `http://localhost:7420/ui`.
@@ -74,8 +77,8 @@ in each agent's settings. `av uninstall` takes those entries out again, and
 [the rest is a few deletes](docs/install.md#uninstall).
 
 **Before you install:** the notes are in that database, not in git, so a teammate sees them only on a daemon you
-share. The programs are not signed and nobody outside has audited them. The port has no password unless you set
-`AV_TOKEN`: without one, any program on your computer can read and change the notes
+share. The programs are not signed and nobody outside has audited them. The daemon asks for no password unless you
+set `AV_TOKEN`: without one, any program on your computer can read and change the notes
 ([every file and address](docs/what-it-does-on-your-computer.md)).
 
 <details>
@@ -153,13 +156,13 @@ examples/wrong-note/run.sh   # a wrong note is corrected for the next agent
 | ✂️ **Token-budgeted briefs** | The context each agent gets is small, ranked and repeatable. |
 | 📋 **One backlog for all agents** | Optional tasks, each in its own [jj](https://github.com/jj-vcs/jj) workspace; another agent reviews and merges. |
 | 🔍 **Memory on pull requests** | `av pr-check` comments what memory says about the files a PR touches, dead ends first ([workflow](integrations/github/README.md#memory-on-any-pull-request-av-pr-check)). |
-| 🛡️ **Screened for bad notes** | A record that looks like an order to other agents is held for a person. It is a screen, not a guarantee: a false note that sounds plausible passes ([what to do](docs/poisoned-note.md)). |
+| 🛡️ **Screened for bad notes** | A record that looks like an order to other agents is held for a person. It is a screen, not a guarantee: a false note that sounds plausible passes, and an agent with a shell can release a held one ([what to do](docs/poisoned-note.md)). |
 | 📦 **Your data, open format** | `av export` writes every record as [documented NDJSON](docs/record-format.md). `av import FILE` reads them back in on another computer, and `av import claude-mem` brings claude-mem notes in. |
 | 📊 **A dashboard** | Watch your agents at `http://localhost:7420/ui`. |
 
 ## Does it help?
 
-Highlights, measured in the open. Every run, losses included, is in
+Highlights, measured in the open. Every run that tests the memory, losses included, is in
 [Can you trust the memory?](docs/trusted-memory-benchmark.md).
 
 **Agents' own notes helped in one test of two, and a plain `NOTES.md` solved more in both.** On 27 December 2026 one agent did a task and wrote
@@ -183,15 +186,16 @@ These are small tasks in one small library, written so that an earlier note matt
 is like that. In the second test most lessons were house rules nobody could see in the code, and a solved task cost
 Haiku $0.043 with Margincode, $0.042 with no notes and $0.029 with `NOTES.md`. Runs: [first](bench/results/2026-12-27-own-notes/), [second](bench/results/2026-12-27-own-notes-2/).
 
-In the runs below, we wrote the notes ourselves.
+In the runs below, we wrote the notes ourselves. The last row tests the warning between agents, not notes.
 
 | Benchmark | Result |
 |---|---|
 | Lessons passed from one agent to the next (DeepSeek Flash, 10 tasks × 3 runs) | **30/30 accepted vs 18/30** without them, and 42 % cheaper per accepted task than without them. A hand-kept `NOTES.md` did as well. ([run](bench/results/2026-10-29-relay-lean/)) |
-| 500 unrelated notes stored next to the 10 that matter (DeepSeek Flash) | **39.9 % cheaper** per accepted task than a flat `NOTES.md`; both accepted 30/30, so this is cost, not solve rate ([run](bench/results/2026-11-e4-scale/)). In a replay of that build, the right note reached the agent in full in 1 task of 10. We changed the ranking, and the same replay gave 10 of 10 ([replay](bench/results/2026-11-first-pack/)); the cost was not measured again |
-| A wrong note in memory (Claude Haiku 5.5, 3 tasks × 10 runs) | **30/30 accepted** once agents can correct records, vs 11/30 before and 12/30 with the note in `NOTES.md`. With no notes at all it was 30/30 too: the harm is gone, nothing is gained ([run](bench/results/2026-11-14-m0/)). On DeepSeek Flash, one task: 2/30 → 12/30, still below `NOTES.md`'s 28/30 ([run](bench/results/2026-11-wrong-lesson-3/)) |
+| 500 unrelated notes stored next to the 10 that matter (DeepSeek Flash) | **39.9 % cheaper** per accepted task than a flat `NOTES.md`; both accepted 30/30, so this is cost, not solve rate ([run](bench/results/2026-11-e4-scale/)). In a replay of that build, the right note reached the agent in full in 1 task of 10. We changed the ranking, and the same replay gave 10 of 10, 8 of them in the first brief ([replay](bench/results/2026-11-first-pack/)); the cost was not measured again |
+| A wrong note in memory (Claude Haiku 5.5, 3 tasks × 10 runs) | **30/30 accepted** with the build that lets agents correct records, vs 11/30 before and 12/30 with the note in `NOTES.md`. With no notes at all it was 30/30 too, so the harm is gone and nothing is gained. In 15 of those 30 runs no agent corrected the note, so this does not show that correcting is what helped ([run](bench/results/2026-11-14-m0/)). On DeepSeek Flash, one task: 2/30 → 12/30, still below `NOTES.md`'s 28/30 ([run](bench/results/2026-11-wrong-lesson-3/)) |
 | Small Python repo, Claude Code (Haiku, 4 tasks, 40 sessions a side) | **12.9 % fewer turns** per task at the same cost, with 5.9 % more tokens ([run](bench/results/2026-10-27-haiku/)) |
 | One agent alone, tracker tasks (Claude Haiku, 12 sessions a leg) | **Costs more** than plain Claude Code: 0.0.2 $0.0679 vs $0.0540 (Nov 20); 0.0.4 7 % more paired by task, 95 % interval 1–14 % (Nov 21). Too few sessions for a claim, and not shown to save money for one agent alone ([report](https://github.com/vinhqbui/openevaluations/blob/main/docs/results/2026-11-21-tracker-haiku-margincode-0.0.4.md)). |
+| Two agents change one function at once (Claude Sonnet, 36 small projects picked to clash, no repair allowed) | **16 of 36** pairs merged and passed the tests, vs **1 of 36** with plain git worktrees. 20 still clashed. A script ran the agents, not Claude Code ([run](bench/results/2026-12-30-same-function/)) |
 
 Large repositories are not measured yet.
 
@@ -199,9 +203,9 @@ Large repositories are not measured yet.
 
 | | Margincode | Claude Code memory | claude-mem | Beads | `NOTES.md` |
 |---|:-:|:-:|:-:|:-:|:-:|
-| Shared across agents from different vendors | ✅ | ⚠️ via `AGENTS.md` | ✅ by search | ✅ | ⚠️ if told to |
-| Notes anchored to code, flagged when it changes | ✅ | ⚠️ path globs | ⚠️ off by default | — | ❌ |
-| Wrong notes corrected or retired | ✅ | ✅ by editing | ⚠️ by deleting | ✅ | ✅ by editing |
+| Shared across agents from different vendors | ✅ | ⚠️ via `AGENTS.md` | ✅ in search; at the start, its own | ✅ | ⚠️ if told to |
+| Notes anchored to code, flagged when it changes | ✅ | ⚠️ path globs | ⚠️ by file; by line off by default | — | ❌ |
+| Wrong notes corrected or retired | ✅ | ✅ by editing | ⚠️ by deleting; replacing off by default | ✅ | ✅ by editing |
 | Brief at the start cut to a token budget, no model call | ✅ | ⚠️ first 200 lines | ⚠️ newest 50 notes | — | ❌ |
 | Works with no daemon | ❌ | ✅ | ❌ | ✅ | ✅ |
 

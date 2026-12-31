@@ -1431,8 +1431,12 @@ async fn a_task_whose_ground_is_given_up_goes_back_to_main() {
 
     let (status, body) = post(&e, &first, "abandon", json!({"agent": "claude"})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    // still offered, or nobody would hear that it has to go back
+    assert_eq!(merges_offered(&e).await, ["Another file"]);
     let (status, body) = post(&e, &second, "merge", json!({"agent": "merger"})).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let why = body["error"].as_str().unwrap();
+    assert!(why.contains("is abandoned: send this one back"), "{why}");
     let (status, body) = review(&e, &second, "reviewer", "request_changes").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = post(&e, &second, "sync", json!({"agent": "claude"})).await;

@@ -1433,6 +1433,14 @@ pub(crate) async fn merge(
         return Ok(Json(answer));
     }
     if let Some(on) = waits_for(&st, &task).await? {
+        if on.status == TaskStatus::Abandoned {
+            return Err(AvError::IllegalState(format!(
+                "task {} is built on task {}, which is abandoned: send this one back (`av review \
+                 --verdict request_changes`); `av sync` then puts it on main",
+                task.slug, on.slug
+            ))
+            .into());
+        }
         return Err(AvError::IllegalState(format!(
             "task {} is built on task {}, which is {}: merge that one first. If it will not be \
              merged, send this one back (`av review --verdict request_changes`): `av sync --onto \

@@ -2958,8 +2958,9 @@ locked; it is a line of text to the agent, and one hand-in refused once (below).
   markers where the two meet. Make them one, test, `av checkpoint`. The warnings name the command, and
   a hand-in that will not merge with such a task is refused once with it; handing in again as it is
   goes through. A task built on another merges after it (`av merge` answers which one it waits for,
-  and `av next` offers its merge only then), and a plain `av sync` keeps it there: on that task's newest version while it is in review, on main
-  once it is merged or abandoned. While the other is being changed again, `av sync` says so and
+  and `av next` offers its merge only then), and a plain `av sync` keeps it there: on that task's
+  newest version while it is in review, on main once it is merged or abandoned. One already approved
+  when the other is abandoned is still offered, and `av merge` says to send it back. While the other is being changed again, `av sync` says so and
   changes nothing. `av sync --onto main` leaves it.
 - **After an edit without a task**, the `post-edit` hook sends the file's path and the names of the
   functions to `POST /v1/repos/{name}/edits`, with a hash that tells this folder from another (a

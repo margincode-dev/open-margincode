@@ -1208,3 +1208,104 @@ fn a_login_in_a_linked_worktree_connects_the_project_of_its_main_checkout() {
         assert!(!listed.contains("wt-feature"), "{host}: {listed}");
     }
 }
+
+/// The address of `d` as a daemon in Docker is reached: it cannot read this computer's folders.
+fn in_docker(d: &Daemon) -> String {
+    use std::io::Write as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let daemon = d.url.trim_start_matches("http://").to_owned();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let (Ok(mut conn), daemon) = (conn, daemon.clone()) else {
+                continue;
+            };
+            std::thread::spawn(move || {
+                let got = read_request(&mut conn);
+                if got.starts_with(b"POST /v1/repos HTTP") {
+                    // what 0.0.19 answers
+                    let body = r#"{"error":"git_source /home/ana/shop does not exist (or cannot be read) on the daemon's side: the daemon reads the path where it runs, not where `av repo add` runs."}"#;
+                    let _ = write!(
+                        conn,
+                        "HTTP/1.1 400 X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    return;
+                }
+                let mut there = std::net::TcpStream::connect(daemon).unwrap();
+                let line = got.windows(2).position(|w| w == b"\r\n").unwrap();
+                there.write_all(&got[..line]).unwrap();
+                there.write_all(b"\r\nconnection: close").unwrap();
+                there.write_all(&got[line..]).unwrap();
+                let _ = std::io::copy(&mut there, &mut conn);
+            });
+        }
+    });
+    url
+}
+
+#[test]
+fn init_beside_a_daemon_in_docker_sends_nothing_unasked_and_names_the_way() {
+    let d = start_daemon();
+    let url = in_docker(&d);
+    let home = TempDir::new().unwrap();
+    let env = [("HOME", home.path().to_str().unwrap())];
+    let init = ["init", "--no-claude", "--name", "shop"];
+
+    let o = av_env(&url, &d.src, &env, &init);
+    assert!(!o.status.success());
+    let said = err(&o);
+    assert!(said.contains("cannot read this folder"), "{said}");
+    assert!(said.contains("`av send --name shop`"), "{said}");
+    let listed = ok(av_env(&url, &d.src, &env, &["repo", "list"]));
+    assert!(!listed.contains("shop"), "{listed}");
+
+    ok(av_env(&url, &d.src, &env, &["send", "--name", "shop"]));
+    let again = ok(av_env(&url, &d.src, &env, &init));
+    assert!(again.contains("repo shop already added"), "{again}");
+}
+
+/// `script` gives the program a terminal.
+#[cfg(target_os = "linux")]
+#[test]
+fn init_beside_a_daemon_in_docker_asks_and_sends_the_project() {
+    let d = start_daemon();
+    let url = in_docker(&d);
+    let answer = |answer: &str| {
+        use std::io::Write as _;
+        let home = TempDir::new().unwrap();
+        let mut child = Command::new("script")
+            .args(["-qec"])
+            .arg(format!(
+                "{} init --no-claude --name shop",
+                env!("CARGO_BIN_EXE_av")
+            ))
+            .arg("/dev/null")
+            .current_dir(&d.src)
+            .env("AV_URL", &url)
+            .env("AV_HOME", home.path().join("av"))
+            .env("HOME", home.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{answer}").unwrap();
+        let o = child.wait_with_output().unwrap();
+        (o.status.success(), out(&o))
+    };
+    let (went, said) = answer("n");
+    assert!(!went, "{said}");
+    assert!(
+        said.contains("Send it 2 files and 1 commit of main"),
+        "{said}"
+    );
+    assert!(said.contains("nothing was sent"), "{said}");
+    let (went, said) = answer("y");
+    assert!(went, "{said}");
+    assert!(
+        said.contains("shop sent: 2 files and 1 commit of main"),
+        "{said}"
+    );
+    assert!(said.contains("\nNext: "), "{said}");
+}

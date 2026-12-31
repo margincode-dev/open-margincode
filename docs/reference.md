@@ -646,7 +646,10 @@ anchored near the task (not marked degraded).
 directory (as an import job it polls, so size is no problem) and wires the named agent CLIs
 (default: Claude Code). `--for mcp-json` also needs `--path FILE`. `--source PATH` imports PATH
 as the daemon sees it instead of this directory's git root: a daemon in Docker reads its own
-mounts, so give it `/import/NAME`. A repo already added is left as it is. When the daemon has a
+mounts, so give it `/import/NAME`. Without `--source`, when a daemon at this computer's address cannot read
+this directory (it runs in Docker, or as another user), `av init` asks at the terminal whether to
+[send it the project](#sending-a-project-av-send); without a terminal it sends nothing and names the two
+commands. A repo already added is left as it is. When the daemon has a
 repo of this folder's name that was imported from another checkout on this machine, one that shares no commit with
 this one, that is another project: `av init` says so and adds this one with the parent folder's
 name in front (`client-b-app`), and until then the hooks and `av` find no project here. Another

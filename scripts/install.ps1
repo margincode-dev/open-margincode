@@ -164,6 +164,7 @@ function Install-Margincode {
     Say "  Docker Desktop:    docker run -d --name margincode -p 127.0.0.1:7420:7420 -e AV_LISTEN_OPEN=1 -v margincode:/data ghcr.io/$repo"
     Say "  WSL (everything in Linux): curl -fsSL https://open.margincode.dev/install.sh | sh"
     Say "details: https://github.com/$repo/blob/main/docs/install.md#windows"
+    Say "stuck, or a question? Ask us: https://github.com/$repo/discussions"
     Say "if Margincode helps, a star helps others find it: https://github.com/$repo"
 }
 

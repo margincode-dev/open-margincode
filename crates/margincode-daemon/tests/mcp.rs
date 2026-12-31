@@ -985,6 +985,52 @@ fn no_task(reply: &Value) -> &str {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_server_without_a_project_names_the_line_to_run() {
+    let calls = [
+        ("record", json!({"kind": "note", "summary": "first"})),
+        (
+            "record",
+            json!({"kind": "note", "summary": "first", "repo": "shop"}),
+        ),
+        ("get_context", json!({"repo": "shop"})),
+        ("search_history", json!({"repo": "shop", "query": "retry"})),
+        ("start_task", json!({"repo": "shop", "title": "Add retry"})),
+    ];
+    let without_project = async |e: Env| {
+        sqlx::query("TRUNCATE repos CASCADE")
+            .execute(e.store.pool())
+            .await
+            .unwrap();
+        e
+    };
+    let line = "npx margincode@latest install";
+    let e = without_project(env().await).await;
+    let s = connect(&e, "claude").await;
+    for (name, args) in &calls {
+        let reply = tool(&e, &s, name, args.clone()).await;
+        assert_eq!(reply["result"]["isError"], true, "{name}: {reply}");
+        let said = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(said.contains(line), "{name}: {said}");
+    }
+
+    // a server with a token may be another machine's: that line would set up a second memory here
+    let e = without_project(env_with(|s| s.with_token(Some("sekrit".into()))).await).await;
+    let bearer = ("authorization", "Bearer sekrit");
+    let (_, sid, _) = initialize_with(&e, bearer).await;
+    let (_, reply) = call_with(
+        &e.app,
+        "POST",
+        "/mcp",
+        Some(json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                    "params": {"name": "get_context", "arguments": {"repo": "shop"}}})),
+        &[bearer, ("mcp-session-id", &sid.expect("session id"))],
+    )
+    .await;
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(!reply.to_string().contains(line), "{reply}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_session_without_a_task_writes_to_its_agents_one_open_task() {
     let e = env().await;
     let t = start_task(&e, "Improve greeting").await;

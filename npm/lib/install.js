@@ -242,6 +242,9 @@ async function fetchBinaries(opts, ctx) {
   return { dir, windows: false, line };
 }
 
+const sayAsk = (ctx) =>
+  ctx.log(`margincode install: stuck, or a question? Ask us: https://github.com/${REPO}/discussions`);
+
 const sayStar = (ctx) =>
   ctx.log(`margincode install: if Margincode helps, a star helps others find it: https://github.com/${REPO}`);
 
@@ -281,6 +284,7 @@ async function install(opts, ctx) {
       if (code !== 0) say(`av init failed (exit ${code}); the binaries are installed, run it again with: av init`);
     }
   }
+  sayAsk(ctx);
   sayStar(ctx);
   sayLine(line, ctx);
   return code;

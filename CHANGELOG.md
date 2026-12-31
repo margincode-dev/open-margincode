@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **`av init` works beside a server in Docker.** A server in a container, or of another user, cannot read your
+  project's folder, and `av init` stopped with an error. It now says so and asks whether to send the project there,
+  as `av send` does. Without a terminal it sends nothing and names the commands to run.
+- **A server without a project says what to do.** Every MCP tool of a new, empty server on your computer now answers
+  with the line that sets up a project, `npx margincode@latest install`, instead of `not found`.
+- **A place to ask.** The installers end with the address of our Discussions.
+
 ## 0.0.19 (2026-12-31)
 
 A security release: please update every computer and server that runs `av`. After the update run `av up`, as always. The

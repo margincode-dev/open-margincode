@@ -1,3 +1,4 @@
+mod apart;
 mod bundle;
 pub mod clash;
 mod confined;

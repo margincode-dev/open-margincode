@@ -12,6 +12,10 @@
   `av search WORDS`.
 - **A place to ask.** The installers end with the address of our Discussions, and the README links the post for the
   first ten people who try `av` for a week.
+- **Margincode in the MCP directories.** Each release is now published to the official MCP Registry as
+  `io.github.margincode-dev/open-margincode`, and Gemini CLI can install the `av` tools as an extension:
+  `gemini extensions install https://github.com/margincode-dev/open-margincode`.
+  A Cursor plugin (`integrations/cursor/plugin`) sets Margincode up when you ask the agent to.
 
 ## 0.0.19 (2026-12-31)
 

@@ -68,8 +68,8 @@ CLI's end-to-end flow, also run `scripts/smoke.sh`.
   a new migration.
 - **One change per pull request**, branched from `main`.
 - **A release** bumps every crate's `version` together with `server.json` (`version` and the
-  image tag in `packages[0].identifier`) and `Formula/margincode.rb`; the test
-  `mcp::server_json_and_the_image_name_this_release` fails while `server.json` is behind.
+  image tag in `packages[0].identifier`), `gemini-extension.json` and `Formula/margincode.rb`; the test
+  `mcp::server_json_and_the_image_name_this_release` fails while either JSON file is behind.
 - Larger features start as a plan in `docs/superpowers/plans/`, in the style of the existing ones.
   Older plans and the design spec use the project's earlier name (`agentvcs`, crates `av-*`).
 - **Editions.** The hosted Commercial edition is called Margincode Cloud and lives in a separate private repository; this repository is only the Community edition.

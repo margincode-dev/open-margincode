@@ -1,0 +1,17 @@
+{
+  "name": "margincode",
+  "owner": {
+    "name": "Margincode",
+    "email": "hello@margincode.dev"
+  },
+  "metadata": {
+    "description": "Margincode: shared memory for your coding agents, pinned to the code"
+  },
+  "plugins": [
+    {
+      "name": "margincode",
+      "source": "integrations/cursor/plugin",
+      "description": "Shared memory for your coding agents, pinned to the code. Ask Cursor to set it up for your project."
+    }
+  ]
+}

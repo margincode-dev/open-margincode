@@ -30,7 +30,8 @@ When they are done, go to step 4.
 go on only when they agree:
 
 - It starts a program in the background on this computer, at http://localhost:7420, with its data in
-  the folder `.margincode` in their home folder. It needs no account and sends no telemetry.
+  the folder `.margincode` in their home folder. Tasks, if they use them, get their own copies of the
+  code in the folder `ws` there. It needs no account and sends no telemetry.
 - It adds this repository to Margincode, which keeps its own copy. The files here stay as they are.
 - It adds the `av` MCP server to Claude Code, and hooks to Claude Code's user settings, for every
   project. It keeps the settings as they were before as `settings.json.bak`. The hooks show Claude

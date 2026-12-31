@@ -33,7 +33,8 @@ The plugin needs the program, and the program does more than the plugin. You ins
 it works without this plugin too. Connecting a repository, by its install command or with `av init`:
 
 - starts a program in the background on your computer, which only your computer can reach, with its
-  data in `~/.margincode`, and gives it a copy of the repository;
+  data in `~/.margincode`, and gives it a copy of the repository. Tasks, if you use them, get their
+  own copies of the code under `~/ws`;
 - adds the `av` MCP server to Claude Code, for all your projects;
 - adds hooks to your Claude Code settings, for all your projects, and keeps the old settings as
   `settings.json.bak`.
@@ -50,7 +51,8 @@ your settings, and `av down` stops the program.
 ## Your data
 
 The notes stay on your computer. There is no account and no telemetry. Only if you connect the
-program to a shared server or to Margincode Cloud yourself do notes and code go there.
+program to a shared server or to Margincode Cloud yourself do notes and code go there, and new
+commits of a project you sent there follow when a session starts.
 
 Help: [issues](https://github.com/margincode-dev/open-margincode/issues) or hello@margincode.dev.
 MIT licence.

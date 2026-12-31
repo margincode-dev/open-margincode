@@ -13,7 +13,7 @@ The turn ends twice to wait for the person: after step 1 (the cost) and after st
 ## 1. Say what it costs, then wait
 
 `av repo list` must show this project. If it doesn't, follow the `setup` skill
-(`/margincode:setup`) first. Then run, inside the project:
+(`/margincode:setup`) first. Without the `av` command but with av's MCP tools connected, go on. Then run, inside the project:
 
 ```bash
 python3 -I "${CLAUDE_SKILL_DIR}/conversations.py"
@@ -78,8 +78,9 @@ Show each note whole, as it will be saved, in this form:
 
 The kind is Decision, Dead end or Note. For a correction, say how often: "Said 3 times, 5 to 12 May".
 After the list, name in one line what you dropped because the code has moved on. Then say where the
-notes go: into this project's memory on this computer, or, when `av` is signed in to a server, to everyone
-who works on this project there. Ask which to save (all, some by number, or with changes), and end your
+notes go. `av doctor` prints `project NAME at ADDRESS`: with `127.0.0.1` or `localhost` they stay in this
+project's memory on this computer; with any other address, or without the `av` command, everyone who works on
+this project on that server can read them. Ask which to save (all, some by number, or with changes), and end your
 turn.
 
 ## 5. Save the ones they picked

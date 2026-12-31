@@ -25,16 +25,14 @@ fn past_or_skip(test: &str) -> Option<Past> {
     let past = Past {
         dir: TempDir::new().unwrap(),
     };
-    std::fs::create_dir_all(past.project()).unwrap();
-    assert!(
-        Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(past.project())
-            .status()
-            .unwrap()
-            .success()
-    );
+    git_init(&past.project());
     Some(past)
+}
+
+fn git_init(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    let git = Command::new("git").args(["init", "-q"]).arg(dir).status();
+    assert!(git.unwrap().success());
 }
 
 fn person(text: &str) -> Value {
@@ -62,7 +60,7 @@ impl Past {
     }
 
     /// One conversation of `day` December, held in `cwd`, as Claude Code keeps it.
-    fn conversation(&self, cwd: &Path, id: &str, day: u32, lines: &[Value]) {
+    fn conversation(&self, cwd: &Path, id: &str, day: u32, lines: &[Value]) -> PathBuf {
         let slug: String = cwd
             .to_str()
             .unwrap()
@@ -82,23 +80,29 @@ impl Past {
             ));
             text += &format!("{line}\n");
         }
-        std::fs::write(folder.join(format!("{id}.jsonl")), text).unwrap();
+        let file = folder.join(format!("{id}.jsonl"));
+        std::fs::write(&file, text).unwrap();
+        file
     }
 
     fn read(&self, args: &[&str]) -> String {
+        let o = self.run(&self.project(), args);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        out(&o)
+    }
+
+    fn run(&self, dir: &Path, args: &[&str]) -> std::process::Output {
         let script =
             repo_root().join("integrations/claude-code/plugin/skills/learn/conversations.py");
-        let o = Command::new("python3")
+        Command::new("python3")
             .arg("-I")
             .arg(script)
             .args(args)
-            .current_dir(self.project())
+            .current_dir(dir)
             .env("CLAUDE_CONFIG_DIR", self.dir.path().join("claude"))
             .env("CLAUDE_CODE_SESSION_ID", "now")
             .output()
-            .unwrap();
-        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-        out(&o)
+            .unwrap()
     }
 }
 
@@ -144,6 +148,8 @@ fn learn_reads_what_was_said_and_not_what_tools_printed() {
                 "The user doesn't want to proceed with this tool use. To tell you how to proceed, \
                  the user said:\nkeep the old column",
             ),
+            tool_result("a page: the user said:\nFROM A PAGE"),
+            person("Stop hook feedback:\nHOOK"),
             tool_result("Your questions have been answered: \"Which store?\"=\"Postgres\""),
             with(person("META"), "isMeta", json!(true)),
             with(person("SUMMARY"), "isCompactSummary", json!(true)),
@@ -164,6 +170,8 @@ fn learn_reads_what_was_said_and_not_what_tools_printed() {
     }
     for not in [
         "TOOL OUTPUT",
+        "FROM A PAGE",
+        "HOOK",
         "REMINDER",
         "META",
         "SUMMARY",
@@ -185,15 +193,29 @@ fn learn_reads_this_project_only_and_not_the_conversation_it_runs_in() {
     // Claude Code gives `shop-old` a folder that starts like the one of `shop/old`
     past.conversation(&shop.with_file_name("shop-old"), "c", 5, &[person("OTHER")]);
     past.conversation(&shop, "now", 6, &[person("CURRENT")]);
+    git_init(&shop.join("lib"));
+    past.conversation(&shop.join("lib"), "d", 7, &[person("NESTED")]);
+    // begun in the folder above, then moved here
+    let above = past.conversation(shop.parent().unwrap(), "e", 8, &[person("ABOVE")]);
+    let moved = with(
+        with(person("MOVED"), "cwd", json!(shop)),
+        "timestamp",
+        json!("2026-12-08"),
+    );
+    let text = std::fs::read_to_string(&above).unwrap();
+    std::fs::write(&above, format!("{text}{moved}\n")).unwrap();
     let page = past.read(&["--page", "1"]);
     assert!(
         page.contains("MINE") && page.contains("SUBFOLDER"),
         "{page}"
     );
-    assert!(
-        !page.contains("OTHER") && !page.contains("CURRENT"),
-        "{page}"
-    );
+    assert!(page.contains("MOVED"), "{page}");
+    for not in ["OTHER", "CURRENT", "NESTED", "ABOVE"] {
+        assert!(!page.contains(not), "{not}: {page}");
+    }
+
+    let outside = past.run(shop.parent().unwrap(), &["--page", "1"]);
+    assert!(!outside.status.success() && outside.stdout.is_empty());
 }
 
 #[test]
@@ -206,7 +228,15 @@ fn learn_takes_out_keys_passwords_addresses_and_private_text() {
         "-----BEGIN {0}-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END {0}-----",
         "PRIVATE KEY"
     );
+    let aws = format!("wJalrXUtnFEMI/K7MDENG/{}", "bPxRfiCYzzzzzzzKEY");
+    let slack = format!("https://hooks.slack.com/{}/T000/B000/abcdefgh", "services");
     let gone = [
+        aws.as_str(),
+        "T000",
+        "9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+        "0b0e7c1e-5a57-4c1b-9d0e-3f4a5b6c7d8e",
+        "correcthorsebattery",
+        "w0rd",
         key.as_str(),
         "hunter2hunter2",
         "tr0ub4dor",
@@ -226,6 +256,14 @@ fn learn_takes_out_keys_passwords_addresses_and_private_text() {
             person("the password is tr0ub4dor, and \"api_key\": \"correct-horse\""),
             person("postgres://app:s3cr3tpw@db/shop, ask ann@example.com"),
             person(&format!("{block} Zx81Qw7RtY3uIo9PaSdF5gHjK2lM4nBv")),
+            person(&format!("aws {aws} and {slack}")),
+            person(
+                "Bearer 9f8e7d6c5b4a39281706f5e4d3c2b1a0 for 0b0e7c1e-5a57-4c1b-9d0e-3f4a5b6c7d8e",
+            ),
+            person("the db password is correcthorsebattery, postgres://app:p@ss/w0rd@db/shop"),
+            person(
+                "the password is hashed with argon2 in src/Components/Page2/UserProfile/index.ts",
+            ),
             person("<private>SALARIES</private> keep token refresh in src/auth.ts"),
         ],
     );
@@ -234,6 +272,10 @@ fn learn_takes_out_keys_passwords_addresses_and_private_text() {
         assert!(!page.contains(secret), "{secret}: {page}");
     }
     assert!(page.contains("keep token refresh in src/auth.ts"), "{page}");
+    assert!(
+        page.contains("hashed with argon2 in src/Components/Page2/UserProfile/index.ts"),
+        "{page}"
+    );
 }
 
 #[test]
@@ -279,6 +321,25 @@ fn learn_stays_within_its_limit_and_says_what_it_left_out() {
 
     let more = past.read(&["--conversations", "13", "--characters", "400000"]);
     assert!(more.contains("newest 13"), "{more}");
+}
+
+#[test]
+fn learn_is_not_held_up_by_a_blob_and_counts_other_scripts_in_full() {
+    let Some(past) = past_or_skip("learn_is_not_held_up") else {
+        return;
+    };
+    let blobs = ["ab-".repeat(100_000), "aB3".repeat(100_000)];
+    past.conversation(&past.project(), "a", 3, &blobs.map(|b| person(&b)));
+    let start = std::time::Instant::now();
+    past.read(&[]);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+
+    let words: Vec<Value> = (0..9)
+        .map(|i| person(&"\u{8a9e}".repeat(990 + i)))
+        .collect();
+    past.conversation(&past.project(), "b", 4, &words);
+    let count = past.read(&[]);
+    assert!(count.contains("about 9,"), "{count}");
 }
 
 #[test]

@@ -2695,11 +2695,11 @@ task}`.
 ### Notes from old conversations
 
 `/margincode:learn`, a skill of the Claude Code plugin, looks through the conversations Claude Code keeps of this
-project on this computer (`~/.claude/projects`, 30 days by default) and proposes at most 8 notes: corrections you
+project on this computer (a git repository, its worktrees included; `~/.claude/projects`, 30 days by default) and proposes at most 8 notes: corrections you
 made more than once, dead ends, decisions with their reason. Nothing runs until you ask for it.
 
 - **The cost first.** It counts the conversations without reading them to Claude, names the tokens, and waits
-  for your yes. It reads the newest 10 conversations and at most 60,000 characters (about 15,000 tokens); checking
+  for your yes. It reads the newest 10 conversations and at most 60,000 characters (about 15,000 tokens in English, more in other scripts); checking
   the notes against the code comes on top, roughly 10,000 to 20,000 (an estimate). More only when you ask.
 - **What Claude gets to read.** A script, `conversations.py`, takes your messages and the agent's last words before
   each. It leaves out what tools printed, subagents' work and `<private>` text, and takes out what looks like a key,

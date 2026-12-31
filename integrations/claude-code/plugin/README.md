@@ -23,7 +23,7 @@ on Windows, use WSL.
 
 `/margincode:learn` starts you with notes from your old Claude Code conversations of this project: what you had to
 say more than once, what was decided, what did not work. It says first what the reading costs (about 15,000
-tokens of your Claude plan at most, plus the check against the code), and saves only the notes you pick.
+tokens of your Claude plan for English, plus the check against the code), and saves only the notes you pick.
 `/margincode:team` lets several agents share one backlog and review each other's work.
 `/margincode:doctor` finds and fixes a setup that is not working.
 

@@ -27,6 +27,9 @@ mod https;
 mod import_claude_mem;
 #[path = "cli/import_file.rs"]
 mod import_file;
+#[cfg(unix)]
+#[path = "cli/learn.rs"]
+mod learn;
 #[path = "cli/ready.rs"]
 mod ready;
 #[path = "cli/show.rs"]

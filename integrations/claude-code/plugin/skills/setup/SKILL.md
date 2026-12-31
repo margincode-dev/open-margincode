@@ -95,8 +95,10 @@ Keep it short:
    goes, and the next session on this repository starts from those notes instead of from zero.
    For a job to keep apart from the checkout, ask: *"start an av task to <the goal>"*; it gets
    its own workspace under `~/ws/<repo>/<task>`.
-3. Watch the work at `http://localhost:7420/ui`.
-4. `av down` stops the daemon. `av up`, or the next `av init`, starts it again.
-5. Only now, one line: if they also use another vendor's agent (`command -v codex gemini grok
+3. If they have used Claude Code on this project before: `/margincode:learn` looks through those old
+   conversations for notes to start with. It says the cost first and saves only what they pick.
+4. Watch the work at `http://localhost:7420/ui`.
+5. `av down` stops the daemon. `av up`, or the next `av init`, starts it again.
+6. Only now, one line: if they also use another vendor's agent (`command -v codex gemini grok
    cursor-agent`), `av init --for claude --for codex` connects it to the same memory, and
    `/margincode:team` shares one backlog between agents. Do not push this if they use one agent.

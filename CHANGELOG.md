@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.0.20 (2026-12-31)
 
+A small release with one more security fix: please update every computer and server that runs `av`. After the update run
+`av up`, as always. Your notes stay, and there is no change to the database.
+
+- **A task's files are read apart from the project's store.** A link put in a task's directory while `av` takes a
+  checkpoint or applies a patch can no longer bring in what the store holds of another task (Linux 5.19 and later).
 - **`av init` works beside a server in Docker.** A server in a container, or of another user, cannot read your
   project's folder, and `av init` stopped with an error. It now says so and asks whether to send the project there,
   as `av send` does. Without a terminal it sends nothing and names the commands to run.

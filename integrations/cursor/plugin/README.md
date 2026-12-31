@@ -16,7 +16,8 @@ cd your-repo
 npx margincode@latest install --for cursor
 ```
 
-Then restart Cursor. Linux and macOS; on Windows, open the project from WSL. Free, open source (MIT), no account, no telemetry:
+Then restart Cursor. Linux and macOS; on Windows, open the project from WSL. Free, open source
+(MIT), no account, no telemetry:
 [what Margincode does on your computer](https://github.com/margincode-dev/open-margincode/blob/main/docs/what-it-does-on-your-computer.md).
 
 ## What is in the plugin

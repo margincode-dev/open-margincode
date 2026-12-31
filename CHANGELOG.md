@@ -10,6 +10,10 @@
   signs in again opens a new one.
 - **A task posted by nobody known waits for a person.** Where a repository's agents may only propose tasks and the
   server tells its callers apart, a post without a caller went straight into the list. It is now a proposal too.
+- **A dream's evidence is about the code and the task it judges.** `av` accepted a quote from any commit and an event
+  of any task in the repository as evidence on a note. A quote now has to be in the code the dream judged by, and an
+  event has to be of the note's task. Only what was checked is stored, and anything that looks like a key is taken
+  out of a quote, as it is from a command's output.
 
 ## 0.0.18 (2026-12-31)
 

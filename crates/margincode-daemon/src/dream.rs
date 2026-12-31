@@ -592,19 +592,21 @@ fn quoted(text: &str, quote: &str) -> bool {
     norm(text).contains(norm(quote).trim_matches('\n'))
 }
 
-/// Checks one evidence entry. `{code: path, commit?, quote}`: the quote is in that file at
-/// the commit (the run's own when none is given). `{record: id, quote}`: in that record's
-/// summary or body, a record of this repository. `{rule: handle, quote}`: in the title or text
-/// of that rule as it is in force (`art:N`, `org:N`, `conv:<id>`). `{event: id}`: an event of
-/// this repository. The refusal says what was not found; nothing is corrected or matched
-/// loosely.
+/// Checks one evidence entry on `judged`. `{code: path, commit?, quote}`: the quote is in that
+/// file at `commit`, the one judged by, and an entry that names a commit names that one.
+/// `{record: id, quote}`: in that record's summary or body, a record of this repository. `{rule:
+/// handle, quote}`: in the title or text of that rule as it is in force (`art:N`, `org:N`,
+/// `conv:<id>`). `{event: id}`: an event of the task `judged` is on. The refusal says what was not
+/// found; nothing is corrected or matched loosely. Answers what it cites and the entry to store:
+/// what was checked and nothing else the caller sent, key-shaped strings in the quote blanked.
 async fn check_evidence(
     st: &AppState,
     repo: &str,
     commit: &ChangeId,
+    judged: &Record,
     e: &Value,
     rules: bool,
-) -> std::result::Result<Cited, String> {
+) -> std::result::Result<(Cited, Value), String> {
     let quote = || -> std::result::Result<&str, String> {
         let q = e["quote"].as_str().unwrap_or("");
         if q.chars().filter(|c| !c.is_whitespace()).count() < MIN_QUOTE_CHARS {
@@ -614,28 +616,30 @@ async fn check_evidence(
         }
         Ok(q)
     };
+    let blanked = |quote: &str| st.pg.blank_secrets(quote).into_owned();
     if let Some(path) = e["code"].as_str() {
         let quote = quote()?;
-        let at = match e["commit"].as_str() {
-            Some(c) => st
-                .vcs
-                .resolve_commit(repo, c)
-                .await
-                .map_err(|e| e.to_string())?,
-            None => commit.clone(),
-        };
+        if let Some(named) = e["commit"].as_str() {
+            let named = st.vcs.resolve_commit(repo, named).await;
+            if named.map_err(|e| e.to_string())? != *commit {
+                return Err(format!(
+                    "code is quoted as it is at commit {}, the one judged by: leave `commit` out",
+                    commit.0
+                ));
+            }
+        }
         let bytes = st
             .vcs
-            .read_file(repo, &at, path)
+            .read_file(repo, commit, path)
             .await
-            .map_err(|_| format!("{path} is not a file of commit {}", at.0))?;
+            .map_err(|_| format!("{path} is not a file of commit {}", commit.0))?;
         if !quoted(&String::from_utf8_lossy(&bytes), quote) {
             return Err(format!(
                 "the quote is not in {path} at commit {} word for word",
-                at.0
+                commit.0
             ));
         }
-        return Ok(Cited::Code);
+        return Ok((Cited::Code, json!({"code": path, "quote": blanked(quote)})));
     }
     if let Some(named) = e["record"].as_str() {
         let quote = quote()?;
@@ -651,7 +655,8 @@ async fn check_evidence(
         if !quoted(&rec.summary, quote) && !quoted(&rec.body, quote) {
             return Err(format!("the quote is not in {named} word for word"));
         }
-        return Ok(Cited::Record(rec.id));
+        let stored = json!({"record": named, "quote": blanked(quote)});
+        return Ok((Cited::Record(rec.id), stored));
     }
     if let Some(named) = e["rule"].as_str().filter(|_| rules) {
         let quote = quote()?;
@@ -668,12 +673,16 @@ async fn check_evidence(
                 rule.handle()
             ));
         }
-        return Ok(Cited::Rule(rule.id));
+        let stored = json!({"rule": named, "quote": blanked(quote)});
+        return Ok((Cited::Rule(rule.id), stored));
     }
     if let Some(id) = e["event"].as_i64() {
-        return match st.pg.event_in_repo(repo, id).await {
-            Ok(true) => Ok(Cited::Event),
-            Ok(false) => Err(format!("event {id} is not an event of repo {repo}")),
+        return match st.pg.event_of_task(judged.task_id, id).await {
+            Ok(true) => Ok((Cited::Event, json!({"event": id}))),
+            Ok(false) => Err(format!(
+                "event {id} is not an event of the task {} is on",
+                rec_handle(judged.id)
+            )),
             Err(e) => Err(e.to_string()),
         };
     }
@@ -685,22 +694,25 @@ async fn check_evidence(
     .into())
 }
 
+/// `check_evidence` for each entry: what they cite, and the evidence to store.
 async fn check_all(
     st: &AppState,
     repo: &str,
     commit: &ChangeId,
+    judged: &Record,
     evidence: &[Value],
     rules: bool,
-) -> std::result::Result<Vec<Cited>, String> {
+) -> std::result::Result<(Vec<Cited>, Value), String> {
     let mut cited = Vec::with_capacity(evidence.len());
+    let mut stored = Vec::with_capacity(evidence.len());
     for (i, e) in evidence.iter().enumerate() {
-        cited.push(
-            check_evidence(st, repo, commit, e, rules)
-                .await
-                .map_err(|why| format!("evidence[{i}]: {why}"))?,
-        );
+        let (what, entry) = check_evidence(st, repo, commit, judged, e, rules)
+            .await
+            .map_err(|why| format!("evidence[{i}]: {why}"))?;
+        cited.push(what);
+        stored.push(entry);
     }
-    Ok(cited)
+    Ok((cited, Value::Array(stored)))
 }
 
 #[derive(Deserialize)]
@@ -806,7 +818,8 @@ async fn propose_one(
         );
     }
     let evidence = item["evidence"].as_array().cloned().unwrap_or_default();
-    let cited = check_all(st, &d.repo, &dream_commit(d), &evidence, asked_for_rules(d)).await?;
+    let (commit, rules) = (dream_commit(d), asked_for_rules(d));
+    let (cited, evidence) = check_all(st, &d.repo, &commit, &rec, &evidence, rules).await?;
     let has_code = cited.iter().any(|c| matches!(c, Cited::Code));
     let has_event = cited.iter().any(|c| matches!(c, Cited::Event));
     let cites = |id: RecordId| {
@@ -831,7 +844,7 @@ async fn propose_one(
                 reason,
                 canonical: None,
                 retracts: None,
-                evidence: json!(evidence),
+                evidence,
                 anchor_hashes: json!([]),
                 author_agent: &d.agent,
                 dream: Some(d.id),
@@ -865,7 +878,7 @@ async fn propose_one(
                 reason,
                 canonical: None,
                 retracts: None,
-                evidence: json!(evidence),
+                evidence,
                 anchor_hashes: json!([]),
                 author_agent: &d.agent,
                 dream: Some(d.id),
@@ -885,7 +898,7 @@ async fn propose_one(
                 reason,
                 canonical: None,
                 retracts: None,
-                evidence: json!(evidence),
+                evidence,
                 anchor_hashes: json!([]),
                 author_agent: &d.agent,
                 dream: Some(d.id),
@@ -984,7 +997,7 @@ async fn propose_one(
             reason,
             canonical,
             retracts: None,
-            evidence: json!(evidence),
+            evidence,
             anchor_hashes: hashes,
             author_agent: &d.agent,
             dream: Some(d.id),
@@ -1231,7 +1244,8 @@ async fn review(
         }
         None => st.vcs.trunk(&repo).await?,
     };
-    check_all(&st, &repo, &commit, &b.evidence, b.dream.is_none())
+    let by_a_name = b.dream.is_none();
+    let (_, evidence) = check_all(&st, &repo, &commit, &rec, &b.evidence, by_a_name)
         .await
         .map_err(AvError::Invalid)?;
     if v.state != "proposed" {
@@ -1264,13 +1278,7 @@ async fn review(
     }
     let v = st
         .pg
-        .add_verdict_review(
-            v.id,
-            b.reviewer.trim(),
-            b.dream,
-            b.agree,
-            &json!(b.evidence),
-        )
+        .add_verdict_review(v.id, b.reviewer.trim(), b.dream, b.agree, &evidence)
         .await?;
     feed(
         &st,

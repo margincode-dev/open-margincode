@@ -2173,13 +2173,16 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   handed what it was handed before the flag existed: no `rules` key anywhere.
 - `POST /v1/dreams/{id}/verdicts` `{verdicts: [{record, verdict, reason?, canonical?,
   evidence}]}` answers per item `accepted` or `why` it was refused; a refused item writes
-  nothing. The record must be on the run's list. Evidence entries are `{code: path, commit?,
-  quote}`, `{record: id, quote}`, `{rule: handle, quote}` and `{event: id}`; a quote has at
+  nothing. The record must be on the run's list. Evidence entries are `{code: path, quote}`,
+  `{record: id, quote}`, `{rule: handle, quote}` and `{event: id}`; a quote has at
   least 12 characters that are not white space and must be found word for word in the file at
-  that commit (the run's own without `commit`), in the record's summary or body, or in the title
-  or text of the rule (`art:N`, `org:N`, `conv:<id>`) as it is in force now. A `rule` quote
+  the run's own commit, in the record's summary or body, or in the title
+  or text of the rule (`art:N`, `org:N`, `conv:<id>`) as it is in force now. A `code` entry may
+  name that `commit`; one that names another is refused. An event must be one of the task the
+  record is on. A `rule` quote
   counts only in a run started with `rules` and in a person's review; elsewhere it is refused
-  as an unknown entry.
+  as an unknown entry. Only the fields named here are stored, and key-shaped strings in a quote
+  are replaced as in a command's output.
 
 | Verdict | Needs | Effect once a second look agrees |
 |---|---|---|
@@ -2244,7 +2247,8 @@ accepted; `av convention list` ends a promoted one with `(from vd:…)`.
 - **The second look.** `POST /v1/verdicts/{id}/review` `{reviewer, agree, dream?, evidence?}`
   (`id`: the full id or `vd:…`). From a `verify` run (`dream`), the verdict must be on that run's
   list, which holds the proposed verdicts with their records and evidence, and the review needs a
-  quote of its own, checked the same way. A verify run cannot agree with an `outdated` or a
+  quote of its own, checked the same way (a review by name quotes the code of `main` as it is
+  now). A verify run cannot agree with an `outdated` or a
   `disputed` on a record whose code is not on `main` yet (`422`); a person by name can. A verify run is handed the proposed verdicts no
   finished verify run left out first, oldest first, then those one left out with a reason, the
   one left out longest ago first. A verdict left out stays proposed, and its record stays off
@@ -3758,8 +3762,8 @@ the refusal, with the item's id, only when nothing else could be started.
 
 Not checked: a repository's constitution amendments and conventions (and a convention's check
 command), the post-merge check command (`av repo settings --check`, and the `command` a runner
-reports with a check), a dream verdict's evidence (JSON), and rows written before the check
-existed. It checks new writes only: records already stored, and those of an older daemon, are not
+reports with a check), and rows written before the check
+existed. In a dream verdict's evidence a key-shaped string is replaced, as in a command's output. It checks new writes only: records already stored, and those of an older daemon, are not
 scanned. A commit message that holds a key is not mined into a note ([Cold start from git
 history](#cold-start-from-git-history)). `AV_RECORD_SECRET_CHECK=off` turns the check off for the
 whole daemon, for a repository whose subject is key formats (nothing is blanked either); there

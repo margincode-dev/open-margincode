@@ -520,6 +520,112 @@ async fn code_evidence_may_name_its_commit_by_the_12_digits_av_prints() {
     assert_eq!(r["accepted"], true, "{r}");
 }
 
+/// A verdict is about the code as it is judged, not about some other commit of the repository.
+#[tokio::test(flavor = "multi_thread")]
+async fn code_evidence_is_quoted_at_the_commit_judged_by() {
+    let e = env().await;
+    let (earlier, reader) = two_tasks(&e).await;
+    let rec = record_on(&e, &earlier, "decision", "hello shouts", "app/greeter.py").await;
+    std::fs::write(ws_dir(&e, &reader).join("app/greeter.py"), SHOUTING_GREETER).unwrap();
+    let path = format!("/v1/tasks/{}/checkpoint", id(&reader));
+    let (status, cp) = post_json(&e, &path, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{cp}");
+    let unmerged = json!([{"code": "app/greeter.py", "commit": cp["head_change"],
+                           "quote": "return format_name(name) + \"!\""}]);
+
+    let d = start_dream(&e, "review", "").await;
+    let confirm = |evidence: Value| json!({"record": handle(&rec), "verdict": "confirmed", "evidence": evidence});
+    let r = propose(&e, &d, confirm(unmerged.clone())).await;
+    assert_eq!(r["accepted"], false, "{r}");
+    assert!(r["why"].as_str().unwrap().contains("judged by"), "{r}");
+
+    let r = propose(&e, &d, confirm(json!([code_quote()]))).await;
+    let vd = r["verdict"]["handle"].as_str().unwrap();
+    let (status, r) = post_json(
+        &e,
+        &format!("/v1/verdicts/{vd}/review"),
+        json!({"reviewer": "owner", "agree": true, "evidence": unmerged}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{r}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn event_evidence_is_of_the_task_the_record_is_on() {
+    let e = env().await;
+    let (earlier, reader) = two_tasks(&e).await;
+    let rec = record_on(&e, &earlier, "decision", "hello shouts", "app/greeter.py").await;
+    let d = start_dream(&e, "review", "").await;
+    let (_, feed) = call(&e.app, "GET", "/v1/events?repo=demo&since=0", None).await;
+    let event_of = |task: &Value| {
+        feed["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|ev| ev["task_id"] == id(task))
+            .unwrap_or_else(|| panic!("{feed}"))["id"]
+            .clone()
+    };
+    let disputed = |event: Value| {
+        json!({"record": handle(&rec), "verdict": "disputed",
+               "reason": "the task went another way", "evidence": [{"event": event}]})
+    };
+    let r = propose(&e, &d, disputed(event_of(&reader))).await;
+    assert_eq!(r["accepted"], false, "{r}");
+    assert!(r["why"].as_str().unwrap().contains("not an event"), "{r}");
+    let r = propose(&e, &d, disputed(event_of(&earlier))).await;
+    assert_eq!(r["accepted"], true, "{r}");
+}
+
+/// Evidence is stored as it was checked: other fields are left out, and a quote loses its
+/// key-shaped strings as any other text agents send does.
+#[tokio::test(flavor = "multi_thread")]
+async fn stored_evidence_holds_what_was_checked_and_no_key() {
+    let e = env().await;
+    let key = format!("{}{}", "AKIA", "Z7Q2".repeat(4));
+    let line = format!("return format_name(name) + \"{key}\"");
+    merge_greeter(
+        &e,
+        "Say more",
+        &SHOUTING_GREETER.replace("return format_name(name) + \"!\"", &line),
+    )
+    .await;
+    let (earlier, _) = two_tasks(&e).await;
+    let rec = record_on(&e, &earlier, "decision", "hello shouts", "app/greeter.py").await;
+    let d = start_dream(&e, "review", "").await;
+    let evidence = json!([{"code": "app/greeter.py", "quote": line, "more": key}]);
+    let r = propose(
+        &e,
+        &d,
+        json!({"record": handle(&rec), "verdict": "confirmed", "evidence": evidence}),
+    )
+    .await;
+    assert_eq!(r["accepted"], true, "{r}");
+    let vd = r["verdict"]["handle"].as_str().unwrap();
+    let (status, r) = post_json(
+        &e,
+        &format!("/v1/verdicts/{vd}/review"),
+        json!({"reviewer": "owner", "agree": true, "evidence": evidence}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+
+    let stored: Vec<Value> = sqlx::query_scalar(
+        "SELECT evidence FROM record_verdicts UNION ALL SELECT evidence FROM verdict_reviews",
+    )
+    .fetch_all(e.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(stored.len(), 2, "{stored:?}");
+    for evidence in stored {
+        assert!(!evidence.to_string().contains(&key), "{evidence}");
+        assert_eq!(evidence[0]["code"], "app/greeter.py");
+        let quote = evidence[0]["quote"].as_str().unwrap();
+        assert!(quote.starts_with("return format_name(name)"), "{quote}");
+        assert!(evidence[0].get("more").is_none(), "{evidence}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_verdict_changes_no_pack_until_a_second_look_agrees_and_undo_takes_it_back() {
     let e = env().await;

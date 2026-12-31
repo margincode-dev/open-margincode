@@ -179,7 +179,8 @@ pub enum Access {
     List,
     Enter,
     Execute,
-    /// Write to a path: for a directory, make or remove entries in it.
+    /// Write to a path: for a directory, make or remove entries in it. The path's owner can
+    /// whatever its mode is, since the owner may change the mode.
     Write,
 }
 
@@ -204,7 +205,7 @@ while IFS= read -r line; do
     l) ls -- "$p" >/dev/null 2>&1 && echo "$n";;
     e) (cd -- "$p") >/dev/null 2>&1 && echo "$n";;
     x) command -v -- "$p" >/dev/null 2>&1 && echo "$n";;
-    w) [ -w "$p" ] && echo "$n";;
+    w) { [ -w "$p" ] || [ -O "$p" ]; } && echo "$n";;
   esac
   n=$((n+1))
 done

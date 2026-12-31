@@ -7,9 +7,11 @@
   then merges after it. The warnings name the command, and a hand-in that would conflict with a task in review is
   refused once with it. A plain `av sync` keeps the task there; `av sync --onto main` leaves it. One new column in the
   database, added by itself at the start; after that, 0.0.20 and older no longer start on the same data.
-- **The plugin for Claude's plugin directory works on its own.** `margincode-memory` 0.2.1 keeps decisions and dead ends
+- **The plugin for Claude's plugin directory works on its own.** `margincode-memory` 0.2.2 keeps decisions and dead ends
   in one file of your project, `MARGIN.md`, and checks them against the code. It no longer uses or sets up `av`: the
   directory refuses a plugin that leads to a server it does not declare.
+- **The listings lead to margincode.dev.** The MCP Registry entry, the Cursor plugin and the directory plugin now name
+  it as their website. The install addresses on open.margincode.dev stay.
 
 ## 0.0.20 (2026-12-31)
 

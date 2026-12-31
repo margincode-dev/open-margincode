@@ -1,0 +1,16 @@
+{
+  "name": "margincode",
+  "displayName": "Margincode",
+  "version": "0.1.0",
+  "description": "Shared memory for your coding agents, pinned to the code. Ask Cursor to set it up for your project.",
+  "author": {
+    "name": "Margincode",
+    "email": "hello@margincode.dev"
+  },
+  "homepage": "https://open.margincode.dev",
+  "repository": "https://github.com/margincode-dev/open-margincode",
+  "license": "MIT",
+  "logo": "assets/logo.svg",
+  "keywords": ["memory", "agents", "mcp", "context", "decisions"],
+  "category": "developer-tools"
+}

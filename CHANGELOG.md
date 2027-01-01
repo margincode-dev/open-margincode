@@ -1,12 +1,6 @@
 # Changelog
 
-## 0.0.21 (2027-01-01)
-
-Please update, on Windows above all: Bitdefender removed the programs of 0.0.20 there, which were built the same way
-since 0.0.18. After the update run `av up`, as always. Your notes stay. This release adds one column to the database, and
-**there is no way back**: once the server of 0.0.21 has started, 0.0.20 and older no longer start on the same data. Where
-a computer has more than one copy of `av`, update each. To keep a way back, stop the server (`av down`) and copy
-`~/.margincode` (`~/.scholion` on an old install) before you update. With Docker, stop it and copy its volumes.
+## Unreleased
 
 - **`av export` is no longer refused when nothing is held.** On a server where only an admin reads the notes held for a
   person, such as Margincode Cloud, a plain `av export` was refused to everybody else, also when no note was held. It
@@ -17,6 +11,15 @@ a computer has more than one copy of `av`, update each. To keep a way back, stop
 - **A folder that is not connected says what to do first.** Signed in to a workspace, an `av` command in another project's
   folder began with "cannot reach the Margincode daemon" and `av up`. It now begins with the `av login` line to run there,
   which also says how to add that project.
+
+## 0.0.21 (2027-01-01)
+
+Please update, on Windows above all: Bitdefender removed the programs of 0.0.20 there, which were built the same way
+since 0.0.18. After the update run `av up`, as always. Your notes stay. This release adds one column to the database, and
+**there is no way back**: once the server of 0.0.21 has started, 0.0.20 and older no longer start on the same data. Where
+a computer has more than one copy of `av`, update each. To keep a way back, stop the server (`av down`) and copy
+`~/.margincode` (`~/.scholion` on an old install) before you update. With Docker, stop it and copy its volumes.
+
 - **Start with notes from your old conversations.** `/margincode:learn` in the Claude Code plugin (0.4.0) looks through
   what you and Claude said about this project before, and proposes up to 8 notes: what you had to say more than
   once, what was decided and why, what did not work. It says the cost in tokens first, checks each note against the

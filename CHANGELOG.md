@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **`AppState::with_memory_hook`: an extension can add to what a session reads at its start.** Asked when an agent's
+  session with no task reads a repository's memory; what it answers, one short paragraph, stands below the pack.
+  Nothing changes without one.
+
 ## 0.0.21 (2027-01-01)
 
 Please update, on Windows above all: Bitdefender removed the programs of 0.0.20 there, which were built the same way

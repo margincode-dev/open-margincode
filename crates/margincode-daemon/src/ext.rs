@@ -1,11 +1,11 @@
 //! Extension points for code built on the daemon, which starts through `run_with` (`serve.rs`): its `customize`
 //! step gets the built `AppState`, adds the points below and returns it with its extra routes. The daemon alone uses
-//! none of them (`AllowAll`, `NoCaller`, `NoCheckpointHook`, `NoUsage`, no extensions).
+//! none of them (`AllowAll`, `NoCaller`, `NoCheckpointHook`, `NoMemoryHook`, `NoUsage`, no extensions).
 //!
 //! Points: `router_with` (routes), `with_extension` (typed services), `subscribe_events` (with
 //! `events_after` and `last_event_id` to catch up after a lag or a restart), `MergeGuard`,
 //! `CallerResolver` (who sent a request, told to the guard's `check_as`, and the name its agent goes by),
-//! `with_mcp_tools`, `UsageSink`, `CheckpointHook`, `put_profile`, `put_back` (a person takes a task from its agent), the constitution's reads (`constitution`,
+//! `with_mcp_tools`, `UsageSink`, `CheckpointHook`, `MemoryHook`, `put_profile`, `put_back` (a person takes a task from its agent), the constitution's reads (`constitution`,
 //! `constitution_history`) and the unguarded rule writes (`amend_constitution`, `amend_shared_constitution`,
 //! `add_convention`, `remove_convention`), and `migrate_extension` then `pool` for the
 //! extension's own tables. `AppState::shutdown` turns `true` when the daemon stops, for `customize`'s background tasks.
@@ -458,6 +458,44 @@ impl CheckpointHook for NoCheckpointHook {
         _: &[String],
     ) -> Result<Value, String> {
         Ok(Value::Object(Default::default()))
+    }
+}
+
+/// Asked when an agent's session that works on no task reads `repo`'s memory (`GET
+/// /v1/repos/{name}/context` with a `session`: the session-start hook, the MCP tool
+/// `get_context`). What it answers is put below the pack, over its budget, and the agent reads it as
+/// av's own words, not as a note: so it is the extension's fixed text, with at most counts and
+/// names it has screened itself, never words that an agent, a record or a repository wrote.
+///
+/// One paragraph of at most `BESIDE_MEMORY_MAX` characters; a longer answer, or one that takes over
+/// `BESIDE_MEMORY_WAIT`, is left out.
+#[async_trait]
+pub trait MemoryHook: Send + Sync {
+    async fn beside_memory(&self, repo: &str) -> Option<String>;
+}
+
+pub const BESIDE_MEMORY_MAX: usize = 800;
+pub const BESIDE_MEMORY_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+pub(crate) async fn beside_memory(hook: &dyn MemoryHook, repo: &str) -> Option<String> {
+    let Ok(more) = tokio::time::timeout(BESIDE_MEMORY_WAIT, hook.beside_memory(repo)).await else {
+        tracing::warn!(%repo, "the memory hook took too long; its line is left out");
+        return None;
+    };
+    let more = more?.split_whitespace().collect::<Vec<_>>().join(" ");
+    if more.chars().count() > BESIDE_MEMORY_MAX {
+        tracing::warn!(%repo, "the memory hook's line is too long; it is left out");
+        return None;
+    }
+    (!more.is_empty()).then_some(more)
+}
+
+pub struct NoMemoryHook;
+
+#[async_trait]
+impl MemoryHook for NoMemoryHook {
+    async fn beside_memory(&self, _: &str) -> Option<String> {
+        None
     }
 }
 

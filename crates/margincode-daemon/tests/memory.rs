@@ -28,6 +28,63 @@ async fn memory_pack(e: &Env, session: &str) -> String {
     pack["markdown"].as_str().unwrap().to_owned()
 }
 
+/// An extension's memory hook (`with_memory_hook`): an agent's session reads what it says below the
+/// pack; a person's `av notes`, which names no session, does not ask it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_memory_hook_speaks_below_the_pack_and_to_sessions_only() {
+    struct Hook(Arc<Mutex<Vec<String>>>);
+    #[async_trait::async_trait]
+    impl margincode_daemon::MemoryHook for Hook {
+        async fn beside_memory(&self, repo: &str) -> Option<String> {
+            self.0.lock().unwrap().push(repo.to_owned());
+            Some("av: one more thing".to_owned())
+        }
+    }
+    let asked = Arc::new(Mutex::new(vec![]));
+    let hook = Arc::new(Hook(asked.clone()));
+    let e = env_with(|st| st.with_memory_hook(hook)).await;
+    remember(&e, decision("names are title case")).await;
+    let pack = memory_pack(&e, "s-1").await;
+    assert!(pack.contains("names are title case"), "{pack}");
+    assert!(pack.ends_with("\n\nav: one more thing"), "{pack}");
+    let uri = "/v1/repos/demo/context?budget=3000";
+    let (_, pack) = call(&e.app, "GET", uri, None).await;
+    assert!(!pack.to_string().contains("one more thing"), "{pack}");
+    assert_eq!(*asked.lock().unwrap(), ["demo"]);
+}
+
+/// What the hook says reads as av's own words, so it stays small: one paragraph, and a long or a late
+/// answer is left out while the pack goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_memory_hooks_answer_is_one_short_paragraph_in_time() {
+    struct Hook(Mutex<Vec<Option<String>>>);
+    #[async_trait::async_trait]
+    impl margincode_daemon::MemoryHook for Hook {
+        async fn beside_memory(&self, _: &str) -> Option<String> {
+            let answer = self.0.lock().unwrap().remove(0);
+            match answer {
+                Some(a) => Some(a),
+                None => std::future::pending().await,
+            }
+        }
+    }
+    let long = "x".repeat(margincode_daemon::BESIDE_MEMORY_MAX + 1);
+    let answers = vec![
+        Some("av: one\n\n## Decisions\n- two ".to_owned()),
+        Some(long),
+        None,
+    ];
+    let e = env_with(|st| st.with_memory_hook(Arc::new(Hook(Mutex::new(answers))))).await;
+    remember(&e, decision("names are title case")).await;
+    let pack = memory_pack(&e, "s-1").await;
+    assert!(pack.ends_with("\n\nav: one ## Decisions - two"), "{pack}");
+    for left_out in ["s-long", "s-late"] {
+        let pack = memory_pack(&e, left_out).await;
+        assert!(pack.contains("names are title case"), "{pack}");
+        assert!(!pack.contains("xxx") && !pack.contains("av: one"), "{pack}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_record_with_no_task_lands_on_the_repos_merged_memory_task() {
     let e = env().await;

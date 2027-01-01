@@ -121,12 +121,16 @@ av init --for codex --for gemini --for cursor  # more agents (also grok, antigra
 <details>
 <summary><b>Windows</b></summary>
 
-The daemon runs in WSL (use the commands above there), Docker Desktop or Margincode Cloud. The `av` program
-alone, in PowerShell:
+Use [WSL](https://learn.microsoft.com/windows/wsl/install) (Linux inside Windows), and run your agent there too.
+In a WSL terminal:
 
-```powershell
-irm https://open.margincode.dev/install.ps1 | iex     # or: scoop bucket add margincode https://github.com/margincode-dev/open-margincode; scoop install margincode/margincode
+```bash
+curl -fsSL https://open.margincode.dev/install.sh | sh
 ```
+
+Then, in your repository, `av init`. There is also a native Windows program, without the daemon. At
+least one antivirus removes it (we think it is a false alarm), so use WSL for now; the details are in
+[docs/install.md](docs/install.md#windows).
 
 </details>
 

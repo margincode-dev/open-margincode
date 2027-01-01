@@ -1,6 +1,6 @@
 {
   "name": "margincode",
-  "version": "0.0.20",
+  "version": "0.0.21",
   "description": "Shared memory for Claude Code, Codex, Cursor and Gemini: decisions and dead ends, pinned to code",
   "contextFileName": "integrations/gemini/EXTENSION.md",
   "mcpServers": {

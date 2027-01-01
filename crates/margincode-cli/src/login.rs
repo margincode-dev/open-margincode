@@ -16,7 +16,7 @@ pub const DEFAULT_URL: &str = "http://127.0.0.1:7420";
 
 /// `$AV_HOME/credentials.json`: the logins by the address `av` uses for each, the git roots
 /// bound to one of them, and the project `av login --name` named for a root.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Credentials {
     #[serde(default)]
     pub logins: BTreeMap<String, Login>,
@@ -43,7 +43,7 @@ pub struct Sent {
     pub stuck: Option<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Login {
     /// The address given to `av login`.
     pub issuer: String,
@@ -202,6 +202,26 @@ fn save(path: &Path, creds: &Credentials) -> Result<()> {
         .map_err(failed)
 }
 
+/// Changes the stored file, unless `change` fails. A session's `av send --newer` does so at the same
+/// time as what a person runs, so one waits for the other: nothing slow belongs in `change`.
+fn change<T>(path: &Path, change: impl FnOnce(&mut Credentials) -> Result<T>) -> Result<T> {
+    // without a lock (a folder that is not there yet, a file system that has none) it still works
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))
+        .ok();
+    let _held = lock.as_ref().map(std::fs::File::lock);
+    let mut creds = load(path)?.unwrap_or_default();
+    let before = creds.clone();
+    let done = change(&mut creds)?;
+    if creds != before {
+        save(path, &creds)?;
+    }
+    Ok(done)
+}
+
 /// The entry of `roots` for `dir` or its nearest ancestor that has one, else the one for the main
 /// checkout of the linked worktree `dir` is in.
 fn nearest<'a, V>(roots: &'a BTreeMap<String, V>, dir: &Path) -> Option<(&'a String, &'a V)> {
@@ -256,13 +276,12 @@ pub fn chosen_name(root: &Path, url: &str) -> Option<String> {
 
 /// Keeps `name` as that project's, where a login is bound to `root`.
 pub fn choose_name(root: &Path, url: &str, name: &str) -> Result<()> {
-    let file = path();
-    let mut creds = load(&file)?.unwrap_or_default();
-    let Some(key) = bound_root(&creds, root, url) else {
-        return Ok(());
-    };
-    creds.names.insert(key, name.to_owned());
-    save(&file, &creds)
+    change(&path(), |creds| {
+        if let Some(key) = bound_root(creds, root, url) {
+            creds.names.insert(key, name.to_owned());
+        }
+        Ok(())
+    })
 }
 
 /// A folder on this computer whose project is `project` in the workspace `org` of `issuer`.
@@ -304,16 +323,22 @@ pub fn set_sent(root: &Path, sent: Option<Sent>) -> Result<()> {
     });
     let root = local::main_checkout(root).unwrap_or_else(|| root.into());
     let root = real(&root).unwrap_or(root).to_string_lossy().into_owned();
-    change_sent(&path(), |all| match sent {
-        Some(sent) => _ = all.insert(root, sent),
-        None => _ = all.remove(&root),
+    change(&path(), |creds| {
+        match sent {
+            Some(sent) => creds.sent.insert(root, sent),
+            None => creds.sent.remove(&root),
+        };
+        Ok(())
     })
 }
 
 /// Remembers why the last new commits of the project `dir` is in did not go to `url`, or that they
 /// did. A project that is not sent there, or not any more (`av send --stop`), stays so.
 pub fn set_stuck(url: &str, dir: &Path, stuck: Option<String>) -> Result<()> {
-    change_sent(&path(), |all| still_sent(all, url, dir, stuck))
+    change(&path(), |creds| {
+        still_sent(&mut creds.sent, url, dir, stuck);
+        Ok(())
+    })
 }
 
 fn still_sent(all: &mut BTreeMap<String, Sent>, url: &str, dir: &Path, stuck: Option<String>) {
@@ -323,21 +348,6 @@ fn still_sent(all: &mut BTreeMap<String, Sent>, url: &str, dir: &Path, stuck: Op
     if let Some(sent) = all.get_mut(&root).filter(|s| s.url == same_address(url)) {
         sent.stuck = stuck;
     }
-}
-
-/// Changes what is remembered as sent. A session's `av send --newer` and `av send --stop` do so at
-/// the same time, so one waits for the other.
-fn change_sent(file: &Path, change: impl FnOnce(&mut BTreeMap<String, Sent>)) -> Result<()> {
-    // without a lock (a folder that is not there yet, a file system that has none) it still works
-    let lock = std::fs::File::create(file.with_extension("lock")).ok();
-    let _held = lock.as_ref().map(std::fs::File::lock);
-    let mut creds = load(file)?.unwrap_or_default();
-    let before = creds.sent.clone();
-    change(&mut creds.sent);
-    if creds.sent == before {
-        return Ok(());
-    }
-    save(file, &creds)
 }
 
 /// Whether the login bound to `dir` is the one for the address `url`.
@@ -398,16 +408,18 @@ pub fn resolve(url: Option<&str>, token: Option<String>, cwd: Option<&Path>) -> 
         });
     }
     let file = path();
-    let mut creds = load(&file)?.unwrap_or_default();
+    let creds = load(&file)?.unwrap_or_default();
     if url.is_none()
         && let Some(dir) = cwd
         && bound(&creds, dir).is_none()
         && let Some((root, issuer)) = nearest(&creds.signed_out, dir)
     {
         eprintln!("av: signed out of {issuer}; using the local daemon at {DEFAULT_URL}");
-        let root = root.clone();
-        creds.signed_out.remove(&root);
-        if let Err(e) = save(&file, &creds) {
+        let said = change(&file, |creds| {
+            creds.signed_out.remove(root);
+            Ok(())
+        });
+        if let Err(e) = said {
             eprintln!("av: {e}");
         }
     }
@@ -776,7 +788,7 @@ pub fn redeem(
     agent_name: &str,
 ) -> Result<(String, Login)> {
     let file = path();
-    let mut creds = load(&file)?.unwrap_or_default();
+    let creds = load(&file)?.unwrap_or_default();
     let body = json!({ "device_code": code, "name": machine_name() });
     let granted: Granted = match Client::new(base, None, None).post("/auth/cli/token", &body) {
         Ok(v) => serde_json::from_value(v)
@@ -793,20 +805,22 @@ pub fn redeem(
         }
         Err(e) => return Err(e),
     };
-    let (url, login) = match login_kept(&creds, base, &granted) {
-        Some(kept) => {
-            // a person may have a few keys only: the new one goes back
-            if let Ok(token) = crate::client::stored_token(&granted.token, "the new token") {
-                let _ = Client::new(base, Some(token), None).delete("/auth/cli/token");
-            }
-            kept
-        }
-        None => keep(&mut creds, base, granted)?,
-    };
-    give_to(&mut creds, &url, &[agent], agent_name);
-    bind(&mut creds, &real(root).unwrap_or_else(|| root.into()), &url);
-    save(&file, &creds)?;
-    Ok((url, login))
+    let kept = login_kept(&creds, base, &granted);
+    // a person may have a few keys only: the new one goes back
+    if kept.is_some()
+        && let Ok(token) = crate::client::stored_token(&granted.token, "the new token")
+    {
+        let _ = Client::new(base, Some(token), None).delete("/auth/cli/token");
+    }
+    change(&file, |creds| {
+        let (url, login) = match kept {
+            Some(kept) => kept,
+            None => keep(creds, base, granted)?,
+        };
+        give_to(creds, &url, &[agent], agent_name);
+        bind(creds, &real(root).unwrap_or_else(|| root.into()), &url);
+        Ok((url, login))
+    })
 }
 
 pub struct LoginArgs<'a> {
@@ -831,7 +845,7 @@ pub fn login(args: LoginArgs) -> Result<()> {
         )));
     }
     let file = path();
-    let mut creds = load(&file)?.unwrap_or_default();
+    let creds = load(&file)?.unwrap_or_default();
     let found = local::find_git_root();
     let root = found
         .as_ref()
@@ -877,9 +891,7 @@ pub fn login(args: LoginArgs) -> Result<()> {
             }
             println!("Approve it only if you started this login. Waiting...");
             let granted = wait_for_token(&issuer, &start)?;
-            // another `av` may have changed it during the wait
-            creds = load(&file)?.unwrap_or_default();
-            keep(&mut creds, &base, granted)?
+            change(&file, |creds| keep(creds, &base, granted))?
         }
     };
     println!(
@@ -889,7 +901,6 @@ pub fn login(args: LoginArgs) -> Result<()> {
     if let Some(wanted) = args.workspace
         && !login.is_for(wanted)
     {
-        save(&file, &creds)?;
         return Err(local(format!(
             "that is the workspace {}, not {wanted}, so this folder is connected to nothing new. \
              Run this again and pick {wanted} on the page, or with --workspace {}",
@@ -897,12 +908,11 @@ pub fn login(args: LoginArgs) -> Result<()> {
         )));
     }
     let Some(root) = root else {
-        save(&file, &creds)?;
         found?;
         println!("Run `av login {base}` in a git repository to use this login there.");
         return Ok(());
     };
-    let kept = chosen(&creds, &root, &url).cloned();
+    let kept = chosen_name(&root, &url);
     let name = args.repo_name.or(kept.as_deref());
     let client = Client::new(
         &url,
@@ -913,14 +923,18 @@ pub fn login(args: LoginArgs) -> Result<()> {
         && let Err(e) = local::refuse_another_project(&client, &url, &root)
     {
         let root_key = root.to_string_lossy();
-        creds.names.remove(root_key.as_ref()); // it named a project at another address
-        creds.repos.remove(root_key.as_ref());
-        save(&file, &creds)?;
+        change(&file, |creds| {
+            creds.names.remove(root_key.as_ref()); // it named a project at another address
+            creds.repos.remove(root_key.as_ref());
+            Ok(())
+        })?;
         return Err(e);
     }
-    give_to(&mut creds, &url, args.agents, args.agent_name);
-    bind(&mut creds, &root, &url);
-    save(&file, &creds)?;
+    change(&file, |creds| {
+        give_to(creds, &url, args.agents, args.agent_name);
+        bind(creds, &root, &url);
+        Ok(())
+    })?;
     println!("{} now uses {url}", root.display());
     // `av init` leaves an existing Claude Code entry alone; it may hold another login's token
     if args.agents.contains(&Agent::Claude)
@@ -965,7 +979,7 @@ pub fn login(args: LoginArgs) -> Result<()> {
 /// bound to `cwd`.
 pub fn logout(address: Option<&str>, cwd: Option<&Path>) -> Result<()> {
     let file = path();
-    let mut creds = load(&file)?.unwrap_or_default();
+    let creds = load(&file)?.unwrap_or_default();
     let urls: Vec<String> = match address.map(same_address) {
         Some(a) => creds
             .logins
@@ -988,7 +1002,7 @@ pub fn logout(address: Option<&str>, cwd: Option<&Path>) -> Result<()> {
     }
     let mut issuers = BTreeMap::new();
     for url in &urls {
-        let login = creds.logins.remove(url).expect("listed above");
+        let login = &creds.logins[url];
         issuers.insert(url.clone(), login.issuer.clone());
         match crate::client::stored_token(&login.token, "the stored token in credentials.json") {
             Ok(token) => {
@@ -1012,6 +1026,20 @@ pub fn logout(address: Option<&str>, cwd: Option<&Path>) -> Result<()> {
              revoked token, until `av uninstall` or a new `av login`."
         );
     }
+    let unbound = change(&file, |creds| Ok(forget(creds, &issuers)))?;
+    if unbound > 0 {
+        println!(
+            "Every repository that was bound to it ({unbound}) now goes to the default address, \
+             {DEFAULT_URL}, unless AV_URL is set."
+        );
+    }
+    Ok(())
+}
+
+/// Forgets the logins at the addresses in `issuers` (each with the one given to `av login`), and
+/// how many repositories were bound to them.
+fn forget(creds: &mut Credentials, issuers: &BTreeMap<String, String>) -> usize {
+    creds.logins.retain(|url, _| !issuers.contains_key(url));
     creds
         .sent
         .retain(|_, sent| !issuers.contains_key(&sent.url));
@@ -1028,13 +1056,7 @@ pub fn logout(address: Option<&str>, cwd: Option<&Path>) -> Result<()> {
             }
         }
     }
-    if unbound > 0 {
-        println!(
-            "Every repository that was bound to it ({unbound}) now goes to the default address, \
-             {DEFAULT_URL}, unless AV_URL is set."
-        );
-    }
-    save(&file, &creds)
+    unbound
 }
 
 #[cfg(test)]
@@ -1256,15 +1278,20 @@ mod tests {
             stuck: None,
         };
         for _ in 0..300 {
-            change_sent(&file, |all| _ = all.insert(root.clone(), sent.clone())).unwrap();
+            change(&file, |c| Ok(c.sent.insert(root.clone(), sent.clone()))).unwrap();
             let (late, stop) = std::thread::scope(|s| {
                 let why = Some("no room".to_owned());
-                let late =
-                    s.spawn(|| change_sent(&file, |all| still_sent(all, url, dir.path(), why)));
-                let stop = change_sent(&file, |all| _ = all.remove(&root));
+                let late = s.spawn(|| {
+                    change(&file, |c| {
+                        still_sent(&mut c.sent, url, dir.path(), why);
+                        Ok(())
+                    })
+                });
+                let stop = change(&file, |c| Ok(c.sent.remove(&root)));
                 (late.join().unwrap(), stop)
             });
-            late.and(stop).unwrap();
+            late.unwrap();
+            stop.unwrap();
             let left = load(&file).unwrap().unwrap_or_default().sent;
             assert!(left.is_empty(), "sent again after the stop");
         }

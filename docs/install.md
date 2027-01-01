@@ -161,7 +161,7 @@ Then run `av send` in your repository, and `av init`: the daemon in the containe
 the project is sent to it (its default branch, with the history). Later commits follow when an agent session
 starts. From 0.0.20 on `av init` alone will do: it asks whether to send the project.
 
-Tags: the release version (e.g. `0.0.20`) and `latest`.
+Tags: the release version (e.g. `0.0.21`) and `latest`.
 
 ## Update
 

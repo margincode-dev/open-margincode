@@ -27,7 +27,10 @@ reviews.
 
 [![A recorded run: Codex's context pack leads with Claude's decision and dead end](img/demo-replay.png)](https://open.margincode.dev/demo)
 
-**New in 0.0.20:** one more security fix (update every computer and server), `av init` works beside a server in Docker,
+**New in 0.0.21:** notes from your old Claude Code conversations (`/margincode:learn`), `av sync --onto TASK` builds on
+another agent's finished work, and a Windows program built another way because of Bitdefender. No way back: 0.0.20 and
+older no longer start on the same data.
+**In 0.0.20:** one more security fix (update every computer and server), `av init` works beside a server in Docker,
 and an empty server says how to set up a project.
 **In 0.0.19:** security fixes (update every computer and server), `av show rec:…` prints a note, and a bare
 `av diff` in a task prints its own change.
@@ -721,7 +724,7 @@ run in the project's folder, checks the way from each agent to the project's not
 line a check, with the repair under each line marked `!!`:
 
 ```text
-av 0.0.20 in /home/ana/shop
+av 0.0.21 in /home/ana/shop
 ok  project shop at https://daemon.example.com: 214 notes (200 from git history), signed in until 2027-03-05
 ok  Claude Code: last got notes 3 hours ago
 !!  Codex: its hooks look for av in /home/ana/.nvm/versions/node/v20.11.0/bin, where it no longer is, so they do nothing

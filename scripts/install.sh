@@ -4,7 +4,7 @@
 #   curl -fsSL https://open.margincode.dev/install.sh | sh
 #   curl -fsSL https://open.margincode.dev/install.sh | sh -s -- start URL CODE   # then av start
 #
-# MARGINCODE_VERSION   a release tag (`release/0.0.20`, `v0.1.0`); default: the newest release,
+# MARGINCODE_VERSION   a release tag (`release/0.0.21`, `v0.1.0`); default: the newest release,
 #                    pre-releases included
 # MARGINCODE_INSTALL_DIR  where the binaries go; default: ~/.local/bin
 # MARGINCODE_NO_MODIFY_PATH=1  leaves the shell's start-up file alone; else a line there puts that
@@ -38,7 +38,7 @@ if [ -z "$tag" ]; then
     # GitHub answers this 60 times an hour for one address, which an office or a VPN shares.
     tag=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=1" 2>/dev/null |
         sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
-    [ -n "$tag" ] || tag=release/0.0.20
+    [ -n "$tag" ] || tag=release/0.0.21
 fi
 
 # As release.yml names archives: release/0.1.0 -> v0.1.0

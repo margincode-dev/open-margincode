@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.0.21 (2027-01-01)
+
+Please update, on Windows above all: Bitdefender removed the programs of 0.0.20 there, which were built the same way
+since 0.0.18. After the update run `av up`, as always. Your notes stay. This release adds one column to the database, and
+**there is no way back**: once the server of 0.0.21 has started, 0.0.20 and older no longer start on the same data. Where
+a computer has more than one copy of `av`, update each. To keep a way back, stop the server (`av down`) and copy
+`~/.margincode` (`~/.scholion` on an old install) before you update. With Docker, stop it and copy its volumes.
 
 - **`av export` is no longer refused when nothing is held.** On a server where only an admin reads the notes held for a
   person, such as Margincode Cloud, a plain `av export` was refused to everybody else, also when no note was held. It

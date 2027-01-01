@@ -63,7 +63,8 @@ In your repository:
 npx margincode@latest install
 ```
 
-That connects Claude Code. For others, name every agent you use at the end of the line:
+That connects Claude Code or, on a computer without it, the agents it finds. With Claude Code there, name every agent
+you use at the end of the line:
 `--for claude --for cursor --for codex`.
 
 On Windows, run it in a [WSL](https://learn.microsoft.com/windows/wsl/install) terminal, and your agent there too
@@ -128,8 +129,7 @@ In a WSL terminal:
 curl -fsSL https://open.margincode.dev/install.sh | sh
 ```
 
-Then, in your repository, `av init`. There is also a native Windows program, without the daemon. At
-least one antivirus removes it (we think it is a false alarm), so use WSL for now; the details are in
+Then, in your repository, `av init`. There is also a native Windows program, without the daemon:
 [docs/install.md](docs/install.md#windows).
 
 </details>

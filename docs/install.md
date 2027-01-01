@@ -36,8 +36,9 @@ Then `av init` in your repository. Releases up to 0.0.12 need Ubuntu 24.04 or ne
 ### The native program
 
 Windows also gets the CLI (`margincode.exe` and `av.exe`); `margincode-daemon` has no Windows build. The
-programs are not signed, and at least one antivirus removes them (January 2027). We think it is a false alarm.
-If your antivirus stops them, leave the protection on and use WSL. In PowerShell (5.1 or 7):
+programs are not signed. At least one antivirus removed those of 0.0.20; we found nothing wrong in them. From 0.0.21
+on they are built another way, and that antivirus left those of 0.0.21 alone on the one PC we tried (January 2027). If
+yours still stops them, leave the protection on and use WSL. In PowerShell (5.1 or 7):
 
 ```powershell
 irm https://open.margincode.dev/install.ps1 | iex

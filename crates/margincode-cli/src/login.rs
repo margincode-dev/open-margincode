@@ -298,22 +298,46 @@ pub fn sent_from(url: &str, dir: &Path) -> Option<(PathBuf, Sent)> {
 
 /// Remembers where the project at `root` was sent; with `None`, forgets it.
 pub fn set_sent(root: &Path, sent: Option<Sent>) -> Result<()> {
-    let file = path();
-    let mut creds = load(&file)?.unwrap_or_default();
-    let root = local::main_checkout(root).unwrap_or_else(|| root.into());
-    let root = real(&root).unwrap_or(root).to_string_lossy().into_owned();
     let sent = sent.map(|sent| Sent {
         url: same_address(&sent.url).to_owned(),
         ..sent
     });
-    if creds.sent.get(&root) == sent.as_ref() {
+    let root = local::main_checkout(root).unwrap_or_else(|| root.into());
+    let root = real(&root).unwrap_or(root).to_string_lossy().into_owned();
+    change_sent(&path(), |all| match sent {
+        Some(sent) => _ = all.insert(root, sent),
+        None => _ = all.remove(&root),
+    })
+}
+
+/// Remembers why the last new commits of the project `dir` is in did not go to `url`, or that they
+/// did. A project that is not sent there, or not any more (`av send --stop`), stays so.
+pub fn set_stuck(url: &str, dir: &Path, stuck: Option<String>) -> Result<()> {
+    change_sent(&path(), |all| still_sent(all, url, dir, stuck))
+}
+
+fn still_sent(all: &mut BTreeMap<String, Sent>, url: &str, dir: &Path, stuck: Option<String>) {
+    let Some(root) = nearest(all, dir).map(|(root, _)| root.clone()) else {
+        return;
+    };
+    if let Some(sent) = all.get_mut(&root).filter(|s| s.url == same_address(url)) {
+        sent.stuck = stuck;
+    }
+}
+
+/// Changes what is remembered as sent. A session's `av send --newer` and `av send --stop` do so at
+/// the same time, so one waits for the other.
+fn change_sent(file: &Path, change: impl FnOnce(&mut BTreeMap<String, Sent>)) -> Result<()> {
+    // without a lock (a folder that is not there yet, a file system that has none) it still works
+    let lock = std::fs::File::create(file.with_extension("lock")).ok();
+    let _held = lock.as_ref().map(std::fs::File::lock);
+    let mut creds = load(file)?.unwrap_or_default();
+    let before = creds.sent.clone();
+    change(&mut creds.sent);
+    if creds.sent == before {
         return Ok(());
     }
-    match sent {
-        Some(sent) => creds.sent.insert(root, sent),
-        None => creds.sent.remove(&root),
-    };
-    save(&file, &creds)
+    save(file, &creds)
 }
 
 /// Whether the login bound to `dir` is the one for the address `url`.
@@ -1218,5 +1242,31 @@ mod tests {
         assert!(!file.with_extension("json.tmp").exists());
         save(&file, &Credentials::default()).unwrap();
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_send_that_ends_late_does_not_take_back_a_stop() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("credentials.json");
+        let url = "http://cell.test/o/acme";
+        let root = real(dir.path()).unwrap().to_string_lossy().into_owned();
+        let sent = Sent {
+            url: url.into(),
+            name: "shop".into(),
+            stuck: None,
+        };
+        for _ in 0..300 {
+            change_sent(&file, |all| _ = all.insert(root.clone(), sent.clone())).unwrap();
+            let (late, stop) = std::thread::scope(|s| {
+                let why = Some("no room".to_owned());
+                let late =
+                    s.spawn(|| change_sent(&file, |all| still_sent(all, url, dir.path(), why)));
+                let stop = change_sent(&file, |all| _ = all.remove(&root));
+                (late.join().unwrap(), stop)
+            });
+            late.and(stop).unwrap();
+            let left = load(&file).unwrap().unwrap_or_default().sent;
+            assert!(left.is_empty(), "sent again after the stop");
+        }
     }
 }

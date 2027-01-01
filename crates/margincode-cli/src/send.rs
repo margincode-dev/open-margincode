@@ -303,10 +303,9 @@ pub fn send_newer(client: &Client, p: &Project) -> Result<String> {
                 ..
             })
     );
-    // `av send --stop` may have come first
-    if !away && crate::login::sent_from(client.base(), &p.root).is_some() {
+    if !away {
         let stuck = said.as_ref().err().map(ToString::to_string);
-        remember(client, p, Some(stuck))?;
+        crate::login::set_stuck(client.base(), &p.root, stuck)?;
     }
     said
 }

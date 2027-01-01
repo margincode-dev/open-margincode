@@ -63,8 +63,8 @@ In your repository:
 npx margincode@latest install
 ```
 
-That connects Claude Code or, on a computer without it, the agents it finds. With Claude Code there, name every agent
-you use at the end of the line:
+That connects Claude Code or, on a computer without it, the agents it finds. If you use Claude Code
+and others, name each one at the end of the line:
 `--for claude --for cursor --for codex`.
 
 On Windows, run it in a [WSL](https://learn.microsoft.com/windows/wsl/install) terminal, and your agent there too

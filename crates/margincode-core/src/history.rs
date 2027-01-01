@@ -33,18 +33,22 @@ static HOUSEKEEPING: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// The subject of a tidy-up that says all there is to it. Kept out of `worth_mining`, whose commits
-/// are also the benchmark's tasks.
+/// The subject of a tidy-up that cannot have changed what the program does, alone or with the file
+/// it was in. In doubt a commit keeps its note: "Drop unused columns from orders" may be a decision.
+/// Kept out of `worth_mining`, whose commits are also the benchmark's tasks.
 static TIDY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)^(
-            (remove|delete|drop)\ ((an?|the|some|all)\ )?(unused|dead|stray|debug|commented.out)(\ \S+){1,2}
-          | (clean\ ?up|tidy(\ up)?)\ ((the|some|all)\ )?(code|notebooks?|repo|files?|imports?|comments?|whitespace|formatting)
-          | (reformat|reindent)(\ \S+){0,2}
-          | fix\ ((the|some|all)\ )?((compiler|lint)\ )?(warnings?|whitespace|indentation|formatting)
-          | (address|apply)\ ((the|some|all)\ )?((code\ )?review\ |pr\ )?(comments|feedback|suggestions)
-          | update\ (the\ )?(readme|changelog|\.?gitignore|requirements|lock\ ?file)(\.\w+)?
-        )(\ (in|from|of|on|for)(\ \S+){1,4})?\.?$",
+            (remove|delete|drop)\ ((an?|the|some|all)\ )?(
+                unused\ (imports?|variables?) | dead\ code | commented.out\ code
+              | stray\ (comments?|whitespace|prints?) | debug\ prints?
+            )
+          | (clean\ ?up|tidy(\ up)?)\ ((the|some|all)\ )?(code|notebooks?|imports?|whitespace)
+          | fix\ (whitespace|indentation|(compiler|lint)\ warnings?)
+          | (address|apply)\ ((the|some|all)\ )?((code\ )?review|pr)\ (comments|feedback|suggestions)
+          | apply\ suggestions\ from\ code\ review
+          | update\ (the\ )?(readme|changelog|\.gitignore|requirements\.txt)(\.\w+)?
+        )(\ (in|from)\ \S*\w[./]\w\S*)?\.?$",
     )
     .unwrap()
 });
@@ -205,9 +209,11 @@ mod tests {
             "Remove an unused import",
             "remove unused variables in train.py",
             "Delete dead code",
+            "Remove debug prints from src/train.py",
             "Clean up the notebook",
-            "Fix compiler warnings in the parser",
+            "Fix compiler warnings",
             "Address review comments",
+            "Apply suggestions from code review",
             "Update the README",
             "Update requirements.txt",
         ] {
@@ -220,6 +226,13 @@ mod tests {
             "Fix comments that vanish after a save",
             "Remove unused import\n\nIt pulled in 40 MB at start-up.",
             "Drop support for Python 3.8",
+            "Fix formatting of prices",
+            "Fix warnings for expired cards",
+            "Fix lint warnings in the editor",
+            "Drop unused columns from orders",
+            "Delete dead accounts",
+            "Remove debug endpoint",
+            "Reformat prices on invoices",
             "Fix rounding in allocate",
             "Fix the import of old exports",
             "Sorting moved to the database",

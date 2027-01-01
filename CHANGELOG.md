@@ -24,6 +24,9 @@
 - **Windows is no dead end.** `npx margincode@latest install` puts `av` on the user `PATH`, and it and `av init` say in
   plain words that the server runs in WSL or Docker, with the lines to paste. When Windows does not let the program be
   put in its folder, both installers say what may have stopped it and point to WSL.
+- **The Windows program is built another way, because of Bitdefender.** It took 0.0.20's `margincode.exe` and `av.exe`
+  for malware and removed them. We found nothing wrong in them. It did so only with Microsoft's C library built into the
+  program, so the program now uses the one that Windows 10 and 11 bring. Bitdefender left a test build made this way alone.
 - **A note pinned to a file that is not there says so.** `av record` and the MCP tool keep the note and warn, for a
   misspelled path or a folder.
 - **`av why FILE` shows why a commit was made** when its message says so, not only the subject.

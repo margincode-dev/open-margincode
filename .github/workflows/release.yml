@@ -76,8 +76,13 @@ jobs:
       - name: Build
         shell: bash
         env:
-          # Else av.exe needs VCRUNTIME140.dll, which Windows does not bring, and ends without a word.
-          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+          # crt-static, else av.exe needs VCRUNTIME140.dll, which Windows does not bring, and ends without
+          # a word. But the C library itself (ucrt) is Windows' own: with that built in too, Bitdefender
+          # removes the program as Gen:Variant.Fugrafa (0.0.20).
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: >-
+            -C target-feature=+crt-static
+            -C link-arg=/NODEFAULTLIB:libucrt.lib
+            -C link-arg=/DEFAULTLIB:ucrt.lib
         run: |
           if [ "${{ matrix.cli_only }}" = true ]; then
             cargo build --release --locked --target ${{ matrix.target }} -p margincode-cli
@@ -85,6 +90,15 @@ jobs:
             cargo build --release --locked --target ${{ matrix.target }} \
               -p margincode-cli -p margincode-daemon --features margincode-daemon/bundled-postgres
           fi
+      - name: The Windows program takes the C library from Windows and needs no other
+        if: ${{ matrix.target == 'x86_64-pc-windows-msvc' }}
+        shell: bash
+        run: |
+          for exe in target/${{ matrix.target }}/release/{av,margincode}.exe; do
+            if ! grep -aq 'api-ms-win-crt-runtime' "$exe" || grep -aqi 'vcruntime140' "$exe"; then
+              echo "::error::$exe is linked to the wrong C runtime: see the Build step"; exit 1
+            fi
+          done
       - name: Package
         shell: bash
         run: |

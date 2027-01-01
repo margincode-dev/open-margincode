@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **`av export` is no longer refused when nothing is held.** On a server where only an admin reads the notes held for a
+  person, such as Margincode Cloud, a plain `av export` was refused to everybody else, also when no note was held. It
+  now writes every note, and is refused only while one is held; `av export --no-held` then leaves those out, as before,
+  and says so when there was none to leave out. Needs the update on the server, not on your computer.
+- **Commits that only tidied up no longer become notes.** When a project is added, `av` reads the messages of its old
+  commits. One that says "Remove an unused import" and no more is left out now; with a reason in its text it still counts.
+- **A folder that is not connected says what to do first.** Signed in to a workspace, an `av` command in another project's
+  folder began with "cannot reach the Margincode daemon" and `av up`. It now begins with the `av login` line to run there,
+  which also says how to add that project.
+
 ## 0.0.21 (2027-01-01)
 
 Please update, on Windows above all: Bitdefender removed the programs of 0.0.20 there, which were built the same way

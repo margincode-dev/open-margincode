@@ -33,6 +33,32 @@ static HOUSEKEEPING: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// The subject of a tidy-up that cannot have changed what the program does, alone or with the file
+/// it was in. In doubt a commit keeps its note: "Drop unused columns from orders" may be a decision.
+/// Kept out of `worth_mining`, whose commits are also the benchmark's tasks.
+static TIDY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?ix)^(
+            (remove|delete|drop)\ ((an?|the|some|all)\ )?(
+                unused\ (imports?|variables?) | dead\ code | commented.out\ code
+              | stray\ (comments?|whitespace|prints?) | debug\ prints?
+            )
+          | (clean\ ?up|tidy(\ up)?)\ ((the|some|all)\ )?(code|notebooks?|imports?|whitespace)
+          | fix\ (whitespace|indentation|(compiler|lint)\ warnings?)
+          | (address|apply)\ ((the|some|all)\ )?((code\ )?review|pr)\ (comments|feedback|suggestions)
+          | apply\ suggestions\ from\ code\ review
+          | update\ (the\ )?(readme|changelog|\.gitignore|requirements\.txt)(\.\w+)?
+        )(\ (in|from)\ \S*\w[./]\w\S*)?\.?$",
+    )
+    .unwrap()
+});
+
+/// Whether a commit tidied up and its message gives no more than that: no body (`text` is what
+/// [`worth_mining`] kept) and a subject such as "Remove an unused import". No use to an agent.
+pub fn only_tidied(text: &str) -> bool {
+    !text.contains('\n') && TIDY.is_match(text)
+}
+
 /// A commit message as text: trailers, sign-offs and URLs dropped, blank runs collapsed, at most
 /// `max_chars` bytes (cut at a character boundary).
 pub fn clean_message(subject: &str, body: &str, max_chars: usize) -> String {
@@ -175,6 +201,45 @@ mod tests {
         assert!(worth_mining(0, "Parse config files as TOML", body, 1500).is_none());
         assert!(worth_mining(1, "fmt", "", 1500).is_none());
         assert!(worth_mining(1, "Fix it", "", 1500).is_none(), "too short");
+    }
+
+    #[test]
+    fn a_tidy_up_without_a_reason_says_nothing_an_agent_can_use() {
+        for s in [
+            "Remove an unused import",
+            "remove unused variables in train.py",
+            "Delete dead code",
+            "Remove debug prints from src/train.py",
+            "Clean up the notebook",
+            "Fix compiler warnings",
+            "Address review comments",
+            "Apply suggestions from code review",
+            "Update the README",
+            "Update requirements.txt",
+        ] {
+            assert!(only_tidied(s), "{s}");
+        }
+        for s in [
+            "Remove the cache: it served old prices",
+            "Remove the unused index that slowed every write",
+            "Clean up expired sessions at start-up",
+            "Fix comments that vanish after a save",
+            "Remove unused import\n\nIt pulled in 40 MB at start-up.",
+            "Drop support for Python 3.8",
+            "Fix formatting of prices",
+            "Fix warnings for expired cards",
+            "Fix lint warnings in the editor",
+            "Drop unused columns from orders",
+            "Delete dead accounts",
+            "Remove debug endpoint",
+            "Reformat prices on invoices",
+            "Fix rounding in allocate",
+            "Fix the import of old exports",
+            "Sorting moved to the database",
+            "Update prices once an hour, not on each visit",
+        ] {
+            assert!(!only_tidied(s), "{s}");
+        }
     }
 
     #[test]

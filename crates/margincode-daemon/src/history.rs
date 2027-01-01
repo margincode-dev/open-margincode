@@ -3,7 +3,7 @@
 //! --mine-history N`, or later `av repo mine NAME` (`POST /v1/repos/{name}/history`).
 //!
 //! Each commit worth mining (`margincode_core::history::worth_mining`: one parent, not housekeeping,
-//! a message that says something, at most `MAX_FILES` files) becomes one `note` written by
+//! a message that says something, at most `MAX_FILES` files; and not `only_tidied`) becomes one `note` written by
 //! `MINED_AUTHOR` (`git`), with the commit as its `change_id`, the subject as its summary, the
 //! rest of the message as its body and the files the commit touched as its anchors. They belong
 //! to one task per repo, `git-history` (owned by `git`, status merged, no workspace), so no table
@@ -234,7 +234,9 @@ pub(crate) async fn mine(
         if matches!(description, Cow::Owned(_)) && margincode_core::private::only_private(subject) {
             continue;
         }
-        let Some(text) = history::worth_mining(c.parents.len(), subject, body, MAX_MESSAGE) else {
+        let Some(text) = history::worth_mining(c.parents.len(), subject, body, MAX_MESSAGE)
+            .filter(|text| !history::only_tidied(text))
+        else {
             continue;
         };
         let mut paths = match st.vcs.changed_paths(repo, &c.parents[0], &c.change).await {

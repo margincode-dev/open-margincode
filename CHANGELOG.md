@@ -2,10 +2,11 @@
 
 ## 0.0.21 (2027-01-01)
 
-Please update, on Windows above all: Bitdefender removed the programs of 0.0.18 to 0.0.20 there. After the update run
-`av up`, as always. Your notes stay. This release adds one column to the database, and **there is no way back**: once the
-server of 0.0.21 has started, 0.0.20 and older no longer start on the same data. Where a computer has more than one copy
-of `av`, update each. To keep a way back, copy `~/.margincode` while the server is stopped (`av down`) before you update.
+Please update, on Windows above all: Bitdefender removed the programs of 0.0.20 there, which were built the same way
+since 0.0.18. After the update run `av up`, as always. Your notes stay. This release adds one column to the database, and
+**there is no way back**: once the server of 0.0.21 has started, 0.0.20 and older no longer start on the same data. Where
+a computer has more than one copy of `av`, update each. To keep a way back, stop the server (`av down`) and copy
+`~/.margincode` (`~/.scholion` on an old install) before you update. With Docker, stop it and copy its volumes.
 
 - **Start with notes from your old conversations.** `/margincode:learn` in the Claude Code plugin (0.4.0) looks through
   what you and Claude said about this project before, and proposes up to 8 notes: what you had to say more than

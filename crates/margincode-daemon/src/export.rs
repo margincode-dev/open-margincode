@@ -14,7 +14,10 @@
 //!
 //! Before the first line the guard is asked (`Guarded::ReadHeld`, as held records are in it, or
 //! `HeldRead::ExportWithoutHeld` with `held=false`), and one export of a repository runs at a
-//! time, in either mode: a second is HTTP 429 until the first ends.
+//! time, in either mode: a second is HTTP 429 until the first ends. A caller the guard refuses
+//! the full export but allows the one without held records is refused only while a record is
+//! held: with none the two hold the same, and the answer is the one it may have, so a record held
+//! while it is written is left out.
 
 use axum::Json;
 use axum::body::Body;
@@ -83,15 +86,22 @@ pub(crate) async fn export(
     if !st.store.list_repos().await?.iter().any(|r| r.name == repo) {
         return Err(AvError::NotFound(format!("repo {repo}")).into());
     }
-    let with_held = q.held.unwrap_or(true);
-    let what = if with_held {
-        crate::HeldRead::Export
+    let mut with_held = q.held.unwrap_or(true);
+    let ask = |what| st.ask_guard(crate::Guarded::ReadHeld { repo: &repo, what });
+    let asked = if with_held {
+        ask(crate::HeldRead::Export).await
     } else {
-        crate::HeldRead::ExportWithoutHeld
+        ask(crate::HeldRead::ExportWithoutHeld).await
     };
-    st.ask_guard(crate::Guarded::ReadHeld { repo: &repo, what })
-        .await
-        .map_err(|reason| AvError::IllegalState(format!("cannot export {repo}: {reason}")))?;
+    if let Err(reason) = asked {
+        let none_held = with_held
+            && ask(crate::HeldRead::ExportWithoutHeld).await.is_ok()
+            && st.pg.export_bounds(&repo).await?.1 == 0;
+        if !none_held {
+            return Err(AvError::IllegalState(format!("cannot export {repo}: {reason}")).into());
+        }
+        with_held = false;
+    }
     let Some(permit) = Permit::take(&st.exports, &repo) else {
         let error =
             format!("an export of {repo} is already running; run `av export` again once it ends");

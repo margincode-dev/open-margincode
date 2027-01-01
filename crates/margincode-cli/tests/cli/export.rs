@@ -403,6 +403,50 @@ fn export_no_held_leaves_held_records_out_and_says_how_many() {
 }
 
 #[test]
+fn an_export_says_that_records_were_left_out_only_when_some_were() {
+    let dir = TempDir::new().unwrap();
+    for (left, args, says) in [
+        (
+            "0",
+            &["export", "--no-held", "--repo", "demo"][..],
+            Some("no record of demo is held for a person, so none was left out"),
+        ),
+        ("0", &["export", "--repo", "demo"], None),
+        // one was held while the full export was being written
+        (
+            "1",
+            &["export", "--repo", "demo"],
+            Some("left out 1 held record of demo"),
+        ),
+    ] {
+        let end: &'static str =
+            format!("{{\"end\":true,\"records\":1,\"held_left_out\":{left}}}\n").leak();
+        let url = fake_answer(
+            "200 OK",
+            "application/x-ndjson",
+            &[
+                "{\"format\":\"margincode-records\",\"version\":1,\"records\":1,\"held\":false}\n",
+                "{\"id\":\"a\"}\n",
+                end,
+            ],
+            std::time::Duration::ZERO,
+        );
+        let o = av_with(&url, dir.path(), args);
+        assert!(o.status.success(), "{args:?}: {}", err(&o));
+        let e = err(&o);
+        match says {
+            Some(says) => assert!(e.contains(says), "{args:?}: {e}"),
+            None => assert_eq!(e, "", "{args:?}"),
+        }
+        assert_eq!(
+            e.contains("not a complete backup"),
+            left != "0",
+            "{args:?}: {e}"
+        );
+    }
+}
+
+#[test]
 fn a_refused_full_export_suggests_the_export_without_held_records() {
     let dir = TempDir::new().unwrap();
     let no =

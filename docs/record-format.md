@@ -19,7 +19,9 @@ the daemon does not have), so `curl` works too. One export of a repository runs 
 second while the first is still being written is `429`. A daemon built on Margincode may refuse
 the export to some callers (`422`), since it holds records held for a person, those a
 dream's `suspect` verdict held included; it may still allow them the export without held records
-(below), and `av export` then says to try `av export --no-held`.
+(below). While no record is held it then answers with that one, which is the same but for
+`"held":false` in its header and `"held_left_out":0` in its end line; while one is held, `av export`
+says to try `av export --no-held`.
 
 ## What is exported, and what is not
 
@@ -187,11 +189,11 @@ not held when the export began, and the end line adds how many records it left o
 ```
 
 `records` in the end line is still the number of record lines written. `av export --no-held`
-prints the number left out on standard error, and fails when the header lacks `"held":false`
+prints the number left out on standard error, or that none was, and fails when the header lacks `"held":false`
 (an older daemon that ignores `held=false` and sends every record); it writes nothing, to
 standard output, a file or a pipe, before that header has arrived whole and been checked.
 
-**A file written with `--no-held` is not a complete backup**: the held records are missing until
+**A file that leaves held records out is not a complete backup**: they are missing until
 a person releases them (`av release`); a released record is in the next export. Two things can
 still carry a held record's words: a verdict on a record in the file whose `evidence` quotes the
 held record (`{record, quote}`), which is exported as cited; and the `superseded_by` and

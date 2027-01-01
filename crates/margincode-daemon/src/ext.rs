@@ -131,7 +131,9 @@ pub enum Guarded<'a> {
     /// or that a `suspect` names (`HeldRead`): the routes are for a person, and carry no actor.
     /// Asked once the repository is known to exist and before any record is read, whether or not
     /// it holds any; the export is asked before its first line is sent, so a refusal is an
-    /// ordinary answer, never a stream cut short. A refusal reads nothing.
+    /// ordinary answer, never a stream cut short. A refusal reads nothing. After a refusal of
+    /// `Export` the guard is asked for `ExportWithoutHeld`, which answers instead while no record
+    /// is held.
     ReadHeld { repo: &'a str, what: HeldRead },
     /// `by` (as the request names them) would hold `record` for a person by hand
     /// (`POST /v1/records/{id}/hold`): no other agent would be shown it until it is released.

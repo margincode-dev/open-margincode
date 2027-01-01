@@ -2737,9 +2737,10 @@ without `"held":false` (an older daemon), and writes nothing anywhere before tha
 arrived whole and been checked. Such a file is not a complete backup: the held records
 are missing until a person releases them (`av release`), and a verdict that quotes a held record
 in its evidence is exported as cited. A daemon built on Margincode asks its guard about it apart
-(`HeldRead::ExportWithoutHeld`), so it may allow it where it refuses the full export; when the
-guard refuses the full export (`422`), `av export` adds a line suggesting `av export --no-held` or a
-person with board access.
+(`HeldRead::ExportWithoutHeld`), so it may allow it where it refuses the full export. While no
+record is held, such a daemon answers a full export with this one: nothing is missing from it.
+While one is, the full export is refused (`422`), and `av export` adds a line suggesting
+`av export --no-held` or a person with board access.
 
 The route is `GET /v1/repos/{name}/export` (behind the token like every route; `404` for an
 unknown repository; `429` while another export of the same repository is still being written,

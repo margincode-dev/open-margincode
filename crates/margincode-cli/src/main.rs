@@ -2079,13 +2079,18 @@ impl<W: std::io::Write> Tally<W> {
                  (a record written as the export began); the lines are what was exported"
             );
         }
-        if self.no_held {
-            let n = end["held_left_out"].as_u64().unwrap_or(0);
-            let s = if n == 1 { "" } else { "s" };
-            eprintln!(
-                "left out {n} held record{s} of {repo} (held for a person): this export is not a \
-                 complete backup"
-            );
+        match end["held_left_out"].as_u64().unwrap_or(0) {
+            0 if self.no_held => {
+                eprintln!("no record of {repo} is held for a person, so none was left out")
+            }
+            0 => {}
+            n => {
+                let s = if n == 1 { "" } else { "s" };
+                eprintln!(
+                    "left out {n} held record{s} of {repo} (held for a person): this export is not a \
+                     complete backup"
+                )
+            }
         }
         Ok(records)
     }

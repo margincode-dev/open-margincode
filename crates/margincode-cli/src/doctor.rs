@@ -168,7 +168,7 @@ fn no_answer(target: &Target, e: &CliError) -> Check {
 }
 
 /// `agent` as `--for` takes it.
-fn value_name(agent: Agent) -> String {
+pub(crate) fn value_name(agent: Agent) -> String {
     let value = agent.to_possible_value().expect("no agent is hidden");
     value.get_name().to_owned()
 }

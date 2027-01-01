@@ -224,7 +224,7 @@ Then point `av` at a daemon. One of:
 ## npm (`npx margincode@latest install`)
 
 ```bash
-cd your-repo && npx margincode@latest install            # Claude Code
+cd your-repo && npx margincode@latest install            # Claude Code, or the agents you have without it
 npx margincode@latest install --for cursor --for codex   # other agents (passed to av init)
 ```
 
@@ -245,14 +245,15 @@ after an install can be Margincode's own CLI rather than this package.
   `MARGINCODE_VERSION` picks another.
 - It checks the archive's SHA-256 before unpacking it; on a mismatch nothing is installed.
 - It copies `margincode`, `av` and `margincode-daemon` (the same binaries the script installs)
-  into `~/.local/bin`, or `--dir PATH`, or `MARGINCODE_INSTALL_DIR`, and says when that directory
-  is not on `PATH`.
+  into `~/.local/bin`, or `--dir PATH`, or `MARGINCODE_INSTALL_DIR`, and puts that directory on
+  `PATH` for new terminals (your shell's start-up file; the user `PATH` on Windows), unless
+  `MARGINCODE_NO_MODIFY_PATH=1` is set.
 - Then, when the current directory is inside a git repository, it runs the installed `av init`
   there, with each `--for AGENT` given; `--no-init` skips that. Outside a repository it prints
   the next step.
 - Windows gets the CLI only (`margincode.exe`, `av.exe` into
-  `%LOCALAPPDATA%\margincode\bin`; Windows on Arm the x64 build, emulated) and no `av init`: run
-  the daemon in Docker or WSL, set `AV_URL`, then run `av init`. Intel macOS gets its build from
+  `%LOCALAPPDATA%\margincode\bin`; Windows on Arm the x64 build, emulated) and no `av init`: the
+  server runs in WSL or Docker, and the last lines on the screen say what to paste ([Windows](#windows)). Intel macOS gets its build from
   0.0.13. Other platforms get the build-from-source line.
 - `MARGINCODE_RELEASE_BASE` replaces the download address; it exists for the package's own tests
   (`node --test` in `npm/`), not for installs.
@@ -770,7 +771,7 @@ anchored near the task (not marked degraded).
 
 `av init [--name NAME] [--source PATH] [--for claude|codex|grok|gemini|cursor|antigravity|opencode|mcp-json]... [--no-claude | --claude-plugin] [--cursor-project]` adds the git repository of the current
 directory (as an import job it polls, so size is no problem) and wires the named agent CLIs
-(default: Claude Code). `--for mcp-json` also needs `--path FILE`. `--source PATH` imports PATH
+(default: Claude Code, or on a computer without it the agents found there). `--for mcp-json` also needs `--path FILE`. `--source PATH` imports PATH
 as the daemon sees it instead of this directory's git root: a daemon in Docker reads its own
 mounts, so give it `/import/NAME`. From 0.0.20 on, without `--source`, when a daemon at this computer's address cannot read
 this directory (it runs in Docker, or as another user), `av init` asks at the terminal whether to
@@ -2587,8 +2588,8 @@ silent).
 `av init` (and `av login`, which does what it does) loads what the repository already says about
 itself, so the first session's pack is not empty. After the repo is added it calls
 `POST /v1/repos/{name}/seed` once, with `mine` set to `--mine-history` (default 200; 0 mines
-nothing; what was mined before counts, so the next person's `av login` brings no older notes), and prints one line, e.g. `Memory: 14 draft notes from CLAUDE.md, AGENTS.md (a dream
-checks them); 187 from git commit messages`. Only the rule-file notes are drafts: notes mined
+nothing; what was mined before counts, so the next person's `av login` brings no older notes), and prints one line, e.g. `Memory: 14 draft notes from CLAUDE.md, AGENTS.md; 187 notes
+from git commit messages`. Only the rule-file notes are drafts: notes mined
 from git are not, and dreams leave them out (they say what a commit did, not what the code does
 now); packs rank them below what agents wrote. `--no-seed` skips the rule files. A failure
 prints a warning and never fails `av init`. `av repo seed [NAME] [--mine N]` (default: the repo

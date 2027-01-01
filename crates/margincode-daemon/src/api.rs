@@ -1229,6 +1229,7 @@ pub(crate) async fn write_record(
     let mut warnings = own_paths(st, task, &mut anchors).await?;
     warnings.extend(qualify_anchors(st, task, &mut anchors).await?);
     let hashes = st.packer.anchor_hashes(task.id, &anchors).await?;
+    warnings.extend(missing_files(st, task, &anchors, &hashes).await?);
     let stamp = writer
         .stamp(st, task, b.session.as_deref(), b.draft, b.outside_lost)
         .await?;
@@ -1293,6 +1294,36 @@ pub(crate) async fn own_paths(
             }
         }
         a.path = path;
+    }
+    Ok(warnings)
+}
+
+/// Warns of each anchor that names no file of the project: a folder, a slip, a file av has not
+/// seen yet. `own_paths` has told of a full path already.
+async fn missing_files(
+    st: &AppState,
+    task: &Task,
+    anchors: &[Anchor],
+    hashes: &[Option<String>],
+) -> Result<Vec<String>> {
+    // as `anchor_hashes` does: a checkpoint may have moved the head since `task` was read
+    let task = st.store.get_task(task.id).await?;
+    let mut warnings = vec![];
+    for (a, _) in anchors.iter().zip(hashes).filter(|(_, h)| h.is_none()) {
+        let path = &a.path;
+        if path.starts_with('/') || path.get(1..3) == Some(":/") {
+            continue;
+        }
+        let file = st
+            .vcs
+            .read_file(&task.repo, overlay_head(&task), path)
+            .await;
+        if matches!(file, Err(AvError::NotFound(_))) {
+            warnings.push(format!(
+                "anchor `{path}`: the project has no such file (a folder does not count); the \
+                 record is kept, and comes up once a file of that name is there"
+            ));
+        }
     }
     Ok(warnings)
 }

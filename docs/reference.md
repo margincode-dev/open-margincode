@@ -648,7 +648,7 @@ anchored near the task (not marked degraded).
 
 `av init [--name NAME] [--source PATH] [--for claude|codex|grok|gemini|cursor|antigravity|opencode|mcp-json]... [--no-claude | --claude-plugin] [--cursor-project]` adds the git repository of the current
 directory (as an import job it polls, so size is no problem) and wires the named agent CLIs
-(default: Claude Code). `--for mcp-json` also needs `--path FILE`. `--source PATH` imports PATH
+(default: Claude Code, or on a computer without it the agents found there). `--for mcp-json` also needs `--path FILE`. `--source PATH` imports PATH
 as the daemon sees it instead of this directory's git root: a daemon in Docker reads its own
 mounts, so give it `/import/NAME`. From 0.0.20 on, without `--source`, when a daemon at this computer's address cannot read
 this directory (it runs in Docker, or as another user), `av init` asks at the terminal whether to
@@ -2465,8 +2465,8 @@ silent).
 `av init` (and `av login`, which does what it does) loads what the repository already says about
 itself, so the first session's pack is not empty. After the repo is added it calls
 `POST /v1/repos/{name}/seed` once, with `mine` set to `--mine-history` (default 200; 0 mines
-nothing; what was mined before counts, so the next person's `av login` brings no older notes), and prints one line, e.g. `Memory: 14 draft notes from CLAUDE.md, AGENTS.md (a dream
-checks them); 187 from git commit messages`. Only the rule-file notes are drafts: notes mined
+nothing; what was mined before counts, so the next person's `av login` brings no older notes), and prints one line, e.g. `Memory: 14 draft notes from CLAUDE.md, AGENTS.md; 187 notes
+from git commit messages`. Only the rule-file notes are drafts: notes mined
 from git are not, and dreams leave them out (they say what a commit did, not what the code does
 now); packs rank them below what agents wrote. `--no-seed` skips the rule files. A failure
 prints a warning and never fails `av init`. `av repo seed [NAME] [--mine N]` (default: the repo

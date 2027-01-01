@@ -61,7 +61,7 @@ Then point `av` at a daemon. One of:
 ## npm (`npx margincode@latest install`)
 
 ```bash
-cd your-repo && npx margincode@latest install            # Claude Code
+cd your-repo && npx margincode@latest install            # Claude Code, or the agents you have without it
 npx margincode@latest install --for cursor --for codex   # other agents (passed to av init)
 ```
 
@@ -82,14 +82,15 @@ after an install can be Margincode's own CLI rather than this package.
   `MARGINCODE_VERSION` picks another.
 - It checks the archive's SHA-256 before unpacking it; on a mismatch nothing is installed.
 - It copies `margincode`, `av` and `margincode-daemon` (the same binaries the script installs)
-  into `~/.local/bin`, or `--dir PATH`, or `MARGINCODE_INSTALL_DIR`, and says when that directory
-  is not on `PATH`.
+  into `~/.local/bin`, or `--dir PATH`, or `MARGINCODE_INSTALL_DIR`, and puts that directory on
+  `PATH` for new terminals (your shell's start-up file; the user `PATH` on Windows), unless
+  `MARGINCODE_NO_MODIFY_PATH=1` is set.
 - Then, when the current directory is inside a git repository, it runs the installed `av init`
   there, with each `--for AGENT` given; `--no-init` skips that. Outside a repository it prints
   the next step.
 - Windows gets the CLI only (`margincode.exe`, `av.exe` into
-  `%LOCALAPPDATA%\margincode\bin`; Windows on Arm the x64 build, emulated) and no `av init`: run
-  the daemon in Docker or WSL, set `AV_URL`, then run `av init`. Intel macOS gets its build from
+  `%LOCALAPPDATA%\margincode\bin`; Windows on Arm the x64 build, emulated) and no `av init`: the
+  server runs in WSL or Docker, and the last lines on the screen say what to paste ([Windows](#windows)). Intel macOS gets its build from
   0.0.13. Other platforms get the build-from-source line.
 - `MARGINCODE_RELEASE_BASE` replaces the download address; it exists for the package's own tests
   (`node --test` in `npm/`), not for installs.

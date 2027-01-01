@@ -15,6 +15,7 @@ import {
   onPath,
   releaseTag,
   startFile,
+  WINDOWS_PATH,
   tarCommand,
   targetFor,
 } from "../lib/install.js";
@@ -249,6 +250,44 @@ test("Windows' npx started in WSL installs nothing and gives the line to paste t
   assert.ok(!wsl("C:\\Users\\ann\\wsl.localhost\\x"));
   assert.ok(!wsl("\\\\server\\share"));
   assert.ok(!wsl("/home/ann", "linux"));
+});
+
+test("on Windows it puts av on PATH and says what is left, WSL first", async (t) => {
+  const s = await setup(t, null);
+  const win = targetFor("win32", "x64");
+  const stem = archiveName(TAG, win).replace(/\.zip$/, "");
+  const build = path.join(s.root, "build");
+  fs.mkdirSync(path.join(build, stem), { recursive: true });
+  for (const bin of ["margincode.exe", "av.exe"]) fs.writeFileSync(path.join(build, stem, bin), "x");
+  const served = path.join(s.root, "served", `${stem}.zip`);
+  // a tar under a zip's name: the tar of the computer that runs this test may read no zip
+  execFileSync("tar", ["-czf", served, "-C", build, stem]);
+  const sum = createHash("sha256").update(fs.readFileSync(served)).digest("hex");
+  fs.writeFileSync(`${served}.sha256`, `${sum}  ${stem}.zip\n`);
+
+  const dir = path.join(s.root, "bin");
+  const added = [];
+  const ctx = { ...s.ctx(s.repo), platform: "win32", arch: "x64" };
+  ctx.addToWindowsPath = async (d) => added.push(d) > 0;
+  assert.equal(await main(["install", "--dir", dir], ctx), 0, s.stderr.join("\n"));
+  assert.deepEqual(added, [dir]);
+  const said = s.stderr.join("\n");
+  assert.match(said, /to your user PATH: a new terminal finds av/);
+  assert.ok(said.indexOf("WSL") < said.indexOf("Docker Desktop"), said);
+  assert.match(said, /    av init\n/);
+  assert.ok(!said.includes("AV_URL"), said);
+
+  assert.ok(!WINDOWS_PATH.includes('"'), "it is an argument of powershell");
+  assert.ok(WINDOWS_PATH.includes("TrimEnd('\\')"), "one backslash");
+
+  ctx.env.MARGINCODE_NO_MODIFY_PATH = "1";
+  assert.equal(await main(["install", "--dir", dir], ctx), 0);
+  assert.equal(added.length, 1);
+
+  fs.rmSync(path.join(dir, "margincode.exe"));
+  fs.mkdirSync(path.join(dir, "margincode.exe", "in the way"), { recursive: true });
+  assert.equal(await main(["install", "--dir", dir], ctx), 1);
+  assert.match(s.stderr.join("\n"), /did not let margincode\.exe be put in[^]*Leave the protection on and use WSL/);
 });
 
 test("start without an address and a code prints the usage and installs nothing", async (t) => {

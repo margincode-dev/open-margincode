@@ -58,6 +58,10 @@ try {
     Check 'entries that are no path: this window' ($r.here -like 'margincode *')
     Check 'entries that are no path: the script goes on to its end' ($r.said -like '*details:*' -and $r.said -like '*another av is at*')
 
+    icacls $dir /deny "${env:USERNAME}:(OI)(CI)(W,D,DC)" | Out-Null
+    try { Install $user $machine | Out-Null; $said = '' } catch { $said = "$_" } finally { icacls $dir /remove:d $env:USERNAME | Out-Null }
+    Check 'a folder Windows guards: it says what to do instead' ($said -like '*did not let margincode.exe*WSL*')
+
     # What `av start` runs after Claude Code's installer.
     $add = Get-Content -Raw (Join-Path $PSScriptRoot '..\crates\margincode-cli\src\add_to_path.ps1')
     $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')

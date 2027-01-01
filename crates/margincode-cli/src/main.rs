@@ -99,7 +99,7 @@ enum Cmd {
         name: Option<String>,
         /// Agent CLI to wire to the daemon (repeatable): claude, codex or cursor (hooks and MCP),
         /// grok, gemini, antigravity, opencode (MCP), or mcp-json (merge into --path). Default:
-        /// claude.
+        /// claude, or the ones on this computer when Claude Code is not.
         #[arg(long = "for", value_enum)]
         agents: Vec<agents::Agent>,
         /// Leave Claude Code's settings alone (same as naming only other agents).
@@ -168,7 +168,7 @@ enum Cmd {
         /// The workspace to use, when you are in more than one.
         #[arg(long, value_name = "NAME")]
         workspace: Option<String>,
-        /// Agent CLI to wire, as for `av init --for` (repeatable). Default: claude.
+        /// Agent CLI to wire, as for `av init --for` (repeatable), with the same default.
         #[arg(long = "for", value_enum)]
         agents: Vec<agents::Agent>,
         /// Leave Claude Code's settings alone.
@@ -2252,6 +2252,9 @@ fn print_notes_about(client: &Client, repo: &str, path: &str, shown: &[String]) 
             origin.unwrap_or_default(),
             s(&n["summary"]),
         );
+        if let Some(why) = n["why"].as_str() {
+            println!("  why: {why}");
+        }
     }
     let more: u64 = r["left_out"]
         .as_object()
@@ -2901,16 +2904,17 @@ pub(crate) fn wait_import(client: &Client, name: &str) -> Result<Value> {
     }
 }
 
-/// The agent CLIs `av init` (or `av login`) wires: `--for`, else Claude Code.
+/// The agent CLIs `av init` (or `av login`) wires: `--for`, else Claude Code, else, on a computer
+/// without it, the ones that are there.
 fn agents_to_wire(
     agents: &[agents::Agent],
     no_claude: bool,
     path: Option<&std::path::Path>,
 ) -> Result<Vec<agents::Agent>> {
-    let mut agents = if agents.is_empty() {
-        vec![agents::Agent::Claude]
-    } else {
-        agents.to_vec()
+    let mut agents = match agents {
+        [] if no_claude => vec![],
+        [] => start::agents_here(),
+        named => named.to_vec(),
     };
     agents.dedup();
     if no_claude {
@@ -3054,6 +3058,11 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
             no_seed,
             source,
         } => {
+            let agents = if *claude_plugin && agents.is_empty() {
+                &vec![agents::Agent::Claude]
+            } else {
+                agents
+            };
             let agents = agents_to_wire(agents, *no_claude, path.as_deref())?;
             if *cursor_project && !agents.contains(&agents::Agent::Cursor) {
                 return Err(CliError::Local(

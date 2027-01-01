@@ -10399,6 +10399,8 @@ fn repo_add_mines_history_and_why_names_the_mined_commit() {
             "-q",
             "-am",
             "Greet by name so the log reads as a sentence",
+            "-m",
+            "Support asked for it. The name is not trimmed, because the form does that.",
         ],
     );
     let o = ok(av(
@@ -10431,6 +10433,15 @@ fn repo_add_mines_history_and_why_names_the_mined_commit() {
         o.contains("imported history")
             && o.contains("note from git history: Greet by name so the log reads as a sentence"),
         "{o}"
+    );
+    let file = ok(av(
+        &d,
+        scratch.path(),
+        &["why", "app/greeter.py", "--repo", "demo"],
+    ));
+    assert!(
+        file.contains("\n  why: The name is not trimmed, because the form does that."),
+        "{file}"
     );
     assert!(!o.contains("superseded"), "{o}");
 
@@ -17147,11 +17158,71 @@ fn init_seeds_memory_from_rule_files_and_context_outside_a_task_shows_it() {
     assert!(!skipped.contains("Memory:"), "{skipped}");
 }
 
+/// The strangers of 2026-12-31: a person with Codex alone got Claude Code connected and Codex not.
+#[cfg(unix)]
+#[test]
+fn init_connects_the_agents_that_are_there_when_claude_code_is_not() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = start_daemon();
+    let (home, mut env) = init_home();
+    let bin = home.path().join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let put = |name: &str| {
+        let file = bin.join(name);
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    // git, and no agent of the computer the test runs on
+    let tools = home.path().join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|p| p.is_file())
+        .unwrap();
+    std::os::unix::fs::symlink(git, tools.join("git")).unwrap();
+    env.push(("PATH", tools.to_str().unwrap().to_owned()));
+    let init = |more: &[&str]| {
+        let args = [
+            &["init", "--name", "demo", "--no-seed", "--mine-history", "0"],
+            more,
+        ]
+        .concat();
+        ok(init_as(&d.url, &d.src, &env, &args))
+    };
+    let codex = home.path().join(".codex/config.toml");
+    let claude = home.path().join(".claude/settings.json");
+
+    put("codex");
+    let said = init(&[]);
+    assert!(
+        said.contains("Claude Code is not on this computer: connecting Codex"),
+        "{said}"
+    );
+    assert!(codex.is_file() && !claude.exists(), "{said}");
+
+    // Claude Code in an editor or its own app has no command, only its folder
+    std::fs::remove_file(&codex).unwrap();
+    std::fs::create_dir_all(home.path().join(".claude/projects")).unwrap();
+    let said = init(&[]);
+    assert!(claude.is_file() && !codex.exists(), "{said}");
+
+    put("claude");
+    put("gemini");
+    let said = init(&[]);
+    assert!(claude.is_file() && !codex.exists(), "{said}");
+    assert!(
+        said.contains("Also on this computer: Codex, Gemini CLI.")
+            && said.contains("av init --for codex --for gemini"),
+        "{said}"
+    );
+    assert!(!init(&["--for", "codex"]).contains("is not on this computer"));
+}
+
 #[test]
 fn repo_seed_with_no_name_in_a_task_workspace_seeds_the_tasks_repo() {
     let (d, ws, _scratch) = started();
     let out = ok(av(&d, &ws, &["repo", "seed", "--mine", "0"]));
-    assert!(out.contains("Memory: 0 draft notes"), "{out}");
+    assert!(out.contains("Memory: no rule file"), "{out}");
 }
 
 #[test]

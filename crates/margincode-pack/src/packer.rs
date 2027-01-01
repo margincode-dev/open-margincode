@@ -127,10 +127,16 @@ pub struct RecordsAtItem {
     /// task's record.
     #[serde(default)]
     pub origin: Option<String>,
+    /// For a note mined from history, the sentence of the commit message that says why: its
+    /// summary is only the subject.
+    #[serde(default)]
+    pub why: Option<String>,
 }
 
 /// Most tokens `records_at` returns: it rides along with a file read, so it stays a few lines.
 pub const RECORDS_AT_TOKENS: u32 = 400;
+/// A commit message is outside text of any length.
+const MAX_WHY_CHARS: usize = 300;
 /// At most this many records answer a request (`memory_records_about`). On 41 requests to one small
 /// project with 71 notes, five places found the note that mattered no more often than three, and
 /// every other line is one the agent has to weigh.
@@ -791,6 +797,10 @@ impl Packer {
                     .and_then(margincode_core::standing::Origin::label)
                     .map(str::to_owned),
             };
+            let why = history::is_mined(&rec.author_agent)
+                .then(|| history::reason(&rec.body))
+                .flatten()
+                .map(|why| history::clip_chars(&crate::assemble::one_line(&why), MAX_WHY_CHARS));
             let (id, texts) = record_texts(rec, stale, changed, whence);
             // The answer is measured whole: rows joined cost more than the sum of each alone
             // (their line breaks), which over twenty short rows is more than a row.
@@ -836,6 +846,7 @@ impl Packer {
                 changed: changed && !stale,
                 overruled_by,
                 origin,
+                why,
             });
             ids.push(id);
             shown.push(rec.id);

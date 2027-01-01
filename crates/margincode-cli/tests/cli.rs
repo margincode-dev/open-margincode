@@ -15570,7 +15570,7 @@ fn a_command_in_a_folder_that_is_not_connected_names_the_login_to_run() {
     }
     let (_dir, repo) = git_repo_named("demo");
     let home = TempDir::new().unwrap();
-    let cure = "run `av login https://cloud.example.com` here";
+    let cure = "Run `av login https://cloud.example.com` here";
     let failed = |cwd: &Path, env: &[(&str, &str)], args: &[&str]| {
         let o = av_signed(home.path(), cwd, env, args);
         assert!(!o.status.success(), "{}", out(&o));
@@ -15590,6 +15590,11 @@ fn a_command_in_a_folder_that_is_not_connected_names_the_login_to_run() {
         assert!(
             said.contains("cannot reach") && said.contains(cure),
             "{args:?}: {said}"
+        );
+        let first = said.lines().next().unwrap();
+        assert!(
+            first.contains("not connected") && first.contains("add its project"),
+            "the step to take comes before the address that did not answer: {said}"
         );
     }
     let given = refused_url();

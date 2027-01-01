@@ -39,8 +39,9 @@ const TOML: &str = "Parse config files as TOML";
 const CACHE: &str = "Cache parsed configs per process";
 const DEFAULTS: &str = "Load defaults before the user file so user values win";
 
-/// History, oldest first: a root commit, TOML (with a trailer), a typo fix, `wip`, a branch
-/// commit (cache) merged with a merge commit after a main commit (defaults), and a 30-file sweep.
+/// History, oldest first: a root commit, TOML (with a trailer), a typo fix, `wip`, a
+/// tidy-up without a reason, a branch commit (cache) merged with a merge commit after a main commit
+/// (defaults), and a 30-file sweep.
 /// Worth mining: DEFAULTS (newest), CACHE, TOML.
 fn history_repo() -> TempDir {
     let d = TempDir::new().unwrap();
@@ -75,6 +76,13 @@ fn history_repo() -> TempDir {
     write(p, "app/cache.py", "CACHE = {}  # wip\n");
     git(p, &["add", "-A"]);
     commit_at(p, 30, &["commit", "-q", "-m", "wip"]);
+    write(p, "app/cache.py", "CACHE = {}\n");
+    git(p, &["add", "-A"]);
+    commit_at(
+        p,
+        35,
+        &["commit", "-q", "-m", "Remove a stray comment in cache.py"],
+    );
     git(p, &["checkout", "-q", "-b", "feature"]);
     write(
         p,

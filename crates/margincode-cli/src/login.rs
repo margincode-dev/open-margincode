@@ -101,8 +101,9 @@ impl Target {
                     .map(|issuer| format!("`av login {issuer}`"))
                     .collect();
                 CliError::Local(format!(
-                    "{e}\nThis folder is not connected to the workspace you are signed in to. If \
-                     its project is there, run {} here.",
+                    "this folder is not connected to the workspace you are signed in to. Run {} \
+                     here: it connects the folder, and says how to add its project when that is \
+                     not there yet.\n(Without it av looked on this computer: {e})",
                     logins.join(" or ")
                 ))
             }

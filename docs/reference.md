@@ -2611,7 +2611,8 @@ av repo mine myrepo --limit 2000                       # later, or for a repo im
 
 The daemon walks every ancestor of main in its own jj store (merged branches too), newest commit
 first, and keeps a commit when it has one parent, its subject is not housekeeping (merges,
-bumps, `chore`/`docs`/`ci`/`style`, formatting, typos, `wip`), its message minus trailers
+bumps, `chore`/`docs`/`ci`/`style`, formatting, typos, `wip`) nor a tidy-up without a reason
+("Remove an unused import" and no more), its message minus trailers
 (`Co-Authored-By`, `Signed-off-by`, …) and links is at least 20 characters, and it touched at
 most 25 files (more is a sweep: a rename, a reformat). A commit that undoes another (`Revert "…"`)
 is kept: it is a dead end somebody walked. Each becomes one `note` by the agent `git`:

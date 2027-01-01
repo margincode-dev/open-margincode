@@ -33,6 +33,28 @@ static HOUSEKEEPING: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// The subject of a tidy-up that says all there is to it. Kept out of `worth_mining`, whose commits
+/// are also the benchmark's tasks.
+static TIDY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?ix)^(
+            (remove|delete|drop)\ ((an?|the|some|all)\ )?(unused|dead|stray|debug|commented.out)(\ \S+){1,2}
+          | (clean\ ?up|tidy(\ up)?)\ ((the|some|all)\ )?(code|notebooks?|repo|files?|imports?|comments?|whitespace|formatting)
+          | (reformat|reindent)(\ \S+){0,2}
+          | fix\ ((the|some|all)\ )?((compiler|lint)\ )?(warnings?|whitespace|indentation|formatting)
+          | (address|apply)\ ((the|some|all)\ )?((code\ )?review\ |pr\ )?(comments|feedback|suggestions)
+          | update\ (the\ )?(readme|changelog|\.?gitignore|requirements|lock\ ?file)(\.\w+)?
+        )(\ (in|from|of|on|for)(\ \S+){1,4})?\.?$",
+    )
+    .unwrap()
+});
+
+/// Whether a commit tidied up and its message gives no more than that: no body (`text` is what
+/// [`worth_mining`] kept) and a subject such as "Remove an unused import". No use to an agent.
+pub fn only_tidied(text: &str) -> bool {
+    !text.contains('\n') && TIDY.is_match(text)
+}
+
 /// A commit message as text: trailers, sign-offs and URLs dropped, blank runs collapsed, at most
 /// `max_chars` bytes (cut at a character boundary).
 pub fn clean_message(subject: &str, body: &str, max_chars: usize) -> String {
@@ -175,6 +197,36 @@ mod tests {
         assert!(worth_mining(0, "Parse config files as TOML", body, 1500).is_none());
         assert!(worth_mining(1, "fmt", "", 1500).is_none());
         assert!(worth_mining(1, "Fix it", "", 1500).is_none(), "too short");
+    }
+
+    #[test]
+    fn a_tidy_up_without_a_reason_says_nothing_an_agent_can_use() {
+        for s in [
+            "Remove an unused import",
+            "remove unused variables in train.py",
+            "Delete dead code",
+            "Clean up the notebook",
+            "Fix compiler warnings in the parser",
+            "Address review comments",
+            "Update the README",
+            "Update requirements.txt",
+        ] {
+            assert!(only_tidied(s), "{s}");
+        }
+        for s in [
+            "Remove the cache: it served old prices",
+            "Remove the unused index that slowed every write",
+            "Clean up expired sessions at start-up",
+            "Fix comments that vanish after a save",
+            "Remove unused import\n\nIt pulled in 40 MB at start-up.",
+            "Drop support for Python 3.8",
+            "Fix rounding in allocate",
+            "Fix the import of old exports",
+            "Sorting moved to the database",
+            "Update prices once an hour, not on each visit",
+        ] {
+            assert!(!only_tidied(s), "{s}");
+        }
     }
 
     #[test]

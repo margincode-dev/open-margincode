@@ -339,7 +339,7 @@ Then run `av send` in your repository, and `av init`: the daemon in the containe
 the project is sent to it (its default branch, with the history). Later commits follow when an agent session
 starts. From 0.0.20 on `av init` alone will do: it asks whether to send the project.
 
-Tags: the release version (e.g. `0.0.20`) and `latest`.
+Tags: the release version (e.g. `0.0.21`) and `latest`.
 
 ## Update
 
@@ -859,7 +859,7 @@ run in the project's folder, checks the way from each agent to the project's not
 line a check, with the repair under each line marked `!!`:
 
 ```text
-av 0.0.20 in /home/ana/shop
+av 0.0.21 in /home/ana/shop
 ok  project shop at https://daemon.example.com: 214 notes (200 from git history), signed in until 2027-03-05
 ok  Claude Code: last got notes 3 hours ago
 !!  Codex: its hooks look for av in /home/ana/.nvm/versions/node/v20.11.0/bin, where it no longer is, so they do nothing
@@ -4939,7 +4939,7 @@ changes, every address it contacts, what we can't promise, and how to check each
 - If you sign in to a server, it sends that server what [this list](#if-you-connect-to-margincode-cloud) says.
 - `av uninstall`, `av down` and three deletes remove it.
 
-This describes version 0.0.20. We recorded every file and every connection of version 0.0.14 during real
+This describes version 0.0.21. We recorded every file and every connection of version 0.0.14 during real
 installs, agent sessions, sign-ins and removals on Linux. What is new since then comes from its code and from
 tries of each new part, not from a new recording. We have not recorded macOS or Windows.
 

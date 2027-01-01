@@ -7,6 +7,15 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2026-12-31: setting a file's time is refused on Windows (the waiting list)
+
+- **Where.** `cargo test -p margincode-cli --bins start` on GitHub's `windows-latest`, main at 4f5ecb6b with a change to `av start` that was not merged.
+- **Seen.** `waiting::tests::a_start_tells_what_waits_and_not_twice_a_day` panics at `waiting.rs:331`: "Access is
+  denied." (os error 5). It passes on Linux.
+- **Cause (a guess).** A file opened to read has its time set, which Windows allows only on one opened to write. The
+  program does the same at `waiting.rs:238`, so it may be a real fault on Windows and not only the test's.
+- **Status.** Open. The change did not touch it.
+
 ## 2026-12-30: a daemon test fails about one run in eight
 
 - **Where.** `cargo test -p margincode-daemon --test it the_text_of_a_removed_note_is_in_no_table`.

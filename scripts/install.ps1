@@ -2,7 +2,7 @@
 #
 #   irm https://open.margincode.dev/install.ps1 | iex
 #
-# MARGINCODE_VERSION      a release tag (`release/0.0.20`, `v0.1.0`); default: the newest release,
+# MARGINCODE_VERSION      a release tag (`release/0.0.21`, `v0.1.0`); default: the newest release,
 #                         pre-releases included
 # MARGINCODE_INSTALL_DIR  where the binaries go; default: %LOCALAPPDATA%\margincode\bin
 # MARGINCODE_NO_MODIFY_PATH=1  leave the user PATH as it is
@@ -64,7 +64,7 @@ function Install-Margincode {
             $releases = (Get-Web "https://api.github.com/repos/$repo/releases?per_page=1").Content | ConvertFrom-Json
             $tag = @($releases)[0].tag_name
         } catch { }
-        if (-not $tag) { $tag = 'release/0.0.20' }
+        if (-not $tag) { $tag = 'release/0.0.21' }
     }
 
     # As release.yml names archives: release/0.1.0 -> v0.1.0

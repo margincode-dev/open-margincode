@@ -162,7 +162,7 @@ pub(crate) async fn context(
     let (_, mut pack) = crate::api::pack_for_task(&st, task.id, req).await?;
     if let Some(seen) = seen {
         seen.note(&st, task.id, None);
-        if let Some(more) = st.memory_hook.beside_memory(&repo).await {
+        if let Some(more) = crate::ext::beside_memory(&*st.memory_hook, &repo).await {
             pack.markdown = format!("{}\n\n{more}", pack.markdown.trim_end());
         }
     }

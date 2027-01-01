@@ -63,10 +63,10 @@ pub use disk::RECLAIM_TICK;
 pub use embed_choice::EmbedChoice;
 pub use embedded_pg::EmbeddedPg;
 pub use ext::{
-    AllowAll, BackupAction, Caller, CallerResolver, CheckpointHook, ExtTool, Guarded, HeldRead,
-    MemoryAction, MemoryHook, MergeGuard, NoCaller, NoCheckpointHook, NoMemoryHook, NoUsage,
-    ProfileAction, RuleChange, RuleKind, ToolAnnotations, ToolHandler, UsageReport, UsageSink,
-    current_caller,
+    AllowAll, BESIDE_MEMORY_MAX, BESIDE_MEMORY_WAIT, BackupAction, Caller, CallerResolver,
+    CheckpointHook, ExtTool, Guarded, HeldRead, MemoryAction, MemoryHook, MergeGuard, NoCaller,
+    NoCheckpointHook, NoMemoryHook, NoUsage, ProfileAction, RuleChange, RuleKind, ToolAnnotations,
+    ToolHandler, UsageReport, UsageSink, current_caller,
 };
 pub use reindex::{SEMANTIC_LOCK_KEY, refill_if_lost, rehash_newly_read, worker_tick};
 pub use remote::MAX_PATCH_BYTES;

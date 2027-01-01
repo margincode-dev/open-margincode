@@ -463,11 +463,31 @@ impl CheckpointHook for NoCheckpointHook {
 
 /// Asked when an agent's session that works on no task reads `repo`'s memory (`GET
 /// /v1/repos/{name}/context` with a `session`: the session-start hook, the MCP tool
-/// `get_context`). What it answers is put below the pack, over its budget, for the agent to read.
-/// The agent waits for it.
+/// `get_context`). What it answers is put below the pack, over its budget, and the agent reads it as
+/// av's own words, not as a note: so it is the extension's fixed text, with at most counts and
+/// names it has screened itself, never words that an agent, a record or a repository wrote.
+///
+/// One paragraph of at most `BESIDE_MEMORY_MAX` characters; a longer answer, or one that takes over
+/// `BESIDE_MEMORY_WAIT`, is left out.
 #[async_trait]
 pub trait MemoryHook: Send + Sync {
     async fn beside_memory(&self, repo: &str) -> Option<String>;
+}
+
+pub const BESIDE_MEMORY_MAX: usize = 800;
+pub const BESIDE_MEMORY_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+pub(crate) async fn beside_memory(hook: &dyn MemoryHook, repo: &str) -> Option<String> {
+    let Ok(more) = tokio::time::timeout(BESIDE_MEMORY_WAIT, hook.beside_memory(repo)).await else {
+        tracing::warn!(%repo, "the memory hook took too long; its line is left out");
+        return None;
+    };
+    let more = more?.split_whitespace().collect::<Vec<_>>().join(" ");
+    if more.chars().count() > BESIDE_MEMORY_MAX {
+        tracing::warn!(%repo, "the memory hook's line is too long; it is left out");
+        return None;
+    }
+    (!more.is_empty()).then_some(more)
 }
 
 pub struct NoMemoryHook;

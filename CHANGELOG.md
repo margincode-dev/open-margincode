@@ -3,7 +3,17 @@
 ## Unreleased
 
 - **`AppState::with_memory_hook`: an extension can add to what a session reads at its start.** Asked when an agent's
-  session with no task reads a repository's memory; what it answers stands below the pack. Nothing changes without one.
+  session with no task reads a repository's memory; what it answers, one short paragraph, stands below the pack.
+  Nothing changes without one.
+
+## 0.0.21 (2027-01-01)
+
+Please update, on Windows above all: Bitdefender removed the programs of 0.0.20 there, which were built the same way
+since 0.0.18. After the update run `av up`, as always. Your notes stay. This release adds one column to the database, and
+**there is no way back**: once the server of 0.0.21 has started, 0.0.20 and older no longer start on the same data. Where
+a computer has more than one copy of `av`, update each. To keep a way back, stop the server (`av down`) and copy
+`~/.margincode` (`~/.scholion` on an old install) before you update. With Docker, stop it and copy its volumes.
+
 - **Start with notes from your old conversations.** `/margincode:learn` in the Claude Code plugin (0.4.0) looks through
   what you and Claude said about this project before, and proposes up to 8 notes: what you had to say more than
   once, what was decided and why, what did not work. It says the cost in tokens first, checks each note against the
@@ -26,6 +36,9 @@
 - **Windows is no dead end.** `npx margincode@latest install` puts `av` on the user `PATH`, and it and `av init` say in
   plain words that the server runs in WSL or Docker, with the lines to paste. When Windows does not let the program be
   put in its folder, both installers say what may have stopped it and point to WSL.
+- **The Windows program is built another way, because of Bitdefender.** It took 0.0.20's `margincode.exe` and `av.exe`
+  for malware and removed them. We found nothing wrong in them. It did so only with Microsoft's C library built into the
+  program, so the program now uses the one that Windows 10 and 11 bring. Bitdefender left a test build made this way alone.
 - **A note pinned to a file that is not there says so.** `av record` and the MCP tool keep the note and warn, for a
   misspelled path or a folder.
 - **`av why FILE` shows why a commit was made** when its message says so, not only the subject.

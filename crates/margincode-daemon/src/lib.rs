@@ -64,8 +64,9 @@ pub use embed_choice::EmbedChoice;
 pub use embedded_pg::EmbeddedPg;
 pub use ext::{
     AllowAll, BackupAction, Caller, CallerResolver, CheckpointHook, ExtTool, Guarded, HeldRead,
-    MemoryAction, MergeGuard, NoCaller, NoCheckpointHook, NoUsage, ProfileAction, RuleChange,
-    RuleKind, ToolAnnotations, ToolHandler, UsageReport, UsageSink, current_caller,
+    MemoryAction, MemoryHook, MergeGuard, NoCaller, NoCheckpointHook, NoMemoryHook, NoUsage,
+    ProfileAction, RuleChange, RuleKind, ToolAnnotations, ToolHandler, UsageReport, UsageSink,
+    current_caller,
 };
 pub use reindex::{SEMANTIC_LOCK_KEY, refill_if_lost, rehash_newly_read, worker_tick};
 pub use remote::MAX_PATCH_BYTES;
@@ -140,6 +141,7 @@ pub struct AppState {
     /// `av` reads them (`GET /v1/agents`) right after the request that was given one.
     given_names: Arc<Mutex<Vec<GivenName>>>,
     pub(crate) checkpoint_hook: Arc<dyn ext::CheckpointHook>,
+    pub(crate) memory_hook: Arc<dyn ext::MemoryHook>,
     /// Limits concurrent task-start index copies: each holds a pooled connection, so a burst
     /// would take every connection and other requests would fail with `pool timed out`.
     pub(crate) starts: Arc<tokio::sync::Semaphore>,
@@ -228,6 +230,7 @@ impl AppState {
             callers_bound: false,
             given_names: Arc::default(),
             checkpoint_hook: Arc::new(ext::NoCheckpointHook),
+            memory_hook: Arc::new(ext::NoMemoryHook),
             starts: Arc::new(tokio::sync::Semaphore::new(starts)),
             imports: Arc::default(),
             reindexes: Arc::default(),
@@ -548,6 +551,13 @@ impl AppState {
     /// (`notices` reach the agent through the MCP tool and the `post-edit` hook).
     pub fn with_checkpoint_hook(mut self, hook: Arc<dyn ext::CheckpointHook>) -> Self {
         self.checkpoint_hook = hook;
+        self
+    }
+
+    /// Asked when an agent's session with no task reads a repository's memory; what it answers
+    /// stands below the pack.
+    pub fn with_memory_hook(mut self, hook: Arc<dyn ext::MemoryHook>) -> Self {
+        self.memory_hook = hook;
         self
     }
 

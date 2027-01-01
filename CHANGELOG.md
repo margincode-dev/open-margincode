@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`AppState::with_memory_hook`: an extension can add to what a session reads at its start.** Asked when an agent's
+  session with no task reads a repository's memory; what it answers stands below the pack. Nothing changes without one.
 - **Start with notes from your old conversations.** `/margincode:learn` in the Claude Code plugin (0.4.0) looks through
   what you and Claude said about this project before, and proposes up to 8 notes: what you had to say more than
   once, what was decided and why, what did not work. It says the cost in tokens first, checks each note against the

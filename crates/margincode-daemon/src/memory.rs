@@ -159,9 +159,12 @@ pub(crate) async fn context(
         remote_checkout: false,
         ..q.pack_request(task.id)
     };
-    let (_, pack) = crate::api::pack_for_task(&st, task.id, req).await?;
+    let (_, mut pack) = crate::api::pack_for_task(&st, task.id, req).await?;
     if let Some(seen) = seen {
         seen.note(&st, task.id, None);
+        if let Some(more) = st.memory_hook.beside_memory(&repo).await {
+            pack.markdown = format!("{}\n\n{more}", pack.markdown.trim_end());
+        }
     }
     // after the pack, which reads main as it is: the next one reads the advanced main
     follow_checkout(&st, &repo).await;

@@ -253,7 +253,8 @@ fn fill(priced: &[Priced], budget: u32, shares: &[(String, u8)]) -> Fill {
                 continue;
             }
             let (cur, cand) = (priced[i].costs[from as usize], priced[i].costs[to as usize]);
-            if cand > cur && cand - cur <= carry {
+            // a summary no longer than its handle is a step on the way to the full text
+            if cand >= cur && cand - cur <= carry {
                 carry -= cand - cur;
                 out.used += cand - cur;
                 out.chosen[k].1 = to;

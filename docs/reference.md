@@ -1479,6 +1479,15 @@ shown, so a name that starts to work as an agent later loses its marks. **What t
 identities. An agent with a shell on your computer can type `av answer` and leave the name out, or give
 another one, and its answer is then marked as yours.
 
+An agent's note that quotes a person says so in the same place: `- rec:1234abcd decision, quotes a person: …` (packer version 28).
+Agents are asked to end a note on something a person asked for with that person's words in double quotes. av compares
+each quote with what was typed in this project in the last day, and only words that stand there, one after the other, are kept
+(`records.said`). The note then ends with `The person typed: "…"`, and the line above the notes of a session's start says to
+go by those words, not by what the agent made of them, and that an unmarked note about a person's wish has no proof. So a
+misread or made-up wish shows. A note written on another computer, or after the daemon started again, has no mark even when it is
+true. **What it does not prove:** that the note is right about the words, or that a person typed them: an agent with a shell can send
+av a message itself.
+
 A record cannot pass for the pack around it. A line of its body that reads as the pack's own
 structure (a `#` heading, a rule of three or more `-`, a line starting `tokens:` or `omitted `,
 a record item such as `- rec:0badc0de decision: …` or an `anchors:` line, a code fence ```` ``` ````

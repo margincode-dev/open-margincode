@@ -1615,6 +1615,15 @@ shown, so a name that starts to work as an agent later loses its marks. **What t
 identities. An agent with a shell on your computer can type `av answer` and leave the name out, or give
 another one, and its answer is then marked as yours.
 
+An agent's note that quotes a person says so in the same place: `- rec:1234abcd decision, quotes a person: …` (packer version 28).
+Agents are asked to end a note on something a person asked for with that person's words in double quotes. av compares
+each quote with what was typed in this project in the last day, and only words that stand there, one after the other, are kept
+(`records.said`). The note then ends with `The person typed: "…"`, and the line above the notes of a session's start says to
+go by those words, not by what the agent made of them, and that an unmarked note about a person's wish has no proof. So a
+misread or made-up wish shows. A note written on another computer, or after the daemon started again, has no mark even when it is
+true. **What it does not prove:** that the note is right about the words, or that a person typed them: an agent with a shell can send
+av a message itself.
+
 A record cannot pass for the pack around it. A line of its body that reads as the pack's own
 structure (a `#` heading, a rule of three or more `-`, a line starting `tokens:` or `omitted `,
 a record item such as `- rec:0badc0de decision: …` or an `anchors:` line, a code fence ```` ``` ````
@@ -2561,7 +2570,9 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   them, so "yes, go on" and a message about something else add nothing. In a task the hook is silent: the
   task's pack is made for its goal. It is also silent when the daemon is on another machine (Margincode Cloud, a
   team's server): no message is sent there. The first 2,000 characters of the message go to the daemon on this machine, which uses them
-  for this answer only and stores none of them; with a semantic layer, up to 16 of its words also go to the
+  for this answer and stores none of them. For a day it remembers, in memory only, a fingerprint of every four words
+  in a row, to check a note that quotes you: a quote of four words or more that stands in one of your messages is
+  kept with the note as your words (`records.said`); with a semantic layer, up to 16 of its words also go to the
   embedder, as a search does. `AV_HOOK_PROMPT_SECS=0` turns the hook off.
 - `av search` searches the repo's records for every word of the query, also inside a path or a dotted
   name (`nginx` finds `deploy/nginx.conf`). When no record has them all, it says so and shows the (at most 5) best of those with some of the words, where a word like

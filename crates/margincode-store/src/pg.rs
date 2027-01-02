@@ -2565,6 +2565,17 @@ impl IntentStore for PgStore {
             .collect())
     }
 
+    async fn quoted_words(&self, ids: &[RecordId]) -> Result<HashMap<RecordId, String>> {
+        let ids: Vec<Uuid> = ids.iter().map(|id| id.0).collect();
+        let rows: Vec<(Uuid, String)> =
+            sqlx::query_as("SELECT id, said FROM records WHERE id = ANY($1) AND said IS NOT NULL")
+                .bind(&ids)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(serr)?;
+        Ok(rows.into_iter().map(|(id, w)| (RecordId(id), w)).collect())
+    }
+
     async fn get_record(&self, id: RecordId) -> Result<Record> {
         let rows = sqlx::query(&format!(
             "SELECT {RECORD_COLS} FROM records r WHERE r.id = $1"

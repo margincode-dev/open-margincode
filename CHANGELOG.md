@@ -4,7 +4,8 @@
 
 - **A note can prove that you asked for it.** At the end of a session agents now copy your own words into a note on
   something you asked for, and av checks the quote against what you typed. Only a quote that matches, word for word, is
-  kept as yours; a changed or made-up one is not. Your messages are still not stored: the daemon on your machine keeps
+  kept as yours; a changed or made-up one is not. Such a note is marked `quotes a person` and ends with what you typed, and
+  agents are told to go by your words, not by what the earlier agent made of them. Your messages are still not stored: the daemon on your machine keeps
   fingerprints of them in memory for a day, and no message leaves for a server.
 - **An agent starts with all your project's notes, not the three newest.** A session with no task now begins with every
   note agents and people wrote, in full, while they fit: about 30 notes. A bigger project gets the newest ones, and the

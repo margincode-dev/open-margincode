@@ -24,8 +24,21 @@ Gatekeeper lets them run. An archive downloaded with a browser is quarantined; r
 
 ## Windows
 
-Windows gets the CLI (`margincode.exe` and `av.exe`); `margincode-daemon` has no Windows build.
-In PowerShell (5.1 or 7):
+**Use [WSL](https://learn.microsoft.com/windows/wsl/install)** (Linux inside Windows), with your agent there too. In a
+WSL terminal:
+
+```bash
+curl -fsSL https://open.margincode.dev/install.sh | sh
+```
+
+Then `av init` in your repository. Releases up to 0.0.12 need Ubuntu 24.04 or newer there.
+
+### The native program
+
+Windows also gets the CLI (`margincode.exe` and `av.exe`); `margincode-daemon` has no Windows build. The
+programs are not signed. At least one antivirus removed those of 0.0.20; we found nothing wrong in them. From 0.0.21
+on they are built another way, and that antivirus left those of 0.0.21 alone in a short test on one PC (January 2027). If
+yours still stops them, leave the protection on and use WSL (not tried with that antivirus). In PowerShell (5.1 or 7):
 
 ```powershell
 irm https://open.margincode.dev/install.ps1 | iex
@@ -55,8 +68,7 @@ Then point `av` at a daemon. One of:
 - **Docker Desktop:** the [Docker](#docker) command below, then `av send` and `av init` in your repository; see
   "Native av.exe on Windows" in the [reference](reference.md) for the mounts a Windows checkout
   needs.
-- **WSL:** it has a copy of `av` of its own, which this does not touch. Run everything in Linux instead: `curl -fsSL https://open.margincode.dev/install.sh | sh`
-  inside your WSL distribution (for 0.0.12 and older, Ubuntu 24.04 or newer), then `av init` there.
+- **WSL:** it has a copy of `av` of its own, which this does not touch. Run everything there instead, as above.
 
 ## npm (`npx margincode@latest install`)
 

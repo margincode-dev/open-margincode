@@ -63,7 +63,8 @@ In your repository:
 npx margincode@latest install
 ```
 
-That connects Claude Code. For others, name every agent you use at the end of the line:
+That connects Claude Code or, on a computer without it, the agents it finds. If you use Claude Code
+and others, name each one at the end of the line:
 `--for claude --for cursor --for codex`.
 
 On Windows, run it in a [WSL](https://learn.microsoft.com/windows/wsl/install) terminal, and your agent there too
@@ -121,12 +122,15 @@ av init --for codex --for gemini --for cursor  # more agents (also grok, antigra
 <details>
 <summary><b>Windows</b></summary>
 
-The daemon runs in WSL (use the commands above there), Docker Desktop or Margincode Cloud. The `av` program
-alone, in PowerShell:
+Use [WSL](https://learn.microsoft.com/windows/wsl/install) (Linux inside Windows), and run your agent there too.
+In a WSL terminal:
 
-```powershell
-irm https://open.margincode.dev/install.ps1 | iex     # or: scoop bucket add margincode https://github.com/margincode-dev/open-margincode; scoop install margincode/margincode
+```bash
+curl -fsSL https://open.margincode.dev/install.sh | sh
 ```
+
+Then, in your repository, `av init`. There is also a native Windows program, without the daemon:
+[docs/install.md](docs/install.md#windows).
 
 </details>
 

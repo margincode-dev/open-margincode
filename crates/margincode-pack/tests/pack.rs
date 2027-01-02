@@ -4860,7 +4860,8 @@ async fn a_session_start_with_many_notes_shows_the_newest_and_stays_within_a_hoo
     let shown = history_lines(&md);
     assert!(shown.len() > 30, "{}: {md}", shown.len());
     for (line, n) in shown.iter().zip((60..90).rev()) {
-        assert!(line.contains(&format!("Settled {n}:")), "{n}: {line}");
+        let summary = format!("Settled {n}: {}", "a rule of this project ".repeat(5));
+        assert!(line.contains(summary.trim()), "{n} is cut: {line}");
     }
     assert!(md.contains("The newest of what was settled"), "{md}");
     assert!(md.contains("`av search WORDS`"), "{md}");

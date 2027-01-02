@@ -105,6 +105,7 @@ const GROUPS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("repo", "Add a project and change its settings"),
             ("dream", "Have an agent check old notes against the code"),
+            ("clerk", "Have a second agent read the notes for a request"),
             ("verdict", "What those checks found"),
             ("receipt", "What was sent to an agent, and why"),
             ("events", "The feed of what happened to tasks"),

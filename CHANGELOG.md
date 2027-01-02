@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`av clerk "REQUEST"`: a second agent reads the notes for the first one (experimental, off by default).** It reads
+  every note of the project against one request, checks them in the code, and prints at most four points that bear on
+  it, a wrong note among them with the example that breaks it. It runs your own Claude Code on Haiku and takes a minute
+  or two; `-- COMMAND` runs another agent. With `AV_CLERK=1` the hook on your messages tells your agent to use it.
 - **`AppState::with_memory_hook`: an extension can add to what a session reads at its start.** Asked when an agent's
   session with no task reads a repository's memory; what it answers, one short paragraph, stands below the pack.
   Nothing changes without one.

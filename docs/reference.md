@@ -2463,6 +2463,30 @@ many decisions, dead ends and notes of every task are not held, removed or super
 the daemon does not answer, `av record`, `av context` and `av expand` say so (the hooks stay
 silent).
 
+### A second agent that reads the notes (`av clerk`)
+
+Experimental, and off until you use it. An agent that is given a project's notes often passes over
+one that is about another function, or follows one that is wrong. `av clerk "REQUEST"` has a second
+agent do only that comparison, before the first one edits:
+
+```bash
+av clerk "Add a CSV export of refunds"            # Claude Code on Haiku
+av clerk "Add a CSV export of refunds" -- CMD...  # another agent command
+```
+
+- It hands the agent every decision, dead end and note of the repository that stands now, newest
+  first, up to 200,000 characters, with the request and the checkout's path, in `CLERK.md`
+  (`integrations/clerk/CLERK.md`). Superseded, disputed, outdated and held records, and the
+  decisions of abandoned or reverted tasks, are left out. When some do not fit it says how many.
+- The agent runs in a folder of its own under `$AV_HOME/clerk/`, removed at the end. Claude Code
+  gets read tools, the checkout (`--add-dir`), its own two files to write, no shell and no MCP
+  server. A command after `--` decides its own tools; it reads `CLERK.md` and writes `result.md`.
+- What it found is printed: at most four points, or that no earlier decision bears on the request.
+- It costs what one short session of your own agent costs and takes a minute or two
+  (`--timeout`, 280 s). When it fails, the command says so and the work goes on without it.
+- `AV_CLERK=1` in the agent's environment: outside a task, the hook on your messages (only with the
+  daemon on this computer) tells the agent to run it before it changes code.
+
 ### Day-one memory from rule files
 
 `av init` (and `av login`, which does what it does) loads what the repository already says about

@@ -692,14 +692,17 @@ fn agent_command(d: &Dream, dir: &Path, id: &str, round: u32) -> Result<Command>
     Ok(cmd)
 }
 
-/// Runs the agent command in the run's directory. `Ok(false)`: it failed or ran out of time.
-/// `Err` when a signal stopped it; its process group is ended by then.
-#[cfg(unix)]
 fn run_agent(d: &Dream, dir: &Path, id: &str, round: u32) -> Result<bool> {
     let cmd = agent_command(d, dir, id, round)?;
-    let shown = d.cmd.join(" ");
+    run_to_end("dream", &d.cmd.join(" "), cmd, d.timeout)
+}
+
+/// Runs an agent command for `av <name>`. `Ok(false)`: it failed or ran out of time.
+/// `Err` when a signal stopped it; its process group is ended by then.
+#[cfg(unix)]
+pub(crate) fn run_to_end(name: &str, shown: &str, cmd: Command, timeout: Duration) -> Result<bool> {
     let caught = interrupt::catch();
-    let waited = margincode_agentrun::process::run_until(cmd, d.timeout, &interrupt::STOP);
+    let waited = margincode_agentrun::process::run_until(cmd, timeout, &interrupt::STOP);
     drop(caught);
     match waited {
         Ok(w) if w.stopped => Err(local(format!(
@@ -708,32 +711,36 @@ fn run_agent(d: &Dream, dir: &Path, id: &str, round: u32) -> Result<bool> {
         Ok(w) if w.exit == Some(0) => Ok(true),
         Ok(w) if w.killed => {
             eprintln!(
-                "dream: {shown} was stopped after {}s (--timeout)",
-                d.timeout.as_secs()
+                "{name}: {shown} was stopped after {}s (--timeout)",
+                timeout.as_secs()
             );
             Ok(false)
         }
         Ok(w) => {
-            eprintln!("dream: {shown} failed (exit {:?})", w.exit);
+            eprintln!("{name}: {shown} failed (exit {:?})", w.exit);
             Ok(false)
         }
         Err(e) => {
-            eprintln!("dream: {shown} failed to start ({e})");
+            eprintln!("{name}: {shown} failed to start ({e})");
             Ok(false)
         }
     }
 }
 
-/// Runs the agent command in the run's directory and kills it at `--timeout`. `Ok(false)`: it
+/// Runs an agent command for `av <name>` and kills it at `timeout`. `Ok(false)`: it
 /// failed or ran out of time. Windows has no process group here, so what the command started
 /// itself is not killed with it, and no signal is caught.
 #[cfg(not(unix))]
-fn run_agent(d: &Dream, dir: &Path, id: &str, round: u32) -> Result<bool> {
-    let shown = d.cmd.join(" ");
-    let mut child = match agent_command(d, dir, id, round)?.spawn() {
+pub(crate) fn run_to_end(
+    name: &str,
+    shown: &str,
+    mut cmd: Command,
+    timeout: Duration,
+) -> Result<bool> {
+    let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
-            eprintln!("dream: {shown} failed to start ({e})");
+            eprintln!("{name}: {shown} failed to start ({e})");
             return Ok(false);
         }
     };
@@ -742,21 +749,21 @@ fn run_agent(d: &Dream, dir: &Path, id: &str, round: u32) -> Result<bool> {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(true),
             Ok(Some(status)) => {
-                eprintln!("dream: {shown} failed ({status})");
+                eprintln!("{name}: {shown} failed ({status})");
                 return Ok(false);
             }
-            Ok(None) if started.elapsed() >= d.timeout => {
+            Ok(None) if started.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
                 eprintln!(
-                    "dream: {shown} was stopped after {}s (--timeout)",
-                    d.timeout.as_secs()
+                    "{name}: {shown} was stopped after {}s (--timeout)",
+                    timeout.as_secs()
                 );
                 return Ok(false);
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => {
-                eprintln!("dream: {shown} failed ({e})");
+                eprintln!("{name}: {shown} failed ({e})");
                 return Ok(false);
             }
         }

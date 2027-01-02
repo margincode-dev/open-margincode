@@ -5,3 +5,4 @@ docs/
 **/*.md
 # Compiled into the CLI (deploy/Dockerfile copies it).
 !integrations/dream/DREAM.md
+!integrations/clerk/CLERK.md

@@ -1155,6 +1155,8 @@ enum TargetCmd {
 enum HookCmd {
     /// Print a small context pack for the task of this directory (Claude Code `SessionStart`).
     SessionStart {
+        /// Most tokens of the pack. A session with no task shows all the project's notes while they
+        /// fit, up to about 3,000 tokens, unless this is given with another number than 800.
         #[arg(long, default_value_t = 800)]
         budget: u32,
         /// `signatures`: path, lines and signature of each code item; `full`: with its source.

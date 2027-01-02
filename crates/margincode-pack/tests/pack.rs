@@ -4797,7 +4797,7 @@ async fn a_session_start_shows_all_the_notes_of_a_small_project_in_full() {
     let history = section_or_empty(&md, "## Decisions & dead ends");
     let hint = history.lines().nth(1).unwrap();
     assert!(
-        hint.starts_with("Everything settled in earlier work"),
+        hint.starts_with("The notes kept from earlier work"),
         "{hint}"
     );
     assert!(hint.contains("beats your own guess"), "{hint}");
@@ -4808,9 +4808,14 @@ async fn a_session_start_shows_all_the_notes_of_a_small_project_in_full() {
     let later = session_start(&fx, &memory, 800, "all").await;
     assert!(!later.contains("The reviewer asked for"), "{later}");
 
-    let small = session_start(&fx, &memory, 300, "small").await;
-    assert!(small.contains(CORRECT_HINT), "{small}");
-    assert!(!small.contains("Settled 3."), "{small}");
+    // a budget that a person set is kept to
+    for budget in [300, 1_000] {
+        let mut r = req(&memory, budget, &format!("set-{budget}"));
+        r.own_checkout = true;
+        let set = fx.packer.build(r).await.unwrap();
+        assert!(set.tokens <= budget, "{budget}: {}", set.tokens);
+        assert!(set.markdown.contains(CORRECT_HINT), "{}", set.markdown);
+    }
 }
 
 #[tokio::test]
@@ -4857,14 +4862,17 @@ async fn a_session_start_with_many_notes_shows_the_newest_and_stays_within_a_hoo
         fx.store.add_record(note).await.unwrap();
     }
     let md = session_start(&fx, &memory, 800, "many").await;
-    assert!(md.chars().count() <= 9_300, "{}", md.chars().count());
+    assert!(md.chars().count() <= 8_400, "{}", md.chars().count());
     let shown = history_lines(&md);
     assert!(shown.len() > 30, "{}: {md}", shown.len());
     for (line, n) in shown.iter().zip((60..90).rev()) {
         let summary = format!("Settled {n}: {}", "a rule of this project ".repeat(5));
         assert!(line.contains(summary.trim()), "{n} is cut: {line}");
     }
-    assert!(md.contains("The newest of what was settled"), "{md}");
+    assert!(
+        md.contains("The newest notes kept from earlier work"),
+        "{md}"
+    );
     assert!(md.contains("`av search WORDS`"), "{md}");
     for line in &shown[..25] {
         assert!(!line.contains('…'), "clipped while there is room: {line}");

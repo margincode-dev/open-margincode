@@ -75,12 +75,6 @@ impl Origins {
             .map(|facts| of(facts, rec.kind, rec.created_at))
     }
 
-    /// Whether the task that wrote `rec` is still under way.
-    pub(crate) fn open(&self, rec: &Record, reader: TaskId) -> bool {
-        self.of(rec, reader)
-            .is_some_and(|s| s.origin == Origin::Open)
-    }
-
     /// None on the reader's own records and on mined ones: a dream judges what agents wrote for others.
     fn verdict(&self, rec: &Record, reader: TaskId) -> Option<&EffectiveVerdict> {
         if rec.task_id == reader || history::is_mined(&rec.author_agent) {
@@ -198,6 +192,8 @@ struct RecordFacts {
     /// When it was written, for a record that may be one of the newest that lead a session start
     /// (`lead_newest`).
     newest: Option<DateTime<Utc>>,
+    /// `not_merged_yet`.
+    unmerged: bool,
     /// Its `record_factor`, applied to a lead's score too.
     factor: f32,
     foreign: bool,
@@ -226,6 +222,7 @@ impl RecordFacts {
             text: format!("{} {}", rec.summary, rec.body),
             may_lead,
             newest: (may_lead && !doubted).then_some(rec.created_at),
+            unmerged: not_merged_yet(rec, origin),
             factor: record_factor(rec, task, changed, origin, draft),
             foreign: is_claim(rec, reader),
             near,
@@ -440,13 +437,25 @@ pub(crate) fn symbol_handle(s: &IndexedSymbol) -> String {
     )
 }
 
+/// Work that did not reach main in this time is left behind more often than on its way.
+const ON_ITS_WAY: chrono::Duration = chrono::Duration::days(14);
+
 /// Whether `rec` is about code that main did not have when it was written and has not got since
 /// (`memory::settle` hashes an anchor when its code arrives): an agent records in its own checkout
 /// what it then merges. Such code is on its way, not gone.
-pub(crate) fn awaits_its_code(rec: &Record) -> bool {
+fn awaits_its_code(rec: &Record) -> bool {
     !history::is_mined(&rec.author_agent)
+        && Utc::now() - rec.created_at < ON_ITS_WAY
         && !rec.anchors.is_empty()
         && (0..rec.anchors.len()).any(|i| rec.anchor_hashes.get(i).is_none_or(Option::is_none))
+}
+
+/// Whether `rec` tells what is settled in work that main does not have yet: written without a task
+/// about code main lacks, or by a task still under way.
+pub(crate) fn not_merged_yet(rec: &Record, origin: Option<Standing>) -> bool {
+    awaits_its_code(rec)
+        || (Utc::now() - rec.created_at < ON_ITS_WAY
+            && origin.is_some_and(|s| s.origin == Origin::Open))
 }
 
 /// `stale`: an anchored symbol or file is gone; `changed`: the anchored code changed after the record was written (`stale` wins).
@@ -933,24 +942,27 @@ fn lead_goal_matches(query: Option<&str>, parts: &mut Structural) {
     }
 }
 
+/// Why a session start shows a note that is `not_merged_yet`.
+pub(crate) const UNMERGED: &str = "newest-unmerged";
+
 /// The `leads` newest records an agent or a person wrote lead History, newest
 /// first, whatever their kind; one whose anchored code changed since sorts below the others, as
 /// a goal lead does.
 fn lead_newest(parts: &mut Structural, leads: usize) {
-    let mut newest: Vec<(DateTime<Utc>, &mut Item, f32)> = parts
+    let mut newest: Vec<(DateTime<Utc>, &mut Item, &RecordFacts)> = parts
         .gathered
         .items
         .iter_mut()
         .filter_map(|i| {
             let facts = parts.records.get(&i.id)?;
-            Some((facts.newest?, i, facts.factor))
+            Some((facts.newest?, i, facts))
         })
         .collect();
     newest.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
-    for (_, item, factor) in newest.into_iter().take(leads) {
+    for (_, item, facts) in newest.into_iter().take(leads) {
         // equal scores put the newer record first (`rec_item`)
-        item.score = score::GOAL_LEAD_SCORE * factor;
-        item.reason = "newest";
+        item.score = score::GOAL_LEAD_SCORE * facts.factor;
+        item.reason = if facts.unmerged { UNMERGED } else { "newest" };
     }
 }
 

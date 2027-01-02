@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use margincode_core::{AgentFamily, Tier};
 
+use crate::assemble::UNMERGED;
 use crate::budget::{Item, Section};
 use crate::ledger::sent_line;
 use crate::tokens::estimate_tokens;
@@ -36,6 +37,13 @@ const WHOLE_HINT: &str = "Your request leaves details open, and you will have to
      use credentials they ask for. Correct wrong ones with `av record --supersedes rec:…`";
 const ALL_SHOWN: &str = "Everything settled in earlier work on this project.";
 const NEWEST_SHOWN: &str = "The newest of what was settled in earlier work on this project.";
+
+/// Above notes whose code main does not have yet. In practice runs on 13 requests that such a note
+/// settles, agents got none right without the note and 9 with it.
+pub(crate) const UNMERGED_HINT: &str = "Other agents are on it now, so its code may not be in your \
+     copy and a search will not find it. Your change will be merged beside theirs: where your \
+     request leaves a detail open, do it the way they settled it, and do not build their part \
+     yourself.";
 
 /// Which of the project's notes a pack shows, for the line above them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,13 +179,28 @@ pub(crate) fn render(
         show_empty_map,
     );
     // printed once, above the first records that show a claim
-    let history = pick(&|i| i.section == Section::History);
+    let apart = |i: &Item| notes != Shown::Chosen && i.reason == UNMERGED;
+    let history = pick(&|i| i.section == Section::History && !apart(i));
+    let unmerged = pick(&|i| i.section == Section::History && apart(i));
     let claims = !claims_in_conflicts && shows_claim(&history);
     push_section_noted(
         &mut out,
         "Decisions & dead ends",
         claims.then_some(hint.as_str()),
         &history,
+        false,
+    );
+    let alone = !claims_in_conflicts && !claims && shows_claim(&unmerged);
+    let above = if alone {
+        format!("{UNMERGED_HINT} {hint}")
+    } else {
+        UNMERGED_HINT.to_owned()
+    };
+    push_section_noted(
+        &mut out,
+        "Settled in work that is not merged yet",
+        Some(&above),
+        &unmerged,
         false,
     );
     push_section(

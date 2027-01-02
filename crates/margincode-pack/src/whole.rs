@@ -4,6 +4,7 @@
 
 use margincode_core::{AgentFamily, Tier};
 
+use crate::assemble::UNMERGED;
 use crate::budget::{Item, Section, with_margin};
 use crate::ledger::sent_line;
 use crate::render::Shown;
@@ -39,7 +40,9 @@ pub(crate) fn take(items: &mut [Item]) -> Option<Whole> {
         .sum();
     let mut left = NOTES_CHARS.saturating_sub(constitution);
     let mut notes: Vec<&mut Item> = (items.iter_mut())
-        .filter(|i| i.reason == "newest" && i.text(Tier::Full) != sent_line(&i.id))
+        .filter(|i| {
+            matches!(i.reason, "newest" | UNMERGED) && i.text(Tier::Full) != sent_line(&i.id)
+        })
         .collect();
     notes.sort_by(|a, b| a.tie_key().cmp(&b.tie_key()));
     let all = notes.len();

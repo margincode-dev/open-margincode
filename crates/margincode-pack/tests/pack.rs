@@ -462,6 +462,7 @@ async fn stale_anchor_record_still_returned_with_flag() {
         ))
         .await
         .unwrap();
+    written_over_code_now_gone(&fx).await;
     let pack = fx.packer.build(req(&fx.task, 3000, "s")).await.unwrap();
     let line = pack
         .markdown
@@ -506,6 +507,7 @@ async fn anchor_on_existing_non_code_file_is_not_stale_but_missing_file_is() {
         ))
         .await
         .unwrap();
+    written_over_code_now_gone(&fx).await;
     let pack = fx.packer.build(req(&fx.task, 4000, "s")).await.unwrap();
     let line = |needle: &str| {
         pack.markdown
@@ -563,6 +565,7 @@ async fn a_name_the_index_takes_no_symbol_for_is_stale_only_when_the_file_does_n
         let rec = record(fx.task.id, RecordKind::Note, summary, "", at);
         fx.store.add_record(rec).await.unwrap();
     }
+    written_over_code_now_gone(&fx).await;
     let pack = fx.packer.build(req(&fx.task, 4000, "s")).await.unwrap();
     let stale = |summary: &str| {
         let line = pack.markdown.lines().find(|l| l.contains(summary));
@@ -3814,6 +3817,10 @@ async fn a_record_too_long_for_one_answer_is_cut_and_keeps_none_behind_it() {
 async fn a_record_about_a_request_is_cut_too_and_keeps_none_behind_it() {
     let fx = fixture().await;
     let other = fx.store.create_task(new_task("Billing")).await.unwrap();
+    fx.store
+        .set_status(other.id, TaskStatus::Merged)
+        .await
+        .unwrap();
     let long = format!("invoice totals {}", "𒀀".repeat(180));
     let mut ids = vec![];
     for (summary, anchors) in [
@@ -3824,6 +3831,7 @@ async fn a_record_about_a_request_is_cut_too_and_keeps_none_behind_it() {
         let new = record(other.id, RecordKind::Note, summary, "", anchors);
         ids.push(fx.store.add_record(new).await.unwrap().id);
     }
+    written_over_code_now_gone(&fx).await;
     let terms = margincode_pack::request_terms("invoice totals").unwrap();
     let (mut shown, mut said) = (vec![], String::new());
     for _ in 0..3 {
@@ -4587,6 +4595,7 @@ async fn records_at_shows_changed_and_stale_flags_matching_the_pack() {
         .await
         .unwrap();
 
+    written_over_code_now_gone(&fx).await;
     let at = fx
         .packer
         .records_at(fx.task.id, "app/greeter.py", None)
@@ -4704,6 +4713,14 @@ async fn week_old_memory(fx: &Fx, n: usize) -> Task {
     memory
 }
 
+/// Every anchor without a hash gets one: its code was there when the record was written.
+async fn written_over_code_now_gone(fx: &Fx) {
+    sqlx::query("UPDATE anchors SET content_hash = repeat('0', 64) WHERE content_hash IS NULL")
+        .execute(fx.store.pool())
+        .await
+        .unwrap();
+}
+
 /// Every record written so far becomes `days` older.
 async fn aged(fx: &Fx, days: i32) {
     sqlx::query("UPDATE records SET created_at = created_at - make_interval(days => $1)")
@@ -4793,6 +4810,38 @@ async fn a_session_start_shows_all_the_notes_of_a_small_project_in_full() {
     let small = session_start(&fx, &memory, 300, "small").await;
     assert!(small.contains(CORRECT_HINT), "{small}");
     assert!(!small.contains("Settled 3."), "{small}");
+}
+
+#[tokio::test]
+async fn a_session_start_sets_apart_what_is_settled_in_work_that_is_not_merged_yet() {
+    let fx = fixture().await;
+    let memory = week_old_memory(&fx, 0).await;
+    let head = ChangeId("head".into());
+    fx.store.set_head(memory.id, &head, &[]).await.unwrap();
+    let open = fx.store.create_task(new_task("Labels")).await.unwrap();
+    let on = |path| vec![anchor(path, None)];
+    for (task, summary, anchors) in [
+        (memory.id, "Totals are rounded up.", on("app/greeter.py")),
+        (memory.id, "Blank labels are left out.", on("app/labels.py")),
+        (open.id, "Labels are in capitals.", vec![]),
+    ] {
+        let note = record(task, RecordKind::Decision, summary, "", anchors.clone());
+        let id = fx.store.add_record(note).await.unwrap().id;
+        let hashes = fx.packer.anchor_hashes(memory.id, &anchors).await;
+        fx.store
+            .set_anchor_hashes(id, &hashes.unwrap())
+            .await
+            .unwrap();
+    }
+    let md = session_start(&fx, &memory, 800, "apart").await;
+    let merged = section_or_empty(&md, "## Decisions & dead ends");
+    let unmerged = section_or_empty(&md, "## Settled in work that is not merged yet");
+    assert!(merged.contains("Totals are rounded up."), "{md}");
+    assert!(!merged.contains("abels are"), "{md}");
+    assert!(unmerged.contains("Blank labels are left out."), "{md}");
+    assert!(unmerged.contains("Labels are in capitals."), "{md}");
+    assert!(unmerged.contains("merged beside theirs"), "{md}");
+    assert!(!md.contains("anchor_stale"), "{md}");
 }
 
 /// Claude Code shows an agent 2,000 characters of a hook's output that is longer than 10,000.
@@ -4967,6 +5016,7 @@ async fn a_first_brief_with_only_commit_titles_says_that_nothing_is_learned_yet(
         vec![anchor("src/gone.py", None)],
     );
     fx.store.add_record(theirs).await.unwrap();
+    written_over_code_now_gone(&fx).await;
     let md = session_start(&fx, &memory, 800, "second").await;
     let shown = history_lines(&md);
     assert_eq!(shown.len(), 2, "{md}");

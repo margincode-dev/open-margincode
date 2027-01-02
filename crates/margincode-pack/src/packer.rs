@@ -12,7 +12,7 @@ use crate::assemble::{Deps, code_block, excerpt, gather, one_line, record_texts,
 use crate::budget::{Section, allocate};
 use crate::bundle::{Bundle, BundleInputs, BundleRequest, ReviewInputs};
 use crate::ledger::{collapse_sent, delivered};
-use crate::render::{CORRECT_HINT, Shown, claim_shown, fit, render, skeleton_text};
+use crate::render::{CORRECT_HINT, Shown, UNMERGED_HINT, claim_shown, fit, render, skeleton_text};
 use crate::tokens::estimate_tokens;
 
 const MAX_EXPAND_LINES: usize = 400;
@@ -161,16 +161,8 @@ const RECORDS_ABOUT: usize = 3;
 /// `UNMERGED_TOKENS`: two branches are usually open beside one's own, with two or three notes each.
 const UNMERGED: usize = 8;
 const UNMERGED_TOKENS: u32 = 900;
-/// Work that did not reach main in this time is left behind more often than on its way.
-const UNMERGED_FOR: chrono::Duration = chrono::Duration::days(14);
 /// How many of the newest records are looked through for them.
 const UNMERGED_SEARCH: usize = 200;
-/// Above those notes. In practice runs on 13 requests whose deciding note was on another open branch, agents
-/// solved none without them and 9 with them.
-const UNMERGED_HEAD: &str = "**av: settled in work that is not merged yet.** Other agents are on \
-     it now, so its code may not be in your copy and a search will not find it. Your change will be \
-     merged beside theirs: where your request leaves a detail open, do it the way they settled it, \
-     and do not build their part yourself.";
 /// How many records with a word of the request are weighed for it.
 const RECORDS_ABOUT_SEARCH: usize = 200;
 
@@ -195,7 +187,7 @@ const RECORDS_AT_HINT: &str = "Follow them unless the code or your task shows th
 const RECORDS_AT_HINT_ID: &str = "hint:supersedes";
 
 /// Bumped by any change to ranking or rendering; recorded in every receipt.
-pub const PACKER_VERSION: u32 = 27;
+pub const PACKER_VERSION: u32 = 28;
 
 pub struct Packer {
     vcs: Arc<dyn Vcs>,
@@ -779,7 +771,7 @@ impl Packer {
         let unmerged = self
             .best_first(&task.repo, &goal, unmerged, &origins, reader)
             .await;
-        let head = UNMERGED_HEAD.to_owned();
+        let head = format!("**av: settled in work that is not merged yet.** {UNMERGED_HINT}");
         let most = (UNMERGED, UNMERGED_TOKENS);
         let more = self
             .show_records(&task, reader, head, None, unmerged, most, &origins, session)
@@ -796,16 +788,12 @@ impl Packer {
         origins: &mut crate::assemble::Origins,
     ) -> Result<Vec<margincode_core::Record>> {
         let mut recs = self.store.recent_records(repo, UNMERGED_SEARCH).await?;
-        let since = chrono::Utc::now() - UNMERGED_FOR;
-        recs.retain(|r| {
-            shown_beside_work(r.kind) && !history::is_mined(&r.author_agent) && r.created_at > since
-        });
+        recs.retain(|r| shown_beside_work(r.kind));
         let ids = recs.iter().map(|r| r.id).collect();
         origins.extend(&*self.store, ids).await?;
         let reader = TaskId(uuid::Uuid::nil());
         recs.retain(|r| {
-            !origins.hidden(r, reader)
-                && (crate::assemble::awaits_its_code(r) || origins.open(r, reader))
+            !origins.hidden(r, reader) && crate::assemble::not_merged_yet(r, origins.of(r, reader))
         });
         Ok(recs)
     }

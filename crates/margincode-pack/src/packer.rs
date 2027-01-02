@@ -331,15 +331,20 @@ impl Packer {
         }
         let mut chosen = alloc.chosen;
         let mut omitted_total = alloc.omitted_total;
+        let max_chars = match whole {
+            Some(w) => {
+                w.restore(&mut chosen);
+                crate::whole::MAX_CHARS
+            }
+            None => usize::MAX,
+        };
 
         // Headings and footer are budgeted via `skeleton`; re-measure the whole and drop the lowest-ranked items if a tiny budget is still exceeded.
         let (markdown, tokens) = fit(
             &mut chosen,
             &mut omitted_total,
             budget,
-            whole
-                .as_ref()
-                .map_or(usize::MAX, |_| crate::whole::MAX_CHARS),
+            max_chars,
             req.family,
             |c, total, n| {
                 let left_out = constitution.is_some()

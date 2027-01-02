@@ -27,7 +27,8 @@ pub(crate) fn wanted(budget: u32) -> bool {
 
 pub(crate) struct Whole {
     pub(crate) shown: Shown,
-    ids: Vec<String>,
+    /// The id and the texts of each note to show.
+    kept: Vec<(String, [String; 3])>,
 }
 
 /// Marks the notes to show: newest first, each with its summary, and the newest of them in full
@@ -52,6 +53,7 @@ pub(crate) fn take(items: &mut [Item]) -> Option<Whole> {
         })
         .count();
     notes.truncate(fits);
+    let mut kept = vec![];
     for i in &mut notes {
         let more = chars(i, Tier::Full).saturating_sub(chars(i, Tier::Summary));
         if more <= left {
@@ -59,6 +61,9 @@ pub(crate) fn take(items: &mut [Item]) -> Option<Whole> {
         } else {
             i.tiers[Tier::Full as usize] = i.tiers[Tier::Summary as usize].clone();
         }
+        kept.push((i.id.clone(), i.tiers.clone()));
+        // at every tier, so that the allocator keeps room for this text and never cuts the note
+        i.tiers = std::array::from_fn(|_| i.text(Tier::Full).to_owned());
         i.required = true;
     }
     let shown = if fits == all {
@@ -66,17 +71,27 @@ pub(crate) fn take(items: &mut [Item]) -> Option<Whole> {
     } else {
         Shown::Newest
     };
-    let ids: Vec<String> = notes.iter().map(|i| i.id.clone()).collect();
-    (!ids.is_empty()).then_some(Whole { shown, ids })
+    (!kept.is_empty()).then_some(Whole { shown, kept })
 }
 
 impl Whole {
     /// The budget that holds these notes, the constitution and a little more.
     pub(crate) fn room(&self, items: &[Item], family: AgentFamily) -> u32 {
         let kept: u32 = (items.iter())
-            .filter(|i| i.section == Section::Constitution || self.ids.contains(&i.id))
+            .filter(|i| {
+                i.section == Section::Constitution || self.kept.iter().any(|(id, _)| *id == i.id)
+            })
             .map(|i| estimate_tokens(i.text(Tier::Full), family))
             .sum();
         with_margin(kept + REST_TOKENS)
+    }
+
+    /// Gives the chosen notes their own texts back: the session ledger reads them.
+    pub(crate) fn restore(self, chosen: &mut [(Item, Tier)]) {
+        for (id, tiers) in self.kept {
+            if let Some((item, tier)) = chosen.iter_mut().find(|(i, _)| i.id == id) {
+                (item.tiers, *tier) = (tiers, Tier::Full);
+            }
+        }
     }
 }

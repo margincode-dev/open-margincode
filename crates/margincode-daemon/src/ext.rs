@@ -4,7 +4,7 @@
 //!
 //! Points: `router_with` (routes), `with_extension` (typed services), `subscribe_events` (with
 //! `events_after` and `last_event_id` to catch up after a lag or a restart), `MergeGuard`,
-//! `CallerResolver` (who sent a request, told to the guard's `check_as`, and the name its agent goes by),
+//! `CallerResolver` (who sent a request, told to the guard's `check_as`, the name its agent goes by, and which names are people's),
 //! `with_mcp_tools`, `UsageSink`, `CheckpointHook`, `MemoryHook`, `put_profile`, `put_back` (a person takes a task from its agent), the constitution's reads (`constitution`,
 //! `constitution_history`) and the unguarded rule writes (`amend_constitution`, `amend_shared_constitution`,
 //! `add_convention`, `remove_convention`), and `migrate_extension` then `pool` for the
@@ -386,12 +386,32 @@ pub trait CallerResolver: Send + Sync {
         Ok(None)
     }
 
+    /// Whether `name`, who answered an agent's question, is a person: `Some(false)` never gets the
+    /// mark `a person's answer`; `Some(true)` keeps it though records or tasks carry the name, which
+    /// otherwise tell an agent's. The name of a profile stays an agent's, and so does an answer over
+    /// MCP or from an import. `None`, the default: not known, so what the store has seen decides. Say
+    /// `Some(false)` when you can not look: a mark too few is safe, one too many is not.
+    async fn is_person(&self, name: &str) -> Option<bool> {
+        let _ = name;
+        None
+    }
+
     /// Whether `caller`'s agent works on another computer than the daemon's, where the path of a
     /// task's workspace means nothing. The MCP tools then name the agent's own checkout as with
     /// `checkout: true`, and say how to make it (`av remote clone`). The default is `false`.
     fn works_elsewhere(&self, caller: &Caller) -> bool {
         let _ = caller;
         false
+    }
+}
+
+/// What the store asks about a name, answered by the extension.
+pub(crate) struct PeopleOf(pub(crate) Arc<dyn CallerResolver>);
+
+#[async_trait]
+impl margincode_core::People for PeopleOf {
+    async fn is_person(&self, name: &str) -> Option<bool> {
+        self.0.is_person(name).await
     }
 }
 

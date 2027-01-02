@@ -1475,7 +1475,9 @@ given is `agent`, a profile's name or alias, the name of a task's owner, or the 
 record (not of a review, a validation, a correction, or a record that was held or imported); or the answer came
 by MCP; or `av import` read it from a file, which could say anything. So a person who works under one name
 with their agents (`AV_AGENT`) answers under another with `--by`. Names are compared when the record is
-shown, so a name that starts to work as an agent later loses its marks. **What the mark does not prove:** av has no
+shown, so a name that starts to work as an agent later loses its marks. An extension that knows its people
+(`CallerResolver::is_person`) can say that a name is a person's though plain records or tasks carry it, or that it is
+none; a profile's name stays an agent's. **What the mark does not prove:** av has no
 identities. An agent with a shell on your computer can type `av answer` and leave the name out, or give
 another one, and its answer is then marked as yours.
 

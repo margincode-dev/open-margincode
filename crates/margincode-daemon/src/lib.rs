@@ -462,6 +462,8 @@ impl AppState {
 
     /// Finds the caller of every request behind the token; the guard is told it (`check_as`).
     pub fn with_caller_resolver(mut self, resolver: Arc<dyn ext::CallerResolver>) -> Self {
+        self.pg
+            .set_people(Arc::new(ext::PeopleOf(resolver.clone())));
         self.callers = resolver;
         self.callers_bound = true;
         self

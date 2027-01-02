@@ -561,6 +561,11 @@ pub trait IntentStore: Send + Sync {
     ) -> Result<HashMap<RecordId, crate::standing::OriginFacts>> {
         Ok(HashMap::new())
     }
+    /// Which of `ids` a person said, as far as av knows, and in which words (empty when they only
+    /// chose): an answer to a question or a correction of one (`question::from_a_person`).
+    async fn said_by_a_person(&self, _ids: &[RecordId]) -> Result<HashMap<RecordId, String>> {
+        Ok(HashMap::new())
+    }
     async fn get_record(&self, id: RecordId) -> Result<Record>;
     /// Resolves a full UUID or a unique hex prefix (>= 6 chars), as shown in context packs.
     async fn find_record(&self, id_or_prefix: &str) -> Result<Record>;

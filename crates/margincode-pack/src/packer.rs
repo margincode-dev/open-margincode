@@ -8,11 +8,13 @@ use margincode_core::{
 use margincode_index::{CodeIndex, ScopeView};
 use serde::{Deserialize, Serialize};
 
-use crate::assemble::{Deps, code_block, excerpt, gather, one_line, record_texts, short_id};
+use crate::assemble::{
+    Deps, code_block, excerpt, gather, is_marked, one_line, record_texts, short_id,
+};
 use crate::budget::{Section, allocate};
 use crate::bundle::{Bundle, BundleInputs, BundleRequest, ReviewInputs};
 use crate::ledger::{collapse_sent, delivered};
-use crate::render::{CORRECT_HINT, Shown, claim_shown, fit, render, skeleton_text};
+use crate::render::{Shown, claim_shown, correct_hint, fit, render, skeleton_text};
 use crate::tokens::estimate_tokens;
 
 const MAX_EXPAND_LINES: usize = 400;
@@ -165,7 +167,7 @@ const RECORDS_AT_HINT: &str = "Follow them unless the code or your task shows th
 const RECORDS_AT_HINT_ID: &str = "hint:supersedes";
 
 /// Bumped by any change to ranking or rendering; recorded in every receipt.
-pub const PACKER_VERSION: u32 = 27;
+pub const PACKER_VERSION: u32 = 28;
 
 pub struct Packer {
     vcs: Arc<dyn Vcs>,
@@ -309,9 +311,15 @@ impl Packer {
             matches!(i.section, Section::History | Section::Conflicts)
                 && claim_shown(i, &foreign, None)
         });
+        let answers = claims
+            && gathered.items.iter().any(|i| {
+                matches!(i.section, Section::History | Section::Conflicts)
+                    && is_marked(i.text(Tier::Full))
+            });
         let skeleton = estimate_tokens(
             &skeleton_text(
                 claims,
+                answers,
                 notes,
                 constitution.as_ref().map(|(id, _)| id.as_str()),
                 session_start,
@@ -442,6 +450,8 @@ impl Packer {
         let mut records = self.store.task_records(task.id).await?;
         // a bundle is read by the next agent or a reviewer
         records.retain(|r| !r.held());
+        let ids: Vec<margincode_core::RecordId> = records.iter().map(|r| r.id).collect();
+        let said = self.store.said_by_a_person(&ids).await?;
         let changed = if task.base_change.0.is_empty() || task.head_change.0.is_empty() {
             vec![]
         } else {
@@ -468,6 +478,7 @@ impl Packer {
             BundleInputs {
                 task: &shown,
                 records: &records,
+                said,
                 changed: &changed,
                 symbols: &symbols,
                 review,
@@ -980,6 +991,7 @@ impl Packer {
             let origins =
                 crate::assemble::Origins::load(&*self.store, [&rec], self.plain_records).await?;
             let whence = origins.whence(&rec, reader);
+            let hint = correct_hint(whence.said.is_some());
             let full = record_texts(&rec, false, false, whence).1[Tier::Full as usize].clone();
             let claim = rec.task_id != reader
                 && !self.plain_records
@@ -990,9 +1002,9 @@ impl Packer {
                 )
                 .is_none();
             return Ok(match self.superseded_line(&rec).await {
-                Some(line) if claim => format!("{CORRECT_HINT}\n{line}\n{full}"),
+                Some(line) if claim => format!("{hint}\n{line}\n{full}"),
                 Some(line) => format!("{line}\n{full}"),
-                None if claim => format!("{CORRECT_HINT}\n{full}"),
+                None if claim => format!("{hint}\n{full}"),
                 None => full,
             });
         }

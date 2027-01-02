@@ -6,8 +6,8 @@ use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use margincode_core::question::{
-    Asked, MAX_COMMENT_CHARS, MAX_OPEN_QUESTIONS, Question, QuestionState, Undo, answer_record,
-    profile_of, same_agent,
+    Asked, MAX_COMMENT_CHARS, MAX_CORRECTIONS, MAX_OPEN_QUESTIONS, Question, QuestionState, Undo,
+    answer_record, profile_of, same_agent,
 };
 use margincode_core::{hidden, private, *};
 use serde::Deserialize;
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::api::{MAX_SUPERSEDE_CHAIN, guard_supersede, rec_handle, snapshot_and_index};
+use crate::api::{guard_supersede, rec_handle, snapshot_and_index};
 use crate::error::ApiResult;
 use crate::flow::fence;
 
@@ -200,7 +200,7 @@ async fn open(State(st): State<AppState>, Query(q): Query<OpenQuery>) -> ApiResu
 pub(crate) async fn answered_question(st: &AppState, rec: &Record) -> Result<Option<Record>> {
     let mut at = rec.clone();
     // the answer and its corrections: one step more than the corrections `answer` allows
-    for _ in 0..=MAX_SUPERSEDE_CHAIN {
+    for _ in 0..=MAX_CORRECTIONS {
         if at.kind != RecordKind::Decision {
             return Ok(None);
         }
@@ -294,7 +294,7 @@ async fn answer(
             .into());
         }
         let mut corrections = 0;
-        while corrections < MAX_SUPERSEDE_CHAIN {
+        while corrections < MAX_CORRECTIONS {
             let Some(n) = live.superseded_by else { break };
             live = st.store.get_record(n).await?;
             corrections += 1;
@@ -309,9 +309,9 @@ async fn answer(
             ))
             .into());
         }
-        if corrections >= MAX_SUPERSEDE_CHAIN {
+        if corrections >= MAX_CORRECTIONS {
             return Err(AvError::IllegalState(format!(
-                "{shown}'s answer was corrected {MAX_SUPERSEDE_CHAIN} times, the most it may be; \
+                "{shown}'s answer was corrected {MAX_CORRECTIONS} times, the most it may be; \
                  record the decision on a new task"
             ))
             .into());

@@ -3,15 +3,17 @@
 use std::collections::HashMap;
 
 use margincode_core::{
-    AgentFamily, Convention, HandoffState, Record, RecordKind, Result, SymbolId, Task, TaskId,
-    Tier, Vcs,
+    AgentFamily, Convention, HandoffState, Record, RecordId, RecordKind, Result, SymbolId, Task,
+    TaskId, Tier, Vcs,
 };
 use margincode_index::IndexedSymbol;
 use serde::{Deserialize, Serialize};
 
-use crate::assemble::{one_line, push_body_line, record_texts, symbol_handle, workspace_line};
+use crate::assemble::{
+    is_marked, one_line, push_body_line, record_texts, symbol_handle, workspace_line,
+};
 use crate::budget::{Item, Section, allocate_with_shares};
-use crate::render::{CORRECT_HINT, fit, push_footer, push_section_noted};
+use crate::render::{correct_hint, fit, push_footer, push_section_noted};
 use crate::tokens::estimate_tokens;
 
 /// (group, share %, heading) in fill and render order.
@@ -172,8 +174,8 @@ fn state_items(state: &HandoffState) -> Vec<Item> {
 /// Records other than the intent (shown as the goal) and handoffs (shown as the state), without
 /// superseded ones. Decisions and dead ends rank first, newer before older. They are all
 /// `task`'s own, so no verdict applies to them, as in the task's own packs: a draft is unchecked.
-fn record_items(task: &Task, records: &[Record]) -> Vec<Item> {
-    let origins = crate::assemble::Origins::default();
+fn record_items(task: &Task, records: &[Record], said: HashMap<RecordId, String>) -> Vec<Item> {
+    let origins = crate::assemble::Origins::own(said);
     let shown: Vec<&Record> = records
         .iter()
         .filter(|r| !matches!(r.kind, RecordKind::Intent | RecordKind::Handoff))
@@ -460,6 +462,8 @@ pub(crate) struct ReviewInputs {
 pub(crate) struct BundleInputs<'a> {
     pub task: &'a Task,
     pub records: &'a [Record],
+    /// Those of `records` that a person said, in their words.
+    pub said: HashMap<RecordId, String>,
     pub changed: &'a [String],
     pub symbols: &'a [IndexedSymbol],
     /// `Some`: the review bundle.
@@ -483,7 +487,7 @@ pub(crate) async fn build(
     let state = latest_handoff(inp.records).unwrap_or_default();
     let mut items = vec![goal_item(inp.task, req.remote_checkout)];
     items.extend(state_items(&state));
-    items.extend(record_items(inp.task, inp.records));
+    items.extend(record_items(inp.task, inp.records, inp.said));
     items.extend(change_items(vcs, inp.task, inp.changed, inp.symbols).await);
     items.extend(questions_item(&state));
     let layout = match &inp.review {
@@ -496,17 +500,20 @@ pub(crate) async fn build(
         None => HANDOFF,
     };
 
-    let line = if inp.review.is_some() {
-        CLAIMS_HINT
-    } else {
-        CORRECT_HINT
+    let line = |marked: bool| match inp.review {
+        Some(_) => CLAIMS_HINT.to_owned(),
+        None => correct_hint(marked),
     };
     let shown = !inp.plain_records && items.iter().any(|i| i.group.as_deref() == Some("records"));
-    let hint = shown.then_some(line);
     let skeleton = estimate_tokens(
         &render_bundle(layout, None, &[], &[], 99_999, 99_999, 99_999),
         req.family,
-    ) + hint.map_or(0, |line| estimate_tokens(&format!("{line}\n"), req.family));
+    ) + if shown {
+        let marked = items.iter().any(|i| is_marked(i.text(Tier::Full)));
+        estimate_tokens(&format!("{}\n", line(marked)), req.family)
+    } else {
+        0
+    };
     let shares: Vec<(String, u8)> = layout
         .iter()
         .map(|(k, p, _)| ((*k).to_owned(), *p))
@@ -525,7 +532,12 @@ pub(crate) async fn build(
         req.budget_tokens,
         usize::MAX,
         req.family,
-        |c, total, n| render_bundle(layout, hint, c, &alloc.omitted, total, n, req.budget_tokens),
+        |c, total, n| {
+            let marked = c.iter().any(|(i, tier)| is_marked(i.text(*tier)));
+            let hint = shown.then(|| line(marked));
+            let hint = hint.as_deref();
+            render_bundle(layout, hint, c, &alloc.omitted, total, n, req.budget_tokens)
+        },
     );
     Ok(Bundle {
         markdown,

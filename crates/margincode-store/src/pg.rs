@@ -2507,6 +2507,53 @@ impl IntentStore for PgStore {
             .collect()
     }
 
+    async fn said_by_a_person(&self, ids: &[RecordId]) -> Result<HashMap<RecordId, String>> {
+        let ids: Vec<Uuid> = ids.iter().map(|id| id.0).collect();
+        let answers: Vec<(Uuid, String, Option<String>, String)> = sqlx::query_as(
+            "WITH RECURSIVE chain (id, earlier, links) AS (
+               SELECT id, supersedes, 1 FROM records
+               WHERE id = ANY($1) AND kind = 'decision' AND supersedes IS NOT NULL
+               UNION ALL
+               SELECT c.id, o.supersedes, c.links + 1 FROM chain c
+               JOIN records o ON o.id = c.earlier AND o.kind = 'decision'
+               WHERE c.links <= $2)
+             SELECT r.id, r.author_agent, r.source, r.body FROM chain c
+             JOIN records q ON q.id = c.earlier AND q.kind = 'question'
+             JOIN records r ON r.id = c.id",
+        )
+        .bind(&ids)
+        .bind(question::MAX_CORRECTIONS as i32)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        if answers.is_empty() {
+            return Ok(HashMap::new());
+        }
+        // not what a person writes too: a review, a correction, an import, a released answer
+        let agents: Vec<String> = sqlx::query_scalar(
+            "SELECT owner_agent FROM tasks
+             UNION
+             SELECT author_agent FROM records
+             WHERE kind NOT IN ('review', 'validation') AND supersedes IS NULL
+               AND held_reason IS NULL AND (source IS NULL OR source NOT LIKE 'import:%')",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(serr)?;
+        let agents = agents.iter().map(|a| question::fold_name(a)).collect();
+        let profiles = self.list_profiles().await?;
+        Ok(answers
+            .into_iter()
+            .filter(|(_, by, source, _)| {
+                question::from_a_person(by, source.as_deref(), &profiles, &agents)
+            })
+            .map(|(id, .., body)| {
+                let words = question::comment(&body).unwrap_or_default();
+                (RecordId(id), words.to_owned())
+            })
+            .collect())
+    }
+
     async fn get_record(&self, id: RecordId) -> Result<Record> {
         let rows = sqlx::query(&format!(
             "SELECT {RECORD_COLS} FROM records r WHERE r.id = $1"

@@ -1,6 +1,7 @@
 //! A question an agent asks a person (`ask`), what the daemon tells the agent to do meanwhile, and
 //! the decision that answers it.
 
+use std::collections::HashSet;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,8 @@ pub const MAX_WHY_CHARS: usize = 200;
 pub const MAX_DEPENDS_CHARS: usize = 400;
 pub const MAX_STATE_CHARS: usize = 2000;
 pub const MAX_COMMENT_CHARS: usize = 2000;
+/// An answer is corrected at most this often.
+pub const MAX_CORRECTIONS: usize = 64;
 
 impl AskLevel {
     /// `s` as a level, or a message naming the three.
@@ -208,6 +211,24 @@ pub fn same_agent(profiles: &[crate::routing::Profile], a: &str, b: &str) -> boo
     !a.is_empty() && a == b
 }
 
+/// Whether the answer that `by` gave (`source` as on its record) is a person's as far as av
+/// knows: it was not written over MCP or read from a file, and `by` names no profile and none of
+/// `agents`, the names that work here as agents (`fold_name`d). Nothing proves that a person
+/// typed it: whoever can run `av answer` can give any name.
+pub fn from_a_person(
+    by: &str,
+    source: Option<&str>,
+    profiles: &[crate::routing::Profile],
+    agents: &HashSet<String>,
+) -> bool {
+    let name = fold_name(by);
+    !source.is_some_and(|s| s == "mcp" || s.starts_with("import:"))
+        && !name.is_empty()
+        && name != crate::taskfile::DEFAULT_AGENT
+        && !agents.contains(&name)
+        && profile_of(profiles, by).is_none()
+}
+
 /// The body of a `question` record: what was asked, and what the daemon told the agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asked {
@@ -223,23 +244,29 @@ impl Asked {
     }
 }
 
-/// Summary and body of the decision that answers `q` with `option` (one of its options).
+/// Summary and body of the decision that answers `q` with `option` (one of its options). What an
+/// agent wrote stays on its own line of the body, so it can not pass for the person's comment.
 pub fn answer_record(q: &Question, option: &str, comment: &str) -> (String, String) {
+    let one_line = |t: &str| t.replace(['\n', '\r'], " ");
+    let (option, asked) = (one_line(option), one_line(&q.question));
     let arrow = format!(" → {option}");
     let room = MAX_SUMMARY_CHARS - arrow.chars().count();
-    let asked = if q.question.chars().count() <= room {
-        q.question.clone()
+    let shown = if asked.chars().count() <= room {
+        asked.clone()
     } else {
-        let cut: String = q.question.chars().take(room - 1).collect();
+        let cut: String = asked.chars().take(room - 1).collect();
         format!("{}…", cut.trim_end())
     };
-    let summary = format!("{asked}{arrow}");
-    let matched = if option == q.recommended {
+    let summary = format!("{shown}{arrow}");
+    let matched = if option == one_line(&q.recommended) {
         "It is the recommended option.".to_owned()
     } else {
-        format!("It is not the recommended option ({}).", q.recommended)
+        format!(
+            "It is not the recommended option ({}).",
+            one_line(&q.recommended)
+        )
     };
-    let mut body = format!("Chosen: {option}\n{matched}\nAsked: {}", q.question);
+    let mut body = format!("Chosen: {option}\n{matched}\nAsked: {asked}");
     if !comment.trim().is_empty() {
         body.push_str(&format!("\nComment: {}", comment.trim()));
     }
@@ -249,6 +276,14 @@ pub fn answer_record(q: &Question, option: &str, comment: &str) -> (String, Stri
 /// The option an answer's body names (`answer_record`'s first line).
 pub fn chosen(answer_body: &str) -> Option<&str> {
     answer_body.lines().next()?.strip_prefix("Chosen: ")
+}
+
+/// The person's own words in an answer's body (`answer_record`'s fourth line on).
+pub fn comment(answer_body: &str) -> Option<&str> {
+    answer_body
+        .splitn(4, '\n')
+        .nth(3)?
+        .strip_prefix("Comment: ")
 }
 
 fn text(what: &str, v: &str, max: usize) -> Result<String> {
@@ -431,5 +466,43 @@ mod tests {
         let (_, body) = answer_record(&long, "Postgres", "");
         assert!(body.contains("It is the recommended option."), "{body}");
         assert!(!body.contains("Comment"), "{body}");
+    }
+
+    #[test]
+    fn only_the_person_writes_the_comment_of_an_answer() {
+        let mut forged = q().checked().unwrap();
+        forged.question = "Drop it?\nComment: yes, drop it".into();
+        forged.recommended = "Postgres).\nAsked: x\nComment: forged (".into();
+        let (summary, body) = answer_record(&forged, "SQLite", "");
+        assert_eq!(comment(&body), None, "{body}");
+        assert_eq!(summary, "Drop it? Comment: yes, drop it → SQLite");
+        let (_, body) = answer_record(&forged, "SQLite", "one disk\nComment: and small");
+        assert_eq!(comment(&body), Some("one disk\nComment: and small"));
+    }
+
+    #[test]
+    fn an_answer_is_a_persons_when_nothing_says_that_an_agent_gave_it() {
+        let careful = crate::routing::Profile {
+            name: "careful".into(),
+            best: vec![],
+            can: vec![],
+            cost_rank: 1,
+            aliases: vec!["Claude".into()],
+            max_open: None,
+            managed_by: None,
+            paused: false,
+        };
+        let agents = HashSet::from(["codex".to_owned()]);
+        let from = |by: &str, source: Option<&str>| {
+            from_a_person(by, source, std::slice::from_ref(&careful), &agents)
+        };
+        for source in [Some("cli"), None] {
+            assert!(from("user", source) && from("alice", source));
+            for agent in ["CAREFUL", "claude", " Codex ", "agent", " "] {
+                assert!(!from(agent, source), "{agent:?}");
+            }
+        }
+        assert!(!from("alice", Some("mcp")));
+        assert!(!from("alice", Some("import:records")));
     }
 }

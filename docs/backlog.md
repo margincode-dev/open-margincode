@@ -7,6 +7,14 @@ the pull request that fixed it. No secrets, keys or local paths: this repository
 Each entry: the date; where (command, test, commit); what was seen, exactly; what was ruled out;
 the suspected cause, marked as a guess; the status.
 
+## 2027-01-02: who is a person is asked of the whole store at each brief that holds an answer
+
+- **Where.** `PgStore::said_by_a_person` (`crates/margincode-store/src/pg.rs`), PR 337.
+- **Seen.** In review: a brief with at least one answer to a question reads the owners of all tasks and the authors of
+  all records, to tell a person's name from an agent's. Without an answer nothing is read.
+- **Cause.** The names that work as agents are kept nowhere on their own. What it costs on a big store is not measured.
+- **Status.** Open. Measure it on a store with many records, then keep the names or index them if it shows.
+
 ## 2026-12-31: setting a file's time is refused on Windows (the waiting list)
 
 - **Where.** `cargo test -p margincode-cli --bins start` on GitHub's `windows-latest`, main at 4f5ecb6b with a change to `av start` that was not merged.

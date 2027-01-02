@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **An agent starts with all your project's notes, not the three newest.** A session with no task now begins with every
+  note agents and people wrote, in full, while they fit: about 30 notes. A bigger project gets the newest ones, and the
+  brief says how to search the rest. The line above them is new too: what a person, a reviewer or a test asked for
+  holds for the next similar case, and an earlier agent's own opinion is to be checked. The brief takes up to about
+  3,000 tokens for that, where it took 800; `--budget 500` on the hook keeps it short. Packs of a task are as before.
 - **A short note shows its reason.** A note whose first line was short was shown without its text even when there was
   room for it.
 - **`AppState::with_memory_hook`: an extension can add to what a session reads at its start.** Asked when an agent's

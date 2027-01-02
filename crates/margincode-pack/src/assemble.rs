@@ -790,7 +790,13 @@ pub(crate) async fn gather(
     }
     lead_goal_matches(query.as_deref(), &mut parts);
     if own_checkout && focus.is_none() {
-        lead_newest(&mut parts);
+        let whole = crate::whole::wanted(budget);
+        let leads = if whole {
+            usize::MAX
+        } else {
+            score::NEWEST_LEADS
+        };
+        lead_newest(&mut parts, leads);
         if budget >= score::NOTHING_KNOWN_MIN_BUDGET {
             // else half of them end in the footer, behind the task's and the code's shares
             for i in &mut parts.gathered.items {
@@ -910,10 +916,10 @@ fn lead_goal_matches(query: Option<&str>, parts: &mut Structural) {
     }
 }
 
-/// The `score::NEWEST_LEADS` newest records an agent or a person wrote lead History, newest
+/// The `leads` newest records an agent or a person wrote lead History, newest
 /// first, whatever their kind; one whose anchored code changed since sorts below the others, as
 /// a goal lead does.
-fn lead_newest(parts: &mut Structural) {
+fn lead_newest(parts: &mut Structural, leads: usize) {
     let mut newest: Vec<(DateTime<Utc>, &mut Item, f32)> = parts
         .gathered
         .items
@@ -924,7 +930,7 @@ fn lead_newest(parts: &mut Structural) {
         })
         .collect();
     newest.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
-    for (_, item, factor) in newest.into_iter().take(score::NEWEST_LEADS) {
+    for (_, item, factor) in newest.into_iter().take(leads) {
         // equal scores put the newer record first (`rec_item`)
         item.score = score::GOAL_LEAD_SCORE * factor;
         item.reason = "newest";
@@ -1453,7 +1459,10 @@ async fn gather_structural(
     // a repo's memory with no focus has no code to anchor on: what the repo learned last
     let mut recent = if own_checkout && focus.is_none() {
         d.store
-            .recent_records(repo, score::record_hit_limit(limit))
+            .recent_records(
+                repo,
+                score::record_hit_limit(limit).max(crate::whole::MAX_NOTES),
+            )
             .await?
     } else {
         vec![]

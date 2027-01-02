@@ -4,6 +4,12 @@ use crate::tokens::estimate_tokens;
 
 /// Share of the requested budget the pack may actually use (10% safety margin).
 const SAFETY_PERCENT: u64 = 90;
+
+/// The budget whose usable part is `tokens`.
+pub(crate) fn with_margin(tokens: u32) -> u32 {
+    (u64::from(tokens) * 100).div_ceil(SAFETY_PERCENT) as u32
+}
+
 const MAX_OMITTED_LINES: usize = 20;
 /// Rough cost of one omitted-handle line, used to size the reserve for the omitted list.
 const OMITTED_LINE_TOKENS: u32 = 12;

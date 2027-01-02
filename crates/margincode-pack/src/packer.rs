@@ -12,7 +12,7 @@ use crate::assemble::{Deps, code_block, excerpt, gather, one_line, record_texts,
 use crate::budget::{Section, allocate};
 use crate::bundle::{Bundle, BundleInputs, BundleRequest, ReviewInputs};
 use crate::ledger::{collapse_sent, delivered};
-use crate::render::{CORRECT_HINT, claim_shown, fit, render, skeleton_text};
+use crate::render::{CORRECT_HINT, Shown, claim_shown, fit, render, skeleton_text};
 use crate::tokens::estimate_tokens;
 
 const MAX_EXPAND_LINES: usize = 400;
@@ -165,7 +165,7 @@ const RECORDS_AT_HINT: &str = "Follow them unless the code or your task shows th
 const RECORDS_AT_HINT_ID: &str = "hint:supersedes";
 
 /// Bumped by any change to ranking or rendering; recorded in every receipt.
-pub const PACKER_VERSION: u32 = 26;
+pub const PACKER_VERSION: u32 = 27;
 
 pub struct Packer {
     vcs: Arc<dyn Vcs>,
@@ -292,6 +292,12 @@ impl Packer {
             collapse_sent(&mut gathered.items, &sent);
         }
         let constitution = titles(&gathered.items);
+        let whole = if session_start && crate::whole::wanted(req.budget_tokens) {
+            crate::whole::take(&mut gathered.items)
+        } else {
+            None
+        };
+        let notes = whole.as_ref().map_or(Shown::Chosen, |w| w.shown);
 
         let mut foreign = std::mem::take(&mut gathered.foreign);
         if self.plain_records {
@@ -306,16 +312,19 @@ impl Packer {
         let skeleton = estimate_tokens(
             &skeleton_text(
                 claims,
+                notes,
                 constitution.as_ref().map(|(id, _)| id.as_str()),
                 session_start,
             ),
             req.family,
         );
-        let mut alloc = allocate(
-            gathered.items,
-            req.budget_tokens.saturating_sub(skeleton),
-            req.family,
-        );
+        let budget = match &whole {
+            Some(w) => req
+                .budget_tokens
+                .max(skeleton + w.room(&gathered.items, req.family)),
+            None => req.budget_tokens,
+        };
+        let mut alloc = allocate(gathered.items, budget.saturating_sub(skeleton), req.family);
         // a constitution left out is named by its own footer line, not in the omitted list
         if let Some((_, handle)) = &constitution {
             alloc.omitted.retain(|line| line != handle);
@@ -327,7 +336,10 @@ impl Packer {
         let (markdown, tokens) = fit(
             &mut chosen,
             &mut omitted_total,
-            req.budget_tokens,
+            budget,
+            whole
+                .as_ref()
+                .map_or(usize::MAX, |_| crate::whole::MAX_CHARS),
             req.family,
             |c, total, n| {
                 let left_out = constitution.is_some()
@@ -335,6 +347,7 @@ impl Packer {
                 render(
                     c,
                     &foreign,
+                    notes,
                     &alloc.omitted,
                     if left_out {
                         total.saturating_sub(1)
@@ -342,7 +355,7 @@ impl Packer {
                         total
                     },
                     n,
-                    req.budget_tokens,
+                    budget,
                     req.map && task.pack_mode == PackMode::Full && !session_start,
                     not_shown.as_deref().filter(|_| left_out),
                     session_start,
@@ -360,7 +373,7 @@ impl Packer {
             session: req.session.clone().unwrap_or_default(),
             head_change: task.head_change.clone(),
             packer_version: PACKER_VERSION,
-            budget: req.budget_tokens,
+            budget,
             tokens,
             items: chosen
                 .iter()

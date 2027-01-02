@@ -523,6 +523,7 @@ pub(crate) async fn build(
         &mut chosen,
         &mut omitted_total,
         req.budget_tokens,
+        usize::MAX,
         req.family,
         |c, total, n| render_bundle(layout, hint, c, &alloc.omitted, total, n, req.budget_tokens),
     );

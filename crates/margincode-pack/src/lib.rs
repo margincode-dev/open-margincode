@@ -11,6 +11,7 @@ mod relevance;
 mod render;
 mod score;
 mod tokens;
+mod whole;
 
 #[doc(hidden)]
 pub use assemble::reads_as_structure;

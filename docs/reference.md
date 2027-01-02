@@ -154,7 +154,7 @@ av repo add myrepo /import/myrepo                              # path inside the
 | Agents from other vendors share it | yes: an MCP server for any client; hooks for Claude Code, Codex, Grok Build, Cursor, Gemini CLI and Antigravity, a hooks plugin for OpenCode and Hermes Agent | `CLAUDE.md` can be an `AGENTS.md` other agents read; auto memory is Claude Code's and machine-local | yes, by search: Claude Code, Codex, Cursor, OpenCode and more; at session start each agent gets its own notes unless `CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES` is on | yes: `bd setup` for Codex, Claude, Cursor and more | records Claude Code, Codex, Cursor and more; resuming in another agent not stated | yes, if each agent is told to read it |
 | Notes anchored to code | yes: a path or `path:Symbol`, marked when that code changes | rules scoped by path glob; auto memory not stated | to files: a file's notes are shown before it is read, while it has not changed since the newest one; with line anchors turned on (off by default) a note also says at which line its code is now, or `(code changed since)` | not stated | to commits, by a trailer | no |
 | A wrong note is corrected or retired | yes: `av record --supersedes` | you or Claude edit or delete the files | a person deletes it in the viewer; with `CLAUDE_MEM_MEMORY_SUPERSEDE` on (off by default) a model marks replaced notes and keeps them out of the brief | `bd close`, `bd update`, a `supersedes` link | not stated | edit the file |
-| Brief cut to a token budget, no model call | yes: 800 tokens by default, deterministic | first 200 lines or 25 KB of `MEMORY.md`; Claude writes auto memory | at session start the newest 50 observations by default, a count and not a token budget; a model writes them during the work | `bd prime`; no token budget stated | not stated | no: the agent reads the whole file |
+| Brief cut to a token budget, no model call | yes: 800 tokens by default, up to about 3,000 at a session start with no task, deterministic | first 200 lines or 25 KB of `MEMORY.md`; Claude writes auto memory | at session start the newest 50 observations by default, a count and not a token budget; a model writes them during the work | `bd prime`; no token budget stated | not stated | no: the agent reads the whole file |
 | Works with no daemon or server | **no**: a daemon with its own Postgres | yes: plain files, built in | no: a local HTTP worker and SQLite | yes: Dolt runs in-process (a server mode exists) | hooks and git; no daemon mentioned | yes |
 | Setup | install script, `npx margincode@latest install`, Homebrew or cargo-binstall, then `av init` per repo (or Docker for the daemon) | none, built in | `npx claude-mem install` | `brew install beads`, then `bd init` | `brew install --cask entireio/tap/entire`, then `entire enable` | none |
 | Changes how you use git | no for memory, which works in your own checkout; **yes** if you use tasks: each has its own workspace, and a merge moves Margincode's `main`, not your checkout | `CLAUDE.md` is a file in the repo, shared through source control; auto memory lives outside it | not stated | `bd init` writes `AGENTS.md`; `--stealth` turns off its git hooks; syncs over `refs/dolt/data` on your remote | git hooks, a commit trailer, checkpoint refs pushed with your code; no commits on your branch | a file in the repo |
@@ -1453,6 +1453,12 @@ with `av record --supersedes rec:…` ``. `av expand` of another task's decision
 pack's line, before the `superseded by` line when there is one. The pre-read hook's answer ends with its
 own shorter advice once per session.
 
+The memory pack of a session with no task has a longer line (packer version 27, `render::WHOLE_HINT`). It starts
+with ``Everything settled in earlier work on this project.``, or ``The newest of what was settled …`` when they do not
+all fit. It then tells two kinds of note apart. What a person, a reviewer or a test asked for is how things
+are wanted here, for the nearest similar case too. An earlier agent's own opinion is advice, to be checked against
+the code. In our tests agents saw the right note under the short line and set it aside as made for another function.
+
 A record cannot pass for the pack around it. A line of its body that reads as the pack's own
 structure (a `#` heading, a rule of three or more `-`, a line starting `tokens:` or `omitted `,
 a record item such as `- rec:0badc0de decision: …` or an `anchors:` line, a code fence ```` ``` ````
@@ -2373,9 +2379,13 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   takes), superseded ones left out and hidden or disputed ones as in a task's pack. A commit's note is
   one of them only when the commit undid another one (which did not come back) or its message says
   why, and a file it is about is still in the project; `av search` finds the others. With none of all
-  these the pack says `Nothing learned yet` and names `av search`. The 3 newest
-  an agent or a person wrote come first, whatever their kind (not mined notes, imports, rule-file
-  notes or drafts, nor a disputed record or one of abandoned or reverted work), and when the list
+  these the pack says `Nothing learned yet` and names `av search`. What
+  agents and people wrote comes first, newest first, whatever its kind (not mined notes, imports, rule-file
+  notes or drafts, nor a disputed record or one of abandoned or reverted work). With a budget of 600 to 2,500
+  tokens all of it is shown, in full while it fits, past that budget when it must: at most 7,200 characters of notes and
+  constitution and 9,300 for the pack, because Claude Code shows an agent only the start of a hook's output
+  over 10,000. Of more notes the newest come, some with their first line only. With another budget the pack keeps to
+  it, and the 3 newest lead. And when the list
   of what did not fit is cut, its last line names `av search`. While agents and people have written
   no more than 3, up to 6 lines from the import follow those, in this order: at most 2 commits that
   undid another one (not when it came back), commits whose message says why, with that sentence

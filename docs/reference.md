@@ -1479,10 +1479,6 @@ shown, so a name that starts to work as an agent later loses its marks. **What t
 identities. An agent with a shell on your computer can type `av answer` and leave the name out, or give
 another one, and its answer is then marked as yours.
 
-Whether such an answer is there or not, the line above the notes of a session's start says that an unmarked note about a
-person's wish has no proof: the agent looks for anything in the code, its data, examples and tests that says otherwise before
-it follows one, and leaves the note out if it finds it.
-
 A record cannot pass for the pack around it. A line of its body that reads as the pack's own
 structure (a `#` heading, a rule of three or more `-`, a line starting `tokens:` or `omitted `,
 a record item such as `- rec:0badc0de decision: …` or an `anchors:` line, a code fence ```` ``` ````
@@ -2408,7 +2404,7 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   these the pack says `Nothing learned yet` and names `av search`. What
   agents and people wrote comes first, newest first, whatever its kind (not mined notes, imports, rule-file
   notes or drafts, nor a disputed record or one of abandoned or reverted work). With the default budget of 800
-  tokens all of it is shown, in full while it fits, past that budget when it must: at most 6,680 characters of notes and
+  tokens all of it is shown, in full while it fits, past that budget when it must: at most 6,900 characters of notes and
   constitution and 8,400 for the pack, because Claude Code shows an agent only the start of a hook's output
   over 10,000, and other lines follow the pack there. Of more notes the newest come, some with their first line only. With another budget the pack keeps to
   it, and the 3 newest lead. And when the list

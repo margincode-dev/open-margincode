@@ -189,7 +189,7 @@ const RECORDS_AT_HINT: &str = "Follow them unless the code or your task shows th
 const RECORDS_AT_HINT_ID: &str = "hint:supersedes";
 
 /// Bumped by any change to ranking or rendering; recorded in every receipt.
-pub const PACKER_VERSION: u32 = 29;
+pub const PACKER_VERSION: u32 = 30;
 
 pub struct Packer {
     vcs: Arc<dyn Vcs>,
@@ -327,6 +327,8 @@ impl Packer {
         if self.plain_records {
             foreign.clear();
         }
+        let mut disputed = std::mem::take(&mut gathered.disputed);
+        disputed.retain(|id| foreign.contains(id));
         // Room for the correction line is kept only when `render` may print it (another task's record shown as more than a
         // back-reference). Tiers are not chosen yet, so a record later left out still keeps ~40 tokens: accepted, the cost must be known first.
         let claims = gathered.items.iter().any(|i| {
@@ -338,10 +340,12 @@ impl Packer {
                 matches!(i.section, Section::History | Section::Conflicts)
                     && is_marked(i.text(Tier::Full))
             });
+        let disputes = (gathered.items.iter()).any(|i| claim_shown(i, &disputed, None));
         let skeleton = estimate_tokens(
             &skeleton_text(
                 claims,
                 answers,
+                disputes,
                 notes,
                 constitution.as_ref().map(|(id, _)| id.as_str()),
                 session_start,
@@ -382,6 +386,7 @@ impl Packer {
                 render(
                     c,
                     &foreign,
+                    &disputed,
                     notes,
                     &alloc.omitted,
                     if left_out {

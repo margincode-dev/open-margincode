@@ -1482,11 +1482,16 @@ identities. An agent with a shell on your computer can type `av answer` and leav
 another one, and its answer is then marked as yours.
 
 What is settled in work that is not merged yet has its own section in that pack, `Settled in work that is not merged
-yet` (packer version 29), below the other records, and up to 8 of these notes are sure of their place in it. A note
+yet` (packer version 29; the line above it is newer, version 30), below the other records, and up to 8 of these notes are sure of their place in it.
+That line tells the agent that what these notes settle holds for what it writes too, and to work one example through
+the code before it builds on what a note says the code does. A note
 counts as such for 14 days after it was written, when its task is still under way, or when main did not have the code it
 is anchored on and has not got it since. A search of the code cannot find such work, and a notes file committed with it
 cannot show it. Such a note's line ends with `(its code is not on main yet)` instead of `(anchor_stale)`. Not told apart,
 and shown among the others: a note written without a task about a change to code that main already has.
+
+Where a note marked `(disputed: …)` is shown among the other records, the line above them says what the mark means:
+``One marked `disputed` was checked against the code and found wrong there.`` With none shown, the line leaves it out.
 
 A record cannot pass for the pack around it. A line of its body that reads as the pack's own
 structure (a `#` heading, a rule of three or more `-`, a line starting `tokens:` or `omitted `,
@@ -2169,10 +2174,10 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   task's merge was reverted (or a decision of abandoned work) when no review has agreed on a
   `confirmed`, `disputed` or `outdated` verdict for it since (a rejected or retracted verdict
   does not count), 2 when its anchored code on `main` differs from what it was recorded against
-  (or what its verdict in effect saw), 2 when another live record of its kind
+  (or what its verdict in effect saw, its `read` entries included), 2 when another live record of its kind
   shares an anchor, up to 2 for the packs of the last 30 days that showed it, 1 when it never
   had a verdict, ties by id. A record waits behind every record that does not wait, in two
-  cases. Judged: it has a verdict in effect, its anchored code is what
+  cases. Judged: it has a verdict in effect, its anchored code and what the verdict read are what
   that verdict saw when its run started (a record with no anchors always waits) and its
   task's merge was not reverted, nor, for a decision, its work abandoned, since (a merged task
   has not failed). Declined: a review run that finished (`done`), started after the record's
@@ -2224,7 +2229,8 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
 - `POST /v1/dreams/{id}/verdicts` `{verdicts: [{record, verdict, reason?, canonical?,
   evidence}]}` answers per item `accepted` or `why` it was refused; a refused item writes
   nothing. The record must be on the run's list. Evidence entries are `{code: path, quote}`,
-  `{record: id, quote}`, `{rule: handle, quote}` and `{event: id}`; a quote has at
+  `{record: id, quote}`, `{rule: handle, quote}`, `{event: id}` and, for a `confirmed` or a
+  `disputed` only, `{read: path}` or `{read: "path:name"}` (below); a quote has at
   least 12 characters that are not white space and must be found word for word in the file at
   the run's own commit, in the record's summary or body, or in the title
   or text of the rule (`art:N`, `org:N`, `conv:<id>`) as it is in force now. A `code` entry may
@@ -2233,6 +2239,14 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   counts only in a run started with `rules` and in a person's review; elsewhere it is refused
   as an unknown entry. Only the fields named here are stored, and key-shaped strings in a quote
   are replaced as in a command's output.
+- **What a verdict rests on.** A `read` entry names a function, a class, a constant (`path:name`,
+  `path:Class.method` for a method) or a whole file (`path`: a document, a data file) that the
+  verdict rests on beside its quotes. The daemon looks it up at the run's commit and stores it
+  with the hash of that code (`{read, hash}`); a `hash` the client sends is ignored, and a name
+  or a file that is not there is refused. A name in a file that av does not parse stands for the
+  whole file, as an anchor's does. For each `code` quote the daemon adds the entry
+  itself: the smallest function or class that holds the quote, else the file. A verdict keeps at most 20, those
+  included. A `read` entry is no quote: the verdict still needs the one the table asks for.
 
 | Verdict | Needs | Effect once a second look agrees |
 |---|---|---|
@@ -2320,6 +2334,15 @@ accepted; `av convention list` ends a promoted one with `(from vd:…)`.
 - **Taking it back.** `POST /v1/verdicts/{id}/retract` `{by}` writes a `retracted` row that names
   the verdict, whatever its state; `POST /v1/dreams/{id}/undo` `{by}` retracts everything a
   review run wrote. Packs are then what they were before, byte for byte.
+- **A dispute ends with the code it rests on.** When `main` moves (a merge, a revert, an undo, or
+  commits from a remote or a checkout), the daemon looks at the `disputed` verdicts in effect that rest on a changed file: the code
+  the record is anchored on and the verdict's `read` entries. When that code is no longer what the verdict saw, the daemon takes
+  the verdict back as `av`, with the reason `the code it rests on changed`. The record is shown without the mark,
+  and a later run may judge it again. A change elsewhere leaves the verdict as it is, so does
+  age, and so does a file that only moved. This holds also for a verdict a person accepted. A
+  verdict an older daemon stored without hashes stays. A failure here is logged and never stops
+  the merge. A `confirmed` is not taken back: when its code changes, `read` entries
+  included, its record no longer waits on the next run's list.
 - `POST /v1/dreams/{id}/finish` ends a run (`{failed: true}` to say it failed). `left_out`
   (`[{record, reason}]`, `[{verdict, reason}]` in a verify run, optional) is what the agent
   left out and why; the run keeps the entries that name one of its items it did not judge and
@@ -2342,12 +2365,13 @@ accepted; `av convention list` ends a promoted one with `(from vd:…)`.
   as they are. Once the record is released they show what was written; `av export` and
   `av held` read the stored text. Search and
   a task's records still list a hidden record, with `verdict: {kind, reason, handle}`. The feed
-  gets `dream:started`, `dream:finished` and `verdict` (with its state).
+  gets `dream:started`, `dream:finished` and `verdict` (with its state, and the `reason` when the
+  daemon took it back).
 - An extension's `MergeGuard` is asked before a review is written (`Guarded::MemoryWrite` with
   `MemoryAction::VerdictReview`, and with `Supersede` before a record supersedes another,
   `answer: true` when it is a person's answer to a question); its
   refusal is `422` and the verdict stays proposed. It is asked the same way before a verdict
-  is taken back (`MemoryAction::VerdictRetract`, with the verdict's author, its state and who
+  is taken back by a caller, not when the daemon ends a dispute itself (`MemoryAction::VerdictRetract`, with the verdict's author, its state and who
   reviewed it; an undo asks for each verdict of the run before it writes any) and before a run
   ends (`MemoryAction::DreamEnd`: `finish` and `undo`); and whether the caller may act as the
   run's agent (`Guarded::ActAs`) before a run starts and before its verdicts are written.

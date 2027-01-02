@@ -1266,6 +1266,8 @@ pub fn verdict_text(r: &Value) -> String {
             out.push_str(&format!("evidence: {rule}: {}\n", s(&e["quote"])));
         } else if !e["event"].is_null() {
             out.push_str(&format!("evidence: event {}\n", e["event"]));
+        } else if let Some(read) = e["read"].as_str() {
+            out.push_str(&format!("read: {read}\n"));
         }
     }
     if let Some(d) = v["dream_id"].as_str() {
@@ -1380,21 +1382,21 @@ mod tests {
         );
     }
 
-    /// DREAM.md as it is since it says how to write a quote in JSON and fix a file that is not JSON
-    /// (before: `415f86f8…`): every run is handed it byte for byte, then `ITEMS` and the sections it
+    /// DREAM.md as it is since a verdict names the code it read and a person's wish is left out
+    /// (before: `1293656a…`): every run is handed it byte for byte, then `ITEMS` and the sections it
     /// asked for.
     #[test]
     fn every_run_is_handed_dream_md_as_it_was_then_its_sections() {
         assert_eq!(
             sha_hex(INSTRUCTIONS),
-            "1293656a98eb874de92851495a0864bda4d24c64102db0e245981653750d891b"
+            "55920fc25b59d5121931053c7197b076bc09a14be5119382a4c3a5912d0fd5a7"
         );
         let plain = instructions(false, false, false);
         assert_eq!(plain, format!("{INSTRUCTIONS}{ITEMS}"));
         // the bench's conflict check pins it too (`margincode_bench::conflict::PLAIN_SHA`)
         assert_eq!(
             sha_hex(&plain),
-            "78e3bd9900e23bf8d664eaa7250399d3319894ac7bea0de4cd2c6642c09671b7"
+            "9c811b97cdaef804e5ba69e76cb362220b3f564c0b5b5ad667015a2944697168"
         );
         let promote = instructions(true, false, false);
         assert!(promote.starts_with(&plain), "DREAM.md's own text is kept");
@@ -1514,8 +1516,10 @@ mod tests {
         );
         assert!(verdict_line(&v("proposed")).ends_with("against art:2 (waits for a person)"));
         let shown = verdict_text(&json!({"verdict": {"evidence": [
-            {"rule": "art:2", "quote": "No request body is ever written to a log."}]},
+            {"rule": "art:2", "quote": "No request body is ever written to a log."},
+            {"read": "app/log.py:write", "hash": "00"}]},
             "record": {}}));
+        assert!(shown.contains("\nread: app/log.py:write\n"), "{shown}");
         assert!(
             shown.contains("evidence: art:2: No request body is ever written to a log."),
             "{shown}"

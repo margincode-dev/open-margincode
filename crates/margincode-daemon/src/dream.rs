@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::error::ApiResult;
+use crate::reads;
 
 const WORKLIST_DEFAULT: usize = 20;
 const WORKLIST_MAX: usize = 50;
@@ -242,16 +243,21 @@ async fn worklist(
         let failed = c
             .failed_at
             .is_some_and(|failed| c.judged_at.is_none_or(|judged| failed > judged));
-        let now = st
-            .packer
-            .anchor_hashes_on_main(repo, trunk, &rec.anchors)
-            .await;
+        let anchors = st
+            .pg
+            .moved_since(repo, rec.created_at, rec.anchors.clone())
+            .await?;
+        let now = st.packer.anchor_hashes_on_main(repo, trunk, &anchors).await;
         let mut changed = changed_since(
             verdict.map(|v| v.anchor_hashes.as_slice()),
             c.seen_hashes.as_deref(),
             &rec.anchor_hashes,
             &now,
         );
+        if let (false, Some(v)) = (changed, verdict) {
+            let v = st.pg.get_verdict(v.id).await?;
+            changed = reads::changed(st, repo, trunk, &v).await?;
+        }
         if hidden(c) && !now.is_empty() {
             changed |= c.seen_hashes.is_none()
                 && verdict.is_some_and(|v| v.anchor_hashes.len() != now.len());
@@ -585,9 +591,10 @@ enum Cited {
     Record(RecordId),
     Rule(ConventionId),
     Event,
+    Read,
 }
 
-fn quoted(text: &str, quote: &str) -> bool {
+pub(crate) fn quoted(text: &str, quote: &str) -> bool {
     let norm = |s: &str| s.replace("\r\n", "\n");
     norm(text).contains(norm(quote).trim_matches('\n'))
 }
@@ -596,7 +603,8 @@ fn quoted(text: &str, quote: &str) -> bool {
 /// file at `commit`, the one judged by, and an entry that names a commit names that one.
 /// `{record: id, quote}`: in that record's summary or body, a record of this repository. `{rule:
 /// handle, quote}`: in the title or text of that rule as it is in force (`art:N`, `org:N`,
-/// `conv:<id>`). `{event: id}`: an event of the task `judged` is on. The refusal says what was not
+/// `conv:<id>`). `{event: id}`: an event of the task `judged` is on. `{read: "path:name"}`, with
+/// `reads`: code at `commit`, stored with its hash (`reads::entry`). The refusal says what was not
 /// found; nothing is corrected or matched loosely. Answers what it cites and the entry to store:
 /// what was checked and nothing else the caller sent, key-shaped strings in the quote blanked.
 async fn check_evidence(
@@ -606,6 +614,7 @@ async fn check_evidence(
     judged: &Record,
     e: &Value,
     rules: bool,
+    reads: bool,
 ) -> std::result::Result<(Cited, Value), String> {
     let quote = || -> std::result::Result<&str, String> {
         let q = e["quote"].as_str().unwrap_or("");
@@ -686,6 +695,13 @@ async fn check_evidence(
             Err(e) => Err(e.to_string()),
         };
     }
+    if let Some(named) = e["read"].as_str() {
+        if !reads {
+            return Err("only a confirmed or disputed verdict has `read` entries".into());
+        }
+        let entry = reads::entry(st, repo, commit, named).await?;
+        return Ok((Cited::Read, entry));
+    }
     Err(if rules {
         "an evidence entry is {code, quote}, {record, quote}, {rule, quote} or {event}"
     } else {
@@ -694,7 +710,8 @@ async fn check_evidence(
     .into())
 }
 
-/// `check_evidence` for each entry: what they cite, and the evidence to store.
+/// `check_evidence` for each entry: what they cite, and the evidence to store. With `reads` that
+/// ends with a `read` entry for the code each `code` quote is in; none is stored twice.
 async fn check_all(
     st: &AppState,
     repo: &str,
@@ -702,15 +719,38 @@ async fn check_all(
     judged: &Record,
     evidence: &[Value],
     rules: bool,
+    reads: bool,
 ) -> std::result::Result<(Vec<Cited>, Value), String> {
     let mut cited = Vec::with_capacity(evidence.len());
     let mut stored = Vec::with_capacity(evidence.len());
     for (i, e) in evidence.iter().enumerate() {
-        let (what, entry) = check_evidence(st, repo, commit, judged, e, rules)
+        let (what, entry) = check_evidence(st, repo, commit, judged, e, rules, reads)
             .await
             .map_err(|why| format!("evidence[{i}]: {why}"))?;
+        if !matches!(what, Cited::Read) || !stored.contains(&entry) {
+            stored.push(entry);
+        }
         cited.push(what);
-        stored.push(entry);
+    }
+    if reads {
+        for e in evidence {
+            let (Some(path), Some(quote)) = (e["code"].as_str(), e["quote"].as_str()) else {
+                continue;
+            };
+            let bytes = st.vcs.read_file(repo, commit, path).await;
+            let entry = reads::holding(path, &bytes.map_err(|e| e.to_string())?, quote);
+            if !stored.contains(&entry) {
+                stored.push(entry);
+            }
+        }
+        let kept = stored.iter().filter(|e| e["read"].is_string()).count();
+        if kept > reads::READS_MAX {
+            return Err(format!(
+                "{kept} pieces of code read, those its quotes are in included; at most {}: name \
+                 those the verdict rests on",
+                reads::READS_MAX
+            ));
+        }
     }
     Ok((cited, Value::Array(stored)))
 }
@@ -819,7 +859,8 @@ async fn propose_one(
     }
     let evidence = item["evidence"].as_array().cloned().unwrap_or_default();
     let (commit, rules) = (dream_commit(d), asked_for_rules(d));
-    let (cited, evidence) = check_all(st, &d.repo, &commit, &rec, &evidence, rules).await?;
+    let reads = matches!(kind, Some(VerdictKind::Confirmed | VerdictKind::Disputed));
+    let (cited, evidence) = check_all(st, &d.repo, &commit, &rec, &evidence, rules, reads).await?;
     let has_code = cited.iter().any(|c| matches!(c, Cited::Code));
     let has_event = cited.iter().any(|c| matches!(c, Cited::Event));
     let cites = |id: RecordId| {
@@ -1245,7 +1286,7 @@ async fn review(
         None => st.vcs.trunk(&repo).await?,
     };
     let by_a_name = b.dream.is_none();
-    let (_, evidence) = check_all(&st, &repo, &commit, &rec, &b.evidence, by_a_name)
+    let (_, evidence) = check_all(&st, &repo, &commit, &rec, &b.evidence, by_a_name, false)
         .await
         .map_err(AvError::Invalid)?;
     if v.state != "proposed" {
@@ -1409,11 +1450,13 @@ async fn may_end(st: &AppState, d: &Dream, status: &str, by: &str) -> Result<()>
         .map_err(|reason| AvError::IllegalState(format!("cannot {verb} dream {}: {reason}", d.id)))
 }
 
-async fn retract_one(
+/// `reason`: what the retraction keeps of why, empty when `by` gave none.
+pub(crate) async fn retract_one(
     st: &AppState,
     repo: &str,
     v: &VerdictRow,
     by: &str,
+    reason: &str,
     dream: Option<Uuid>,
 ) -> Result<VerdictRow> {
     let row = st
@@ -1421,7 +1464,7 @@ async fn retract_one(
         .insert_verdict(NewVerdict {
             record: v.record_id,
             verdict: "retracted",
-            reason: "",
+            reason,
             canonical: None,
             retracts: Some(v.id),
             evidence: json!([]),
@@ -1437,7 +1480,7 @@ async fn retract_one(
         repo,
         "verdict",
         json!({"verdict": v.id, "record": v.record_id, "kind": v.verdict,
-               "state": "retracted", "by": by}),
+               "state": "retracted", "by": by, "reason": reason}),
     )
     .await;
     Ok(row)
@@ -1458,7 +1501,7 @@ async fn retract(
     let rec = st.store.get_record(v.record_id).await?;
     let repo = repo_of(&st, &rec).await?;
     may_retract(&st, &repo, &v, &rec, b.by.trim(), None).await?;
-    retract_one(&st, &repo, &v, b.by.trim(), None).await?;
+    retract_one(&st, &repo, &v, b.by.trim(), "", None).await?;
     Ok(Json(
         json!({"verdict": verdict_json(&st.pg.get_verdict(v.id).await?)}),
     ))
@@ -1621,7 +1664,7 @@ async fn undo(
     let mut retracted = 0;
     for v in taken {
         // a verdict retracted by hand since the list was read is already taken back
-        match retract_one(&st, &d.repo, &v, by, Some(d.id)).await {
+        match retract_one(&st, &d.repo, &v, by, "", Some(d.id)).await {
             Ok(_) => retracted += 1,
             Err(AvError::Conflict(_)) => {}
             Err(e) => return Err(e.into()),

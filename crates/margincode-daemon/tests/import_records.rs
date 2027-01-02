@@ -123,8 +123,13 @@ async fn notes_arrive_on_another_computer_as_they_were() {
         note("hello never pads names"),
     )
     .await;
-    agreed(&a, verdict(&wrong, "disputed", "the greeter pads")).await;
+    let mut disputed = verdict(&wrong, "disputed", "the greeter pads");
+    let hash = margincode_pack::code_hash(b"def format_name(n):");
+    disputed.evidence = json!([{"code": "app/greeter.py", "quote": "return format_name(name)"},
+                               {"read": "app/util.py:format_name", "hash": hash}]);
+    agreed(&a, disputed).await;
     let file = exported(&a, "demo").await;
+    assert!(file.to_string().contains(&hash));
     let theirs = records(&file);
 
     let r = import(&b, &file).await;

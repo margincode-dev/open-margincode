@@ -260,15 +260,28 @@ async fn catch_up(
     // also those that a stopped import, or a reindex still running, has not made
     st.index.link_scope(repo, "main").await?;
     crate::memory::settle(st, repo, from, main, &changed).await?;
-    if let Some(from) = from {
-        note_moves(st, repo, from, main).await;
-    }
+    main_moved(st, repo, from, main, &changed).await;
     st.index.set_scope_change(repo, "main", main).await
+}
+
+/// What follows from a move of main once its index holds `to`, where the files `changed` differ:
+/// moved files are kept, and a dispute that rests on code that changed is taken back.
+pub(crate) async fn main_moved(
+    st: &AppState,
+    repo: &str,
+    from: Option<&ChangeId>,
+    to: &ChangeId,
+    changed: &[String],
+) {
+    if let Some(from) = from {
+        note_moves(st, repo, from, to).await;
+    }
+    crate::reads::drop_disputes(st, repo, to, changed).await;
 }
 
 /// Keeps which files moved between two mains, so that a file read at its new place shows the
 /// records of its old one. A failure is logged: main has moved, and only those records are missed.
-pub(crate) async fn note_moves(st: &AppState, repo: &str, from: &ChangeId, to: &ChangeId) {
+async fn note_moves(st: &AppState, repo: &str, from: &ChangeId, to: &ChangeId) {
     let kept = match st.vcs.renames(repo, from, to).await {
         Ok(moves) if moves.is_empty() => Ok(()),
         Ok(moves) => st.pg.add_moves(repo, to, &moves).await,

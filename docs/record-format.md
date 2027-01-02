@@ -60,7 +60,7 @@ a file of the repository, word for word as it was at the dream's commit (an olde
 replaced in it, but not in older rows), so the export applies the checks a record's text has to
 each `quote`: `<private>` spans become `[private]` and key-shaped strings
 are replaced by `[removed: looks like ...]` (not when the secret check is off). Only `quote` is
-cleaned: an evidence entry's other keys (`code`, `commit`, `record`, `rule`, `event`) are
+cleaned: an evidence entry's other keys (`code`, `commit`, `record`, `rule`, `event`, `read`, `hash`) are
 exported as stored.
 
 ## The file
@@ -158,7 +158,7 @@ a person makes it take effect.
 | `against` | For `conflict`: the rule it names (`org:N`, `art:N` or `conv:ID`); absent otherwise. |
 | `holds` | For `suspect`: `true` when it held its record for a person; absent otherwise. |
 | `anchor_hashes` | The hashes of the record's anchored code that it was judged against: per anchor, in the same order, SHA-256 (hex) or `null`. |
-| `evidence` | What it cites: `{code, quote}` (a file of the repository, an older verdict's may name its `commit`), `{record, quote}`, `{rule, quote}` or `{event}` entries; each `quote` with `<private>` spans and key-shaped strings removed (see above). |
+| `evidence` | What it cites: `{code, quote}` (a file of the repository, an older verdict's may name its `commit`), `{record, quote}`, `{rule, quote}`, `{event}` or `{read, hash}` entries (`read`: `path` or `path:name`, code the verdict rests on; `hash`: SHA-256 (hex) of it when the verdict was given); each `quote` with `<private>` spans and key-shaped strings removed (see above). |
 | `reviews` | Its reviews, oldest first (the newest decides its state): `reviewer`, `agree`, `created_at`, `dream` (the verify run, or `null` for a person) and `evidence`. |
 
 A record is hidden from packs while its verdict in effect is `duplicate` or `outdated`, and

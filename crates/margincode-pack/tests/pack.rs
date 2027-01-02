@@ -4845,8 +4845,99 @@ async fn a_session_start_sets_apart_what_is_settled_in_work_that_is_not_merged_y
     assert!(!merged.contains("abels are"), "{md}");
     assert!(unmerged.contains("Blank labels are left out."), "{md}");
     assert!(unmerged.contains("Labels are in capitals."), "{md}");
-    assert!(unmerged.contains("merged beside theirs"), "{md}");
+    assert!(
+        unmerged.contains("Other agents settled this in work that is under way"),
+        "{md}"
+    );
+    assert!(!merged.contains(DISPUTED_HINT), "{md}");
     assert!(!md.contains("anchor_stale"), "{md}");
+}
+
+const DISPUTED_HINT: &str =
+    "One marked `disputed` was checked against the code and found wrong there.";
+
+/// A run disputed `rec`, and a person agreed.
+async fn dispute(fx: &Fx, rec: RecordId) {
+    let made = fx
+        .store
+        .insert_verdict(margincode_store::NewVerdict {
+            record: rec,
+            verdict: "disputed",
+            reason: "hello adds a mark",
+            canonical: None,
+            retracts: None,
+            evidence: serde_json::json!([]),
+            anchor_hashes: serde_json::json!([]),
+            author_agent: "dreamer",
+            dream: None,
+            convention: None,
+            against: None,
+        })
+        .await
+        .unwrap();
+    fx.store
+        .add_verdict_review(made.id, "owner", None, true, &serde_json::json!([]))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_line_above_the_notes_speaks_of_disputed_ones_only_when_one_is_shown() {
+    let fx = fixture().await;
+    let memory = week_old_memory(&fx, 0).await;
+    let on_hello = vec![anchor("app/greeter.py", Some("Greeter.hello"))];
+    let note = |summary: &str| {
+        record(
+            memory.id,
+            RecordKind::Decision,
+            summary,
+            "By hand.",
+            on_hello.clone(),
+        )
+    };
+    fx.store
+        .add_record(note("hello keeps the name"))
+        .await
+        .unwrap();
+    let wrong = fx
+        .store
+        .add_record(note("hello is plain"))
+        .await
+        .unwrap()
+        .id;
+    written_over_code_now_gone(&fx).await;
+    let plain = session_start(&fx, &memory, 800, "s-1").await;
+    assert!(!plain.contains(DISPUTED_HINT), "{plain}");
+    let pack = fx.packer.build(req(&fx.task, 2500, "t-1")).await.unwrap();
+    assert!(
+        pack.markdown.contains("hello is plain"),
+        "{}",
+        pack.markdown
+    );
+    assert!(!pack.markdown.contains(DISPUTED_HINT), "{}", pack.markdown);
+
+    dispute(&fx, wrong).await;
+    let md = session_start(&fx, &memory, 800, "s-2").await;
+    assert!(md.contains("(disputed: hello adds a mark"), "{md}");
+    let merged = section_or_empty(&md, "## Decisions & dead ends");
+    let hint = merged.lines().nth(1).unwrap();
+    assert!(hint.contains(DISPUTED_HINT), "{md}");
+    assert_eq!(md.matches(DISPUTED_HINT).count(), 1, "{md}");
+    for budget in [90, 150, 260, 400, 800, 2500] {
+        let session = format!("t-{budget}");
+        let pack = fx
+            .packer
+            .build(req(&fx.task, budget, &session))
+            .await
+            .unwrap();
+        assert!(pack.tokens <= budget, "{budget}: {}", pack.markdown);
+        let shown = pack.markdown.split("\nomitted ").next().unwrap();
+        assert_eq!(
+            shown.contains(DISPUTED_HINT),
+            shown.contains("(disputed"),
+            "{budget}: {shown}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -4854,6 +4945,16 @@ async fn a_full_session_start_makes_room_for_the_line_above_work_that_is_not_mer
     let fx = fixture().await;
     let memory = week_old_memory(&fx, 0).await;
     earlier_answer(&fx, ASKED, "keep it on one disk", "alice").await;
+    let on_hello = vec![anchor("app/greeter.py", Some("Greeter.hello"))];
+    let wrong = record(
+        memory.id,
+        RecordKind::Decision,
+        "hello is plain",
+        "",
+        on_hello,
+    );
+    dispute(&fx, fx.store.add_record(wrong).await.unwrap().id).await;
+    written_over_code_now_gone(&fx).await;
     let open = fx.store.create_task(new_task("Labels")).await.unwrap();
     for n in 0..34 {
         let task = if n < 4 { open.id } else { memory.id };
@@ -4867,7 +4968,9 @@ async fn a_full_session_start_makes_room_for_the_line_above_work_that_is_not_mer
     assert!(md.contains(MARKED), "{md}");
     let unmerged = section_or_empty(&md, "## Settled in work that is not merged yet");
     assert_eq!(unmerged.matches("Settled ").count(), 4, "{md}");
-    assert!(md.contains("The notes kept from earlier work"), "{md}");
+    let merged = section_or_empty(&md, "## Decisions & dead ends");
+    assert!(merged.contains("The notes kept from earlier work"), "{md}");
+    assert!(merged.contains(DISPUTED_HINT), "{md}");
     assert!(!md.contains("omitted "), "{md}");
 }
 

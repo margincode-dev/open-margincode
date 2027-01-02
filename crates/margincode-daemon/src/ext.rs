@@ -241,6 +241,7 @@ pub enum MemoryAction<'a> {
     /// under and `state` what it is now: `proposed`, `effective`, `rejected` or `lapsed`.
     /// `reviewer` is who gave its review, if it has one, and `review_dream` the verify run that
     /// review came from (`None` with a `reviewer`: a review by name, a person's or an agent's).
+    /// Not asked when the daemon takes a dispute back because the code it rests on changed.
     VerdictRetract {
         verdict: Uuid,
         kind: &'a str,

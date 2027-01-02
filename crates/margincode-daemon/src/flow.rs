@@ -1523,7 +1523,7 @@ async fn record_merge(
     let changed = st.vcs.changed_paths(&task.repo, &pre_merge, &main).await?;
     crate::backup::finish_index(st, &task.repo, &pre_merge).await?;
     let warnings = reindex_changed(st, &task.repo, "main", &main, &changed).await?;
-    crate::backup::note_moves(st, &task.repo, &pre_merge, &main).await;
+    crate::backup::main_moved(st, &task.repo, Some(&pre_merge), &main, &changed).await;
     let (workspace, build) = crate::disk::reclaim_task(st, task).await;
     Ok(json!({
         "status": status.as_str(),
@@ -1636,7 +1636,7 @@ pub(crate) async fn revert(
     let changed = st.vcs.changed_paths(&task.repo, &pre, &main).await?;
     crate::backup::finish_index(&st, &task.repo, &pre).await?;
     reindex_changed(&st, &task.repo, "main", &main, &changed).await?;
-    crate::backup::note_moves(&st, &task.repo, &pre, &main).await;
+    crate::backup::main_moved(&st, &task.repo, Some(&pre), &main, &changed).await;
     if let Err(e) = rebuild_task_overlay(&st, &task).await {
         tracing::warn!(task = %task.slug, error = %e, "rebuilding the reverted task overlay failed");
     }
@@ -1679,7 +1679,7 @@ pub(crate) async fn undo(
     let changed = st.vcs.changed_paths(&task.repo, &pre, &merged).await?;
     crate::backup::finish_index(&st, &task.repo, &merged).await?;
     reindex_changed(&st, &task.repo, "main", &pre, &changed).await?;
-    crate::backup::note_moves(&st, &task.repo, &merged, &pre).await;
+    crate::backup::main_moved(&st, &task.repo, Some(&merged), &pre, &changed).await;
     if let Err(e) = rebuild_task_overlay(&st, &task).await {
         tracing::warn!(task = %task.slug, error = %e, "rebuilding the undone task overlay failed");
     }

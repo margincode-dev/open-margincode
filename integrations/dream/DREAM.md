@@ -37,10 +37,27 @@ A quote is copied exactly, white space included, keeps to one line where it can,
 least 12 characters that are not white space. Quote the line that decides the matter. In the
 JSON you write, a `"` inside a string is `\"` and a `\` is `\\`.
 
+A `confirmed` or a `disputed` also names the code it rests on, one entry for each function,
+constant or file you had to read to reach it:
+
+- `{"read": "path/in/repo:name"}` for a function, class or constant (`Class.method` for a
+  method), or `{"read": "path/in/repo"}` for a whole file, such as a document or data.
+
+The daemon keeps what that code looks like now. When it changes on `main`, a `disputed` is taken
+back and a `confirmed` is looked at again, so name what would change your answer, and nothing
+else. A `read` entry proves nothing by itself: the quote is still needed. The code around each
+of your `code` quotes is added for you, and a verdict keeps at most 20 in all. No other verdict
+and no review has `read` entries.
+
 ## Judging a record
 
 Both modes judge the same way.
 
+- **Take the record apart.** List every claim it makes and settle each one by itself. For a claim
+  about what the code does, what it returns or what a stored value means, make the smallest
+  example in which the claim and its opposite give different results, and follow it through the
+  code line by line, by reading. Look at the callers, the comments, the tests and the data too.
+  Do not settle a claim by the record's own reasons.
 - **Leave an item out when you cannot tell.** No verdict is better than a guess: a wrong
   `outdated` hides a true record from every agent after you.
 - **Code that is not on `main` yet says nothing against its record.** When an entry of an item's
@@ -55,6 +72,21 @@ Both modes judge the same way.
 - **Judge what it says, not what you would have done.** Do not judge a record wrong because you
   would have decided differently. Judge whether all of what it says holds: the facts it states
   about the code and the advice it draws from them.
+- **What a person asked for is not yours to confirm.** A record may say that somebody asked for,
+  decided or answered something ("the manager wants", "a user said"). You cannot hear that
+  person, so never give it `confirmed`. Ask one thing: does the project itself speak on the same
+  question, and say otherwise? Look in the comments, the documents, the tests, the examples and
+  the data, not only in the function the record names. Words that give the opposite answer, or a
+  test, an example or data that could only have been made under the opposite answer, dispute it:
+  quote them. Code that only does it another way today does not count, for a wish is there to
+  change the code and may not be built yet. Nor does silence. Before you dispute such a record,
+  say to yourself what its writer would answer: if "yes, that is what we want to change" is a
+  fair answer, leave it out.
+- **Something outside the project** (a bank, a printer, a law, another program) is left out,
+  unless the project's own words or data speak of that same thing.
+- **When only a part is wrong**, dispute the record when agents would build on that part, and let
+  the `reason` name the part and say that the rest holds. A side detail that no reader would
+  build on is not worth a dispute: leave the record out.
 - **Advice holds or fails with its fact.** A record that recommends one way and warns off another
   (use this, do not use that) is `confirmed` only when the advice holds too. A true fact under
   wrong advice is not confirmed. Check the way it recommends as well as the one it rejects. When
@@ -106,7 +138,8 @@ Write `verdicts.json` in this directory, then stop:
 {"verdicts": [
   {"record": "rec:1a2b3c4d", "verdict": "disputed",
    "reason": "retry is now in client.py; this module no longer retries",
-   "evidence": [{"code": "app/client.py", "quote": "for attempt in range(MAX_RETRIES):"}]},
+   "evidence": [{"code": "app/client.py", "quote": "for attempt in range(MAX_RETRIES):"},
+                {"read": "app/transport.py:Transport.send"}]},
   {"record": "rec:5e6f7a8b", "verdict": "duplicate", "canonical": "rec:9c0d1e2f",
    "evidence": [{"record": "rec:5e6f7a8b", "quote": "tokens expire after an hour"},
                 {"record": "rec:9c0d1e2f", "quote": "a token lives for one hour"}]}
@@ -120,8 +153,9 @@ Each item has a `verdict` another run proposed (`handle` `vd:…`, `verdict`, `r
 effect unless you agree. Check it yourself from the code; do not take the first run's word or
 reuse its quote as your only evidence. Agree only when you would have reached the same verdict
 by "Judging a record" above. Do not agree with a `confirmed` that checks a record's fact and
-leaves its advice unchecked, or with a `disputed` that shows only code breaking a rule the record
-states. A `disputed` that shows code not doing what the record says it does is a fact
+leaves its advice unchecked or that takes a person's wish as said, or with a `disputed` that shows
+only code breaking a rule the record states, or only code that does not yet do what a person
+asked for. A `disputed` that shows code not doing what the record says it does is a fact
 contradicted: check that code yourself and agree if it holds. Disagree with an `outdated` or a
 `disputed` when an entry of the item's `code` has `not_on_main_yet`, with a quote of the record.
 

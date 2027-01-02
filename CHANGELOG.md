@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **A dispute ends when the code it rests on changes.** A check of old notes (`av dream`) can mark a note `disputed`. The
+  mark stayed after the code was changed to do what the note says. Now each such verdict keeps which functions and files it
+  rests on, and once a merge or new commits change one of them, av takes the mark back. A note that was confirmed is looked at again
+  in that case. Verdicts from before this release keep only the code their note points at.
+- **The check of old notes is more careful.** It works one example through the code for each claim of a note. A note that says
+  what a person asked for is left out, unless the project itself says otherwise: code that does not do it yet is no longer a reason to dispute it.
+  When only a part of a note is wrong, the reason names that part.
+- **An agent is told plainly to follow what other agents settled in work that is not merged yet,** also for another function,
+  and to work one example through the code first. Where a disputed note is shown, the brief says what `disputed` means.
 - **An agent starts with all your project's notes, not the three newest.** A session with no task now begins with every
   note agents and people wrote, in full, while they fit: about 30 notes. A bigger project gets the newest ones, and the
   brief says how to search the rest. The line above them is new too: what a person, a reviewer or a test asked for

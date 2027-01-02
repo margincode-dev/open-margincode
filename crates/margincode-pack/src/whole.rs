@@ -20,7 +20,7 @@ const NOTES_CHARS: usize = 6_900;
 /// What the line above the notes takes more where it explains the mark (`render::WHOLE_MARKED`).
 const MARK_CHARS: usize = 200;
 /// And what the section of work not merged yet takes, its heading and `render::UNMERGED_HINT`.
-const UNMERGED_CHARS: usize = 820;
+const UNMERGED_CHARS: usize = 510;
 /// Of them, most for the answers of a person in all their words before any other note is counted.
 const SAID_CHARS: usize = 2_400;
 /// More notes than this never fit `NOTES_CHARS`.

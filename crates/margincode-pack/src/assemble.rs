@@ -94,6 +94,16 @@ impl Origins {
         self.facts.get(&rec.id)?.verdict.as_ref()
     }
 
+    /// The item ids of the records a `disputed` verdict is in effect on.
+    fn disputed(&self) -> HashSet<String> {
+        let disputed =
+            |f: &OriginFacts| (f.verdict.as_ref()).is_some_and(|v| v.kind == VerdictKind::Disputed);
+        (self.facts.iter())
+            .filter(|(_, facts)| disputed(facts))
+            .map(|(id, _)| short_id("rec", &id.0))
+            .collect()
+    }
+
     /// Held for a person (`Record::held`), its own task's reader included, or hidden by a verdict.
     pub(crate) fn hidden(&self, rec: &Record, reader: TaskId) -> bool {
         rec.held() || hides_record(self.verdict(rec, reader), rec.draft)
@@ -173,6 +183,8 @@ pub(crate) struct Gathered {
     pub degraded: Vec<String>,
     /// Ids of History and Conflicts items that are another task's records this one may supersede (`render::CORRECT_HINT`).
     pub foreign: HashSet<String>,
+    /// Ids of records with a `disputed` verdict in effect.
+    pub disputed: HashSet<String>,
 }
 
 struct Structural {
@@ -925,6 +937,7 @@ pub(crate) async fn gather(
             .filter(|(_, facts)| facts.foreign)
             .map(|(id, _)| id.clone()),
     );
+    parts.gathered.disputed = parts.origins.disputed();
     Ok(parts.gathered)
 }
 
@@ -1891,6 +1904,7 @@ async fn gather_structural(
             items,
             degraded,
             foreign: conflict_claims,
+            disputed: HashSet::new(),
         },
         hops_by_sym,
         seed_set,
@@ -2437,13 +2451,22 @@ pub fn code_hash(code: &[u8]) -> String {
 
 /// `anchor_hash` of every symbol of a file that holds `bytes`, by qualified name, without the index.
 pub fn symbol_hashes(path: &str, bytes: &[u8]) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    for s in extract(path, bytes).unwrap_or_default() {
-        // of a name used twice the index keeps the first
-        out.entry(s.qname)
-            .or_insert_with(|| code_hash(&lines_of(bytes, s.start_line, s.end_line)));
-    }
-    out
+    symbol_code(path, bytes)
+        .into_iter()
+        .map(|(name, code)| (name, code_hash(&code)))
+        .collect()
+}
+
+/// The lines of every symbol of a file that holds `bytes`, with its qualified name.
+pub fn symbol_code(path: &str, bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut seen = HashSet::new();
+    let mut symbols = extract(path, bytes).unwrap_or_default();
+    // of a name used twice the index keeps the first
+    symbols.retain(|s| seen.insert(s.qname.clone()));
+    symbols
+        .into_iter()
+        .map(|s| (s.qname, lines_of(bytes, s.start_line, s.end_line)))
+        .collect()
 }
 
 fn lines_of(bytes: &[u8], start: u32, end: u32) -> Vec<u8> {

@@ -1253,6 +1253,13 @@ pub(crate) async fn write_record(
             b.receipt.as_deref(),
         )
         .await?;
+    let said = st.heard.lock().unwrap().said(&task.repo, &record.body);
+    if let Some(said) = said {
+        // the record is written: without this it only lacks the mark
+        if let Err(e) = st.pg.set_said(record.id, &said).await {
+            tracing::warn!(error = %e, record = %record.id, "a checked quote was not stored");
+        }
+    }
     // a held record supersedes once released (`PgStore::release_record` adds the event then)
     if let Some(old) = old.filter(|_| !record.held()) {
         // The feed says who corrected what. The record is written: a failure here is logged.

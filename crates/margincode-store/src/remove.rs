@@ -110,7 +110,8 @@ impl PgStore {
             "UPDATE records SET summary = $2, body = $3, removed_at = now(), removed_by = $4,
                     supersedes = CASE WHEN held_reason IS NULL OR released_at IS NOT NULL
                                       THEN supersedes END,
-                    held_reason = NULL, released_at = NULL, released_by = NULL
+                    held_reason = NULL, released_at = NULL, released_by = NULL,
+                    said = NULL
               WHERE id = $1",
         )
         .bind(id.0)

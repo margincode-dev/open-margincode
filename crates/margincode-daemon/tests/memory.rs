@@ -337,6 +337,43 @@ async fn records_about_shows_the_notes_a_request_is_about_once_per_session() {
     assert!(md.contains("caching the catalogue"), "{md}");
 }
 
+/// The words a person typed that record `id` was stored with.
+async fn said(e: &Env, r: &Value) -> Option<String> {
+    sqlx::query_scalar("SELECT said FROM records WHERE id = $1::uuid")
+        .bind(r["id"].as_str().unwrap())
+        .fetch_one(e.store.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_that_quotes_what_the_person_typed_is_stored_as_said_by_them() {
+    let e = env().await;
+    // heard also when nothing recorded is about it
+    about(&e, "hm, the end day has to count too please", "q-1").await;
+    let quoting = |summary: &str, body: &str| {
+        let mut d = decision(summary);
+        d["body"] = json!(body);
+        d
+    };
+    let body = "In util. They wrote: \"the end day has to count too\".";
+    let (status, r) = remember(&e, quoting("both end days count", body)).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(
+        said(&e, &r).await.as_deref(),
+        Some("the end day has to count too")
+    );
+    let wrong = "They wrote: \"the end day must never count\".";
+    let (_, other) = remember(&e, quoting("the end day is left out", wrong)).await;
+    assert_eq!(said(&e, &other).await, None);
+    // a person who removes the note takes the quoted words out too
+    let id = r["id"].as_str().unwrap();
+    let route = format!("/v1/records/{id}/remove");
+    let (status, gone) = call(&e.app, "POST", &route, Some(json!({"by": "user"}))).await;
+    assert_eq!(status, StatusCode::OK, "{gone}");
+    assert_eq!(said(&e, &r).await, None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn records_about_is_silent_when_nothing_recorded_is_about_the_request() {
     let e = env().await;

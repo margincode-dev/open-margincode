@@ -17,6 +17,7 @@ mod error;
 mod export;
 mod ext;
 mod flow;
+mod heard;
 mod held;
 mod history;
 mod import_bundle;
@@ -128,6 +129,8 @@ pub struct AppState {
     /// What sessions reported adding outside any task workspace (`POST /v1/footprint`), newest
     /// first, one per session, in memory only.
     pub(crate) footprints: disk::Footprints,
+    /// What people typed to agents lately, as fingerprints, to check a record that quotes them.
+    pub(crate) heard: Arc<Mutex<heard::Heard>>,
     /// Edits of sessions without a task, and what was said about live work (`live.rs`).
     pub(crate) live: Arc<Mutex<live::Live>>,
     /// Open MCP sessions (`/mcp`), by `Mcp-Session-Id`.
@@ -222,6 +225,7 @@ impl AppState {
             dream_suspect_max: DREAM_SUSPECT_MAX,
             ask_level: margincode_core::question::AskLevel::Balanced,
             footprints: Arc::default(),
+            heard: Arc::default(),
             live: Arc::default(),
             mcp: Arc::default(),
             task_locks: Arc::default(),

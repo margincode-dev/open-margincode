@@ -2425,7 +2425,9 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   them, so "yes, go on" and a message about something else add nothing. In a task the hook is silent: the
   task's pack is made for its goal. It is also silent when the daemon is on another machine (Margincode Cloud, a
   team's server): no message is sent there. The first 2,000 characters of the message go to the daemon on this machine, which uses them
-  for this answer only and stores none of them; with a semantic layer, up to 16 of its words also go to the
+  for this answer and stores none of them. For a day it remembers, in memory only, a fingerprint of every four words
+  in a row, to check a note that quotes you: a quote of four words or more that stands in one of your messages is
+  kept with the note as your words (`records.said`); with a semantic layer, up to 16 of its words also go to the
   embedder, as a search does. `AV_HOOK_PROMPT_SECS=0` turns the hook off.
 - `av search` searches the repo's records for every word of the query, also inside a path or a dotted
   name (`nginx` finds `deploy/nginx.conf`). When no record has them all, it says so and shows the (at most 5) best of those with some of the words, where a word like

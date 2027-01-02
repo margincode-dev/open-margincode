@@ -502,6 +502,17 @@ impl PgStore {
             .collect()
     }
 
+    /// Keeps with a record the words a person typed that it quotes (`records.said`).
+    pub async fn set_said(&self, id: RecordId, words: &str) -> Result<()> {
+        sqlx::query("UPDATE records SET said = $2 WHERE id = $1 AND removed_at IS NULL")
+            .bind(id.0)
+            .bind(words)
+            .execute(&self.pool)
+            .await
+            .map_err(serr)?;
+        Ok(())
+    }
+
     /// How many decisions, dead ends and notes agents of `repo` can be given, whatever their task,
     /// and how many of them were read from its git history.
     pub async fn count_notes(&self, repo: &str) -> Result<(i64, i64)> {

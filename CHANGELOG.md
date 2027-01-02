@@ -15,6 +15,9 @@
   against an agent on your computer that types `av answer` itself.
 - **A short note shows its reason.** A note whose first line was short was shown without its text even when there was
   room for it.
+- **`CallerResolver::is_person`: an extension that knows its people says so.** A server that writes notes in a person's
+  name made an agent of that person, whose answers then lost the mark `a person's answer`. It can now say who is a
+  person and who is not. Nothing changes without one.
 - **`AppState::with_memory_hook`: an extension can add to what a session reads at its start.** Asked when an agent's
   session with no task reads a repository's memory; what it answers, one short paragraph, stands below the pack.
   Nothing changes without one.

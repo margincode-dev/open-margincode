@@ -269,6 +269,13 @@ async fn file_or_none<V: Vcs + ?Sized>(
     }
 }
 
+/// Who is a person, where something built on the daemon knows (`IntentStore::said_by_a_person`).
+#[async_trait]
+pub trait People: Send + Sync {
+    /// `None`: not known.
+    async fn is_person(&self, name: &str) -> Option<bool>;
+}
+
 #[async_trait]
 pub trait IntentStore: Send + Sync {
     async fn add_verdict(

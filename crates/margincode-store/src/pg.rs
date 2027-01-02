@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
 use globset::Glob;
@@ -20,6 +21,8 @@ pub struct PgStore {
     /// `AV_TASK_RECORDS_MAX`: a task with this many records has every further one held for a
     /// person (`screen::MANY_RECORDS`); `0` (the default here) holds none.
     task_records_max: u32,
+    /// Asked who is a person before the names seen at work are (`said_by_a_person`).
+    people: Arc<RwLock<Option<Arc<dyn People>>>>,
 }
 
 pub(crate) fn serr(e: sqlx::Error) -> AvError {
@@ -609,6 +612,7 @@ impl PgStore {
             pool,
             refuse_secrets: true,
             task_records_max: 0,
+            people: Arc::default(),
         })
     }
 
@@ -616,6 +620,11 @@ impl PgStore {
     pub fn with_record_secret_check(mut self, on: bool) -> Self {
         self.refuse_secrets = on;
         self
+    }
+
+    /// Asks `people` who is a person from now on, for every clone of this store.
+    pub fn set_people(&self, people: Arc<dyn People>) {
+        *self.people.write().unwrap_or_else(|e| e.into_inner()) = Some(people);
     }
 
     /// Holds every record of a task past its first `n` (`AV_TASK_RECORDS_MAX`; `0`: no cap).
@@ -2542,10 +2551,29 @@ impl IntentStore for PgStore {
         .map_err(serr)?;
         let agents = agents.iter().map(|a| question::fold_name(a)).collect();
         let profiles = self.list_profiles().await?;
+        let mut known: HashMap<String, Option<bool>> = HashMap::new();
+        let people = self
+            .people
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(people) = people {
+            for (_, by, ..) in &answers {
+                if !known.contains_key(by) {
+                    known.insert(by.clone(), people.is_person(by).await);
+                }
+            }
+        }
+        let nobody = HashSet::new();
         Ok(answers
             .into_iter()
             .filter(|(_, by, source, _)| {
-                question::from_a_person(by, source.as_deref(), &profiles, &agents)
+                let agents = match known.get(by).copied().flatten() {
+                    Some(false) => return false,
+                    Some(true) => &nobody,
+                    None => &agents,
+                };
+                question::from_a_person(by, source.as_deref(), &profiles, agents)
             })
             .map(|(id, .., body)| {
                 let words = question::comment(&body).unwrap_or_default();

@@ -1,7 +1,10 @@
-use axum::http::StatusCode;
+use std::sync::Arc;
+
+use axum::http::{HeaderMap, StatusCode};
+use margincode_daemon::{Caller, CallerResolver};
 use serde_json::{Value, json};
 
-use crate::common::{call, env, id, start_task};
+use crate::common::{call, env, env_with, id, start_task};
 
 const PROCEED: &str = "Carry on with Postgres. Record what you build on it.";
 const PARK: &str = "Finish what does not depend on this, checkpoint, then stop this task.";
@@ -1103,6 +1106,54 @@ async fn an_answer_is_marked_unless_av_knows_that_an_agent_gave_it() {
         assert_eq!(status, StatusCode::OK, "{corrected}");
         let line = at_start(&e, &corrected["decision"]["id"]).await;
         assert_eq!(line.contains(MARK), !marked, "{other}: {line}");
+    }
+}
+
+/// Knows `alice` and `careful` as people and `zoe` as an agent, and nobody else.
+struct Knows;
+
+#[async_trait::async_trait]
+impl CallerResolver for Knows {
+    async fn resolve(&self, _: &HeaderMap) -> Result<Option<Caller>, String> {
+        Ok(None)
+    }
+
+    async fn is_person(&self, name: &str) -> Option<bool> {
+        match name {
+            "alice" | "careful" => Some(true),
+            "zoe" => Some(false),
+            _ => None,
+        }
+    }
+}
+
+/// A hosted board writes plain records in its members' names, which would make agents of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_extension_that_knows_the_people_says_whose_answer_is_a_persons() {
+    let e = env_with(|s| s.with_caller_resolver(Arc::new(Knows))).await;
+    let t = start_task(&e, "Cache greetings").await;
+    let (status, body) = call(&e.app, "PUT", "/v1/agents/careful", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for agent in ["alice", "scribe"] {
+        let note = json!({"kind": "note", "summary": "the work was undone", "agent": agent});
+        let (status, body) = call(&e.app, "POST", "/v1/repos/demo/records", Some(note)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    for (by, marked) in [
+        ("alice", true),
+        ("zoe", false),
+        // a profile's name is an agent's whatever the extension says
+        ("careful", false),
+        // whom it does not know is judged as without one
+        ("scribe", false),
+        ("bob", true),
+    ] {
+        let (_, asked) = ask(&e, &t, question("workspace")).await;
+        let q = asked["id"].as_str().unwrap();
+        let (status, answered) = answer(&e, q, json!({"option": "SQLite", "by": by})).await;
+        assert_eq!(status, StatusCode::OK, "{answered}");
+        let line = at_start(&e, &answered["decision"]["id"]).await;
+        assert_eq!(line.contains(MARK), marked, "{by}: {line}");
     }
 }
 

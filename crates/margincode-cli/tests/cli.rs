@@ -15950,6 +15950,37 @@ fn a_login_and_a_logout_wait_for_another_av_that_writes_the_logins() {
 }
 
 #[test]
+fn a_logout_goes_on_when_another_av_hangs_while_it_writes_the_logins() {
+    let (home, dir) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let url = "http://127.0.0.1:9/o/acme";
+    signed_in(home.path(), url, &[]);
+    let lock = std::fs::File::create(home.path().join("av/credentials.lock")).unwrap();
+    lock.lock().unwrap();
+    // the issuer is not there: the token is forgotten here all the same
+    let mut file = credentials(home.path()).unwrap();
+    file["logins"][url]["issuer"] = serde_json::json!("http://127.0.0.1:9");
+    std::fs::write(home.path().join("av/credentials.json"), file.to_string()).unwrap();
+    let mut av = av_signed_command(home.path(), dir.path(), &[], &["logout", url])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let ended = loop {
+        if let Some(status) = av.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > until {
+            av.kill().unwrap();
+            panic!("av logout waits for ever");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(ended.success());
+    assert!(credentials(home.path()).is_none(), "signed out");
+}
+
+#[test]
 fn login_at_a_daemon_without_sign_in_points_to_av_token() {
     for d in [start_daemon(), start_daemon_with(Some("sekrit"))] {
         let home = TempDir::new().unwrap();

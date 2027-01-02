@@ -75,6 +75,12 @@ impl Origins {
             .map(|facts| of(facts, rec.kind, rec.created_at))
     }
 
+    /// Whether the task that wrote `rec` is still under way.
+    pub(crate) fn open(&self, rec: &Record, reader: TaskId) -> bool {
+        self.of(rec, reader)
+            .is_some_and(|s| s.origin == Origin::Open)
+    }
+
     /// None on the reader's own records and on mined ones: a dream judges what agents wrote for others.
     fn verdict(&self, rec: &Record, reader: TaskId) -> Option<&EffectiveVerdict> {
         if rec.task_id == reader || history::is_mined(&rec.author_agent) {
@@ -434,6 +440,15 @@ pub(crate) fn symbol_handle(s: &IndexedSymbol) -> String {
     )
 }
 
+/// Whether `rec` is about code that main did not have when it was written and has not got since
+/// (`memory::settle` hashes an anchor when its code arrives): an agent records in its own checkout
+/// what it then merges. Such code is on its way, not gone.
+pub(crate) fn awaits_its_code(rec: &Record) -> bool {
+    !history::is_mined(&rec.author_agent)
+        && !rec.anchors.is_empty()
+        && (0..rec.anchors.len()).any(|i| rec.anchor_hashes.get(i).is_none_or(Option::is_none))
+}
+
 /// `stale`: an anchored symbol or file is gone; `changed`: the anchored code changed after the record was written (`stale` wins).
 /// `whence` adds what became of the record's task after the kind (unless merged) and a disputing verdict after the summary.
 pub(crate) fn record_texts(
@@ -443,7 +458,9 @@ pub(crate) fn record_texts(
     whence: Whence<'_>,
 ) -> (String, [String; 3]) {
     let id = short_id("rec", &rec.id.0);
-    let flag = if stale {
+    let flag = if stale && awaits_its_code(rec) {
+        " (its code is not on main yet)"
+    } else if stale {
         " (anchor_stale)"
     } else if changed {
         " (changed since recorded)"

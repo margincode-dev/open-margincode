@@ -96,6 +96,22 @@ pub struct RecordsAt {
     pub left_out: BTreeMap<String, usize>,
 }
 
+impl RecordsAt {
+    /// Puts `more` under this answer.
+    fn join(&mut self, more: RecordsAt) {
+        if !self.markdown.is_empty() && !more.markdown.is_empty() {
+            self.markdown.push_str("\n\n");
+        }
+        self.markdown.push_str(&more.markdown);
+        self.records.extend(more.records);
+        self.shown.extend(more.shown);
+        self.items.extend(more.items);
+        for (kind, n) in more.left_out {
+            *self.left_out.entry(kind).or_default() += n;
+        }
+    }
+}
+
 /// One record a `records_at` answer shows.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecordsAtItem {
@@ -141,6 +157,20 @@ const MAX_WHY_CHARS: usize = 300;
 /// project with 71 notes, five places found the note that mattered no more often than three, and
 /// every other line is one the agent has to weigh.
 const RECORDS_ABOUT: usize = 3;
+/// At most this many notes from work that is not on main yet go beside a request, in at most
+/// `UNMERGED_TOKENS`: two branches are usually open beside one's own, with two or three notes each.
+const UNMERGED: usize = 8;
+const UNMERGED_TOKENS: u32 = 900;
+/// Work that did not reach main in this time is left behind more often than on its way.
+const UNMERGED_FOR: chrono::Duration = chrono::Duration::days(14);
+/// How many of the newest records are looked through for them.
+const UNMERGED_SEARCH: usize = 200;
+/// Above those notes. In practice runs on 13 requests whose deciding note was on another open branch, agents
+/// solved none without them and 9 with them.
+const UNMERGED_HEAD: &str = "**av: settled in work that is not merged yet.** Other agents are on \
+     it now, so its code may not be in your copy and a search will not find it. Your change will be \
+     merged beside theirs: where your request leaves a detail open, do it the way they settled it, \
+     and do not build their part yourself.";
 /// How many records with a word of the request are weighed for it.
 const RECORDS_ABOUT_SEARCH: usize = 200;
 
@@ -165,7 +195,7 @@ const RECORDS_AT_HINT: &str = "Follow them unless the code or your task shows th
 const RECORDS_AT_HINT_ID: &str = "hint:supersedes";
 
 /// Bumped by any change to ranking or rendering; recorded in every receipt.
-pub const PACKER_VERSION: u32 = 26;
+pub const PACKER_VERSION: u32 = 27;
 
 pub struct Packer {
     vcs: Arc<dyn Vcs>,
@@ -686,8 +716,17 @@ impl Packer {
             .await;
         let head = format!("**av: recorded about `{path}`** (by {by})");
         let at = Some(path);
-        self.show_records(&task, reader, head, at, recs, usize::MAX, &origins, session)
-            .await
+        self.show_records(
+            &task,
+            reader,
+            head,
+            at,
+            recs,
+            (usize::MAX, RECORDS_AT_TOKENS),
+            &origins,
+            session,
+        )
+        .await
     }
 
     /// The records a session with no task is shown for what a person just asked an agent, in
@@ -706,9 +745,10 @@ impl Packer {
             .search_records_any_word(&task.repo, reader, terms, RECORDS_ABOUT_SEARCH)
             .await?;
         recs.retain(|r| shown_beside_work(r.kind));
-        let origins =
+        let mut origins =
             crate::assemble::Origins::load(&*self.store, recs.iter(), self.plain_records).await?;
-        recs.retain(|r| !origins.hidden(r, reader));
+        let unmerged = self.unmerged_records(&task.repo, &mut origins).await?;
+        recs.retain(|r| !origins.hidden(r, reader) && !unmerged.iter().any(|u| u.id == r.id));
         // ordered among all that share a word with it: which words are rare shows only there
         let recs = self
             .best_first(&task.repo, &terms.join(" "), recs, &origins, reader)
@@ -718,13 +758,47 @@ impl Packer {
             .filter_map(|(r, about)| about.then_some(r))
             .collect();
         let head = "**av: recorded about this request** (by earlier sessions and tasks)".to_owned();
-        let most = RECORDS_ABOUT;
-        self.show_records(&task, reader, head, None, recs, most, &origins, session)
-            .await
+        let most = (RECORDS_ABOUT, RECORDS_AT_TOKENS);
+        let mut answer = self
+            .show_records(&task, reader, head, None, recs, most, &origins, session)
+            .await?;
+        let goal = terms.join(" ");
+        let unmerged = self
+            .best_first(&task.repo, &goal, unmerged, &origins, reader)
+            .await;
+        let head = UNMERGED_HEAD.to_owned();
+        let most = (UNMERGED, UNMERGED_TOKENS);
+        let more = self
+            .show_records(&task, reader, head, None, unmerged, most, &origins, session)
+            .await?;
+        answer.join(more);
+        Ok(answer)
+    }
+
+    /// The newest notes of agents whose code is not on main: of a task still under way, or
+    /// written without a task about code main does not have.
+    async fn unmerged_records(
+        &self,
+        repo: &str,
+        origins: &mut crate::assemble::Origins,
+    ) -> Result<Vec<margincode_core::Record>> {
+        let mut recs = self.store.recent_records(repo, UNMERGED_SEARCH).await?;
+        let since = chrono::Utc::now() - UNMERGED_FOR;
+        recs.retain(|r| {
+            shown_beside_work(r.kind) && !history::is_mined(&r.author_agent) && r.created_at > since
+        });
+        let ids = recs.iter().map(|r| r.id).collect();
+        origins.extend(&*self.store, ids).await?;
+        let reader = TaskId(uuid::Uuid::nil());
+        recs.retain(|r| {
+            !origins.hidden(r, reader)
+                && (crate::assemble::awaits_its_code(r) || origins.open(r, reader))
+        });
+        Ok(recs)
     }
 
     /// The first `most` of `recs` that `session` was not sent yet, as the answer under the line
-    /// `head`: whole summaries up to `RECORDS_AT_TOKENS`. `at` is the file they were asked for by.
+    /// `head`: whole summaries up to `cap` tokens. `at` is the file they were asked for by.
     #[allow(clippy::too_many_arguments)]
     async fn show_records(
         &self,
@@ -733,7 +807,7 @@ impl Packer {
         head: String,
         at: Option<&str>,
         mut recs: Vec<margincode_core::Record>,
-        most: usize,
+        (most, cap): (usize, u32),
         origins: &crate::assemble::Origins,
         session: Option<&str>,
     ) -> Result<RecordsAt> {
@@ -806,8 +880,7 @@ impl Packer {
             // (their line breaks), which over twenty short rows is more than a row.
             lines.push(texts[Tier::Summary as usize].clone());
             let over = |lines: &[String]| {
-                estimate_tokens(&answer(lines, hint_due), AgentFamily::default())
-                    > RECORDS_AT_TOKENS
+                estimate_tokens(&answer(lines, hint_due), AgentFamily::default()) > cap
             };
             if lines.len() == 1 && over(&lines) {
                 // too long for an answer of its own: left out, it would keep every record behind

@@ -383,6 +383,70 @@ async fn records_about_shows_at_most_three_and_no_replaced_or_held_record() {
     assert_eq!(last["markdown"], "", "all six are sent");
 }
 
+/// Two agents, two branches: what one settled is told to the other before it is merged, and as
+/// what it is, not as out of date.
+#[tokio::test(flavor = "multi_thread")]
+async fn records_about_tells_what_is_settled_in_work_not_on_main_yet() {
+    let e = env().await;
+    let mut new = decision("shout ends every line with one exclamation mark");
+    new["anchors"] = json!([{"path": "app/util.py", "symbol": "shout"}, {"path": "app/util.py"}]);
+    assert_eq!(remember(&e, new).await.0, StatusCode::OK);
+    remember(&e, decision("names are title case")).await;
+    // no word in common: a style settled for one function counts for the next one too
+    let r = about(&e, "Add a whisper helper for quiet customers", "p-1").await;
+    let md = r["markdown"].as_str().unwrap();
+    assert!(md.contains("not merged yet"), "{md}");
+    assert!(md.contains("one exclamation mark"), "{md}");
+    assert!(!md.contains("anchor_stale"), "{md}");
+    assert!(!md.contains("title case"), "its code is on main: {md}");
+    assert_eq!(r["items"].as_array().unwrap().len(), 1, "{r}");
+    let again = about(&e, "Add a whisper helper for quiet customers", "p-1").await;
+    assert_eq!(again["markdown"], "", "each record once per session");
+    // beside a note about the request, each under its own heading and once
+    let r = about(&e, "print names and shout lines in title case", "p-2").await;
+    let md = r["markdown"].as_str().unwrap();
+    assert!(md.contains("recorded about this request"), "{md}");
+    assert!(md.find("title case") < md.find("not merged yet"), "{md}");
+    assert_eq!(md.matches("exclamation").count(), 1, "{md}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn records_about_tells_what_an_open_task_settled_and_not_a_dropped_one() {
+    let e = env().await;
+    for (title, summary) in [
+        ("open work", "labels are two spaces apart"),
+        ("dropped work", "labels are in capitals"),
+    ] {
+        let t = start_task(&e, title).await;
+        let id = t["task"]["id"].as_str().unwrap();
+        let body = json!({"kind": "decision", "summary": summary, "agent": "claude",
+                          "anchors": [{"path": "app/util.py", "symbol": "format_name"}]});
+        let (status, r) = call(
+            &e.app,
+            "POST",
+            &format!("/v1/tasks/{id}/records"),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+        if title == "dropped work" {
+            let body = json!({"agent": "claude", "reason": "not wanted"});
+            let (status, r) = call(
+                &e.app,
+                "POST",
+                &format!("/v1/tasks/{id}/abandon"),
+                Some(body),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{r}");
+        }
+    }
+    let r = about(&e, "Add a whisper helper for quiet customers", "p-1").await;
+    let md = r["markdown"].as_str().unwrap();
+    assert!(md.contains("two spaces apart"), "{md}");
+    assert!(!md.contains("capitals"), "{md}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn records_at_lists_what_it_shows_as_items() {
     let e = env().await;

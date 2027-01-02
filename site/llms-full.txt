@@ -2601,7 +2601,8 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   for this answer only and stores none of them; with a semantic layer, up to 16 of its words also go to the
   embedder, as a search does. `AV_HOOK_PROMPT_SECS=0` turns the hook off. After those records come, once per
   session, up to 8 notes and 900 tokens on work that is not merged yet, those nearest to the message first, whether or not they
-  share its words.
+  share its words. When the session start had no room for all the project's notes, the first message also
+  brings those left out, at most 20 and 1,100 tokens, nearest to the message first.
 - `av search` searches the repo's records for every word of the query, also inside a path or a dotted
   name (`nginx` finds `deploy/nginx.conf`). When no record has them all, it says so and shows the (at most 5) best of those with some of the words, where a word like
   `config/flags.yaml` also counts by its parts; the route (`GET /v1/repos/{name}/search`) then

@@ -1382,21 +1382,21 @@ mod tests {
         );
     }
 
-    /// DREAM.md as it is since a verdict names the code it read and a person's wish is left out
-    /// (before: `1293656a…`): every run is handed it byte for byte, then `ITEMS` and the sections it
+    /// DREAM.md as it is since a record of unmerged work is not judged by what `main` lacks
+    /// (before: `55920fc2…`): every run is handed it byte for byte, then `ITEMS` and the sections it
     /// asked for.
     #[test]
     fn every_run_is_handed_dream_md_as_it_was_then_its_sections() {
         assert_eq!(
             sha_hex(INSTRUCTIONS),
-            "55920fc25b59d5121931053c7197b076bc09a14be5119382a4c3a5912d0fd5a7"
+            "2c3c209fb0f9d2bfe91b6432624d00df88a5d40c87cdb0db4ec4d067bc9896b7"
         );
         let plain = instructions(false, false, false);
         assert_eq!(plain, format!("{INSTRUCTIONS}{ITEMS}"));
         // the bench's conflict check pins it too (`margincode_bench::conflict::PLAIN_SHA`)
         assert_eq!(
             sha_hex(&plain),
-            "9c811b97cdaef804e5ba69e76cb362220b3f564c0b5b5ad667015a2944697168"
+            "8770e7e9d312f265ffe58f8987e7e0bb81f8e54485e630c0e6096cead93deeaa"
         );
         let promote = instructions(true, false, false);
         assert!(promote.starts_with(&plain), "DREAM.md's own text is kept");

@@ -14,8 +14,8 @@
 - **An agent is told plainly to follow what other agents settled in work that is not merged yet,** also for another function,
   and to work one example through the code first. Where a disputed note is shown, the brief says what `disputed` means.
 - **An agent starts with all your project's notes, not the three newest.** A session with no task now begins with every
-  note agents and people wrote, in full, while they fit: about 30 notes. A bigger project gets the newest ones, and the
-  brief says how to search the rest. The line above them is new too: what a person, a reviewer or a test asked for
+  note agents and people wrote, in full, while they fit: about 30 notes. A bigger project gets the newest ones, and your
+  first message brings up to 20 of the others, those nearest to it first. The line above them is new too: what a person, a reviewer or a test asked for
   holds for the next similar case, and an earlier agent's own opinion is to be checked. The brief takes up to about
   3,000 tokens for that, where it took 800; any other `--budget` on the hook is kept to, such as `--budget 500`. Packs of a task are as before.
 - **What you answered yourself counts more than what an agent says you asked.** An agent's note can say "the owner asked

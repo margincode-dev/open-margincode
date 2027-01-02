@@ -383,6 +383,46 @@ async fn records_about_shows_at_most_three_and_no_replaced_or_held_record() {
     assert_eq!(last["markdown"], "", "all six are sent");
 }
 
+/// A start has room for so much: what it left out comes with the first request, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_request_brings_the_notes_the_session_start_had_no_room_for() {
+    let e = env().await;
+    let note = |n: usize| {
+        format!(
+            "rule {n}: {}",
+            "labels end with one blank line ".repeat(6).trim()
+        )
+    };
+    for n in 0..50 {
+        assert_eq!(remember(&e, decision(&note(n))).await.0, StatusCode::OK);
+    }
+    let start = async |session: &str| {
+        let uri = format!("/v1/repos/demo/context?session={session}&format=json&map=false");
+        let (status, r) = call(&e.app, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+        r["markdown"].as_str().unwrap().to_owned()
+    };
+    let shown = |md: &str| {
+        (0..50)
+            .filter(|n| md.contains(&format!("rule {n}: ")))
+            .count()
+    };
+    let first = start("p-1").await;
+    let first = first.split("\nomitted ").next().unwrap();
+    assert!((20..50).contains(&shown(first)), "{first}");
+    let ask = "Add a whisper helper for quiet customers";
+    let r = about(&e, ask, "p-1").await;
+    let md = r["markdown"].as_str().unwrap();
+    assert!(md.contains("had no room at the start"), "{md}");
+    assert!(shown(md) > 5, "{md}");
+    for n in (0..50).filter(|n| md.contains(&format!("rule {n}: "))) {
+        assert!(!first.contains(&format!("rule {n}: ")), "sent twice: {n}");
+    }
+    assert!(first.chars().count() < 8_500 && md.chars().count() < 9_000);
+    assert_eq!(about(&e, ask, "p-1").await["markdown"], "", "once");
+    assert_eq!(about(&e, ask, "p-2").await["markdown"], "", "no start");
+}
+
 /// Two agents, two branches: what one settled is told to the other before it is merged, and as
 /// what it is, not as out of date.
 #[tokio::test(flavor = "multi_thread")]

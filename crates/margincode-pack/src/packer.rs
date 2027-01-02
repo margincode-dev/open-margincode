@@ -188,6 +188,16 @@ const RECORDS_AT_HINT: &str = "Follow them unless the code or your task shows th
      for. Correct a wrong one with `av record --supersedes <id>`.";
 const RECORDS_AT_HINT_ID: &str = "hint:supersedes";
 
+/// In a session's ledger once its start had no room for all notes: `Handle` until the rest went
+/// beside a request.
+const REST_ID: &str = "notes:rest";
+/// At most this many of them, in at most `REST_TOKENS`. With what else goes beside a request that
+/// stays within the 10,000 characters a hook may print.
+const REST: usize = 20;
+const REST_TOKENS: u32 = 1_100;
+/// How many of the newest records are looked through for them.
+const REST_SEARCH: usize = 200;
+
 /// Bumped by any change to ranking or rendering; recorded in every receipt.
 pub const PACKER_VERSION: u32 = 30;
 
@@ -322,6 +332,7 @@ impl Packer {
             None
         };
         let notes = whole.as_ref().map_or(Shown::Chosen, |w| w.shown);
+        let shows_all_it_can = whole.is_some();
 
         let mut foreign = std::mem::take(&mut gathered.foreign);
         if self.plain_records {
@@ -407,7 +418,11 @@ impl Packer {
         pack.markdown = markdown;
         pack.tokens = tokens;
         pack.omitted = alloc.omitted.clone();
-        let delivered = delivered(&chosen);
+        let mut delivered = delivered(&chosen);
+        // by `take`, which counts the notes alone, or by `fit`, which counts all that is printed
+        if shows_all_it_can && omitted_total > 0 {
+            delivered.push((REST_ID.to_owned(), Tier::Handle));
+        }
         let receipt = NewReceipt {
             task_id: task.id,
             session: req.session.clone().unwrap_or_default(),
@@ -798,7 +813,44 @@ impl Packer {
             .show_records(&task, reader, head, None, unmerged, most, &origins, session)
             .await?;
         answer.join(more);
+        if let Some(s) = session {
+            let rest = self.rest_of_notes(&task, &goal, &mut origins, s).await?;
+            answer.join(rest);
+        }
         Ok(answer)
+    }
+
+    /// Once per session whose start had no room for all notes: those it was not sent yet, the
+    /// nearest to what the person asks for first. A note on another function can settle it too, and no
+    /// shared word would find that one.
+    async fn rest_of_notes(
+        &self,
+        task: &margincode_core::Task,
+        goal: &str,
+        origins: &mut crate::assemble::Origins,
+        session: &str,
+    ) -> Result<RecordsAt> {
+        let sent = self.store.ledger_get(session).await?;
+        if sent.get(REST_ID) != Some(&Tier::Handle) {
+            return Ok(RecordsAt::default());
+        }
+        let done = [(REST_ID.to_owned(), Tier::Summary)];
+        self.store.ledger_put(session, &done).await?;
+        let reader = TaskId(uuid::Uuid::nil());
+        let mut recs = self.store.recent_records(&task.repo, REST_SEARCH).await?;
+        recs.retain(|r| shown_beside_work(r.kind));
+        let ids = recs.iter().map(|r| r.id).collect();
+        origins.extend(&*self.store, ids).await?;
+        recs.retain(|r| !origins.hidden(r, reader) && !origins.comes_second(r, reader));
+        let recs = self
+            .best_first(&task.repo, goal, recs, origins, reader)
+            .await;
+        let head = "**av: more notes of this project**, which had no room at the start of the \
+                    session. What is said there about its notes holds for these too."
+            .to_owned();
+        let most = (REST, REST_TOKENS);
+        self.show_records(task, reader, head, None, recs, most, origins, Some(session))
+            .await
     }
 
     /// The newest notes of agents whose code is not on main: of a task still under way, or

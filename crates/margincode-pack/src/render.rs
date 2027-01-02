@@ -38,12 +38,17 @@ const WHOLE_HINT: &str = "Your request leaves details open, and you will have to
 const ALL_SHOWN: &str = "Everything settled in earlier work on this project.";
 const NEWEST_SHOWN: &str = "The newest of what was settled in earlier work on this project.";
 
-/// Above notes whose code main does not have yet. In practice runs on 13 requests that such a note
-/// settles, agents got none right without the note and 9 with it.
-pub(crate) const UNMERGED_HINT: &str = "Other agents are on it now, so its code may not be in your \
-     copy and a search will not find it. Your change will be merged beside theirs: where your \
-     request leaves a detail open, do it the way they settled it, and do not build their part \
-     yourself.";
+/// Above notes whose code main does not have yet. Told only to do it the way such a note settled it,
+/// agents set the right one aside as made for another function, and followed a wrong one. So it
+/// says which part of a note reaches further than its function, and which part to check.
+pub(crate) const UNMERGED_HINT: &str = "Other agents are on it now: a search will not find its \
+     code, and your change will be merged beside theirs. What these notes settle about form \
+     (wording, order, rounding, padding, defaults, who or what is counted) is how things are wanted \
+     here. Go through them one by one: where your request leaves such a detail open, do it the same \
+     way, even when the note is about another function, field or command, and do not set it aside \
+     because of that. What a note claims about how code behaves, or tells you to avoid, can be \
+     wrong: work one example through the code before you build on it, and prefer what the code \
+     already offers. Do not build their part yourself.";
 
 /// Which of the project's notes a pack shows, for the line above them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

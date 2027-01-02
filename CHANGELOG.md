@@ -7,6 +7,9 @@
   brief says how to search the rest. The line above them is new too: what a person, a reviewer or a test asked for
   holds for the next similar case, and an earlier agent's own opinion is to be checked. The brief takes up to about
   3,000 tokens for that, where it took 800; `--budget 500` on the hook keeps it short. Packs of a task are as before.
+- **An agent is told what other agents settled in work that is not merged yet.** At a session start, and beside your
+  request, it sees their notes in a section of their own: that code is not in its copy and no search finds it. Before,
+  those notes stood among the others, marked `(anchor_stale)` as if their code were gone.
 - **A short note shows its reason.** A note whose first line was short was shown without its text even when there was
   room for it.
 - **`AppState::with_memory_hook`: an extension can add to what a session reads at its start.** Asked when an agent's

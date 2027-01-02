@@ -17,6 +17,8 @@ pub(crate) const MAX_CHARS: usize = 9_300;
 const NOTES_CHARS: usize = 7_200;
 /// More notes than this never fit `NOTES_CHARS`.
 pub(crate) const MAX_NOTES: usize = 80;
+/// So many of the notes on work not merged yet are sure of their place before older ones.
+const UNMERGED_FIRST: usize = 8;
 /// Tokens for everything else: the task's line, conventions, live work, the footer.
 const REST_TOKENS: u32 = 300;
 
@@ -31,7 +33,7 @@ pub(crate) struct Whole {
     ids: Vec<String>,
 }
 
-/// Marks the notes to show: newest first, each with its summary, and the newest of them in full
+/// Marks the notes to show: those on work not merged yet, then newest first, each with its summary, and the newest of them in full
 /// while the others still fit. `None` when there is none that the session was not sent before.
 pub(crate) fn take(items: &mut [Item]) -> Option<Whole> {
     let constitution: usize = (items.iter())
@@ -45,6 +47,10 @@ pub(crate) fn take(items: &mut [Item]) -> Option<Whole> {
         })
         .collect();
     notes.sort_by(|a, b| a.tie_key().cmp(&b.tie_key()));
+    // what no search finds goes first, and leaves room for the rest
+    let (mut first, rest): (Vec<_>, Vec<_>) = notes.into_iter().partition(|i| i.reason == UNMERGED);
+    let late = first.split_off(first.len().min(UNMERGED_FIRST));
+    let mut notes: Vec<&mut Item> = first.into_iter().chain(rest).chain(late).collect();
     let all = notes.len();
     let chars = |i: &Item, t: Tier| i.text(t).chars().count() + 1;
     let fits = (notes.iter())
@@ -62,6 +68,8 @@ pub(crate) fn take(items: &mut [Item]) -> Option<Whole> {
         } else {
             i.tiers[Tier::Full as usize] = i.tiers[Tier::Summary as usize].clone();
         }
+        // `allocate` gives every item its handle before any its text: the handle of these is it
+        i.tiers[Tier::Handle as usize] = i.tiers[Tier::Full as usize].clone();
         i.required = true;
     }
     let shown = if fits == all {
@@ -74,6 +82,15 @@ pub(crate) fn take(items: &mut [Item]) -> Option<Whole> {
 }
 
 impl Whole {
+    /// The tier these notes were shown at, whichever of their equal texts `allocate` took.
+    pub(crate) fn mark_full(&self, chosen: &mut [(Item, Tier)]) {
+        for (i, tier) in chosen {
+            if self.ids.contains(&i.id) {
+                *tier = Tier::Full;
+            }
+        }
+    }
+
     /// The budget that holds these notes, the constitution and a little more.
     pub(crate) fn room(&self, items: &[Item], family: AgentFamily) -> u32 {
         let kept: u32 = (items.iter())

@@ -1459,6 +1459,13 @@ all fit. It then tells two kinds of note apart. What a person, a reviewer or a t
 are wanted here, for the nearest similar case too. An earlier agent's own opinion is advice, to be checked against
 the code. In our tests agents saw the right note under the short line and set it aside as made for another function.
 
+What is settled in work that is not merged yet has its own section in that pack, `Settled in work that is not merged
+yet` (packer version 28), below the other records, and up to 8 of these notes are sure of their place in it. A note
+counts as such for 14 days after it was written, when its task is still under way, or when main did not have the code it
+is anchored on and has not got it since. A search of the code cannot find such work, and a notes file committed with it
+cannot show it. Such a note's line ends with `(its code is not on main yet)` instead of `(anchor_stale)`. Not told apart,
+and shown among the others: a note written without a task about a change to code that main already has.
+
 A record cannot pass for the pack around it. A line of its body that reads as the pack's own
 structure (a `#` heading, a rule of three or more `-`, a line starting `tokens:` or `omitted `,
 a record item such as `- rec:0badc0de decision: …` or an `anchors:` line, a code fence ```` ``` ````
@@ -2404,7 +2411,9 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   task's pack is made for its goal. It is also silent when the daemon is on another machine (Margincode Cloud, a
   team's server): no message is sent there. The first 2,000 characters of the message go to the daemon on this machine, which uses them
   for this answer only and stores none of them; with a semantic layer, up to 16 of its words also go to the
-  embedder, as a search does. `AV_HOOK_PROMPT_SECS=0` turns the hook off.
+  embedder, as a search does. `AV_HOOK_PROMPT_SECS=0` turns the hook off. After those records come, once per
+  session, up to 8 notes and 900 tokens on work that is not merged yet, those nearest to the message first, whether or not they
+  share its words.
 - `av search` searches the repo's records for every word of the query, also inside a path or a dotted
   name (`nginx` finds `deploy/nginx.conf`). When no record has them all, it says so and shows the (at most 5) best of those with some of the words, where a word like
   `config/flags.yaml` also counts by its parts; the route (`GET /v1/repos/{name}/search`) then

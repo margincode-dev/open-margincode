@@ -352,6 +352,9 @@ impl Packer {
             alloc.omitted.retain(|line| line != handle);
         }
         let mut chosen = alloc.chosen;
+        if let Some(w) = &whole {
+            w.mark_full(&mut chosen);
+        }
         let mut omitted_total = alloc.omitted_total;
 
         // Headings and footer are budgeted via `skeleton`; re-measure the whole and drop the lowest-ranked items if a tiny budget is still exceeded.

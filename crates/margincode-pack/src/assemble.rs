@@ -960,9 +960,13 @@ fn lead_newest(parts: &mut Structural, leads: usize) {
         .collect();
     newest.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
     for (_, item, facts) in newest.into_iter().take(leads) {
-        // equal scores put the newer record first (`rec_item`)
-        item.score = score::GOAL_LEAD_SCORE * facts.factor;
-        item.reason = if facts.unmerged { UNMERGED } else { "newest" };
+        // equal scores put the newer record first (`rec_item`); what no search of the code finds
+        // is the last to be cut
+        (item.score, item.reason) = if facts.unmerged {
+            (score::GOAL_LEAD_SCORE * 1.01, UNMERGED)
+        } else {
+            (score::GOAL_LEAD_SCORE * facts.factor, "newest")
+        };
     }
 }
 

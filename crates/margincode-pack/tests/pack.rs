@@ -4864,6 +4864,9 @@ async fn a_session_start_with_many_notes_shows_the_newest_and_stays_within_a_hoo
     }
     assert!(md.contains("The newest of what was settled"), "{md}");
     assert!(md.contains("`av search WORDS`"), "{md}");
+    for line in &shown[..25] {
+        assert!(!line.contains('…'), "clipped while there is room: {line}");
+    }
 }
 
 #[tokio::test]

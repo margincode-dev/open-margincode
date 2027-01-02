@@ -403,6 +403,9 @@ async fn bundle_item(
         if awaited {
             entry["not_on_main_yet"] = json!(NOT_ON_MAIN_YET);
         }
+        if let Some(text) = reads::in_its_task(st, &task, a).await {
+            entry["in_its_task"] = json!(clip(text));
+        }
         code.push(entry);
     }
     let paths: Vec<String> = rec.anchors.iter().map(|a| a.path.clone()).collect();
@@ -787,6 +790,16 @@ fn live(d: &Dream, mode: &str) -> Result<()> {
     Ok(())
 }
 
+/// Why `main` cannot show that `rec` is `kind`: its own open task changes `code`. `then` is what to
+/// do about it.
+fn own_change(rec: &Record, kind: &str, code: &str, then: &str) -> String {
+    format!(
+        "{} is from a task that is not merged, and that task changes {code}: main cannot show \
+         that it is {kind}. {then}",
+        rec_handle(rec.id)
+    )
+}
+
 /// One proposed verdict, checked whole before it is written. The refusal is the answer for
 /// this item; the other items of the call are not affected.
 async fn propose_one(
@@ -861,6 +874,18 @@ async fn propose_one(
     let (commit, rules) = (dream_commit(d), asked_for_rules(d));
     let reads = matches!(kind, Some(VerdictKind::Confirmed | VerdictKind::Disputed));
     let (cited, evidence) = check_all(st, &d.repo, &commit, &rec, &evidence, rules, reads).await?;
+    if matches!(kind, Some(VerdictKind::Outdated | VerdictKind::Disputed)) {
+        let task = st.store.get_task(rec.task_id).await;
+        let task = task.map_err(|e| e.to_string())?;
+        if let Some(code) = reads::changed_by_its_task(st, &task, &evidence).await {
+            return Err(own_change(
+                &rec,
+                named_kind,
+                &code,
+                "Leave it out, with that reason, unless code the task leaves alone shows it",
+            ));
+        }
+    }
     let has_code = cited.iter().any(|c| matches!(c, Cited::Code));
     let has_event = cited.iter().any(|c| matches!(c, Cited::Event));
     let cites = |id: RecordId| {
@@ -1280,6 +1305,18 @@ async fn review(
                     v.verdict
                 ))
                 .into());
+            }
+            if b.agree && matches!(v.verdict.as_str(), "outdated" | "disputed") {
+                let task = st.store.get_task(rec.task_id).await?;
+                if let Some(code) = reads::changed_by_its_task(&st, &task, &v.evidence).await {
+                    let why = own_change(
+                        &rec,
+                        &v.verdict,
+                        &code,
+                        "Disagree, with a quote of the record",
+                    );
+                    return Err(AvError::IllegalState(why).into());
+                }
             }
             dream_commit(&d)
         }

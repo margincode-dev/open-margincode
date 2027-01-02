@@ -9,6 +9,8 @@
 - **The check of old notes is more careful.** It works one example through the code for each claim of a note. A note that says
   what a person asked for is left out, unless the project itself says otherwise: code that does not do it yet is no longer a reason to dispute it.
   When only a part of a note is wrong, the reason names that part.
+- **A note from work that is not merged is not marked wrong because `main` does not have that work.** The check of old
+  notes now sees the code as the note's own task leaves it, and a `disputed` or `outdated` that rests on code which that task changes is refused.
 - **An agent is told plainly to follow what other agents settled in work that is not merged yet,** also for another function,
   and to work one example through the code first. Where a disputed note is shown, the brief says what `disputed` means.
 - **An agent starts with all your project's notes, not the three newest.** A session with no task now begins with every

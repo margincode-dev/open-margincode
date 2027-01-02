@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use margincode_core::{Anchor, ChangeId, Result};
+use margincode_core::{Anchor, ChangeId, Result, Task, TaskStatus};
 use margincode_index::{anchored_code, is_indexable};
 use margincode_pack::{code_hash, symbol_code, symbol_hashes};
 use margincode_store::{DAEMON, VerdictRow};
@@ -57,6 +57,57 @@ pub(crate) fn holding(path: &str, bytes: &[u8], quote: &str) -> Value {
         .min_by_key(|(_, code)| code.len())
         .map(|(name, code)| json!({"read": format!("{path}:{name}"), "hash": code_hash(&code)}))
         .unwrap_or_else(|| whole_file(path, bytes))
+}
+
+/// The code `evidence` rests on that the open `task` itself changes: a quoted line it takes out,
+/// or a `read` function that it writes differently. `main` cannot show that such a record is
+/// wrong, for its own work is not there yet.
+pub(crate) async fn changed_by_its_task(
+    st: &AppState,
+    task: &Task,
+    evidence: &Value,
+) -> Option<String> {
+    if matches!(task.status, TaskStatus::Merged | TaskStatus::Abandoned) {
+        return None;
+    }
+    for e in evidence.as_array().into_iter().flatten() {
+        if let (Some(path), Some(quote)) = (e["code"].as_str(), e["quote"].as_str()) {
+            let (base, head) = before_and_in(st, task, path).await;
+            let has = |bytes: &[u8]| quoted(&String::from_utf8_lossy(bytes), quote);
+            if has(&base) && !has(&head) {
+                return Some(path.to_owned());
+            }
+        } else if let Some((path, name)) = e["read"].as_str().and_then(|r| r.rsplit_once(':')) {
+            let (base, head) = before_and_in(st, task, path).await;
+            let was = symbol_hashes(path, &base).remove(name);
+            if was.is_some() && was != symbol_hashes(path, &head).remove(name) {
+                return Some(format!("{path}:{name}"));
+            }
+        }
+    }
+    None
+}
+
+/// What the open `task` makes of `anchor`, a function it changes; none for any other.
+pub(crate) async fn in_its_task(st: &AppState, task: &Task, anchor: &Anchor) -> Option<String> {
+    let name = anchor.symbol.as_deref()?;
+    if matches!(task.status, TaskStatus::Merged | TaskStatus::Abandoned) {
+        return None;
+    }
+    let (base, head) = before_and_in(st, task, &anchor.path).await;
+    let code = |bytes: &[u8]| {
+        let mut all = symbol_code(&anchor.path, bytes).into_iter();
+        all.find(|(n, _)| n == name).map(|(_, code)| code)
+    };
+    let (was, is) = (code(&base), code(&head)?);
+    (was.as_ref() != Some(&is)).then(|| String::from_utf8_lossy(&is).into_owned())
+}
+
+/// A file before `task` and in it; empty where there is none.
+async fn before_and_in(st: &AppState, task: &Task, path: &str) -> (Vec<u8>, Vec<u8>) {
+    let at = |commit| st.vcs.read_file(&task.repo, commit, path);
+    let (base, head) = tokio::join!(at(&task.base_change), at(&task.head_change));
+    (base.unwrap_or_default(), head.unwrap_or_default())
 }
 
 /// The `read` entries of `evidence`, as anchors with their hashes.

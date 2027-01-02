@@ -64,6 +64,12 @@ Both modes judge the same way.
   `code` has `not_on_main_yet`, the record was written beside code that is still on its way to
   `main`. `outdated` and `disputed` are refused for it: leave the item out, with the reason that
   its code is not on main yet.
+- **A record of work that is not merged may be ahead of `main`.** When the item's `task.status` is not
+  `merged`, the record may say what its own task changes, and `main` still has the old code. Where an
+  entry of `code` has `in_its_task`, that is the same code as the task leaves it. "The code does not do
+  it yet" is then no reason to dispute: leave the record out. Dispute it only for what it says about code that the task leaves as
+  it is: a wrong reading of that misleads every agent. The daemon refuses a dispute that rests on
+  code the task changes.
 - **A record that was hidden may be back.** When the item's `verdicts` show an `effective`
   `outdated` (or, on a draft, `disputed`), agents do not see the record now, and its code may have
   changed since. Judge it afresh: `confirmed` shows it again, `outdated` keeps it hidden.

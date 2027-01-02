@@ -1719,6 +1719,76 @@ async fn a_tasks_new_code_is_not_on_main_yet_until_the_task_ends() {
     assert_eq!(r["accepted"], true, "the work was given up: {r}");
 }
 
+/// A record of work under way may say what its own task changes: `main` still has the old code.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_under_way_is_not_disputed_by_the_code_it_changes() {
+    let e = env().await;
+    let t = start_task(&e, "Quiet greetings").await;
+    let file = ws_dir(&e, &t).join("app/greeter.py");
+    let old = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, old.replace(GREETER_LINE, "return name")).unwrap();
+    let (status, rec) = post_json(
+        &e,
+        &format!("/v1/tasks/{}/records", id(&t)),
+        json!({"kind": "decision", "summary": "hello never shouts", "agent": "claude",
+               "anchors": [{"path": "app/greeter.py", "symbol": "Greeter.hello"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rec}");
+
+    let d = start_dream(&e, "review", "").await;
+    let code = &item_of(&d, &rec)["code"][0];
+    assert!(code["text"].to_string().contains("format_name"), "{code}");
+    let text = code["in_its_task"].to_string();
+    assert!(text.contains("return name"), "{code}");
+    let by = |evidence: Value| json!({"record": handle(&rec), "verdict": "disputed", "reason": "it shouts", "evidence": evidence});
+    for evidence in [
+        json!([code_quote()]),
+        json!([{"code": "app/util.py", "quote": "def format_name("},
+               {"read": "app/greeter.py:Greeter.hello"}]),
+    ] {
+        let r = propose(&e, &d, by(evidence)).await;
+        assert_eq!(r["accepted"], false, "{r}");
+        let why = r["why"].as_str().unwrap();
+        assert!(why.contains("that task changes app/greeter.py"), "{why}");
+    }
+    // code the task leaves alone still can
+    let r = propose(
+        &e,
+        &d,
+        by(json!([{"code": "app/util.py", "quote": "def format_name("}])),
+    )
+    .await;
+    assert_eq!(r["accepted"], true, "{r}");
+    finish_left_out(&e, &d, json!([])).await;
+
+    // the task goes on and changes that too, before the second look
+    std::fs::write(
+        ws_dir(&e, &t).join("app/util.py"),
+        "def plain(n):\n    return n\n",
+    )
+    .unwrap();
+    let (status, body) =
+        post_json(&e, &format!("/v1/tasks/{}/checkpoint", id(&t)), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let d = start_dream(&e, "verify", "").await;
+    let (status, body) = post_json(
+        &e,
+        &format!(
+            "/v1/verdicts/{}/review",
+            r["verdict"]["id"].as_str().unwrap()
+        ),
+        json!({"reviewer": "checker", "agree": true, "dream": dream_id(&d),
+               "evidence": [{"code": "app/util.py", "quote": "def format_name("}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("Disagree"),
+        "{body}"
+    );
+}
+
 /// An import keeps no hashes, but it anchors only files `main` has.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_imported_note_whose_file_is_gone_may_be_outdated() {

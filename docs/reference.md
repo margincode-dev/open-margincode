@@ -2213,6 +2213,10 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   no `outdated` or `disputed` on them, also when the code reaches `main` while the run looks: the
   absence says nothing against the record. An imported note keeps no hashes but is anchored only
   to files `main` had, so it is never one of them.
+  While the record's task is not merged, an entry for a function that the task changes has `in_its_task`, that function
+  as the task leaves it. A `disputed` or `outdated` that rests on code the task changes (a quoted line it takes out, a
+  `read` function it writes differently) is refused, and so is a verify run's yes to one: `main` does not
+  have that work yet, which says nothing against the record.
   The code of a file that moved on `main` since is given at its path of now, with `moved_from`.
   A symbol anchor's `code` is its lines (clipped at 6000 characters); an anchor with no symbol,
   or on a symbol that stands for its file ([Anchor](#concepts)), is a whole file (`symbol` null) and

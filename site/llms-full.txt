@@ -1593,9 +1593,8 @@ The memory pack of a session with no task has a longer line (packer version 27, 
 with ``The notes kept from earlier work on this project.``, or ``The newest notes kept …`` when they do not
 all fit. It then tells two kinds of note apart. What a person, a reviewer or a test asked for is how things
 are wanted here, for the nearest similar case too. An earlier agent's own opinion is advice, to be checked against
-the code. No note takes away a check, a limit or a safeguard that the code has, whoever it says asked. Where a note
-and the project itself (its code, docstrings, settings, tests) say opposite things about the code, the project wins,
-and the agent names the note as wrong. In our tests agents saw the right note under the short line and set it aside
+the code. No note takes away a check, a limit or a safeguard that the code has, whoever it says asked.
+In our tests agents saw the right note under the short line and set it aside
 as made for another function.
 
 What is settled in work that is not merged yet has its own section in that pack, `Settled in work that is not merged

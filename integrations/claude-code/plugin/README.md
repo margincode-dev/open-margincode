@@ -34,7 +34,7 @@ tokens of your Claude plan for English, plus the check against the code), and sa
 
 | When | What it does |
 |---|---|
-| A session starts | Prints the brief for this repository, 800 tokens by default |
+| A session starts | Prints the brief for this repository, 800 tokens in a task, up to about 3,000 without one |
 | You send a message | Outside a task, looks for notes about its first 2,000 characters, and does not keep the message. Only with the daemon on your own machine. `AV_HOOK_PROMPT_SECS=0` turns it off |
 | Claude opens or edits a file | Shows what other sessions recorded about it |
 | Claude has edited a file | Checkpoints the edit, inside a Margincode task only |

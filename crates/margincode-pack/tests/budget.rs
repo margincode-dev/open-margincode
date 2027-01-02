@@ -388,3 +388,11 @@ fn budget_left_after_the_last_section_upgrades_earlier_handles() {
     }
     assert_eq!(a.used, recomputed_used(&a));
 }
+
+#[test]
+fn an_item_whose_summary_is_no_longer_than_its_handle_still_reaches_its_full_text() {
+    // more than the section's own share, much less than the whole budget
+    let items = vec![item("task:t", Section::Task, 1.0, 10, 10, 300)];
+    let a = allocate(items, 1000, FAM);
+    assert_eq!(a.chosen[0].1, Tier::Full, "{} of 900 tokens used", a.used);
+}

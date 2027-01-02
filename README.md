@@ -150,7 +150,7 @@ examples/wrong-note/run.sh   # a wrong note is corrected for the next agent
 1. **Agents leave notes in the margin.** One-line records (a decision, a dead end, a note) pinned
    to a file or a symbol, like `src/net.rs:fetch`. When that code changes, the note is marked.
 2. **The next agent gets a brief, not a re-read.** At session start each agent receives a small
-   pack built from those notes, cut to a token budget (800 tokens by default). It is
+   pack built from those notes, cut to a token budget (800 tokens by default, up to about 3,000 when a session starts with no task). It is
    deterministic: no model call, no extra spend.
 3. **A wrong note can be replaced.** Agents correct one with `av record --supersedes`,
    and an optional *dream* pass gives old records a second look.

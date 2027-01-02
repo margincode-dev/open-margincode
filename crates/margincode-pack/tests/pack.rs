@@ -4729,7 +4729,7 @@ fn history_lines(md: &str) -> Vec<&str> {
 }
 
 #[tokio::test]
-async fn the_three_newest_records_lead_the_pack_of_a_session_with_no_task() {
+async fn the_newest_records_lead_the_pack_of_a_session_with_no_task() {
     let fx = fixture().await;
     let memory = week_old_memory(&fx, 40).await;
     let note = |summary: &'static str| record(memory.id, RecordKind::Note, summary, "", vec![]);
@@ -4749,9 +4749,81 @@ async fn the_three_newest_records_lead_the_pack_of_a_session_with_no_task() {
     }
     let md = session_start(&fx, &memory, 800, "three").await;
     let shown = history_lines(&md);
-    for (line, summary) in shown.iter().zip(["fourth", "third", "second", "Item"]) {
+    for (line, summary) in shown
+        .iter()
+        .zip(["fourth", "third", "second", "The migration", "Item"])
+    {
         assert!(line.contains(summary), "{summary}: {md}");
     }
+}
+
+#[tokio::test]
+async fn a_session_start_shows_all_the_notes_of_a_small_project_in_full() {
+    let fx = fixture().await;
+    let memory = week_old_memory(&fx, 0).await;
+    for n in 0..25 {
+        let (summary, body) = (
+            format!("Settled {n}."),
+            format!("The reviewer asked for {n}."),
+        );
+        let note = record(memory.id, RecordKind::Decision, &summary, &body, vec![]);
+        fx.store.add_record(note).await.unwrap();
+    }
+    imported(&fx, &[(GIT, "Add a button to the page", "It is blue."); 40]).await;
+    let md = session_start(&fx, &memory, 800, "all").await;
+    for n in 0..25 {
+        assert!(
+            md.contains(&format!("The reviewer asked for {n}.")),
+            "{n}: {md}"
+        );
+    }
+    let history = section_or_empty(&md, "## Decisions & dead ends");
+    let hint = history.lines().nth(1).unwrap();
+    assert!(
+        hint.starts_with("The notes kept from earlier work"),
+        "{hint}"
+    );
+    assert!(hint.contains("beats your own guess"), "{hint}");
+    assert!(!md.contains(CORRECT_HINT), "one line above the notes: {md}");
+
+    // the hooks that speak later in the session do not say them again
+    let later = session_start(&fx, &memory, 800, "all").await;
+    assert!(!later.contains("The reviewer asked for"), "{later}");
+
+    // a budget that a person set is kept to
+    for budget in [300, 1_000] {
+        let mut r = req(&memory, budget, &format!("set-{budget}"));
+        r.own_checkout = true;
+        let set = fx.packer.build(r).await.unwrap();
+        assert!(set.tokens <= budget, "{budget}: {}", set.tokens);
+        assert!(set.markdown.contains(CORRECT_HINT), "{}", set.markdown);
+    }
+}
+
+/// Claude Code shows an agent 2,000 characters of a hook's output that is longer than 10,000.
+#[tokio::test]
+async fn a_session_start_with_many_notes_shows_the_newest_and_stays_within_a_hooks_output() {
+    let fx = fixture().await;
+    let memory = week_old_memory(&fx, 0).await;
+    let body = "The reviewer asked for it, and the tests hold it. ".repeat(4);
+    for n in 0..90 {
+        let summary = format!("Settled {n}: {}", "a rule of this project ".repeat(5));
+        let note = record(memory.id, RecordKind::Decision, &summary, &body, vec![]);
+        fx.store.add_record(note).await.unwrap();
+    }
+    let md = session_start(&fx, &memory, 800, "many").await;
+    assert!(md.chars().count() <= 8_400, "{}", md.chars().count());
+    let shown = history_lines(&md);
+    assert!(shown.len() > 30, "{}: {md}", shown.len());
+    for (line, n) in shown.iter().zip((60..90).rev()) {
+        let summary = format!("Settled {n}: {}", "a rule of this project ".repeat(5));
+        assert!(line.contains(summary.trim()), "{n} is cut: {line}");
+    }
+    assert!(
+        md.contains("The newest notes kept from earlier work"),
+        "{md}"
+    );
+    assert!(md.contains("`av search WORDS`"), "{md}");
 }
 
 #[tokio::test]
@@ -4920,7 +4992,7 @@ async fn a_session_start_that_leaves_records_out_says_how_to_search_them() {
     let fx = fixture().await;
     let memory = week_old_memory(&fx, 60).await;
     let hint = "`av search WORDS`";
-    let md = session_start(&fx, &memory, 800, "cut").await;
+    let md = session_start(&fx, &memory, 500, "cut").await;
     let more = md.lines().find(|l| l.starts_with("- … and ")).expect(&md);
     assert!(more.contains(hint), "{more}");
     let md = session_start(&fx, &memory, 8000, "whole").await;

@@ -675,6 +675,7 @@ fn session_start_in(
     {
         lines.push(line);
     }
+    let lines = within(lines, HOOK_CHARS);
     match host {
         // Gemini CLI would show plain text to the person, and not to its model
         Host::Claude if is_grok(&input) || tool.as_deref() == Some("gemini") => {
@@ -711,6 +712,27 @@ fn session_start_in(
     if let Some(session) = session {
         snapshot_footprint(client, &session, start.as_deref(), task_ws_root);
     }
+}
+
+/// Claude Code shows an agent at most this many characters of a hook's output, and of a longer one
+/// only the first 2,000.
+const HOOK_CHARS: usize = 10_000;
+
+/// `lines`, without the later ones that would take the whole over `max` characters. All of them when
+/// the first is over it alone.
+fn within(lines: Vec<String>, max: usize) -> Vec<String> {
+    let chars = |l: &String| l.chars().count() + 1;
+    if lines.first().is_some_and(|l| chars(l) > max) {
+        return lines;
+    }
+    let mut left = max;
+    (lines.into_iter())
+        .filter(|l| {
+            let fits = chars(l) <= left;
+            left -= if fits { chars(l) } else { 0 };
+            fits
+        })
+        .collect()
 }
 
 /// Grok Build shows its model nothing of a SessionStart hook, runs that hook beside the first
@@ -3232,6 +3254,20 @@ fn agent_flag_present() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_start_drops_the_lines_that_would_hide_the_pack() {
+        let line = |c: &str, n: usize| c.repeat(n);
+        let lines = vec![line("p", 8), line("a", 5), line("b", 3), line("c", 9)];
+        assert_eq!(within(lines.clone(), 100), lines);
+        assert_eq!(within(lines.clone(), 14), [line("p", 8), line("b", 3)]);
+        assert_eq!(within(lines.clone(), 5), lines, "the pack is over it alone");
+        // the pack at its longest, an extension's paragraph below it, and what every session is told
+        let input = json!({"tool_name": "x"});
+        let own =
+            record_learned(&input, &line("r", 60)).chars().count() + KEEP_RULE.chars().count();
+        assert!(8_400 + 2 + 800 + own + 3 <= HOOK_CHARS, "{own}");
+    }
 
     #[test]
     fn session_start_waits_longer_for_a_workspace_that_may_have_to_wake_up() {

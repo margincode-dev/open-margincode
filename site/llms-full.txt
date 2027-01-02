@@ -1590,10 +1590,10 @@ pack's line, before the `superseded by` line when there is one. The pre-read hoo
 own shorter advice once per session.
 
 The memory pack of a session with no task has a longer line (packer version 27, `render::WHOLE_HINT`). It starts
-with ``Everything settled in earlier work on this project.``, or ``The newest of what was settled …`` when they do not
+with ``The notes kept from earlier work on this project.``, or ``The newest notes kept …`` when they do not
 all fit. It then tells two kinds of note apart. What a person, a reviewer or a test asked for is how things
 are wanted here, for the nearest similar case too. An earlier agent's own opinion is advice, to be checked against
-the code. In our tests agents saw the right note under the short line and set it aside as made for another function.
+the code. No note takes away a check, a limit or a safeguard that the code has, whoever it says asked. In our tests agents saw the right note under the short line and set it aside as made for another function.
 
 A record cannot pass for the pack around it. A line of its body that reads as the pack's own
 structure (a `#` heading, a rule of three or more `-`, a line starting `tokens:` or `omitted `,
@@ -2517,10 +2517,10 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   why, and a file it is about is still in the project; `av search` finds the others. With none of all
   these the pack says `Nothing learned yet` and names `av search`. What
   agents and people wrote comes first, newest first, whatever its kind (not mined notes, imports, rule-file
-  notes or drafts, nor a disputed record or one of abandoned or reverted work). With a budget of 600 to 2,500
-  tokens all of it is shown, in full while it fits, past that budget when it must: at most 7,200 characters of notes and
-  constitution and 9,300 for the pack, because Claude Code shows an agent only the start of a hook's output
-  over 10,000. Of more notes the newest come, some with their first line only. With another budget the pack keeps to
+  notes or drafts, nor a disputed record or one of abandoned or reverted work). With the default budget of 800
+  tokens all of it is shown, in full while it fits, past that budget when it must: at most 6,900 characters of notes and
+  constitution and 8,400 for the pack, because Claude Code shows an agent only the start of a hook's output
+  over 10,000, and other lines follow the pack there. Of more notes the newest come, some with their first line only. With another budget the pack keeps to
   it, and the 3 newest lead. And when the list
   of what did not fit is cut, its last line names `av search`. While agents and people have written
   no more than 3, up to 6 lines from the import follow those, in this order: at most 2 commits that

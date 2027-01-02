@@ -10,19 +10,23 @@ use crate::render::Shown;
 use crate::tokens::estimate_tokens;
 
 /// Claude Code puts at most 10,000 characters of a hook's output before the agent, and of a longer
-/// one only the first 2,000. The rest is for what the hook adds below the pack.
-pub(crate) const MAX_CHARS: usize = 9_300;
+/// one only the first 2,000. The rest is for what comes below the pack: an extension's paragraph
+/// (`margincode_daemon::BESIDE_MEMORY_MAX`) and the hook's own lines.
+pub(crate) const MAX_CHARS: usize = 8_400;
 /// Most characters of notes, and of the constitution, which comes first.
-const NOTES_CHARS: usize = 7_200;
+const NOTES_CHARS: usize = 6_900;
 /// More notes than this never fit `NOTES_CHARS`.
 pub(crate) const MAX_NOTES: usize = 80;
 /// Tokens for everything else: the task's line, conventions, live work, the footer.
 const REST_TOKENS: u32 = 300;
 
-/// Whether a session start asked for with this budget shows the notes whole: not one so small that it
-/// wants a line or two, nor one that says itself how much it wants.
+/// The budget a session start has when nobody set one.
+const DEFAULT_BUDGET: u32 = 800;
+
+/// Whether a session start asked for with this budget shows the notes whole: only at the default,
+/// since any other is how much a person wants.
 pub(crate) fn wanted(budget: u32) -> bool {
-    (crate::score::NOTHING_KNOWN_MIN_BUDGET..=2_500).contains(&budget)
+    budget == DEFAULT_BUDGET
 }
 
 pub(crate) struct Whole {

@@ -53,6 +53,9 @@ pub struct OriginFacts {
     /// The agreed `conflict` verdicts whose rule is still in force, read beside `verdict` and
     /// never in its place: organisation articles first, then the repository's, then conventions.
     pub overruled: Vec<Overruling>,
+    /// The dispute av took back when the code it rested on changed (`was_disputed_mark`), while
+    /// nothing newer is in effect. It changes no rank: nobody has looked at the record since.
+    pub was_disputed: Option<uuid::Uuid>,
 }
 
 /// An agreed `conflict` verdict: the record tells agents the opposite of the rule `rule`.
@@ -67,8 +70,12 @@ pub struct Overruling {
 impl Overruling {
     /// `vd:<8 hex>`, as a record's line names it.
     pub fn handle(&self) -> String {
-        format!("vd:{}", &self.id.simple().to_string()[..8])
+        verdict_handle(self.id)
     }
+}
+
+fn verdict_handle(id: uuid::Uuid) -> String {
+    format!("vd:{}", &id.simple().to_string()[..8])
 }
 
 /// A later look at a record (`av dream`) that a second run or a person agreed on; it never edits it.
@@ -197,12 +204,27 @@ pub fn verdict_marks(
     }
 }
 
-/// Long verdict mark parsed from a record JSON object's `verdict` and `overruled` fields.
+/// What a record says after its summary once av took a dispute of it back because the code that
+/// showed it wrong has changed: short and long, without the old reason, which may not hold now.
+pub fn was_disputed_mark(dispute: Option<uuid::Uuid>) -> (String, String) {
+    const WAS: &str = "was disputed, its code changed since";
+    match dispute {
+        Some(id) => (
+            format!(" ({WAS})"),
+            format!(" ({WAS}, {})", verdict_handle(id)),
+        ),
+        None => Default::default(),
+    }
+}
+
+/// Long verdict mark parsed from a record JSON object's `verdict`, `overruled` and
+/// `was_disputed` fields.
 pub fn verdict_mark_from_json(rec: &serde_json::Value) -> String {
     let verdict: Option<EffectiveVerdict> = serde_json::from_value(rec["verdict"].clone()).ok();
     let overruled: Vec<Overruling> =
         serde_json::from_value(rec["overruled"].clone()).unwrap_or_default();
-    verdict_marks(verdict.as_ref(), &overruled).1
+    let was = serde_json::from_value(rec["was_disputed"].clone()).unwrap_or_default();
+    was_disputed_mark(was).1 + &verdict_marks(verdict.as_ref(), &overruled).1
 }
 
 /// `OUTSIDE_MARK` for a record JSON object whose `outside` names a kind; else nothing (unknown
@@ -278,6 +300,7 @@ pub fn without_origin(facts: &OriginFacts, kind: RecordKind, written: DateTime<U
         reverted_at: None,
         verdict: facts.verdict.clone(),
         overruled: facts.overruled.clone(),
+        was_disputed: facts.was_disputed,
     };
     standing(&merged, kind, written)
 }
@@ -312,6 +335,7 @@ mod tests {
             reverted_at: reverted_after.map(|s| written + Duration::seconds(s)),
             verdict: None,
             overruled: vec![],
+            was_disputed: None,
         };
         standing(&facts, kind, written)
     }
@@ -404,6 +428,7 @@ mod tests {
                 reverted_at: None,
                 verdict: Some(verdict(kind)),
                 overruled: vec![],
+                was_disputed: None,
             };
             standing(&facts, record, written).factor
         };
@@ -486,6 +511,7 @@ mod tests {
                         reverted_at,
                         verdict: None,
                         overruled: vec![],
+                        was_disputed: None,
                     };
                     let s = without_origin(&facts, kind, written);
                     assert_eq!((s.origin, s.factor), (Origin::Merged, 1.0), "{status:?}");
@@ -523,6 +549,7 @@ mod tests {
             reverted_at: None,
             verdict,
             overruled,
+            was_disputed: None,
         };
         let factor = |f: &OriginFacts| standing(f, RecordKind::Decision, written).factor;
         assert_eq!(factor(&facts(None, overruled.clone())), DISPUTED_FACTOR);

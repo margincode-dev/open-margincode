@@ -4840,15 +4840,14 @@ async fn a_session_start_sets_apart_what_is_settled_in_work_that_is_not_merged_y
     }
     let md = session_start(&fx, &memory, 800, "apart").await;
     let merged = section_or_empty(&md, "## Decisions & dead ends");
-    let unmerged = section_or_empty(&md, "## Settled in work that is not merged yet");
+    let unmerged = section_or_empty(&md, "## Chosen in work that is not merged yet");
     assert!(merged.contains("Totals are rounded up."), "{md}");
-    assert!(!merged.contains("abels are"), "{md}");
-    assert!(unmerged.contains("Blank labels are left out."), "{md}");
+    // no open task stands behind it: its code may never have been written
+    assert!(merged.contains("Blank labels are left out."), "{md}");
+    assert!(merged.contains("(its code is not on main yet)"), "{md}");
+    assert!(!merged.contains("in capitals"), "{md}");
     assert!(unmerged.contains("Labels are in capitals."), "{md}");
-    assert!(
-        unmerged.contains("Other agents settled this in work that is under way"),
-        "{md}"
-    );
+    assert!(unmerged.contains("nobody has reviewed yet"), "{md}");
     assert!(!merged.contains(DISPUTED_HINT), "{md}");
     assert!(!md.contains("anchor_stale"), "{md}");
 }
@@ -4966,7 +4965,7 @@ async fn a_full_session_start_makes_room_for_the_line_above_work_that_is_not_mer
     let md = session_start(&fx, &memory, 800, "s").await;
     assert!(md.chars().count() <= 8_400, "{}", md.chars().count());
     assert!(md.contains(MARKED), "{md}");
-    let unmerged = section_or_empty(&md, "## Settled in work that is not merged yet");
+    let unmerged = section_or_empty(&md, "## Chosen in work that is not merged yet");
     assert_eq!(unmerged.matches("Settled ").count(), 4, "{md}");
     let merged = section_or_empty(&md, "## Decisions & dead ends");
     assert!(merged.contains("The notes kept from earlier work"), "{md}");

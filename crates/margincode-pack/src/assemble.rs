@@ -146,11 +146,19 @@ impl Origins {
             disputed: self
                 .verdict(rec, reader)
                 .filter(|v| v.kind == VerdictKind::Disputed),
+            was_disputed: self.was_disputed(rec, reader),
             overruled: self.overruled(rec, reader),
             draft: self.unchecked_draft(rec, reader),
             said: self.said.get(&rec.id).map(String::as_str),
             outside: rec.task_id != reader && rec.outside.as_ref().is_some_and(|k| !k.is_empty()),
         }
+    }
+
+    fn was_disputed(&self, rec: &Record, reader: TaskId) -> Option<uuid::Uuid> {
+        if rec.task_id == reader || history::is_mined(&rec.author_agent) {
+            return None;
+        }
+        self.facts.get(&rec.id)?.was_disputed
     }
 
     fn overruled(&self, rec: &Record, reader: TaskId) -> &[Overruling] {
@@ -170,6 +178,8 @@ impl Origins {
 pub(crate) struct Whence<'a> {
     pub origin: Option<Origin>,
     pub disputed: Option<&'a EffectiveVerdict>,
+    /// The dispute taken back because its code changed (`OriginFacts::was_disputed`).
+    pub was_disputed: Option<uuid::Uuid>,
     pub overruled: &'a [Overruling],
     pub draft: bool,
     /// The words of the person who said it (`IntentStore::said_by_a_person`), the reader's own too.
@@ -497,12 +507,11 @@ fn awaits_its_code(rec: &Record) -> bool {
         && (0..rec.anchors.len()).any(|i| rec.anchor_hashes.get(i).is_none_or(Option::is_none))
 }
 
-/// Whether `rec` tells what is settled in work that main does not have yet: written without a task
-/// about code main lacks, or by a task still under way.
+/// Whether `rec` tells what is chosen in work that main does not have yet: written by a task still
+/// under way. A note without a task about code main lacks stands among the others, with its flag:
+/// its anchor may just as well name code that was never written.
 pub(crate) fn not_merged_yet(rec: &Record, origin: Option<Standing>) -> bool {
-    awaits_its_code(rec)
-        || (Utc::now() - rec.created_at < ON_ITS_WAY
-            && origin.is_some_and(|s| s.origin == Origin::Open))
+    Utc::now() - rec.created_at < ON_ITS_WAY && origin.is_some_and(|s| s.origin == Origin::Open)
 }
 
 /// `stale`: an anchored symbol or file is gone; `changed`: the anchored code changed after the record was written (`stale` wins).
@@ -543,6 +552,8 @@ pub(crate) fn record_texts(
         kind
     };
     let (short, long) = margincode_core::standing::verdict_marks(whence.disputed, whence.overruled);
+    let (was, was_long) = margincode_core::standing::was_disputed_mark(whence.was_disputed);
+    let (short, long) = (was + &short, was_long + &long);
     let draft = match (whence.draft, whence.outside) {
         (true, true) => format!("{DRAFT_MARK}{OUTSIDE_MARK}"),
         (true, false) => DRAFT_MARK.to_owned(),
@@ -2963,6 +2974,7 @@ mod tests {
         let whence = super::Whence {
             origin: None,
             disputed: Some(&verdict),
+            was_disputed: None,
             overruled: &[],
             draft: false,
             said: None,
@@ -3007,6 +3019,7 @@ mod tests {
             let whence = super::Whence {
                 origin: None,
                 disputed,
+                was_disputed: None,
                 overruled,
                 draft: false,
                 said: None,

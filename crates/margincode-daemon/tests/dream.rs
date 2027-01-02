@@ -1606,6 +1606,58 @@ fn item_of<'a>(d: &'a Value, rec: &Value) -> &'a Value {
         .unwrap_or_else(|| panic!("{} is not handed: {d}", handle(rec)))
 }
 
+async fn waiting(e: &Env) -> (u64, u64) {
+    let w = latest(e, "/waiting").await;
+    (w["review"].as_u64().unwrap(), w["verify"].as_u64().unwrap())
+}
+
+async fn start_fresh(e: &Env) -> Value {
+    let body = json!({"agent": "dreamer", "fresh": true});
+    let (status, d) = post_json(e, "/v1/repos/demo/dreams", body).await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    d
+}
+
+/// What `av checks` runs by itself costs its person tokens: nothing is looked at twice for nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_run_is_handed_only_what_no_run_has_looked_at_and_main_can_show() {
+    let (e, _, a, _) = judged("confirmed", Some(true), true).await;
+    let refunds = remember_on(&e, "refunds are whole", json!([{"path": "app/refunds.py"}])).await;
+    let d = start_fresh(&e).await;
+    let handed = d["items"].as_array().unwrap();
+    let ids: Vec<&Value> = handed.iter().map(|i| &i["record"]["id"]).collect();
+    assert!(!ids.contains(&&json!(handle(&a))), "judged: {ids:?}");
+    assert!(!ids.contains(&&json!(handle(&refunds))), "no code: {ids:?}");
+    assert_eq!(waiting(&e).await, (ids.len() as u64, 0));
+    let left = ids
+        .iter()
+        .map(|r| json!({"record": r, "reason": "the code is silent"}));
+    finish_left_out(&e, &d, left.collect()).await;
+    assert_eq!(waiting(&e).await, (0, 0));
+    assert_eq!(start_fresh(&e).await["dream"], Value::Null);
+
+    merge_greeter(
+        &e,
+        "Shouting hello twice",
+        &SHOUTING_GREETER.replace("+ \"!\"", "+ \"!!\""),
+    )
+    .await;
+    let d = start_fresh(&e).await;
+    item_of(&d, &a);
+    propose(
+        &e,
+        &d,
+        json!({"record": handle(&a), "verdict": "confirmed", "evidence": [code_quote()]}),
+    )
+    .await;
+    assert_eq!(waiting(&e).await.1, 1);
+    finish_left_out(&e, &d, json!([])).await;
+    let v = start_dream(&e, "verify", "").await;
+    let left = json!([{"verdict": v["items"][0]["verdict"]["handle"], "reason": "no way to tell"}]);
+    finish_left_out(&e, &v, left).await;
+    assert_eq!(waiting(&e).await.1, 0, "a second look had it");
+}
+
 const REFUNDS: &str = "def refund(order):\n    return order.total\n";
 
 /// The code of a record written in an agent's own checkout comes to `main` with a later push.
@@ -5213,7 +5265,12 @@ async fn a_dispute_is_dropped_when_what_it_read_changes_on_main_and_not_before()
     merge_files(&e, "Upper case", &[("app/util.py", Some(UPPER_UTIL))]).await;
     assert_eq!(state_of(&e, &vd).await, "retracted");
     let md = pack(&e, &reader, "p2").await;
-    assert!(!line_of(&md, summary).contains("disputed"), "{md}");
+    let was = format!("(was disputed, its code changed since, {vd})");
+    assert!(line_of(&md, summary).contains(&was), "{md}");
+    assert!(
+        !md.contains("names come out in title case"),
+        "the old reason: {md}"
+    );
 
     let back: Vec<(String, String)> = sqlx::query_as(
         "SELECT author_agent, reason FROM record_verdicts WHERE verdict = 'retracted'",
@@ -5237,6 +5294,19 @@ async fn a_dispute_is_dropped_when_what_it_read_changes_on_main_and_not_before()
     let again = agreed(&e, &rec, "disputed", &["app/util.py:format_name"]).await;
     assert_ne!(again, vd);
     assert_eq!(state_of(&e, &again).await, "effective");
+    let md = pack(&e, &reader, "p3").await;
+    let line = line_of(&md, summary);
+    assert!(
+        line.contains("(disputed: ") && !line.contains("was disputed"),
+        "{md}"
+    );
+
+    // a later look that finds it holds takes the weaker mark away
+    merge_files(&e, "Title case", &[("app/util.py", Some(other))]).await;
+    assert!(line_of(&pack(&e, &reader, "p4").await, summary).contains("was disputed"));
+    agreed(&e, &rec, "confirmed", &["app/util.py:format_name"]).await;
+    let md = pack(&e, &reader, "p5").await;
+    assert!(!line_of(&md, summary).contains("disputed"), "{md}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -9,20 +9,20 @@ use serde_json::{Value, json};
 use super::*;
 
 /// One computer: a project with a task on its list, and its own av home.
-struct Computer {
-    d: Daemon,
+pub struct Computer {
+    pub d: Daemon,
     project: TempDir,
-    home: TempDir,
+    pub home: TempDir,
 }
 
 impl Computer {
-    fn new() -> Computer {
+    pub fn new() -> Computer {
         let (d, project) = project_elsewhere();
         let home = TempDir::new().unwrap();
         Computer { d, project, home }
     }
 
-    fn here(&self) -> PathBuf {
+    pub fn here(&self) -> PathBuf {
         self.project.path().join("demo")
     }
 
@@ -31,7 +31,7 @@ impl Computer {
         ok(av(&self.d, &self.here(), &args));
     }
 
-    fn av(&self, args: &[&str], env: &[(&str, &str)]) -> Command {
+    pub fn av(&self, args: &[&str], env: &[(&str, &str)]) -> Command {
         let mut cmd = av_command(&self.d.url, &self.here());
         cmd.args(args)
             .env("AV_HOME", self.home.path())
@@ -40,7 +40,7 @@ impl Computer {
     }
 
     /// `av hook SUB` as an open Claude Code window runs it.
-    fn hook(&self, sub: &str, input: &Value, env: &[(&str, &str)]) -> Child {
+    pub fn hook(&self, sub: &str, input: &Value, env: &[(&str, &str)]) -> Child {
         let mut child = self
             .av(&["hook", sub], &CLAUDE)
             .envs(env.iter().copied())
@@ -54,7 +54,7 @@ impl Computer {
         child
     }
 
-    fn start(&self, session: &str, env: &[(&str, &str)]) -> String {
+    pub fn start(&self, session: &str, env: &[(&str, &str)]) -> String {
         let input = json!({"hook_event_name": "SessionStart", "session_id": session,
                            "source": "startup", "cwd": self.here()});
         let hook = self.hook("session-start", &input, env);

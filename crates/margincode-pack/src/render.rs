@@ -63,10 +63,10 @@ const NEWEST_SHOWN: &str = "The newest notes kept from earlier work on this proj
 /// agents set the right one aside as made for another function, and followed a wrong one. So it
 /// says that a note reaches further than its function, and what to check before building on it. It
 /// ends with `DISPUTED_HINT`.
-pub(crate) const UNMERGED_HINT: &str = "Other agents settled this in work that is under way: a \
-     search will not find it. It holds for what you write too: where your request leaves a detail \
-     open, do it as these notes say, even when the note was written for another function. Do not \
-     leave it to their change. A note can be wrong about how the code behaves: work one example \
+pub(crate) const UNMERGED_HINT: &str = "Other agents chose this in work that is under way, which \
+     nobody has reviewed yet: a search will not find it. It counts for what you write too: where \
+     your request leaves a detail open, do the same, even when the note was written for another \
+     function. Do not leave it to their change. A note can be wrong about how the code behaves: work one example \
      through the code before you build on it. One marked `disputed` was checked against the code \
      and found wrong there.";
 
@@ -244,7 +244,7 @@ pub(crate) fn render(
     };
     push_section_noted(
         &mut out,
-        "Settled in work that is not merged yet",
+        "Chosen in work that is not merged yet",
         Some(&above),
         &unmerged,
         false,

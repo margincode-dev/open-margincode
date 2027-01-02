@@ -97,6 +97,8 @@ fn dream_if_due(
         effort: None,
         promote: false,
         conflicts: false,
+        fresh: false,
+        without: &[],
         also_read: &[],
         tool_limits: dream::tool_limits_on(),
         slots_dir: w.slots_dir.clone(),

@@ -371,6 +371,10 @@ pub struct Dream<'a> {
     /// `--conflicts`: the run is handed the rules that cover each record and told it may
     /// propose `conflict` verdicts (review runs only).
     pub conflicts: bool,
+    /// Only records that no run has looked at since they or their code changed (review runs only).
+    pub fresh: bool,
+    /// Variables the agent is started without.
+    pub without: &'a [&'a str],
     /// Absolute directories the agent may read for context, from [`also_read_dirs`].
     pub also_read: &'a [PathBuf],
     /// Narrow a Claude Code command's tools ([`Dream::tool_limits`]); `--no-tool-limits` turns
@@ -394,6 +398,9 @@ impl Dream<'_> {
                               "limit": self.limit, "instructions_sha": sha_hex(told)});
         if self.conflicts {
             body["rules"] = json!(true);
+        }
+        if self.fresh {
+            body["fresh"] = json!(true);
         }
         for (key, given) in [("model", self.model), ("effort", self.effort)] {
             if let Some(v) = given {
@@ -689,6 +696,9 @@ fn agent_command(d: &Dream, dir: &Path, id: &str, round: u32) -> Result<Command>
         .env_remove("AV_TASK")
         .env_remove("AV_SESSION")
         .env_remove("AV_GENERATION");
+    for var in d.without {
+        cmd.env_remove(var);
+    }
     Ok(cmd)
 }
 
@@ -1494,6 +1504,8 @@ mod tests {
             effort: None,
             promote: true,
             conflicts,
+            fresh: false,
+            without: &[],
             also_read: &[],
             tool_limits: true,
             slots_dir: PathBuf::new(),

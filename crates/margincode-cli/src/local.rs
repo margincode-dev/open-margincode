@@ -891,6 +891,9 @@ pub fn print_next(client: &Client, url: &str, repo: Option<&str>) {
              See it yourself: `av why PATH` (the notes about a file), `av search WORDS`, or {dashboard}\n\
              Several agents at once, each in its own copy of the project: `av task start --help`"
         );
+        if let Some(line) = crate::checks::init_line(url) {
+            println!("{line}");
+        }
         return;
     }
     println!(

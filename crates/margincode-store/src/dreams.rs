@@ -18,6 +18,8 @@ use crate::remove::refuse_removed;
 
 /// The name the daemon takes a dispute back under once the code it rests on changed.
 pub const DAEMON: &str = "av";
+/// And why, kept as the reason of that `retracted` row; a caller's own retraction has none.
+pub const CODE_CHANGED: &str = "the code it rests on changed";
 
 /// A verdict's state, by its newest review and whether a `retracted` row names it:
 /// `proposed` (no review yet, no effect), `effective` (the newest review agrees), `rejected`
@@ -1013,6 +1015,26 @@ impl PgStore {
         .await
         .map_err(serr)?;
         rows.iter().map(verdict_from).collect()
+    }
+
+    /// How many verdicts wait for a second look that none has declined to take.
+    pub async fn never_verified(&self, repo: &str) -> Result<i64> {
+        sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM (
+               SELECT v.id, {VERDICT_STATE} AS state
+               FROM record_verdicts v
+               JOIN records r ON r.id = v.record_id JOIN tasks t ON t.id = r.task_id
+               WHERE t.repo = $1
+                 AND v.verdict NOT IN ('promote', 'conflict', 'suspect', 'retracted')
+             ) q WHERE q.state = 'proposed'
+               AND NOT EXISTS (SELECT 1 FROM dreams d
+                               WHERE d.repo = $1 AND d.mode = 'verify' AND d.status = 'done'
+                                 AND jsonb_exists(d.worklist -> 'left_out', q.id::text))"
+        ))
+        .bind(repo)
+        .fetch_one(self.pool())
+        .await
+        .map_err(serr)
     }
 
     /// Every verdict on `records`, retractions too, oldest first, each with its reviews, oldest

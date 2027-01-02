@@ -594,6 +594,9 @@ fn session_start_in(
     let mut lines = Vec::new();
     let mut offer = None;
     let mut got_notes = false;
+    let mut shown = Vec::new();
+    let tool = Who::of(&input).tool;
+    let shows = tool.as_deref() == Some("claude-code");
     if let Some((dir, tf)) = found {
         let task = tf.task.clone();
         got_notes = collect_pack(
@@ -647,12 +650,18 @@ fn session_start_in(
                     remember_memory_start(client, session, &root, &repo, input["source"].as_str());
                 }
                 offer = offer_waiting(client, agent, &repo, &input);
+                if got_notes
+                    && shows
+                    && attended()
+                    && !matches!(input["source"].as_str(), Some("resume" | "compact"))
+                {
+                    shown.extend(crate::checks::at_start(client, &repo));
+                }
             }
             missing if !off => lines.extend(no_memory(client, dir, via, missing.err())),
             _ => {}
         }
     }
-    let mut shown = Vec::new();
     if got_notes
         && let Some(dir) = &dir
         && let Some((person, agent)) = refused_key(client, &input, dir)
@@ -660,8 +669,6 @@ fn session_start_in(
         shown.push(person);
         lines.push(agent);
     }
-    let tool = Who::of(&input).tool;
-    let shows = tool.as_deref() == Some("claude-code");
     match offer {
         Some(offer) if shows => {
             lines.push(offer.agent);
@@ -708,6 +715,7 @@ fn session_start_in(
     }
     if let Some(dir) = &dir {
         crate::send::follow(client.base(), dir);
+        crate::checks::follow(client, dir);
     }
     if let Some(session) = session {
         snapshot_footprint(client, &session, start.as_deref(), task_ws_root);
@@ -2570,7 +2578,11 @@ pub fn session_end(client: &Client) {
             if host_of(&input) != Host::Claude {
                 println!("{{}}");
             }
-            let (Some(session), Some(dir)) = (session_id_of(&input), start_dir(&input)) else {
+            let dir = start_dir(&input);
+            if let Some(dir) = &dir {
+                crate::checks::follow(client, dir);
+            }
+            let (Some(session), Some(dir)) = (session_id_of(&input), dir) else {
                 return;
             };
             let Ok(Some((_, repo))) = crate::local::known_repo(client, &dir) else {

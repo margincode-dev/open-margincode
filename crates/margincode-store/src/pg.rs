@@ -2451,7 +2451,8 @@ impl IntentStore for PgStore {
             "SELECT r.id, t.status,
                     (SELECT max(e.at) FROM events e
                      WHERE e.task_id = t.id AND e.kind = 'revert') AS reverted_at,
-                    ev.id AS verdict_id, ev.verdict, ev.reason, ev.anchor_hashes, ov.overruled
+                    ev.id AS verdict_id, ev.verdict, ev.reason, ev.anchor_hashes, ov.overruled,
+                    wd.id AS was_disputed
              FROM records r JOIN tasks t ON t.id = r.task_id
              LEFT JOIN LATERAL (
                SELECT v.id, v.record_id, v.verdict, v.canonical, v.created_at, v.reason,
@@ -2471,9 +2472,19 @@ impl IntentStore for PgStore {
                FROM record_verdicts v JOIN conventions c ON c.id = v.against
                WHERE v.record_id = r.id AND v.verdict = 'conflict' AND ({state}) = 'effective'
              ) ov ON true
+             LEFT JOIN LATERAL (
+               SELECT v.id FROM record_verdicts v
+               JOIN record_verdicts b ON b.retracts = v.id
+               WHERE v.record_id = r.id AND v.verdict = 'disputed'
+                 AND b.author_agent = $2 AND b.reason = $3
+                 AND (ev.created_at IS NULL OR v.created_at > ev.created_at)
+               ORDER BY v.created_at DESC, v.id LIMIT 1
+             ) wd ON true
              WHERE r.id = ANY($1)"
         ))
         .bind(&ids)
+        .bind(crate::dreams::DAEMON)
+        .bind(crate::dreams::CODE_CHANGED)
         .fetch_all(&self.pool)
         .await
         .map_err(serr)?;
@@ -2510,6 +2521,7 @@ impl IntentStore for PgStore {
                         reverted_at: r.try_get("reverted_at").map_err(serr)?,
                         verdict,
                         overruled,
+                        was_disputed: r.try_get("was_disputed").map_err(serr)?,
                     },
                 ))
             })

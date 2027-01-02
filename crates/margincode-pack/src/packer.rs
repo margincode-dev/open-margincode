@@ -131,6 +131,9 @@ pub struct RecordsAtItem {
     pub outside: bool,
     /// Under an effective `disputed` verdict: marked `(disputed)` in `markdown`.
     pub disputed: bool,
+    /// Its dispute ended when the code it rested on changed: marked `(was disputed, …)`.
+    #[serde(default)]
+    pub was_disputed: bool,
     /// An anchored symbol or file is gone: `(anchor_stale)` in `markdown`.
     #[serde(default)]
     pub stale: bool,
@@ -167,6 +170,8 @@ const UNMERGED_TOKENS: u32 = 900;
 const UNMERGED_SEARCH: usize = 200;
 /// How many records with a word of the request are weighed for it.
 const RECORDS_ABOUT_SEARCH: usize = 200;
+/// The characters `RecordsAt::join` puts between two blocks of an answer, two times.
+const BETWEEN: usize = 4;
 
 /// Whether a record of this kind tells an agent something about code it opens or work it is
 /// asked for.
@@ -191,15 +196,14 @@ const RECORDS_AT_HINT_ID: &str = "hint:supersedes";
 /// In a session's ledger once its start had no room for all notes: `Handle` until the rest went
 /// beside a request.
 const REST_ID: &str = "notes:rest";
-/// At most this many of them, in at most `REST_TOKENS`. With what else goes beside a request that
-/// stays within the 10,000 characters a hook may print.
+/// At most this many of them, in at most `REST_TOKENS`.
 const REST: usize = 20;
 const REST_TOKENS: u32 = 1_100;
 /// How many of the newest records are looked through for them.
 const REST_SEARCH: usize = 200;
 
 /// Bumped by any change to ranking or rendering; recorded in every receipt.
-pub const PACKER_VERSION: u32 = 30;
+pub const PACKER_VERSION: u32 = 31;
 
 pub struct Packer {
     vcs: Arc<dyn Vcs>,
@@ -763,7 +767,7 @@ impl Packer {
             head,
             at,
             recs,
-            (usize::MAX, RECORDS_AT_TOKENS),
+            (usize::MAX, RECORDS_AT_TOKENS, usize::MAX),
             &origins,
             session,
         )
@@ -799,7 +803,8 @@ impl Packer {
             .filter_map(|(r, about)| about.then_some(r))
             .collect();
         let head = "**av: recorded about this request** (by earlier sessions and tasks)".to_owned();
-        let most = (RECORDS_ABOUT, RECORDS_AT_TOKENS);
+        let mut left = crate::whole::MAX_CHARS;
+        let most = (RECORDS_ABOUT, RECORDS_AT_TOKENS, left);
         let mut answer = self
             .show_records(&task, reader, head, None, recs, most, &origins, session)
             .await?;
@@ -807,14 +812,18 @@ impl Packer {
         let unmerged = self
             .best_first(&task.repo, &goal, unmerged, &origins, reader)
             .await;
-        let head = format!("**av: settled in work that is not merged yet.** {UNMERGED_HINT}");
-        let most = (UNMERGED, UNMERGED_TOKENS);
+        let head = format!("**av: chosen in work that is not merged yet.** {UNMERGED_HINT}");
+        left = left.saturating_sub(answer.markdown.chars().count() + BETWEEN);
+        let most = (UNMERGED, UNMERGED_TOKENS, left);
         let more = self
             .show_records(&task, reader, head, None, unmerged, most, &origins, session)
             .await?;
         answer.join(more);
         if let Some(s) = session {
-            let rest = self.rest_of_notes(&task, &goal, &mut origins, s).await?;
+            left = left.saturating_sub(answer.markdown.chars().count());
+            let rest = self
+                .rest_of_notes(&task, &goal, &mut origins, s, left)
+                .await?;
             answer.join(rest);
         }
         Ok(answer)
@@ -829,6 +838,7 @@ impl Packer {
         goal: &str,
         origins: &mut crate::assemble::Origins,
         session: &str,
+        left: usize,
     ) -> Result<RecordsAt> {
         let sent = self.store.ledger_get(session).await?;
         if sent.get(REST_ID) != Some(&Tier::Handle) {
@@ -848,13 +858,12 @@ impl Packer {
         let head = "**av: more notes of this project**, which had no room at the start of the \
                     session. What is said there about its notes holds for these too."
             .to_owned();
-        let most = (REST, REST_TOKENS);
+        let most = (REST, REST_TOKENS, left);
         self.show_records(task, reader, head, None, recs, most, origins, Some(session))
             .await
     }
 
-    /// The newest notes of agents whose code is not on main: of a task still under way, or
-    /// written without a task about code main does not have.
+    /// The newest notes of tasks still under way: their code is not on main.
     async fn unmerged_records(
         &self,
         repo: &str,
@@ -872,7 +881,7 @@ impl Packer {
     }
 
     /// The first `most` of `recs` that `session` was not sent yet, as the answer under the line
-    /// `head`: whole summaries up to `cap` tokens. `at` is the file they were asked for by.
+    /// `head`: whole summaries up to `cap` tokens and `chars` characters. `at` is the file they were asked for by.
     #[allow(clippy::too_many_arguments)]
     async fn show_records(
         &self,
@@ -881,7 +890,7 @@ impl Packer {
         head: String,
         at: Option<&str>,
         mut recs: Vec<margincode_core::Record>,
-        (most, cap): (usize, u32),
+        (most, cap, chars): (usize, u32, usize),
         origins: &crate::assemble::Origins,
         session: Option<&str>,
     ) -> Result<RecordsAt> {
@@ -954,7 +963,8 @@ impl Packer {
             // (their line breaks), which over twenty short rows is more than a row.
             lines.push(texts[Tier::Summary as usize].clone());
             let over = |lines: &[String]| {
-                estimate_tokens(&answer(lines, hint_due), AgentFamily::default()) > cap
+                let text = answer(lines, hint_due);
+                text.chars().count() > chars || estimate_tokens(&text, AgentFamily::default()) > cap
             };
             if lines.len() == 1 && over(&lines) {
                 // too long for an answer of its own: left out, it would keep every record behind
@@ -989,6 +999,7 @@ impl Packer {
                 draft: origins.unchecked_draft(rec, reader),
                 outside: whence.outside,
                 disputed,
+                was_disputed: whence.was_disputed.is_some(),
                 stale,
                 changed: changed && !stale,
                 overruled_by,

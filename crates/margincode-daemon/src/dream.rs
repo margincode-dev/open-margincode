@@ -55,6 +55,7 @@ static LEASE_SECS: LazyLock<u64> = LazyLock::new(|| {
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/repos/{repo}/dreams", post(start).get(latest))
+        .route("/v1/repos/{repo}/dreams/waiting", get(waiting))
         .route("/v1/repos/{repo}/verdicts", get(list))
         .route("/v1/dreams/{id}", get(show))
         .route("/v1/dreams/{id}/verdicts", post(propose))
@@ -128,6 +129,9 @@ struct StartBody {
     /// also carries the rules that cover its record.
     #[serde(default)]
     rules: bool,
+    /// A review run over what [`waiting`] counts, and nothing else.
+    #[serde(default)]
+    fresh: bool,
     /// What `av dream --model`/`--effort` appended to the agent command; kept on the run.
     model: Option<String>,
     effort: Option<String>,
@@ -216,12 +220,16 @@ pub(crate) fn changed_since(
 /// since, or once more when the verdict kept no hashes and no run has looked since: a wrong
 /// verdict, or one whose code came back, does not hide a record for good. One without anchors
 /// waits its turn like any judged record.
+///
+/// `fresh`: no record that waits, and none about code that is not on `main` yet, which a run can
+/// only leave out.
 async fn worklist(
     st: &AppState,
     repo: &str,
     area: &str,
     trunk: &ChangeId,
     limit: usize,
+    fresh: bool,
 ) -> Result<Vec<(Record, f32, bool, Vec<Option<String>>)>> {
     let candidates = st.pg.dream_candidates(repo, area, WORKLIST_SCAN).await?;
     let ids: Vec<RecordId> = candidates.iter().map(|c| c.record.id).collect();
@@ -279,6 +287,9 @@ async fn worklist(
         let judged = verdict.is_some();
         let waits =
             (judged && !changed && !failed) || c.declined_score.is_some_and(|at| at >= score);
+        if fresh && (waits || not_there_yet(st, rec, &origins, &now).await?) {
+            continue;
+        }
         let looked = if waits { c.looked_at } else { None };
         ranked.push((
             waits,
@@ -347,6 +358,22 @@ fn awaited(rec: &Record, task: &Task, origin: Option<Origin>, now: &[Option<Stri
             now.is_none() && (origin == Some(Origin::Open) || (then.is_none() && !imported))
         })
         .collect()
+}
+
+async fn not_there_yet(
+    st: &AppState,
+    rec: &Record,
+    origins: &HashMap<RecordId, margincode_core::standing::OriginFacts>,
+    now: &[Option<String>],
+) -> Result<bool> {
+    if now.iter().all(Option::is_some) {
+        return Ok(false);
+    }
+    let task = st.store.get_task(rec.task_id).await?;
+    let origin = origins
+        .get(&rec.id)
+        .map(|o| standing(o, rec.kind, rec.created_at).origin);
+    Ok(awaited(rec, &task, origin, now).contains(&true))
 }
 
 /// The records of a run's `items` (one per record of `ids`) with an anchor that is `awaited`.
@@ -487,7 +514,7 @@ async fn start(
     st.may_act_as(b.agent.trim()).await?;
     let (mut worklist_json, items) = match mode {
         "review" => {
-            let ranked = worklist(&st, &repo, &area, &trunk, limit).await?;
+            let ranked = worklist(&st, &repo, &area, &trunk, limit, b.fresh).await?;
             let on_list: HashSet<RecordId> = ranked.iter().map(|(r, ..)| r.id).collect();
             let mut items = Vec::with_capacity(ranked.len());
             for (rec, score, ..) in &ranked {
@@ -1809,6 +1836,15 @@ struct ListQuery {
     state: Option<String>,
     record: Option<String>,
     limit: Option<i64>,
+}
+
+/// What runs could look at now: `review`, records no run has looked at since they or their code
+/// changed; `verify`, proposed verdicts no second look was given.
+async fn waiting(State(st): State<AppState>, Path(repo): Path<String>) -> ApiResult<Value> {
+    let trunk = st.vcs.trunk(&repo).await?;
+    let review = worklist(&st, &repo, "", &trunk, WORKLIST_SCAN as usize, true).await?;
+    let verify = st.pg.never_verified(&repo).await?;
+    Ok(Json(json!({"review": review.len(), "verify": verify})))
 }
 
 async fn list(

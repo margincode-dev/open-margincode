@@ -1,5 +1,6 @@
 mod agents;
 mod attention;
+mod checks;
 mod claude_mem;
 mod client;
 mod containers;
@@ -864,6 +865,16 @@ enum Cmd {
     /// `av dream --repo demo --model opus -- claude -p "Read DREAM.md and do what it says"`.
     #[command(args_conflicts_with_subcommands = true)]
     Dream(DreamArgs),
+    /// Have your own agent check new notes against the code by itself, so that agents are told
+    /// which ones are wrong. Off until you say yes to its cost: `av checks on` shows it and asks.
+    /// Without a subcommand: whether it is on, what it used and what it found.
+    Checks {
+        /// Default: the repo of the task of this directory, else this directory's project.
+        #[arg(long, global = true)]
+        repo: Option<String>,
+        #[command(subcommand)]
+        cmd: Option<ChecksCmd>,
+    },
     /// Verdicts on records: what dreams proposed, and the second look by name.
     Verdict {
         #[command(subcommand)]
@@ -987,6 +998,28 @@ struct DreamArgs {
     /// The agent command, after `--`. It runs in the run's directory, beside DREAM.md.
     #[arg(last = true)]
     cmd: Vec<String>,
+}
+
+#[derive(Subcommand)]
+enum ChecksCmd {
+    /// Show what it costs, ask, and turn it on for this project. Only in a terminal.
+    On {
+        /// Notes a day, at most (default 10).
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=200))]
+        limit: Option<u32>,
+        /// Claude Code's model for it (default: sonnet).
+        #[arg(long, value_name = "M")]
+        model: Option<String>,
+        /// Another agent's command instead of Claude Code, after `--`. It runs beside DREAM.md, as
+        /// `av dream`'s does.
+        #[arg(last = true)]
+        cmd: Vec<String>,
+    },
+    /// Turn it off for this project; what it found stays.
+    Off,
+    /// What a session's start and end run: nothing unless it is on.
+    #[command(hide = true)]
+    Run,
 }
 
 #[derive(Subcommand)]
@@ -5198,6 +5231,8 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
                 effort: effort.as_deref(),
                 promote: *promote,
                 conflicts: *conflicts,
+                fresh: false,
+                without: &[],
                 also_read: &also_read,
                 tool_limits: !*no_tool_limits && dream::tool_limits_on(),
                 slots_dir: Kind::Agents.host_dir(),
@@ -5233,6 +5268,17 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
             };
             dream::die_of_caught_signal(&outcome);
             outcome?;
+        }
+        Cmd::Checks { repo, cmd } => {
+            let repo = repo_for(&cli, &client, repo)?;
+            match cmd {
+                None => checks::status(&client, &repo)?,
+                Some(ChecksCmd::On { limit, model, cmd }) => {
+                    checks::on(&url, &repo, *limit, model.as_deref(), cmd)?
+                }
+                Some(ChecksCmd::Off) => checks::off(&url, &repo)?,
+                Some(ChecksCmd::Run) => checks::run(&client, &repo)?,
+            }
         }
         Cmd::Verdict { cmd } => match cmd {
             VerdictCmd::List {

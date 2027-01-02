@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use margincode_core::{Anchor, ChangeId, Result, Task, TaskStatus};
 use margincode_index::{anchored_code, is_indexable};
 use margincode_pack::{code_hash, symbol_code, symbol_hashes};
-use margincode_store::{DAEMON, VerdictRow};
+use margincode_store::{CODE_CHANGED, DAEMON, VerdictRow};
 use serde_json::{Value, json};
 
 use crate::AppState;
@@ -14,8 +14,6 @@ use crate::dream::{quoted, retract_one, vd_handle};
 
 /// At most so many `read` entries a verdict keeps, those the daemon adds for its quotes included.
 pub(crate) const READS_MAX: usize = 20;
-/// Why the daemon took a dispute back, kept on the retraction.
-const CODE_CHANGED: &str = "the code it rests on changed";
 
 fn whole_file(path: &str, bytes: &[u8]) -> Value {
     json!({"read": path, "hash": code_hash(bytes)})

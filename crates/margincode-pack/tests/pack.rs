@@ -5125,60 +5125,6 @@ async fn a_plain_note_that_says_it_is_a_persons_answer_does_not_look_like_one() 
 
 const ANSWER_HINT: &str = "marked `a person's answer` before the colon";
 
-const QUOTE_HINT: &str = "A note marked `quotes a person` ends with words that av found";
-
-#[tokio::test]
-async fn a_note_with_checked_words_of_a_person_shows_them_and_the_line_above_explains_it() {
-    let fx = fixture().await;
-    let memory = week_old_memory(&fx, 2).await;
-    let plain = session_start(&fx, &memory, 800, "plain").await;
-    assert!(!plain.contains(QUOTE_HINT), "{plain}");
-    let body = "In export. They wrote: \"use semicolons, excel needs them\".";
-    let note = record(
-        memory.id,
-        RecordKind::Decision,
-        "exports use semicolons",
-        body,
-        vec![],
-    );
-    let note = fx.store.add_record(note).await.unwrap();
-    let words = "use semicolons, excel needs them";
-    fx.store.set_said(note.id, words).await.unwrap();
-    let md = session_start(&fx, &memory, 800, "s").await;
-    let id = short(&note);
-    let line = format!("- {id} decision, quotes a person: exports use semicolons\n");
-    assert!(md.contains(&line), "{md}");
-    assert!(
-        md.contains(&format!("\n  The person typed: \"{words}\"\n")),
-        "{md}"
-    );
-    assert!(md.contains(QUOTE_HINT), "{md}");
-    assert!(md.contains("has no proof"), "{md}");
-    assert!(!md.contains(ANSWER_HINT), "{md}");
-}
-
-#[tokio::test]
-async fn a_session_start_full_of_notes_with_quotes_and_answers_stays_within_its_length() {
-    let fx = fixture().await;
-    let memory = week_old_memory(&fx, 0).await;
-    earlier_answer(&fx, ASKED, &"why ".repeat(300), "alice").await;
-    for n in 0..60 {
-        let r = record(
-            memory.id,
-            RecordKind::Decision,
-            &format!("note {n} {}", "words of it ".repeat(8)),
-            &"a longer reason ".repeat(20),
-            vec![],
-        );
-        let r = fx.store.add_record(r).await.unwrap();
-        let words = format!("what was typed for {n}");
-        fx.store.set_said(r.id, &words).await.unwrap();
-    }
-    let md = session_start(&fx, &memory, 800, "s").await;
-    assert!(md.contains(QUOTE_HINT) && md.contains(ANSWER_HINT), "{md}");
-    assert!(md.chars().count() <= 8_400, "{}", md.chars().count());
-}
-
 #[tokio::test]
 async fn the_line_above_the_notes_explains_the_mark_when_a_marked_note_is_shown() {
     let fx = fixture().await;

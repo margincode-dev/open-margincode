@@ -4,7 +4,7 @@
 
 use margincode_core::{AgentFamily, Tier};
 
-use crate::assemble::{is_marked, is_quoting};
+use crate::assemble::is_marked;
 use crate::budget::{Item, Section, with_margin};
 use crate::ledger::sent_line;
 use crate::render::Shown;
@@ -19,8 +19,6 @@ pub(crate) const MAX_CHARS: usize = 8_400;
 const NOTES_CHARS: usize = 6_680;
 /// What the line above the notes takes more where it explains the mark (`render::WHOLE_MARKED`).
 const MARK_CHARS: usize = 200;
-/// And where it explains a checked quote (`render::WHOLE_QUOTED`).
-const QUOTE_CHARS: usize = 170;
 /// Of them, most for the answers of a person in all their words before any other note is counted.
 const SAID_CHARS: usize = 2_400;
 /// More notes than this never fit `NOTES_CHARS`.
@@ -58,9 +56,6 @@ pub(crate) fn take(items: &mut [Item]) -> Option<Whole> {
     let said = |i: &Item| is_marked(i.text(Tier::Full));
     if notes.iter().any(|i| said(i)) {
         left = left.saturating_sub(MARK_CHARS);
-    }
-    if notes.iter().any(|i| is_quoting(i.text(Tier::Full))) {
-        left = left.saturating_sub(QUOTE_CHARS);
     }
     notes.sort_by(|a, b| (said(b).cmp(&said(a))).then_with(|| a.tie_key().cmp(&b.tie_key())));
     let all = notes.len();

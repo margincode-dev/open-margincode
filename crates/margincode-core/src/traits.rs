@@ -566,10 +566,6 @@ pub trait IntentStore: Send + Sync {
     async fn said_by_a_person(&self, _ids: &[RecordId]) -> Result<HashMap<RecordId, String>> {
         Ok(HashMap::new())
     }
-    /// The words that stand in a message a person typed here, for those of `ids` that quote one.
-    async fn quoted_words(&self, _ids: &[RecordId]) -> Result<HashMap<RecordId, String>> {
-        Ok(HashMap::new())
-    }
     async fn get_record(&self, id: RecordId) -> Result<Record>;
     /// Resolves a full UUID or a unique hex prefix (>= 6 chars), as shown in context packs.
     async fn find_record(&self, id_or_prefix: &str) -> Result<Record>;

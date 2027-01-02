@@ -1225,8 +1225,7 @@ fn collect_memory_pack(
             let md = answer["markdown"].as_str().unwrap_or_default();
             if !md.is_empty() {
                 lines.push(md.to_owned());
-                let here = crate::login::on_this_machine(client.base());
-                lines.push(record_learned(pack.input, repo, here));
+                lines.push(record_learned(pack.input, repo));
                 lines.push(KEEP_RULE.to_owned());
             }
             true
@@ -1466,11 +1465,12 @@ const CHECK_EXAMPLE: &str = "where: src/app.py:changed_fn; check: pytest -k chan
 
 /// Said at the start instead of when the person states a rule: a hook on their prompts would have
 /// av read all they type.
-const KEEP_RULE: &str = "av: when the person states a rule for later work (\"always\", \
+const KEEP_RULE: &str = "av: when the person states a rule for all later work (\"always\", \
                          \"never\", \"from now on\"), ask once: \"Keep this as a rule for every \
-                         agent here?\" On a yes: `av rule add --title '≤ 60 chars' \
-                         --reason 'why, or said by the person' 'the rule in their words'`; to \
-                         change one under Constitution, `av rule amend N` with the same.";
+                         agent here?\" On a yes: `av rule add --title 'the rule in ≤ 60 chars' \
+                         --reason 'why, or said by the person' 'the rule in their words'`. If it \
+                         changes a rule under Constitution, run `av rule amend N` with the same \
+                         arguments instead.";
 
 /// Codex's shell has no network by default, this computer's own addresses included, so there
 /// `av record` reaches no daemon. Its MCP tools run outside that sandbox.
@@ -1524,20 +1524,14 @@ fn record_call(tool: Option<(&str, &str)>, place: (&str, &str)) -> String {
 }
 
 /// `record_first` for a session with no task: its stop blocks at most once, by `memory_nudge`.
-/// A daemon on this machine (`here`) checks a quote against what the person typed; another one gets
-/// no message (`prompt_in`), so none of its words either.
-fn record_learned(input: &Value, repo: &str, here: bool) -> String {
+fn record_learned(input: &Value, repo: &str) -> String {
     format!(
         "av: before your final message, record what the next agent should know {}. Kinds: \
-         decision, note, attempt (dead end). Anchor each symbol it is about and its file's \
-         path.{}",
-        record_call(memory_tool(input), ("repo", repo)),
-        if here { QUOTE_ASK } else { "" }
+         decision, note, attempt (dead end). Anchor each symbol it is about plus its file's bare \
+         path.",
+        record_call(memory_tool(input), ("repo", repo))
     )
 }
-
-const QUOTE_ASK: &str = " A note on what a person asked for ends its body with: They wrote: \
-                         \"their words, copied exactly\".";
 
 /// Asked for up front because the Stop hook's request comes after the agent's final message,
 /// which it then writes again. The kinds are named because agents invented one ("fix"). Both
@@ -3270,8 +3264,8 @@ mod tests {
         assert_eq!(within(lines.clone(), 5), lines, "the pack is over it alone");
         // the pack at its longest, an extension's paragraph below it, and what every session is told
         let input = json!({"tool_name": "x"});
-        let own = record_learned(&input, &line("r", 60), true).chars().count()
-            + KEEP_RULE.chars().count();
+        let own =
+            record_learned(&input, &line("r", 60)).chars().count() + KEEP_RULE.chars().count();
         assert!(8_400 + 2 + 800 + own + 3 <= HOOK_CHARS, "{own}");
     }
 

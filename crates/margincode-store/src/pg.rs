@@ -502,17 +502,6 @@ impl PgStore {
             .collect()
     }
 
-    /// Keeps with a record the words a person typed that it quotes (`records.said`).
-    pub async fn set_said(&self, id: RecordId, words: &str) -> Result<()> {
-        sqlx::query("UPDATE records SET said = $2 WHERE id = $1 AND removed_at IS NULL")
-            .bind(id.0)
-            .bind(words)
-            .execute(&self.pool)
-            .await
-            .map_err(serr)?;
-        Ok(())
-    }
-
     /// How many decisions, dead ends and notes agents of `repo` can be given, whatever their task,
     /// and how many of them were read from its git history.
     pub async fn count_notes(&self, repo: &str) -> Result<(i64, i64)> {
@@ -2563,17 +2552,6 @@ impl IntentStore for PgStore {
                 (RecordId(id), words.to_owned())
             })
             .collect())
-    }
-
-    async fn quoted_words(&self, ids: &[RecordId]) -> Result<HashMap<RecordId, String>> {
-        let ids: Vec<Uuid> = ids.iter().map(|id| id.0).collect();
-        let rows: Vec<(Uuid, String)> =
-            sqlx::query_as("SELECT id, said FROM records WHERE id = ANY($1) AND said IS NOT NULL")
-                .bind(&ids)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(serr)?;
-        Ok(rows.into_iter().map(|(id, w)| (RecordId(id), w)).collect())
     }
 
     async fn get_record(&self, id: RecordId) -> Result<Record> {

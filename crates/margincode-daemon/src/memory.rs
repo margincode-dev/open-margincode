@@ -201,8 +201,7 @@ pub(crate) async fn records_at(
 
 #[derive(Deserialize)]
 pub(crate) struct AboutBody {
-    /// What a person asked an agent. Never stored, never logged: of its words only fingerprints
-    /// stay, in memory (`heard`).
+    /// What a person asked an agent. Used for this answer only: never stored, never logged.
     text: String,
     session: Option<String>,
     tool: Option<String>,
@@ -216,11 +215,10 @@ pub(crate) async fn records_about(
     Path(repo): Path<String>,
     Json(q): Json<AboutBody>,
 ) -> ApiResult<margincode_pack::RecordsAt> {
-    let task = memory_task(&st, &repo).await?;
-    st.heard.lock().unwrap().hear(&repo, &q.text);
     let Some(terms) = margincode_pack::request_terms(&q.text) else {
         return Ok(Json(Default::default()));
     };
+    let task = memory_task(&st, &repo).await?;
     {
         let _guard = st.lock_task(task.id).await;
         follow_main(&st, &task).await?;

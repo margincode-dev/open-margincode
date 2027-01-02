@@ -30,8 +30,6 @@ pub(crate) struct Origins {
     facts: HashMap<RecordId, OriginFacts>,
     /// `IntentStore::said_by_a_person`.
     said: HashMap<RecordId, String>,
-    /// `IntentStore::quoted_words`.
-    quoted: HashMap<RecordId, String>,
     plain: bool,
 }
 
@@ -63,7 +61,6 @@ impl Origins {
         if !new.is_empty() {
             self.facts.extend(store.record_origins(&new).await?);
             self.said.extend(store.said_by_a_person(&new).await?);
-            self.quoted.extend(store.quoted_words(&new).await?);
         }
         Ok(())
     }
@@ -142,7 +139,6 @@ impl Origins {
             overruled: self.overruled(rec, reader),
             draft: self.unchecked_draft(rec, reader),
             said: self.said.get(&rec.id).map(String::as_str),
-            quoted: self.quoted.get(&rec.id).map(String::as_str),
             outside: rec.task_id != reader && rec.outside.as_ref().is_some_and(|k| !k.is_empty()),
         }
     }
@@ -168,8 +164,6 @@ pub(crate) struct Whence<'a> {
     pub draft: bool,
     /// The words of the person who said it (`IntentStore::said_by_a_person`), the reader's own too.
     pub said: Option<&'a str>,
-    /// A person's words it quotes, as av found them in what they typed (`IntentStore::quoted_words`).
-    pub quoted: Option<&'a str>,
     /// Another task's record whose writer had read outside content first (`Record::outside`).
     pub outside: bool,
 }
@@ -456,19 +450,12 @@ pub(crate) fn symbol_handle(s: &IndexedSymbol) -> String {
 
 /// Ends the kind of a person's answer: before the first colon, where no text of a record stands.
 pub(crate) const ANSWER_MARK: &str = ", a person's answer";
-/// Ends the kind of an agent's record that quotes a person's own words.
-pub(crate) const QUOTE_MARK: &str = ", quotes a person";
 /// Ends the kind of any other record whose summary claims to be one.
 const UNPROVEN_MARK: &str = ", unproven";
 
 /// Whether the line of a record (`record_texts`) has `ANSWER_MARK`.
 pub(crate) fn is_marked(text: &str) -> bool {
     (text.split_once(": ")).is_some_and(|(label, _)| label.ends_with(ANSWER_MARK))
-}
-
-/// Whether the line of a record has `QUOTE_MARK`.
-pub(crate) fn is_quoting(text: &str) -> bool {
-    (text.split_once(": ")).is_some_and(|(label, _)| label.ends_with(QUOTE_MARK))
 }
 
 /// The words of `ANSWER_MARK` in any case, spacing and apostrophe.
@@ -512,8 +499,6 @@ pub(crate) fn record_texts(
     };
     let kind = if whence.said.is_some() {
         format!("{kind}{ANSWER_MARK}")
-    } else if whence.quoted.is_some() {
-        format!("{kind}{QUOTE_MARK}")
     } else if answer_words(&rec.summary).contains("persons answer") {
         format!("{kind}{UNPROVEN_MARK}")
     } else {
@@ -554,12 +539,6 @@ pub(crate) fn record_texts(
     };
     for line in lines.iter().flat_map(|l| l.split('\n')) {
         push_body_line(&mut full, line);
-    }
-    if let Some(words) = whence.quoted {
-        // the checked words alone: a body can hold other quotes
-        for text in [&mut summary, &mut full] {
-            push_body_line(text, &format!("The person typed: \"{}\"", one_line(words)));
-        }
     }
     (id, [handle, summary, full])
 }
@@ -2931,7 +2910,6 @@ mod tests {
             overruled: &[],
             draft: false,
             said: None,
-            quoted: None,
             outside: false,
         };
         let (_, [handle, summary, full]) = super::record_texts(&disputed, false, false, whence);
@@ -2976,7 +2954,6 @@ mod tests {
                 overruled,
                 draft: false,
                 said: None,
-                quoted: None,
                 outside: false,
             };
             super::record_texts(&record, false, false, whence).1

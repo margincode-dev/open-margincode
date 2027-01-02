@@ -2,14 +2,6 @@
 
 ## Unreleased
 
-- **A note can prove that you asked for it.** At the end of a session agents now copy your own words into a note on
-  something you asked for, and av checks the quote against what you typed. Only a quote that matches, word for word, is
-  kept as yours; a changed or made-up one is not. Such a note is marked `quotes a person` and ends with what you typed, and
-  agents are told to go by your words, not by what the earlier agent made of them. Your messages are still not stored: the daemon on your machine keeps
-  fingerprints of them in memory for a day, and no message leaves for a server.
-- **An agent checks a claim about what you asked for.** A note can say that you asked for something when you did not. At
-  the start of a session the agent is now told that such a note, without one of the two marks, has no proof: it looks in
-  the code, its data, examples and tests first, and leaves the note out if they say otherwise.
 - **An agent starts with all your project's notes, not the three newest.** A session with no task now begins with every
   note agents and people wrote, in full, while they fit: about 30 notes. A bigger project gets the newest ones, and the
   brief says how to search the rest. The line above them is new too: what a person, a reviewer or a test asked for
@@ -21,6 +13,9 @@
   it comes before every other note, however old it is; before, an older answer lost your reason and kept only the option.
   Answer under a name that no agent uses (`--by`), or the mark stays off. It is no proof
   against an agent on your computer that types `av answer` itself.
+- **An agent checks a claim about what you asked for.** A note can say that you asked for something when you did not. At
+  the start of a session the agent is now told that such a note has no proof, unless it is your own marked answer: it looks
+  in the code, its data, examples and tests first, and leaves the note out if they say otherwise.
 - **A short note shows its reason.** A note whose first line was short was shown without its text even when there was
   room for it.
 - **`AppState::with_memory_hook`: an extension can add to what a session reads at its start.** Asked when an agent's

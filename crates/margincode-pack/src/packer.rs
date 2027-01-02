@@ -9,7 +9,7 @@ use margincode_index::{CodeIndex, ScopeView};
 use serde::{Deserialize, Serialize};
 
 use crate::assemble::{
-    Deps, code_block, excerpt, gather, is_marked, is_quoting, one_line, record_texts, short_id,
+    Deps, code_block, excerpt, gather, is_marked, one_line, record_texts, short_id,
 };
 use crate::budget::{Section, allocate};
 use crate::bundle::{Bundle, BundleInputs, BundleRequest, ReviewInputs};
@@ -311,19 +311,15 @@ impl Packer {
             matches!(i.section, Section::History | Section::Conflicts)
                 && claim_shown(i, &foreign, None)
         });
-        let any = |mark: fn(&str) -> bool| {
-            claims
-                && gathered.items.iter().any(|i| {
-                    matches!(i.section, Section::History | Section::Conflicts)
-                        && mark(i.text(Tier::Full))
-                })
-        };
-        let (answers, quotes) = (any(is_marked), any(is_quoting));
+        let answers = claims
+            && gathered.items.iter().any(|i| {
+                matches!(i.section, Section::History | Section::Conflicts)
+                    && is_marked(i.text(Tier::Full))
+            });
         let skeleton = estimate_tokens(
             &skeleton_text(
                 claims,
                 answers,
-                quotes,
                 notes,
                 constitution.as_ref().map(|(id, _)| id.as_str()),
                 session_start,

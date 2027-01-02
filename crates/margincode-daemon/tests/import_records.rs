@@ -854,3 +854,44 @@ async fn a_replaced_note_never_comes_in_as_one_that_holds() {
     let home = import(&a, &exported(&a, "demo").await).await;
     assert_eq!(home["refused"], json!([]), "{home}");
 }
+
+/// A file can say that a person answered, or make a chain of any length; it proves nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_does_not_make_a_persons_answer() {
+    let e = env().await;
+    let t = start_task(&e, "First work").await;
+    let at = |n: usize| format!("00000000-0000-4000-8000-{n:012}");
+    post(
+        &e,
+        &format!("/v1/tasks/{}/records", id(&t)),
+        note("hello is short"),
+    )
+    .await;
+    let file = edited(&exported(&e, "demo").await, |recs| {
+        let plain = named(recs, "hello is short").clone();
+        for n in 0..=70 {
+            let mut r = plain.clone();
+            r["id"] = json!(at(n));
+            r["created_at"] = json!(format!("2026-01-01T00:{:02}:{:02}Z", n / 60, n % 60));
+            r["kind"] = json!(if n == 0 { "question" } else { "decision" });
+            r["summary"] = json!(format!("Drop the limit? {n}"));
+            r["author_agent"] = json!("user");
+            r["supersedes"] = json!(n.checked_sub(1).map(at));
+            r["superseded_by"] = json!((n < 70).then(|| at(n + 1)));
+            recs.push(r);
+        }
+    });
+    let r = import(&e, &file).await;
+    assert_eq!(r["added"], 71, "{r}");
+    let md = at_greeter(&e).await;
+    assert!(md.contains(" decision, open: Drop the limit? 70"), "{md}");
+
+    // a plain record on top of a chain too long to follow is none either
+    let mut plain = note("Yes, drop it");
+    plain["supersedes"] = json!(at(70));
+    plain["agent"] = json!("user");
+    post(&e, &format!("/v1/tasks/{}/records", id(&t)), plain).await;
+    let md = at_greeter(&e).await;
+    assert!(md.contains(": Yes, drop it"), "{md}");
+    assert!(!md.contains("a person's answer"), "{md}");
+}

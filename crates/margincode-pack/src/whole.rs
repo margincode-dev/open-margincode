@@ -4,10 +4,11 @@
 
 use margincode_core::{AgentFamily, Tier};
 
-use crate::assemble::UNMERGED;
+use crate::assemble::{UNMERGED, is_marked};
 use crate::budget::{Item, Section, with_margin};
 use crate::ledger::sent_line;
 use crate::render::Shown;
+use crate::score::GOAL_LEAD_SCORE;
 use crate::tokens::estimate_tokens;
 
 /// Claude Code puts at most 10,000 characters of a hook's output before the agent, and of a longer
@@ -16,6 +17,12 @@ use crate::tokens::estimate_tokens;
 pub(crate) const MAX_CHARS: usize = 8_400;
 /// Most characters of notes, and of the constitution, which comes first.
 const NOTES_CHARS: usize = 6_900;
+/// What the line above the notes takes more where it explains the mark (`render::WHOLE_MARKED`).
+const MARK_CHARS: usize = 200;
+/// And what the section of work not merged yet takes, its heading and `render::UNMERGED_HINT`.
+const UNMERGED_CHARS: usize = 820;
+/// Of them, most for the answers of a person in all their words before any other note is counted.
+const SAID_CHARS: usize = 2_400;
 /// More notes than this never fit `NOTES_CHARS`.
 pub(crate) const MAX_NOTES: usize = 80;
 /// So many of the notes on work not merged yet are sure of their place before older ones.
@@ -38,9 +45,10 @@ pub(crate) struct Whole {
     kept: Vec<(String, [String; 3])>,
 }
 
-/// Marks the notes to show: those on work not merged yet, then newest first, each with its summary,
-/// and the newest of them in full while the others still fit. `None` when there is none that the
-/// session was not sent before.
+/// Marks the notes to show: what a person said first, whatever its age, then those on work not merged
+/// yet, then the newest. Each has its summary, an answer all its words, and in the same order the
+/// others are shown in full while there is room left. `None` when there is none that the session was
+/// not sent before.
 pub(crate) fn take(items: &mut [Item]) -> Option<Whole> {
     let constitution: usize = (items.iter())
         .filter(|i| i.section == Section::Constitution)
@@ -52,24 +60,47 @@ pub(crate) fn take(items: &mut [Item]) -> Option<Whole> {
             matches!(i.reason, "newest" | UNMERGED) && i.text(Tier::Full) != sent_line(&i.id)
         })
         .collect();
+    let said = |i: &Item| is_marked(i.text(Tier::Full));
+    if notes.iter().any(|i| said(i)) {
+        left = left.saturating_sub(MARK_CHARS);
+    }
+    if notes.iter().any(|i| i.reason == UNMERGED) {
+        left = left.saturating_sub(UNMERGED_CHARS);
+    }
     notes.sort_by(|a, b| a.tie_key().cmp(&b.tie_key()));
     // what no search finds goes first, and leaves room for the rest
+    let (answers, notes): (Vec<_>, Vec<_>) = notes.into_iter().partition(|i| said(i));
     let (mut first, rest): (Vec<_>, Vec<_>) = notes.into_iter().partition(|i| i.reason == UNMERGED);
     let late = first.split_off(first.len().min(UNMERGED_FIRST));
-    let mut notes: Vec<&mut Item> = first.into_iter().chain(rest).chain(late).collect();
+    let mut notes: Vec<&mut Item> = (answers.into_iter())
+        .chain(first)
+        .chain(rest)
+        .chain(late)
+        .collect();
     let all = notes.len();
     let chars = |i: &Item, t: Tier| i.text(t).chars().count() + 1;
-    let fits = (notes.iter())
-        .take_while(|i| {
-            let fits = chars(i, Tier::Summary) <= left;
-            left = left.saturating_sub(chars(i, Tier::Summary));
+    let mut for_said = SAID_CHARS;
+    // the least each note is shown with: what a person said keeps all its words
+    let least: Vec<Tier> = (notes.iter())
+        .map(|i| match chars(i, Tier::Full) {
+            full if said(i) && full <= for_said => {
+                for_said -= full;
+                Tier::Full
+            }
+            _ => Tier::Summary,
+        })
+        .collect();
+    let fits = (notes.iter().zip(&least))
+        .take_while(|(i, tier)| {
+            let fits = chars(i, **tier) <= left;
+            left = left.saturating_sub(chars(i, **tier));
             fits
         })
         .count();
     notes.truncate(fits);
     let mut kept = vec![];
-    for i in &mut notes {
-        let more = chars(i, Tier::Full).saturating_sub(chars(i, Tier::Summary));
+    for (i, least) in notes.iter_mut().zip(least) {
+        let more = chars(i, Tier::Full).saturating_sub(chars(i, least));
         if more <= left {
             left -= more;
         } else {
@@ -79,6 +110,11 @@ pub(crate) fn take(items: &mut [Item]) -> Option<Whole> {
         // at every tier, so that the allocator keeps room for this text and never cuts the note
         i.tiers = std::array::from_fn(|_| i.text(Tier::Full).to_owned());
         i.required = true;
+        if said(i) {
+            // first in the pack, and so the last that `fit` takes out
+            i.score = i.score.max(GOAL_LEAD_SCORE);
+            i.order = Some(format!("\0{}", i.tie_key().0));
+        }
     }
     let shown = if fits == all {
         Shown::All

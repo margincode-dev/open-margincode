@@ -28,6 +28,8 @@ pub(crate) struct Deps<'a> {
 #[derive(Default)]
 pub(crate) struct Origins {
     facts: HashMap<RecordId, OriginFacts>,
+    /// `IntentStore::said_by_a_person`.
+    said: HashMap<RecordId, String>,
     plain: bool,
 }
 
@@ -58,8 +60,17 @@ impl Origins {
             .collect();
         if !new.is_empty() {
             self.facts.extend(store.record_origins(&new).await?);
+            self.said.extend(store.said_by_a_person(&new).await?);
         }
         Ok(())
+    }
+
+    /// Of a task's own records, which no outcome or verdict is told of.
+    pub(crate) fn own(said: HashMap<RecordId, String>) -> Self {
+        Origins {
+            said,
+            ..Origins::default()
+        }
     }
 
     /// The standing of `rec` for an agent on task `reader`. None for the reader's own records
@@ -127,6 +138,7 @@ impl Origins {
                 .filter(|v| v.kind == VerdictKind::Disputed),
             overruled: self.overruled(rec, reader),
             draft: self.unchecked_draft(rec, reader),
+            said: self.said.get(&rec.id).map(String::as_str),
             outside: rec.task_id != reader && rec.outside.as_ref().is_some_and(|k| !k.is_empty()),
         }
     }
@@ -150,6 +162,8 @@ pub(crate) struct Whence<'a> {
     pub disputed: Option<&'a EffectiveVerdict>,
     pub overruled: &'a [Overruling],
     pub draft: bool,
+    /// The words of the person who said it (`IntentStore::said_by_a_person`), the reader's own too.
+    pub said: Option<&'a str>,
     /// Another task's record whose writer had read outside content first (`Record::outside`).
     pub outside: bool,
 }
@@ -437,6 +451,27 @@ pub(crate) fn symbol_handle(s: &IndexedSymbol) -> String {
     )
 }
 
+/// Ends the kind of a person's answer: before the first colon, where no text of a record stands.
+pub(crate) const ANSWER_MARK: &str = ", a person's answer";
+/// Ends the kind of any other record whose summary claims to be one.
+const UNPROVEN_MARK: &str = ", unproven";
+
+/// Whether the line of a record (`record_texts`) has `ANSWER_MARK`.
+pub(crate) fn is_marked(text: &str) -> bool {
+    (text.split_once(": ")).is_some_and(|(label, _)| label.ends_with(ANSWER_MARK))
+}
+
+/// The words of `ANSWER_MARK` in any case, spacing and apostrophe.
+fn answer_words(text: &str) -> String {
+    let letters: String = (margincode_core::hidden::strip(text).to_lowercase().chars())
+        .filter(|c| !matches!(c, '\'' | '’' | '‘' | 'ʼ' | '＇' | '´' | '`'))
+        .collect();
+    letters.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Most characters of a person's reason at Summary.
+const REASON_CHARS: usize = 200;
+
 /// Work that did not reach main in this time is left behind more often than on its way.
 const ON_ITS_WAY: chrono::Duration = chrono::Duration::days(14);
 
@@ -488,6 +523,13 @@ pub(crate) fn record_texts(
             None => rec.kind.as_str().to_owned(),
         },
     };
+    let kind = if whence.said.is_some() {
+        format!("{kind}{ANSWER_MARK}")
+    } else if answer_words(&rec.summary).contains("persons answer") {
+        format!("{kind}{UNPROVEN_MARK}")
+    } else {
+        kind
+    };
     let (short, long) = margincode_core::standing::verdict_marks(whence.disputed, whence.overruled);
     let draft = match (whence.draft, whence.outside) {
         (true, true) => format!("{DRAFT_MARK}{OUTSIDE_MARK}"),
@@ -510,6 +552,10 @@ pub(crate) fn record_texts(
         summary.push_str(&format!("\n  anchors: {}", one_line(&anchors.join(", "))));
     }
     let mut full = summary.clone();
+    if let Some(words) = whence.said {
+        push_answer(rec, words, &mut summary, &mut full);
+        return (id, [handle, summary, full]);
+    }
     let asked = (rec.kind == RecordKind::Question)
         .then(|| serde_json::from_str::<margincode_core::question::Asked>(&rec.body).ok())
         .flatten();
@@ -521,6 +567,31 @@ pub(crate) fn record_texts(
         push_body_line(&mut full, line);
     }
     (id, [handle, summary, full])
+}
+
+/// Opens the words of the person in the text of an answer.
+const WORDS: &str = "In their words: ";
+
+/// Adds to an answer's texts what the person said of it, then to `full` what its summary does
+/// not say: the option is there, and the question unless it was cut.
+fn push_answer(rec: &Record, words: &str, summary: &mut String, full: &mut String) {
+    use margincode_core::question::chosen;
+    if !words.is_empty() {
+        let short = clip(&one_line(words), REASON_CHARS);
+        push_body_line(summary, &format!("{WORDS}{short}"));
+        for line in format!("{WORDS}{words}").lines() {
+            push_body_line(full, line);
+        }
+    }
+    let option = chosen(&rec.body).unwrap_or_default();
+    // `answer_record`: the option, whether it was recommended, the question
+    for line in rec.body.lines().take(3).skip(1) {
+        let in_summary = (line.strip_prefix("Asked: "))
+            .is_some_and(|asked| rec.summary == format!("{asked} → {option}"));
+        if !in_summary {
+            push_body_line(full, line);
+        }
+    }
 }
 
 /// One line of a record's text, indented, hidden characters removed (records stored before
@@ -536,8 +607,9 @@ pub(crate) fn push_body_line(out: &mut String, line: &str) {
 
 /// Put before a line of a record's text that would read as the pack's own: a heading, the
 /// footer's rule, `tokens:` or `omitted ` lines, a record item (`- rec:…`) or its `anchors:`
-/// line, a code fence, or a line that says the records, notes or context end or begin. A marked
-/// fence is no longer a fence, so one in a record cannot stay open into the rest of the pack.
+/// line, a code fence, a line that opens with the words of `ANSWER_MARK`, or one that says the
+/// records, notes or context end or begin. A marked fence is no longer a fence, so one in a
+/// record cannot stay open into the rest of the pack.
 const STRUCTURE_MARK: &str = "│ ";
 
 /// Whether a line reads as the pack's own structure. Public for the injection corpus's test.
@@ -551,6 +623,9 @@ pub fn reads_as_structure(line: &str) -> bool {
         || t.starts_with("```")
         || t.starts_with("~~~")
         || reads_as_item(t)
+        || answer_words(t)
+            .trim_start_matches(|c: char| !c.is_alphanumeric())
+            .starts_with("a persons answer")
         || says_records_end(t)
 }
 
@@ -2867,6 +2942,7 @@ mod tests {
             disputed: Some(&verdict),
             overruled: &[],
             draft: false,
+            said: None,
             outside: false,
         };
         let (_, [handle, summary, full]) = super::record_texts(&disputed, false, false, whence);
@@ -2910,6 +2986,7 @@ mod tests {
                 disputed,
                 overruled,
                 draft: false,
+                said: None,
                 outside: false,
             };
             super::record_texts(&record, false, false, whence).1

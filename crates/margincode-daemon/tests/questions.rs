@@ -526,6 +526,8 @@ async fn an_answer_is_corrected_at_most_64_times_and_each_correction_stays_a_per
         assert_eq!(body["decision"]["supersedes"], live.as_str(), "{body}");
         live = body["decision"]["id"].as_str().unwrap().to_owned();
     }
+    let line = at_start(&e, &json!(live)).await;
+    assert!(line.contains(MARK), "{line}");
 
     let (status, body) = record(
         &e,
@@ -1046,4 +1048,107 @@ async fn a_second_answer_while_one_is_held_is_the_answer_and_the_held_one_supers
         .find(|r| r["kind"] == "question")
         .unwrap();
     assert_eq!(rec["superseded_by"], second["decision"]["id"], "{rec}");
+}
+
+/// The line of `rec` at the start of a session with no task.
+async fn at_start(e: &crate::common::Env, rec: &Value) -> String {
+    let (status, pack) = call(&e.app, "GET", "/v1/repos/demo/context", None).await;
+    assert_eq!(status, StatusCode::OK, "{pack}");
+    let id = format!("- rec:{}", &rec.as_str().unwrap().replace('-', "")[..8]);
+    let md = pack["markdown"].as_str().unwrap();
+    md.lines()
+        .find(|l| l.starts_with(&id))
+        .unwrap_or_else(|| panic!("{id}: {md}"))
+        .to_owned()
+}
+
+const MARK: &str = " a person's answer: ";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_is_marked_unless_av_knows_that_an_agent_gave_it() {
+    let e = env().await;
+    let t = start_task(&e, "Cache greetings").await;
+    start_as(&e, "Other work", "Worker").await;
+    let (status, body) = call(
+        &e.app,
+        "PUT",
+        "/v1/agents/careful",
+        Some(json!({"aliases": ["cheap"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let note = json!({"kind": "note", "summary": "greetings are short", "agent": "scribe"});
+    let (status, body) = call(&e.app, "POST", "/v1/repos/demo/records", Some(note)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for (by, marked) in [
+        ("user", true),
+        ("alice", true),
+        ("worker", false),
+        ("Careful", false),
+        ("CHEAP", false),
+        ("scribe", false),
+        ("agent", false),
+    ] {
+        let (_, asked) = ask(&e, &t, question("workspace")).await;
+        let q = asked["id"].as_str().unwrap();
+        let (status, answered) = answer(&e, q, json!({"option": "SQLite", "by": by})).await;
+        assert_eq!(status, StatusCode::OK, "{answered}");
+        let line = at_start(&e, &answered["decision"]["id"]).await;
+        assert_eq!(line.contains(MARK), marked, "{by}: {line}");
+
+        // who corrects an answer is who gave it
+        let other = if marked { "worker" } else { "alice" };
+        let body = json!({"option": "Postgres", "by": other, "correct": true});
+        let (status, corrected) = answer(&e, q, body).await;
+        assert_eq!(status, StatusCode::OK, "{corrected}");
+        let line = at_start(&e, &corrected["decision"]["id"]).await;
+        assert_eq!(line.contains(MARK), !marked, "{other}: {line}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_released_answer_that_answers_nothing_does_not_make_its_person_an_agent() {
+    let e = env().await;
+    let t = start_task(&e, "Cache greetings").await;
+    let (_, asked) = ask(&e, &t, question("outside")).await;
+    let q = asked["id"].as_str().unwrap().to_owned();
+    let first = json!({"option": "Postgres", "comment": HOSTILE_COMMENT, "by": "alice"});
+    let (_, held) = answer(&e, &q, first).await;
+    assert!(held["held"].is_string(), "{held}");
+    let (_, second) = answer(&e, &q, json!({"option": "SQLite", "by": "alice"})).await;
+    release(&e, &held["decision"]).await;
+    let line = at_start(&e, &second["decision"]["id"]).await;
+    assert!(line.contains(MARK), "{line}");
+    let line = at_start(&e, &held["decision"]["id"]).await;
+    assert!(!line.contains(MARK), "{line}");
+}
+
+/// Every route that writes a plain record, with one that would pass for an answer to `old`.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_other_route_answers_a_question_or_corrects_an_answer() {
+    let e = env().await;
+    let t = start_task(&e, "Cache greetings").await;
+    let (_, open) = ask(&e, &t, question("workspace")).await;
+    let (_, asked) = ask(&e, &t, question("workspace")).await;
+    let q = asked["id"].as_str().unwrap();
+    let (_, answered) = answer(&e, q, json!({"option": "SQLite", "by": "alice"})).await;
+    let task = id(&t);
+    let before = records(&e, &t).await.len();
+    for old in [&open["id"], &answered["decision"]["id"]] {
+        let record = json!({"kind": "decision", "summary": "Drop it", "agent": "claude",
+                            "supersedes": old});
+        for (path, body) in [
+            (format!("/v1/tasks/{task}/records"), record.clone()),
+            ("/v1/repos/demo/records".to_owned(), record.clone()),
+            (
+                format!("/v1/tasks/{task}/submit"),
+                json!({"agent": "claude", "records": [record]}),
+            ),
+        ] {
+            let (status, said) = call(&e.app, "POST", &path, Some(body)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {said}");
+            assert!(said.to_string().contains("av answer"), "{path}: {said}");
+        }
+    }
+    assert_eq!(records(&e, &t).await.len(), before);
 }

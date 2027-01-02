@@ -6,8 +6,13 @@
   note agents and people wrote, in full, while they fit: about 30 notes. A bigger project gets the newest ones, and the
   brief says how to search the rest. The line above them is new too: what a person, a reviewer or a test asked for
   holds for the next similar case, and an earlier agent's own opinion is to be checked. The brief takes up to about
-  3,000 tokens for that, where it took 800; any other `--budget` on the hook is kept to, such as
-  `--budget 500`. Packs of a task are as before.
+  3,000 tokens for that, where it took 800; any other `--budget` on the hook is kept to, such as `--budget 500`. Packs of a task are as before.
+- **What you answered yourself counts more than what an agent says you asked.** An agent's note can say "the owner asked
+  to drop this limit" when nobody did. Your answer to an agent's question (`av answer`) is now marked `a person's answer`
+  wherever an agent is shown it, with your own words beside it, and the agent is told to do as it says. At a session start
+  it comes before every other note, however old it is; before, an older answer lost your reason and kept only the option.
+  The other notes are read as before. Answer under a name that no agent uses (`--by`), or the mark stays off. It is no proof
+  against an agent on your computer that types `av answer` itself.
 - **An agent is told what other agents settled in work that is not merged yet.** At a session start, and beside your
   request, it sees their notes in a section of their own: that code is not in its copy and no search finds it. Before,
   those notes stood among the others, marked `(anchor_stale)` as if their code were gone.

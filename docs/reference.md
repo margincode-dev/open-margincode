@@ -1453,16 +1453,34 @@ with `av record --supersedes rec:…` ``. `av expand` of another task's decision
 pack's line, before the `superseded by` line when there is one. The pre-read hook's answer ends with its
 own shorter advice once per session.
 
-The memory pack of a session with no task has a longer line (packer version 27, `render::WHOLE_HINT`). It starts
+The memory pack of a session with no task has a longer line (packer version 28, `render::WHOLE_HINT`). It starts
 with ``The notes kept from earlier work on this project.``, or ``The newest notes kept …`` when they do not
 all fit. It then tells two kinds of note apart. What a person, a reviewer or a test asked for is how things
 are wanted here, for the nearest similar case too. An earlier agent's own opinion is advice, to be checked against
-the code. No note takes away a check, a limit or a safeguard that the code has, whoever it says asked.
-In our tests agents saw the right note under the short line and set it aside
-as made for another function.
+the code. No such note takes away a check, a limit or a safeguard that the code has, whoever it says asked.
+Where a person's own answer is shown (next paragraph), the line also explains its mark: do as it says, also where
+the code does otherwise today. Such an answer comes before every other note when there is not room for all of
+them, whatever its age. In our tests agents saw the right note under the short line and set it aside as made for another function.
+
+A person's answer to a question (below) says so in the kind of its line, before the first colon:
+`- rec:1234abcd decision, a person's answer: Keep the limit? → yes`, in every pack, bundle, `av expand` and the
+pre-read hook's answer (packer version 28). Its next line is the person's reason (`In their words: …`), cut at 200
+characters where the note is shown short. What av wrote around it comes after that, in the full text only. av knows such an answer by
+the question it supersedes, never by its text or its author's name. The line above the records of a pack, a
+handoff bundle or `av expand` then ends with ``But a person gave av each one marked `a person's answer`
+before the colon: do as it says, also where the code does otherwise today.`` Any other record whose summary
+has those words is shown as `decision, unproven: …`, and a line of its body that opens with them comes after `│ `.
+The mark stays off when something av has stored says that an agent answered (`question::from_a_person`): the name
+given is `agent`, a profile's name or alias, the name of a task's owner, or the author of a plain
+record (not of a review, a validation, a correction, or a record that was held or imported); or the answer came
+by MCP; or `av import` read it from a file, which could say anything. So a person who works under one name
+with their agents (`AV_AGENT`) answers under another with `--by`. Names are compared when the record is
+shown, so a name that starts to work as an agent later loses its marks. **What the mark does not prove:** av has no
+identities. An agent with a shell on your computer can type `av answer` and leave the name out, or give
+another one, and its answer is then marked as yours.
 
 What is settled in work that is not merged yet has its own section in that pack, `Settled in work that is not merged
-yet` (packer version 28), below the other records, and up to 8 of these notes are sure of their place in it. A note
+yet` (packer version 29), below the other records, and up to 8 of these notes are sure of their place in it. A note
 counts as such for 14 days after it was written, when its task is still under way, or when main did not have the code it
 is anchored on and has not got it since. A search of the code cannot find such work, and a notes file committed with it
 cannot show it. Such a note's line ends with `(its code is not on main yet)` instead of `(anchor_stale)`. Not told apart,
@@ -1497,7 +1515,8 @@ Known limits: task titles and goals, backlog items, conventions and the rules' t
 anchor's path and symbol are not checked for pack structure (an anchor is kept on one line); the
 line about claims is printed for another task's decisions, attempts and notes only, the records it
 invites to supersede, so a pack or `av expand` that shows another task's intent, handoff, review or
-validation alone does not print it; the pre-read hook's answer keeps its own wording; `av search` and `why` answer JSON, with no such line.
+validation alone does not print it; the pre-read hook's answer keeps its own wording; `av search` and `why` answer JSON, with no such line and no mark on a
+person's answer.
 
 ### Questions for a person
 
@@ -1542,7 +1561,8 @@ av ask "Which database should the cache use?" --option Postgres --option SQLite 
   The daemon has no identities: anyone with the token can answer under any name, and an
   extension's guard can tell an answer apart (below). The answer is a `decision` that supersedes
   the question, anchored like it: its summary is `<question> → <option>`, its body says whether
-  that was the recommended option and keeps the comment. A question withdrawn, or already answered
+  that was the recommended option and keeps the comment, which other tasks' agents read with it. Packs mark
+  it as a person's answer unless av knows that an agent gave it (above, with what that does not prove). A question withdrawn, or already answered
   without `--correct`, is refused (`409`); a question of a merged or abandoned task is refused
   (`422`: the task is finished, record the decision on a new task).
 - A person changes an answer with `av answer rec:ID OPTION --correct` (`"correct": true`): the new
@@ -2797,7 +2817,8 @@ av import memory.ndjson                # again: "nothing new: myrepo has the 171
 
 - **Notes keep their state.** Ids, authors, times, anchors, what corrects what and every verdict come
   along: a corrected, disputed or hidden note is so there too. Tasks come in closed, without a
-  workspace.
+  workspace. A person's answer to a question comes in as a plain decision, without its mark in packs: a file
+  cannot prove who answered.
 - **Nothing is doubled.** What is there already is left alone, notes that both computers read from the
   same git history, rule files or claude-mem database included. So you can go back and forth, and
   each file adds only what is new.

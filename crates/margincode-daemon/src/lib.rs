@@ -34,6 +34,7 @@ mod outdated;
 mod overlap;
 mod provenance;
 mod questions;
+mod reads;
 mod reindex;
 mod remote;
 mod routing_api;

@@ -594,6 +594,9 @@ fn session_start_in(
     let mut lines = Vec::new();
     let mut offer = None;
     let mut got_notes = false;
+    let mut shown = Vec::new();
+    let tool = Who::of(&input).tool;
+    let shows = tool.as_deref() == Some("claude-code");
     if let Some((dir, tf)) = found {
         let task = tf.task.clone();
         got_notes = collect_pack(
@@ -647,12 +650,18 @@ fn session_start_in(
                     remember_memory_start(client, session, &root, &repo, input["source"].as_str());
                 }
                 offer = offer_waiting(client, agent, &repo, &input);
+                if got_notes
+                    && shows
+                    && attended()
+                    && !matches!(input["source"].as_str(), Some("resume" | "compact"))
+                {
+                    shown.extend(crate::checks::at_start(client, &repo));
+                }
             }
             missing if !off => lines.extend(no_memory(client, dir, via, missing.err())),
             _ => {}
         }
     }
-    let mut shown = Vec::new();
     if got_notes
         && let Some(dir) = &dir
         && let Some((person, agent)) = refused_key(client, &input, dir)
@@ -660,8 +669,6 @@ fn session_start_in(
         shown.push(person);
         lines.push(agent);
     }
-    let tool = Who::of(&input).tool;
-    let shows = tool.as_deref() == Some("claude-code");
     match offer {
         Some(offer) if shows => {
             lines.push(offer.agent);
@@ -708,6 +715,7 @@ fn session_start_in(
     }
     if let Some(dir) = &dir {
         crate::send::follow(client.base(), dir);
+        crate::checks::follow(client, dir);
     }
     if let Some(session) = session {
         snapshot_footprint(client, &session, start.as_deref(), task_ws_root);
@@ -2570,7 +2578,11 @@ pub fn session_end(client: &Client) {
             if host_of(&input) != Host::Claude {
                 println!("{{}}");
             }
-            let (Some(session), Some(dir)) = (session_id_of(&input), start_dir(&input)) else {
+            let dir = start_dir(&input);
+            if let Some(dir) = &dir {
+                crate::checks::follow(client, dir);
+            }
+            let (Some(session), Some(dir)) = (session_id_of(&input), dir) else {
                 return;
             };
             let Ok(Some((_, repo))) = crate::local::known_repo(client, &dir) else {
@@ -3198,8 +3210,18 @@ fn gemini_hook() -> bool {
 /// `GROK_AGENT`, its hooks the other two), Antigravity (1.6.4 names the conversation), OpenCode
 /// and Hermes (`hermes_cli/main.py`, 1.1.0). `None` when two do: one started the other, and nothing says which.
 fn shell_agent() -> Option<&'static str> {
+    let mut found = shell_agents();
+    found.next().filter(|_| found.next().is_none())
+}
+
+/// Whether an agent CLI runs this command, so that no person reads it or answers it.
+pub(crate) fn in_an_agents_shell() -> bool {
+    std::env::var_os("CLAUDECODE").is_some() || shell_agents().next().is_some()
+}
+
+fn shell_agents() -> impl Iterator<Item = &'static str> {
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    let mut found = [
+    [
         (set("CLAUDE_CODE_CHILD_SESSION"), "claude-code"),
         (set("CODEX_THREAD_ID"), "codex"),
         (
@@ -3216,8 +3238,7 @@ fn shell_agent() -> Option<&'static str> {
         (set("HERMES_AGENT"), "hermes"),
     ]
     .into_iter()
-    .filter_map(|(here, name)| here.then_some(name));
-    found.next().filter(|_| found.next().is_none())
+    .filter_map(|(here, name)| here.then_some(name))
 }
 
 /// Who a record or a question is by: the name this command was given, else the tool that runs

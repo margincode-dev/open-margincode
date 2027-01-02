@@ -371,6 +371,12 @@ pub struct Dream<'a> {
     /// `--conflicts`: the run is handed the rules that cover each record and told it may
     /// propose `conflict` verdicts (review runs only).
     pub conflicts: bool,
+    /// Only records that no run has looked at since they or their code changed (review runs only).
+    pub fresh: bool,
+    /// Variables the agent is started without.
+    pub without: &'a [&'a str],
+    /// A file that gets what the agent prints, every round's after the last.
+    pub printed: Option<&'a Path>,
     /// Absolute directories the agent may read for context, from [`also_read_dirs`].
     pub also_read: &'a [PathBuf],
     /// Narrow a Claude Code command's tools ([`Dream::tool_limits`]); `--no-tool-limits` turns
@@ -394,6 +400,9 @@ impl Dream<'_> {
                               "limit": self.limit, "instructions_sha": sha_hex(told)});
         if self.conflicts {
             body["rules"] = json!(true);
+        }
+        if self.fresh {
+            body["fresh"] = json!(true);
         }
         for (key, given) in [("model", self.model), ("effort", self.effort)] {
             if let Some(v) = given {
@@ -689,6 +698,14 @@ fn agent_command(d: &Dream, dir: &Path, id: &str, round: u32) -> Result<Command>
         .env_remove("AV_TASK")
         .env_remove("AV_SESSION")
         .env_remove("AV_GENERATION");
+    for var in d.without {
+        cmd.env_remove(var);
+    }
+    if let Some(file) = d.printed {
+        let mut options = std::fs::OpenOptions::new();
+        let file = options.create(true).append(true).open(file);
+        cmd.stdout(file.map_err(local)?);
+    }
     Ok(cmd)
 }
 
@@ -1266,6 +1283,8 @@ pub fn verdict_text(r: &Value) -> String {
             out.push_str(&format!("evidence: {rule}: {}\n", s(&e["quote"])));
         } else if !e["event"].is_null() {
             out.push_str(&format!("evidence: event {}\n", e["event"]));
+        } else if let Some(read) = e["read"].as_str() {
+            out.push_str(&format!("read: {read}\n"));
         }
     }
     if let Some(d) = v["dream_id"].as_str() {
@@ -1380,21 +1399,21 @@ mod tests {
         );
     }
 
-    /// DREAM.md as it is since it says how to write a quote in JSON and fix a file that is not JSON
-    /// (before: `415f86f8…`): every run is handed it byte for byte, then `ITEMS` and the sections it
+    /// DREAM.md as it is since a record of unmerged work is not judged by what `main` lacks
+    /// (before: `55920fc2…`): every run is handed it byte for byte, then `ITEMS` and the sections it
     /// asked for.
     #[test]
     fn every_run_is_handed_dream_md_as_it_was_then_its_sections() {
         assert_eq!(
             sha_hex(INSTRUCTIONS),
-            "1293656a98eb874de92851495a0864bda4d24c64102db0e245981653750d891b"
+            "2c3c209fb0f9d2bfe91b6432624d00df88a5d40c87cdb0db4ec4d067bc9896b7"
         );
         let plain = instructions(false, false, false);
         assert_eq!(plain, format!("{INSTRUCTIONS}{ITEMS}"));
         // the bench's conflict check pins it too (`margincode_bench::conflict::PLAIN_SHA`)
         assert_eq!(
             sha_hex(&plain),
-            "78e3bd9900e23bf8d664eaa7250399d3319894ac7bea0de4cd2c6642c09671b7"
+            "8770e7e9d312f265ffe58f8987e7e0bb81f8e54485e630c0e6096cead93deeaa"
         );
         let promote = instructions(true, false, false);
         assert!(promote.starts_with(&plain), "DREAM.md's own text is kept");
@@ -1492,6 +1511,9 @@ mod tests {
             effort: None,
             promote: true,
             conflicts,
+            fresh: false,
+            without: &[],
+            printed: None,
             also_read: &[],
             tool_limits: true,
             slots_dir: PathBuf::new(),
@@ -1514,8 +1536,10 @@ mod tests {
         );
         assert!(verdict_line(&v("proposed")).ends_with("against art:2 (waits for a person)"));
         let shown = verdict_text(&json!({"verdict": {"evidence": [
-            {"rule": "art:2", "quote": "No request body is ever written to a log."}]},
+            {"rule": "art:2", "quote": "No request body is ever written to a log."},
+            {"read": "app/log.py:write", "hash": "00"}]},
             "record": {}}));
+        assert!(shown.contains("\nread: app/log.py:write\n"), "{shown}");
         assert!(
             shown.contains("evidence: art:2: No request body is ever written to a log."),
             "{shown}"

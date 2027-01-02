@@ -24,6 +24,10 @@ const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("why", "Why a line of code is the way it is"),
             ("remove", "Remove a note for good"),
             (
+                "checks",
+                "Have your own agent check new notes against the code",
+            ),
+            (
                 "constitution",
                 "The rules every agent gets (also `av rule`)",
             ),

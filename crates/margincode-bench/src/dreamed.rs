@@ -412,6 +412,10 @@ fn freeze_evidence(e: &Value, names: &Names, run_commit: &str, spec: &TaskSpec) 
             .ok_or_else(|| format!("event {id} is not an event of the seeded repository"))?;
         return Ok(json!({"event_key": key}));
     }
+    if let Some(read) = e["read"].as_str() {
+        // the daemon takes the hash itself
+        return Ok(json!({ "read": read }));
+    }
     Err(format!("evidence the harness does not know: {e}"))
 }
 

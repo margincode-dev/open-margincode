@@ -8,8 +8,8 @@ mod pg;
 mod remove;
 mod sessions;
 pub use dreams::{
-    Dream, DreamCandidate, NewDream, NewVerdict, Promoted, SuspectHold, VerdictReview, VerdictRow,
-    areas_overlap, promoted_source,
+    CODE_CHANGED, DAEMON, Dream, DreamCandidate, NewDream, NewVerdict, Promoted, SuspectHold,
+    VerdictReview, VerdictRow, areas_overlap, promoted_source,
 };
 pub use import::{ImportCounts, ImportFile, ImportRecord, ImportReview, ImportTask, ImportVerdict};
 pub use outcomes::{NewOutcome, OutcomeRow, TaskPacks};

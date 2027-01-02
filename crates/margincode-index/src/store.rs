@@ -208,6 +208,16 @@ pub trait CodeIndex: Send + Sync {
     async fn in_degree(&self, view: &ScopeView, ids: &[SymbolId])
     -> Result<HashMap<SymbolId, u32>>;
     async fn symbol_scope(&self, id: SymbolId) -> Result<Option<(String, String)>>;
+    /// Path and qualified name of the functions, methods and types of `main` with one of `names`,
+    /// but for a name that more than `most` of them share. The default finds nothing.
+    async fn defined_as(
+        &self,
+        _repo: &str,
+        _names: &[String],
+        _most: i64,
+    ) -> Result<Vec<(String, String)>> {
+        Ok(vec![])
+    }
     /// Removes a whole scope (symbols, edges, chunks, file hashes, its overlay row and recorded
     /// change) and enqueues a vector delete per code chunk. The parse cache stays
     /// (`prune_parse_cache`).
@@ -1766,6 +1776,26 @@ impl CodeIndex for PgIndex {
         .await
         .map_err(ierr)?;
         Ok(done.rows_affected())
+    }
+
+    async fn defined_as(
+        &self,
+        repo: &str,
+        names: &[String],
+        most: i64,
+    ) -> Result<Vec<(String, String)>> {
+        sqlx::query_as(
+            "SELECT path, qname FROM (
+               SELECT path, qname, count(*) OVER (PARTITION BY name) AS share FROM symbols
+               WHERE repo = $1 AND scope = 'main' AND name = ANY($2) AND kind <> 'constant'
+             ) q WHERE share <= $3 ORDER BY path, qname",
+        )
+        .bind(repo)
+        .bind(names)
+        .bind(most)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(ierr)
     }
 
     async fn in_degree(

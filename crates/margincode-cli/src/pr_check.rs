@@ -118,6 +118,8 @@ pub struct Shown {
     /// Its writer had read outside content first.
     pub outside: bool,
     pub disputed: bool,
+    /// Its dispute ended when the code it rested on changed.
+    pub was_disputed: bool,
     pub stale: bool,
     pub changed: bool,
     pub overruled_by: Vec<String>,
@@ -179,6 +181,7 @@ pub fn collect(found: &[Found]) -> Vec<Shown> {
                 draft: flag("draft"),
                 outside: flag("outside"),
                 disputed: flag("disputed"),
+                was_disputed: flag("was_disputed"),
                 stale: flag("stale"),
                 changed: flag("changed"),
                 overruled_by: item["overruled_by"]
@@ -207,6 +210,8 @@ fn caveats(r: &Shown) -> String {
     }
     if r.disputed {
         out.push_str(" (disputed)");
+    } else if r.was_disputed {
+        out.push_str(&margincode_core::standing::was_disputed_mark(Some(Default::default())).0);
     }
     if r.stale {
         out.push_str(" (its anchor is gone)");

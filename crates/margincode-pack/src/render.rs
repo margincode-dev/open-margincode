@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use margincode_core::{AgentFamily, Tier};
 
-use crate::assemble::{ANSWER_MARK, is_marked};
+use crate::assemble::{ANSWER_MARK, UNMERGED, is_marked};
 use crate::budget::{Item, Section};
 use crate::ledger::sent_line;
 use crate::tokens::estimate_tokens;
@@ -59,6 +59,21 @@ const WHOLE_END: &str = "When a note changed what you did, say which in your las
 const ALL_SHOWN: &str = "The notes kept from earlier work on this project.";
 const NEWEST_SHOWN: &str = "The newest notes kept from earlier work on this project.";
 
+/// Above notes whose code main does not have yet. Told only to do it the way such a note settled it,
+/// agents set the right one aside as made for another function, and followed a wrong one. So it
+/// says that a note reaches further than its function, and what to check before building on it. It
+/// ends with `DISPUTED_HINT`.
+pub(crate) const UNMERGED_HINT: &str = "Other agents chose this in work that is under way, which \
+     nobody has reviewed yet: a search will not find it. It counts for what you write too: where \
+     your request leaves a detail open, do the same, even when the note was written for another \
+     function. Do not leave it to their change. A note can be wrong about how the code behaves: work one example \
+     through the code before you build on it. One marked `disputed` was checked against the code \
+     and found wrong there.";
+
+/// Ends the line above the other notes where one of them is marked so.
+const DISPUTED_HINT: &str =
+    "One marked `disputed` was checked against the code and found wrong there.";
+
 /// Which of the project's notes a pack shows, for the line above them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Shown {
@@ -71,15 +86,23 @@ pub(crate) enum Shown {
 }
 
 impl Shown {
-    /// `marked`: one of them is a person's answer.
-    fn hint(self, marked: bool) -> String {
+    /// `marked`: one of them is a person's answer. `disputed`: one of them is marked so.
+    fn hint(self, marked: bool, disputed: bool) -> String {
         let first = match self {
+            Shown::Chosen if disputed => {
+                let hint = correct_hint(marked);
+                return format!("{}. {DISPUTED_HINT}", hint.trim_end_matches('.'));
+            }
             Shown::Chosen => return correct_hint(marked),
             Shown::Newest => NEWEST_SHOWN,
             Shown::All => ALL_SHOWN,
         };
         let who = if marked { WHOLE_MARKED } else { WHOLE_UNMARKED };
-        format!("{first} {WHOLE_HINT} {who} {WHOLE_END}")
+        if disputed {
+            format!("{first} {WHOLE_HINT} {who} {DISPUTED_HINT} {WHOLE_END}")
+        } else {
+            format!("{first} {WHOLE_HINT} {who} {WHOLE_END}")
+        }
     }
 }
 
@@ -132,6 +155,7 @@ pub(crate) fn claim_shown(item: &Item, foreign: &HashSet<String>, tier: Option<T
 const SEARCH_HINT: &str = ": `av search WORDS` looks through all of them";
 
 /// `foreign`: ids of History items that are another task's supersedable records (`Gathered::foreign`).
+/// `disputed`: those of them that are marked `(disputed)` (`Gathered::disputed`).
 /// `not_shown`: the footer line for a constitution the budget did not hold (`constitution::not_shown`).
 /// `notes`: which line goes above other tasks' records.
 /// `search_hint`: whether the footer ends with `SEARCH_HINT` when it does not list all it left out.
@@ -139,6 +163,7 @@ const SEARCH_HINT: &str = ": `av search WORDS` looks through all of them";
 pub(crate) fn render(
     chosen: &[(Item, Tier)],
     foreign: &HashSet<String>,
+    disputed: &HashSet<String>,
     notes: Shown,
     omitted: &[String],
     omitted_total: usize,
@@ -153,7 +178,10 @@ pub(crate) fn render(
     };
     let records = |i: &Item| matches!(i.section, Section::Conflicts | Section::History);
     let marked = (chosen.iter()).any(|(i, tier)| records(i) && is_marked(i.text(*tier)));
-    let hint = notes.hint(marked);
+    let apart = |i: &Item| notes != Shown::Chosen && i.reason == UNMERGED;
+    let disputed = (chosen.iter())
+        .any(|(i, tier)| records(i) && !apart(i) && claim_shown(i, disputed, Some(*tier)));
+    let hint = notes.hint(marked, disputed);
     let mut out = String::new();
     let asked = |i: &Item| matches!(i.reason, "question" | "answer");
     push_section(
@@ -198,13 +226,27 @@ pub(crate) fn render(
         show_empty_map,
     );
     // printed once, above the first records that show a claim
-    let history = pick(&|i| i.section == Section::History);
+    let history = pick(&|i| i.section == Section::History && !apart(i));
+    let unmerged = pick(&|i| i.section == Section::History && apart(i));
     let claims = !claims_in_conflicts && shows_claim(&history);
     push_section_noted(
         &mut out,
         "Decisions & dead ends",
         claims.then_some(hint.as_str()),
         &history,
+        false,
+    );
+    let alone = !claims_in_conflicts && !claims && shows_claim(&unmerged);
+    let above = if alone {
+        format!("{UNMERGED_HINT} {hint}")
+    } else {
+        UNMERGED_HINT.to_owned()
+    };
+    push_section_noted(
+        &mut out,
+        "Chosen in work that is not merged yet",
+        Some(&above),
+        &unmerged,
         false,
     );
     push_section(
@@ -305,11 +347,12 @@ fn stable(render: impl Fn(u32) -> String, family: AgentFamily) -> (String, u32) 
 
 /// Worst-case fixed text of a pack (every heading, footer with large numbers, and with `claims`
 /// the line under the records heading: `CORRECT_HINT`, for a pack that may show another task's
-/// record, `marked` when one may be a person's answer; the constitution's heading only with its
+/// record, `marked` when one may be a person's answer, `disputed` when one may be marked so; the constitution's heading only with its
 /// item id, `constitution`; `search_hint` as in `render`); its token cost is subtracted from the budget before items are allocated.
 pub(crate) fn skeleton_text(
     claims: bool,
     marked: bool,
+    disputed: bool,
     notes: Shown,
     constitution: Option<&str>,
     search_hint: bool,
@@ -340,10 +383,12 @@ pub(crate) fn skeleton_text(
             )
         })
         .collect();
-    let foreign: HashSet<String> = claims.then(|| "conv:0".to_owned()).into_iter().collect();
+    let all =
+        |may: bool| -> HashSet<String> { may.then(|| "conv:0".to_owned()).into_iter().collect() };
     let mut text = render(
         &chosen,
-        &foreign,
+        &all(claims),
+        &all(claims && disputed),
         notes,
         &[],
         99_999,
@@ -375,6 +420,11 @@ mod tests {
             group: None,
             order: None,
         }
+    }
+
+    #[test]
+    fn the_line_about_disputed_notes_is_the_same_above_both_sections() {
+        assert!(UNMERGED_HINT.ends_with(DISPUTED_HINT));
     }
 
     #[test]

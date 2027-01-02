@@ -879,6 +879,9 @@ pub(crate) fn attach_verdicts(
         v["verdict"] = json!(verdict);
         v["verdict"]["handle"] = json!(verdict.handle());
     }
+    if let Some(dispute) = facts.was_disputed {
+        v["was_disputed"] = json!(dispute);
+    }
     if !facts.overruled.is_empty() {
         v["overruled"] = facts
             .overruled

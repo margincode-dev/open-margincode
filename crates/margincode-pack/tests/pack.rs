@@ -462,6 +462,7 @@ async fn stale_anchor_record_still_returned_with_flag() {
         ))
         .await
         .unwrap();
+    written_over_code_now_gone(&fx).await;
     let pack = fx.packer.build(req(&fx.task, 3000, "s")).await.unwrap();
     let line = pack
         .markdown
@@ -506,6 +507,7 @@ async fn anchor_on_existing_non_code_file_is_not_stale_but_missing_file_is() {
         ))
         .await
         .unwrap();
+    written_over_code_now_gone(&fx).await;
     let pack = fx.packer.build(req(&fx.task, 4000, "s")).await.unwrap();
     let line = |needle: &str| {
         pack.markdown
@@ -563,6 +565,7 @@ async fn a_name_the_index_takes_no_symbol_for_is_stale_only_when_the_file_does_n
         let rec = record(fx.task.id, RecordKind::Note, summary, "", at);
         fx.store.add_record(rec).await.unwrap();
     }
+    written_over_code_now_gone(&fx).await;
     let pack = fx.packer.build(req(&fx.task, 4000, "s")).await.unwrap();
     let stale = |summary: &str| {
         let line = pack.markdown.lines().find(|l| l.contains(summary));
@@ -3814,6 +3817,10 @@ async fn a_record_too_long_for_one_answer_is_cut_and_keeps_none_behind_it() {
 async fn a_record_about_a_request_is_cut_too_and_keeps_none_behind_it() {
     let fx = fixture().await;
     let other = fx.store.create_task(new_task("Billing")).await.unwrap();
+    fx.store
+        .set_status(other.id, TaskStatus::Merged)
+        .await
+        .unwrap();
     let long = format!("invoice totals {}", "𒀀".repeat(180));
     let mut ids = vec![];
     for (summary, anchors) in [
@@ -3824,6 +3831,7 @@ async fn a_record_about_a_request_is_cut_too_and_keeps_none_behind_it() {
         let new = record(other.id, RecordKind::Note, summary, "", anchors);
         ids.push(fx.store.add_record(new).await.unwrap().id);
     }
+    written_over_code_now_gone(&fx).await;
     let terms = margincode_pack::request_terms("invoice totals").unwrap();
     let (mut shown, mut said) = (vec![], String::new());
     for _ in 0..3 {
@@ -4587,6 +4595,7 @@ async fn records_at_shows_changed_and_stale_flags_matching_the_pack() {
         .await
         .unwrap();
 
+    written_over_code_now_gone(&fx).await;
     let at = fx
         .packer
         .records_at(fx.task.id, "app/greeter.py", None)
@@ -4704,6 +4713,14 @@ async fn week_old_memory(fx: &Fx, n: usize) -> Task {
     memory
 }
 
+/// Every anchor without a hash gets one: its code was there when the record was written.
+async fn written_over_code_now_gone(fx: &Fx) {
+    sqlx::query("UPDATE anchors SET content_hash = repeat('0', 64) WHERE content_hash IS NULL")
+        .execute(fx.store.pool())
+        .await
+        .unwrap();
+}
+
 /// Every record written so far becomes `days` older.
 async fn aged(fx: &Fx, days: i32) {
     sqlx::query("UPDATE records SET created_at = created_at - make_interval(days => $1)")
@@ -4800,6 +4817,162 @@ async fn a_session_start_shows_all_the_notes_of_a_small_project_in_full() {
     }
 }
 
+#[tokio::test]
+async fn a_session_start_sets_apart_what_is_settled_in_work_that_is_not_merged_yet() {
+    let fx = fixture().await;
+    let memory = week_old_memory(&fx, 0).await;
+    let head = ChangeId("head".into());
+    fx.store.set_head(memory.id, &head, &[]).await.unwrap();
+    let open = fx.store.create_task(new_task("Labels")).await.unwrap();
+    let on = |path| vec![anchor(path, None)];
+    for (task, summary, anchors) in [
+        (memory.id, "Totals are rounded up.", on("app/greeter.py")),
+        (memory.id, "Blank labels are left out.", on("app/labels.py")),
+        (open.id, "Labels are in capitals.", vec![]),
+    ] {
+        let note = record(task, RecordKind::Decision, summary, "", anchors.clone());
+        let id = fx.store.add_record(note).await.unwrap().id;
+        let hashes = fx.packer.anchor_hashes(memory.id, &anchors).await;
+        fx.store
+            .set_anchor_hashes(id, &hashes.unwrap())
+            .await
+            .unwrap();
+    }
+    let md = session_start(&fx, &memory, 800, "apart").await;
+    let merged = section_or_empty(&md, "## Decisions & dead ends");
+    let unmerged = section_or_empty(&md, "## Chosen in work that is not merged yet");
+    assert!(merged.contains("Totals are rounded up."), "{md}");
+    // no open task stands behind it: its code may never have been written
+    assert!(merged.contains("Blank labels are left out."), "{md}");
+    assert!(merged.contains("(its code is not on main yet)"), "{md}");
+    assert!(!merged.contains("in capitals"), "{md}");
+    assert!(unmerged.contains("Labels are in capitals."), "{md}");
+    assert!(unmerged.contains("nobody has reviewed yet"), "{md}");
+    assert!(!merged.contains(DISPUTED_HINT), "{md}");
+    assert!(!md.contains("anchor_stale"), "{md}");
+}
+
+const DISPUTED_HINT: &str =
+    "One marked `disputed` was checked against the code and found wrong there.";
+
+/// A run disputed `rec`, and a person agreed.
+async fn dispute(fx: &Fx, rec: RecordId) {
+    let made = fx
+        .store
+        .insert_verdict(margincode_store::NewVerdict {
+            record: rec,
+            verdict: "disputed",
+            reason: "hello adds a mark",
+            canonical: None,
+            retracts: None,
+            evidence: serde_json::json!([]),
+            anchor_hashes: serde_json::json!([]),
+            author_agent: "dreamer",
+            dream: None,
+            convention: None,
+            against: None,
+        })
+        .await
+        .unwrap();
+    fx.store
+        .add_verdict_review(made.id, "owner", None, true, &serde_json::json!([]))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_line_above_the_notes_speaks_of_disputed_ones_only_when_one_is_shown() {
+    let fx = fixture().await;
+    let memory = week_old_memory(&fx, 0).await;
+    let on_hello = vec![anchor("app/greeter.py", Some("Greeter.hello"))];
+    let note = |summary: &str| {
+        record(
+            memory.id,
+            RecordKind::Decision,
+            summary,
+            "By hand.",
+            on_hello.clone(),
+        )
+    };
+    fx.store
+        .add_record(note("hello keeps the name"))
+        .await
+        .unwrap();
+    let wrong = fx
+        .store
+        .add_record(note("hello is plain"))
+        .await
+        .unwrap()
+        .id;
+    written_over_code_now_gone(&fx).await;
+    let plain = session_start(&fx, &memory, 800, "s-1").await;
+    assert!(!plain.contains(DISPUTED_HINT), "{plain}");
+    let pack = fx.packer.build(req(&fx.task, 2500, "t-1")).await.unwrap();
+    assert!(
+        pack.markdown.contains("hello is plain"),
+        "{}",
+        pack.markdown
+    );
+    assert!(!pack.markdown.contains(DISPUTED_HINT), "{}", pack.markdown);
+
+    dispute(&fx, wrong).await;
+    let md = session_start(&fx, &memory, 800, "s-2").await;
+    assert!(md.contains("(disputed: hello adds a mark"), "{md}");
+    let merged = section_or_empty(&md, "## Decisions & dead ends");
+    let hint = merged.lines().nth(1).unwrap();
+    assert!(hint.contains(DISPUTED_HINT), "{md}");
+    assert_eq!(md.matches(DISPUTED_HINT).count(), 1, "{md}");
+    for budget in [90, 150, 260, 400, 800, 2500] {
+        let session = format!("t-{budget}");
+        let pack = fx
+            .packer
+            .build(req(&fx.task, budget, &session))
+            .await
+            .unwrap();
+        assert!(pack.tokens <= budget, "{budget}: {}", pack.markdown);
+        let shown = pack.markdown.split("\nomitted ").next().unwrap();
+        assert_eq!(
+            shown.contains(DISPUTED_HINT),
+            shown.contains("(disputed"),
+            "{budget}: {shown}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_full_session_start_makes_room_for_the_line_above_work_that_is_not_merged_yet() {
+    let fx = fixture().await;
+    let memory = week_old_memory(&fx, 0).await;
+    earlier_answer(&fx, ASKED, "keep it on one disk", "alice").await;
+    let on_hello = vec![anchor("app/greeter.py", Some("Greeter.hello"))];
+    let wrong = record(
+        memory.id,
+        RecordKind::Decision,
+        "hello is plain",
+        "",
+        on_hello,
+    );
+    dispute(&fx, fx.store.add_record(wrong).await.unwrap().id).await;
+    written_over_code_now_gone(&fx).await;
+    let open = fx.store.create_task(new_task("Labels")).await.unwrap();
+    for n in 0..34 {
+        let task = if n < 4 { open.id } else { memory.id };
+        let summary = format!("Settled {n}: {}", "a rule of this project ".repeat(4));
+        let body = "The reviewer asked for it. ".repeat(20);
+        let note = record(task, RecordKind::Decision, &summary, &body, vec![]);
+        fx.store.add_record(note).await.unwrap();
+    }
+    let md = session_start(&fx, &memory, 800, "s").await;
+    assert!(md.chars().count() <= 8_400, "{}", md.chars().count());
+    assert!(md.contains(MARKED), "{md}");
+    let unmerged = section_or_empty(&md, "## Chosen in work that is not merged yet");
+    assert_eq!(unmerged.matches("Settled ").count(), 4, "{md}");
+    let merged = section_or_empty(&md, "## Decisions & dead ends");
+    assert!(merged.contains("The notes kept from earlier work"), "{md}");
+    assert!(merged.contains(DISPUTED_HINT), "{md}");
+    assert!(!md.contains("omitted "), "{md}");
+}
+
 /// Claude Code shows an agent 2,000 characters of a hook's output that is longer than 10,000.
 #[tokio::test]
 async fn a_session_start_with_many_notes_shows_the_newest_and_stays_within_a_hooks_output() {
@@ -4824,6 +4997,9 @@ async fn a_session_start_with_many_notes_shows_the_newest_and_stays_within_a_hoo
         "{md}"
     );
     assert!(md.contains("`av search WORDS`"), "{md}");
+    for line in &shown[..25] {
+        assert!(!line.contains('…'), "clipped while there is room: {line}");
+    }
 }
 
 #[tokio::test]
@@ -4976,6 +5152,7 @@ async fn a_first_brief_with_only_commit_titles_says_that_nothing_is_learned_yet(
         vec![anchor("src/gone.py", None)],
     );
     fx.store.add_record(theirs).await.unwrap();
+    written_over_code_now_gone(&fx).await;
     let md = session_start(&fx, &memory, 800, "second").await;
     let shown = history_lines(&md);
     assert_eq!(shown.len(), 2, "{md}");
@@ -5037,6 +5214,12 @@ async fn earlier_answer(fx: &Fx, question: &str, comment: &str, by: &str) -> Rec
     let q: question::Asked = serde_json::from_str(&asked.body).unwrap();
     let (summary, body) = question::answer_record(&q.question, "SQLite", comment);
     let answer = close(fx, &asked, RecordKind::Decision, &summary, &body, by).await;
+    // the code it speaks of is on main
+    let hashes = fx.packer.anchor_hashes(fx.task.id, &answer.anchors).await;
+    (fx.store
+        .set_anchor_hashes(answer.id, &hashes.unwrap())
+        .await)
+        .unwrap();
     fx.store
         .set_status(other.id, TaskStatus::Merged)
         .await
@@ -5162,9 +5345,11 @@ async fn the_line_above_the_notes_explains_the_mark_when_a_marked_note_is_shown(
         let small = fx.packer.build(req(&fx.task, budget, &session)).await;
         let small = small.unwrap();
         assert!(small.tokens <= budget, "{budget}: {}", small.markdown);
+        // the list of what was left out names a marked note too, and needs no line for it
+        let shown = small.markdown.split("\nomitted ").next().unwrap();
         assert_eq!(
-            small.markdown.contains(ANSWER_HINT),
-            small.markdown.contains(MARKED),
+            shown.contains(ANSWER_HINT),
+            shown.contains(MARKED),
             "{budget}: {}",
             small.markdown
         );

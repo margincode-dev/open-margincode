@@ -4,7 +4,7 @@
 
 use margincode_core::{AgentFamily, Tier};
 
-use crate::assemble::is_marked;
+use crate::assemble::{UNMERGED, is_marked};
 use crate::budget::{Item, Section, with_margin};
 use crate::ledger::sent_line;
 use crate::render::Shown;
@@ -19,10 +19,14 @@ pub(crate) const MAX_CHARS: usize = 8_400;
 const NOTES_CHARS: usize = 6_900;
 /// What the line above the notes takes more where it explains the mark (`render::WHOLE_MARKED`).
 const MARK_CHARS: usize = 200;
+/// And what the section of work not merged yet takes, its heading and `render::UNMERGED_HINT`.
+const UNMERGED_CHARS: usize = 510;
 /// Of them, most for the answers of a person in all their words before any other note is counted.
 const SAID_CHARS: usize = 2_400;
 /// More notes than this never fit `NOTES_CHARS`.
 pub(crate) const MAX_NOTES: usize = 80;
+/// So many of the notes on work not merged yet are sure of their place before older ones.
+const UNMERGED_FIRST: usize = 8;
 /// Tokens for everything else: the task's line, conventions, live work, the footer.
 const REST_TOKENS: u32 = 300;
 
@@ -41,9 +45,10 @@ pub(crate) struct Whole {
     kept: Vec<(String, [String; 3])>,
 }
 
-/// Marks the notes to show: what a person said first, whatever its age, then the newest.
-/// Each has its summary, an answer all its words, and in the same order the others are shown in full
-/// while there is room left. `None` when there is none that the session was not sent before.
+/// Marks the notes to show: what a person said first, whatever its age, then those on work not merged
+/// yet, then the newest. Each has its summary, an answer all its words, and in the same order the
+/// others are shown in full while there is room left. `None` when there is none that the session was
+/// not sent before.
 pub(crate) fn take(items: &mut [Item]) -> Option<Whole> {
     let constitution: usize = (items.iter())
         .filter(|i| i.section == Section::Constitution)
@@ -51,13 +56,27 @@ pub(crate) fn take(items: &mut [Item]) -> Option<Whole> {
         .sum();
     let mut left = NOTES_CHARS.saturating_sub(constitution);
     let mut notes: Vec<&mut Item> = (items.iter_mut())
-        .filter(|i| i.reason == "newest" && i.text(Tier::Full) != sent_line(&i.id))
+        .filter(|i| {
+            matches!(i.reason, "newest" | UNMERGED) && i.text(Tier::Full) != sent_line(&i.id)
+        })
         .collect();
     let said = |i: &Item| is_marked(i.text(Tier::Full));
     if notes.iter().any(|i| said(i)) {
         left = left.saturating_sub(MARK_CHARS);
     }
-    notes.sort_by(|a, b| (said(b).cmp(&said(a))).then_with(|| a.tie_key().cmp(&b.tie_key())));
+    if notes.iter().any(|i| i.reason == UNMERGED) {
+        left = left.saturating_sub(UNMERGED_CHARS);
+    }
+    notes.sort_by(|a, b| a.tie_key().cmp(&b.tie_key()));
+    // what no search finds goes first, and leaves room for the rest
+    let (answers, notes): (Vec<_>, Vec<_>) = notes.into_iter().partition(|i| said(i));
+    let (mut first, rest): (Vec<_>, Vec<_>) = notes.into_iter().partition(|i| i.reason == UNMERGED);
+    let late = first.split_off(first.len().min(UNMERGED_FIRST));
+    let mut notes: Vec<&mut Item> = (answers.into_iter())
+        .chain(first)
+        .chain(rest)
+        .chain(late)
+        .collect();
     let all = notes.len();
     let chars = |i: &Item, t: Tier| i.text(t).chars().count() + 1;
     let mut for_said = SAID_CHARS;

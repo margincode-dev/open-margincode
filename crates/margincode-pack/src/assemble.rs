@@ -94,6 +94,16 @@ impl Origins {
         self.facts.get(&rec.id)?.verdict.as_ref()
     }
 
+    /// The item ids of the records a `disputed` verdict is in effect on.
+    fn disputed(&self) -> HashSet<String> {
+        let disputed =
+            |f: &OriginFacts| (f.verdict.as_ref()).is_some_and(|v| v.kind == VerdictKind::Disputed);
+        (self.facts.iter())
+            .filter(|(_, facts)| disputed(facts))
+            .map(|(id, _)| short_id("rec", &id.0))
+            .collect()
+    }
+
     /// Held for a person (`Record::held`), its own task's reader included, or hidden by a verdict.
     pub(crate) fn hidden(&self, rec: &Record, reader: TaskId) -> bool {
         rec.held() || hides_record(self.verdict(rec, reader), rec.draft)
@@ -136,11 +146,19 @@ impl Origins {
             disputed: self
                 .verdict(rec, reader)
                 .filter(|v| v.kind == VerdictKind::Disputed),
+            was_disputed: self.was_disputed(rec, reader),
             overruled: self.overruled(rec, reader),
             draft: self.unchecked_draft(rec, reader),
             said: self.said.get(&rec.id).map(String::as_str),
             outside: rec.task_id != reader && rec.outside.as_ref().is_some_and(|k| !k.is_empty()),
         }
+    }
+
+    fn was_disputed(&self, rec: &Record, reader: TaskId) -> Option<uuid::Uuid> {
+        if rec.task_id == reader || history::is_mined(&rec.author_agent) {
+            return None;
+        }
+        self.facts.get(&rec.id)?.was_disputed
     }
 
     fn overruled(&self, rec: &Record, reader: TaskId) -> &[Overruling] {
@@ -160,6 +178,8 @@ impl Origins {
 pub(crate) struct Whence<'a> {
     pub origin: Option<Origin>,
     pub disputed: Option<&'a EffectiveVerdict>,
+    /// The dispute taken back because its code changed (`OriginFacts::was_disputed`).
+    pub was_disputed: Option<uuid::Uuid>,
     pub overruled: &'a [Overruling],
     pub draft: bool,
     /// The words of the person who said it (`IntentStore::said_by_a_person`), the reader's own too.
@@ -173,6 +193,8 @@ pub(crate) struct Gathered {
     pub degraded: Vec<String>,
     /// Ids of History and Conflicts items that are another task's records this one may supersede (`render::CORRECT_HINT`).
     pub foreign: HashSet<String>,
+    /// Ids of records with a `disputed` verdict in effect.
+    pub disputed: HashSet<String>,
 }
 
 struct Structural {
@@ -206,6 +228,8 @@ struct RecordFacts {
     /// When it was written, for a record that may be one of the newest that lead a session start
     /// (`lead_newest`).
     newest: Option<DateTime<Utc>>,
+    /// `not_merged_yet`.
+    unmerged: bool,
     /// Its `record_factor`, applied to a lead's score too.
     factor: f32,
     foreign: bool,
@@ -234,6 +258,7 @@ impl RecordFacts {
             text: format!("{} {}", rec.summary, rec.body),
             may_lead,
             newest: (may_lead && !doubted).then_some(rec.created_at),
+            unmerged: not_merged_yet(rec, origin),
             factor: record_factor(rec, task, changed, origin, draft),
             foreign: is_claim(rec, reader),
             near,
@@ -469,6 +494,26 @@ fn answer_words(text: &str) -> String {
 /// Most characters of a person's reason at Summary.
 const REASON_CHARS: usize = 200;
 
+/// Work that did not reach main in this time is left behind more often than on its way.
+const ON_ITS_WAY: chrono::Duration = chrono::Duration::days(14);
+
+/// Whether `rec` is about code that main did not have when it was written and has not got since
+/// (`memory::settle` hashes an anchor when its code arrives): an agent records in its own checkout
+/// what it then merges. Such code is on its way, not gone.
+fn awaits_its_code(rec: &Record) -> bool {
+    !history::is_mined(&rec.author_agent)
+        && Utc::now() - rec.created_at < ON_ITS_WAY
+        && !rec.anchors.is_empty()
+        && (0..rec.anchors.len()).any(|i| rec.anchor_hashes.get(i).is_none_or(Option::is_none))
+}
+
+/// Whether `rec` tells what is chosen in work that main does not have yet: written by a task still
+/// under way. A note without a task about code main lacks stands among the others, with its flag:
+/// its anchor may just as well name code that was never written.
+pub(crate) fn not_merged_yet(rec: &Record, origin: Option<Standing>) -> bool {
+    Utc::now() - rec.created_at < ON_ITS_WAY && origin.is_some_and(|s| s.origin == Origin::Open)
+}
+
 /// `stale`: an anchored symbol or file is gone; `changed`: the anchored code changed after the record was written (`stale` wins).
 /// `whence` adds what became of the record's task after the kind (unless merged) and a disputing verdict after the summary.
 pub(crate) fn record_texts(
@@ -478,7 +523,9 @@ pub(crate) fn record_texts(
     whence: Whence<'_>,
 ) -> (String, [String; 3]) {
     let id = short_id("rec", &rec.id.0);
-    let flag = if stale {
+    let flag = if stale && awaits_its_code(rec) {
+        " (its code is not on main yet)"
+    } else if stale {
         " (anchor_stale)"
     } else if changed {
         " (changed since recorded)"
@@ -505,6 +552,8 @@ pub(crate) fn record_texts(
         kind
     };
     let (short, long) = margincode_core::standing::verdict_marks(whence.disputed, whence.overruled);
+    let (was, was_long) = margincode_core::standing::was_disputed_mark(whence.was_disputed);
+    let (short, long) = (was + &short, was_long + &long);
     let draft = match (whence.draft, whence.outside) {
         (true, true) => format!("{DRAFT_MARK}{OUTSIDE_MARK}"),
         (true, false) => DRAFT_MARK.to_owned(),
@@ -899,6 +948,7 @@ pub(crate) async fn gather(
             .filter(|(_, facts)| facts.foreign)
             .map(|(id, _)| id.clone()),
     );
+    parts.gathered.disputed = parts.origins.disputed();
     Ok(parts.gathered)
 }
 
@@ -991,24 +1041,31 @@ fn lead_goal_matches(query: Option<&str>, parts: &mut Structural) {
     }
 }
 
+/// Why a session start shows a note that is `not_merged_yet`.
+pub(crate) const UNMERGED: &str = "newest-unmerged";
+
 /// The `leads` newest records an agent or a person wrote lead History, newest
 /// first, whatever their kind; one whose anchored code changed since sorts below the others, as
 /// a goal lead does.
 fn lead_newest(parts: &mut Structural, leads: usize) {
-    let mut newest: Vec<(DateTime<Utc>, &mut Item, f32)> = parts
+    let mut newest: Vec<(DateTime<Utc>, &mut Item, &RecordFacts)> = parts
         .gathered
         .items
         .iter_mut()
         .filter_map(|i| {
             let facts = parts.records.get(&i.id)?;
-            Some((facts.newest?, i, facts.factor))
+            Some((facts.newest?, i, facts))
         })
         .collect();
     newest.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
-    for (_, item, factor) in newest.into_iter().take(leads) {
-        // equal scores put the newer record first (`rec_item`)
-        item.score = score::GOAL_LEAD_SCORE * factor;
-        item.reason = "newest";
+    for (_, item, facts) in newest.into_iter().take(leads) {
+        // equal scores put the newer record first (`rec_item`); what no search of the code finds
+        // is the last to be cut
+        (item.score, item.reason) = if facts.unmerged {
+            (score::GOAL_LEAD_SCORE * 1.01, UNMERGED)
+        } else {
+            (score::GOAL_LEAD_SCORE * facts.factor, "newest")
+        };
     }
 }
 
@@ -1858,6 +1915,7 @@ async fn gather_structural(
             items,
             degraded,
             foreign: conflict_claims,
+            disputed: HashSet::new(),
         },
         hops_by_sym,
         seed_set,
@@ -2404,13 +2462,22 @@ pub fn code_hash(code: &[u8]) -> String {
 
 /// `anchor_hash` of every symbol of a file that holds `bytes`, by qualified name, without the index.
 pub fn symbol_hashes(path: &str, bytes: &[u8]) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    for s in extract(path, bytes).unwrap_or_default() {
-        // of a name used twice the index keeps the first
-        out.entry(s.qname)
-            .or_insert_with(|| code_hash(&lines_of(bytes, s.start_line, s.end_line)));
-    }
-    out
+    symbol_code(path, bytes)
+        .into_iter()
+        .map(|(name, code)| (name, code_hash(&code)))
+        .collect()
+}
+
+/// The lines of every symbol of a file that holds `bytes`, with its qualified name.
+pub fn symbol_code(path: &str, bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut seen = HashSet::new();
+    let mut symbols = extract(path, bytes).unwrap_or_default();
+    // of a name used twice the index keeps the first
+    symbols.retain(|s| seen.insert(s.qname.clone()));
+    symbols
+        .into_iter()
+        .map(|s| (s.qname, lines_of(bytes, s.start_line, s.end_line)))
+        .collect()
 }
 
 fn lines_of(bytes: &[u8], start: u32, end: u32) -> Vec<u8> {
@@ -2907,6 +2974,7 @@ mod tests {
         let whence = super::Whence {
             origin: None,
             disputed: Some(&verdict),
+            was_disputed: None,
             overruled: &[],
             draft: false,
             said: None,
@@ -2951,6 +3019,7 @@ mod tests {
             let whence = super::Whence {
                 origin: None,
                 disputed,
+                was_disputed: None,
                 overruled,
                 draft: false,
                 said: None,

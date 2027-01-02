@@ -383,6 +383,152 @@ async fn records_about_shows_at_most_three_and_no_replaced_or_held_record() {
     assert_eq!(last["markdown"], "", "all six are sent");
 }
 
+/// A start has room for so much: what it left out comes with the first request, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_request_brings_the_notes_the_session_start_had_no_room_for() {
+    let e = env().await;
+    let note = |n: usize| {
+        format!(
+            "rule {n}: {}",
+            "labels end with one blank line ".repeat(6).trim()
+        )
+    };
+    for n in 0..50 {
+        assert_eq!(remember(&e, decision(&note(n))).await.0, StatusCode::OK);
+    }
+    let start = async |session: &str| {
+        let uri = format!("/v1/repos/demo/context?session={session}&format=json&map=false");
+        let (status, r) = call(&e.app, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+        r["markdown"].as_str().unwrap().to_owned()
+    };
+    let shown = |md: &str| {
+        (0..50)
+            .filter(|n| md.contains(&format!("rule {n}: ")))
+            .count()
+    };
+    let first = start("p-1").await;
+    let first = first.split("\nomitted ").next().unwrap();
+    assert!((20..50).contains(&shown(first)), "{first}");
+    let ask = "Add a whisper helper for quiet customers";
+    let r = about(&e, ask, "p-1").await;
+    let md = r["markdown"].as_str().unwrap();
+    assert!(md.contains("had no room at the start"), "{md}");
+    assert!(shown(md) > 5, "{md}");
+    for n in (0..50).filter(|n| md.contains(&format!("rule {n}: "))) {
+        assert!(!first.contains(&format!("rule {n}: ")), "sent twice: {n}");
+    }
+    assert!(first.chars().count() < 8_500 && md.chars().count() < 9_000);
+    assert_eq!(about(&e, ask, "p-1").await["markdown"], "", "once");
+    assert_eq!(about(&e, ask, "p-2").await["markdown"], "", "no start");
+}
+
+/// Two agents, two branches: what one chose is told to the other before it is merged, and as
+/// what it is, not as out of date.
+#[tokio::test(flavor = "multi_thread")]
+async fn records_about_tells_what_is_chosen_in_an_open_task_once_per_session() {
+    let e = env().await;
+    let t = start_task(&e, "shout").await;
+    let uri = format!("/v1/tasks/{}/records", t["task"]["id"].as_str().unwrap());
+    let mut new = decision("shout ends every line with one exclamation mark");
+    new["anchors"] = json!([{"path": "app/util.py", "symbol": "shout"}, {"path": "app/util.py"}]);
+    let (status, r) = call(&e.app, "POST", &uri, Some(new)).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    remember(&e, decision("names are title case")).await;
+    // no word in common: a style chosen for one function counts for the next one too
+    let r = about(&e, "Add a whisper helper for quiet customers", "p-1").await;
+    let md = r["markdown"].as_str().unwrap();
+    assert!(md.contains("not merged yet"), "{md}");
+    assert!(md.contains("one exclamation mark"), "{md}");
+    assert!(!md.contains("anchor_stale"), "{md}");
+    assert!(!md.contains("title case"), "its code is on main: {md}");
+    assert_eq!(r["items"].as_array().unwrap().len(), 1, "{r}");
+    let again = about(&e, "Add a whisper helper for quiet customers", "p-1").await;
+    assert_eq!(again["markdown"], "", "each record once per session");
+    // beside a note about the request, each under its own heading and once
+    let r = about(&e, "print names and shout lines in title case", "p-2").await;
+    let md = r["markdown"].as_str().unwrap();
+    assert!(md.contains("recorded about this request"), "{md}");
+    assert!(md.find("title case") < md.find("not merged yet"), "{md}");
+    assert_eq!(md.matches("exclamation").count(), 1, "{md}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_without_a_task_about_code_that_never_was_gets_no_place_of_its_own() {
+    let e = env().await;
+    let mut made_up = decision("shout ends every line with one exclamation mark");
+    made_up["anchors"] = json!([{"path": "app/util.py", "symbol": "no_such_function"}]);
+    assert_eq!(remember(&e, made_up).await.0, StatusCode::OK);
+    let r = about(&e, "Add a whisper helper for quiet customers", "p-1").await;
+    assert_eq!(r["markdown"], "", "{r}");
+    let r = about(&e, "shout every line", "p-1").await;
+    let md = r["markdown"].as_str().unwrap();
+    assert!(md.contains("recorded about this request"), "{md}");
+    assert!(md.contains("(its code is not on main yet)"), "{md}");
+    assert!(!md.contains("not merged yet"), "{md}");
+}
+
+/// All three blocks beside one request stay within what a hook may print.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_to_a_first_request_fits_what_a_hook_may_print() {
+    let e = env().await;
+    // short words, many characters a token
+    let long = |n: usize| format!("rule {n}: {}", "internationalization ".repeat(8).trim());
+    let t = start_task(&e, "open").await;
+    let uri = format!("/v1/tasks/{}/records", t["task"]["id"].as_str().unwrap());
+    for n in 0..60 {
+        assert_eq!(remember(&e, decision(&long(n))).await.0, StatusCode::OK);
+    }
+    for n in 60..75 {
+        let (status, r) = call(&e.app, "POST", &uri, Some(decision(&long(n)))).await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+    }
+    let start = "/v1/repos/demo/context?session=p-1&format=json&map=false";
+    assert_eq!(call(&e.app, "GET", start, None).await.0, StatusCode::OK);
+    let r = about(&e, "which internationalization rule", "p-1").await;
+    let md = r["markdown"].as_str().unwrap();
+    assert!(md.contains("had no room at the start"), "{md}");
+    let chars = md.chars().count();
+    assert!((5_000..=8_400).contains(&chars), "{chars}: {md}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn records_about_tells_what_an_open_task_settled_and_not_a_dropped_one() {
+    let e = env().await;
+    for (title, summary) in [
+        ("open work", "labels are two spaces apart"),
+        ("dropped work", "labels are in capitals"),
+    ] {
+        let t = start_task(&e, title).await;
+        let id = t["task"]["id"].as_str().unwrap();
+        let body = json!({"kind": "decision", "summary": summary, "agent": "claude",
+                          "anchors": [{"path": "app/util.py", "symbol": "format_name"}]});
+        let (status, r) = call(
+            &e.app,
+            "POST",
+            &format!("/v1/tasks/{id}/records"),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{r}");
+        if title == "dropped work" {
+            let body = json!({"agent": "claude", "reason": "not wanted"});
+            let (status, r) = call(
+                &e.app,
+                "POST",
+                &format!("/v1/tasks/{id}/abandon"),
+                Some(body),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{r}");
+        }
+    }
+    let r = about(&e, "Add a whisper helper for quiet customers", "p-1").await;
+    let md = r["markdown"].as_str().unwrap();
+    assert!(md.contains("two spaces apart"), "{md}");
+    assert!(!md.contains("capitals"), "{md}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn records_at_lists_what_it_shows_as_items() {
     let e = env().await;

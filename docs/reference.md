@@ -1481,6 +1481,20 @@ none; a profile's name stays an agent's. **What the mark does not prove:** av ha
 identities. An agent with a shell on your computer can type `av answer` and leave the name out, or give
 another one, and its answer is then marked as yours.
 
+What agents chose in a task that is still under way has its own section in that pack, `Chosen in work that is not merged
+yet` (packer version 29; these words are of version 31), below the other records, and up to 8 of these notes are sure of their place in it.
+The line above it says that nobody has reviewed this work yet, that what the notes choose counts for what the agent writes too, and to work one example through
+the code before it builds on what a note says the code does. A note
+counts as such for 14 days after it was written, while its task is open. A search of the code cannot find such work, and a notes file committed with it
+cannot show it. The line of a note whose code main does not have ends with `(its code is not on main yet)` instead of `(anchor_stale)`.
+A note written without a task stands among the others, with that mark when main never had its code.
+
+Where a note marked `(disputed: …)` is shown among the other records, the line above them says what the mark means:
+``One marked `disputed` was checked against the code and found wrong there.`` With none shown, the line leaves it out.
+When the code behind a dispute changes, av takes the dispute back (below), and until somebody looks again the note's
+line ends with `(was disputed, its code changed since)` (packer version 31). The old reason is not repeated, since it may no longer
+hold; the mark changes no rank.
+
 A record cannot pass for the pack around it. A line of its body that reads as the pack's own
 structure (a `#` heading, a rule of three or more `-`, a line starting `tokens:` or `omitted `,
 a record item such as `- rec:0badc0de decision: …` or an `anchors:` line, a code fence ```` ``` ````
@@ -2162,10 +2176,10 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   task's merge was reverted (or a decision of abandoned work) when no review has agreed on a
   `confirmed`, `disputed` or `outdated` verdict for it since (a rejected or retracted verdict
   does not count), 2 when its anchored code on `main` differs from what it was recorded against
-  (or what its verdict in effect saw), 2 when another live record of its kind
+  (or what its verdict in effect saw, its `read` entries included), 2 when another live record of its kind
   shares an anchor, up to 2 for the packs of the last 30 days that showed it, 1 when it never
   had a verdict, ties by id. A record waits behind every record that does not wait, in two
-  cases. Judged: it has a verdict in effect, its anchored code is what
+  cases. Judged: it has a verdict in effect, its anchored code and what the verdict read are what
   that verdict saw when its run started (a record with no anchors always waits) and its
   task's merge was not reverted, nor, for a decision, its work abandoned, since (a merged task
   has not failed). Declined: a review run that finished (`done`), started after the record's
@@ -2201,6 +2215,10 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   no `outdated` or `disputed` on them, also when the code reaches `main` while the run looks: the
   absence says nothing against the record. An imported note keeps no hashes but is anchored only
   to files `main` had, so it is never one of them.
+  While the record's task is not merged, an entry for a function that the task changes has `in_its_task`, that function
+  as the task leaves it. A `disputed` or `outdated` that rests on code the task changes (a quoted line it takes out, a
+  `read` function it writes differently) is refused, and so is a verify run's yes to one: `main` does not
+  have that work yet, which says nothing against the record.
   The code of a file that moved on `main` since is given at its path of now, with `moved_from`.
   A symbol anchor's `code` is its lines (clipped at 6000 characters); an anchor with no symbol,
   or on a symbol that stands for its file ([Anchor](#concepts)), is a whole file (`symbol` null) and
@@ -2217,7 +2235,8 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
 - `POST /v1/dreams/{id}/verdicts` `{verdicts: [{record, verdict, reason?, canonical?,
   evidence}]}` answers per item `accepted` or `why` it was refused; a refused item writes
   nothing. The record must be on the run's list. Evidence entries are `{code: path, quote}`,
-  `{record: id, quote}`, `{rule: handle, quote}` and `{event: id}`; a quote has at
+  `{record: id, quote}`, `{rule: handle, quote}`, `{event: id}` and, for a `confirmed` or a
+  `disputed` only, `{read: path}` or `{read: "path:name"}` (below); a quote has at
   least 12 characters that are not white space and must be found word for word in the file at
   the run's own commit, in the record's summary or body, or in the title
   or text of the rule (`art:N`, `org:N`, `conv:<id>`) as it is in force now. A `code` entry may
@@ -2226,6 +2245,16 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   counts only in a run started with `rules` and in a person's review; elsewhere it is refused
   as an unknown entry. Only the fields named here are stored, and key-shaped strings in a quote
   are replaced as in a command's output.
+- **What a verdict rests on.** A `read` entry names a function, a class, a constant (`path:name`,
+  `path:Class.method` for a method) or a whole file (`path`: a document, a data file) that the
+  verdict rests on beside its quotes. The daemon looks it up at the run's commit and stores it
+  with the hash of that code (`{read, hash}`); a `hash` the client sends is ignored, and a name
+  or a file that is not there is refused. A name in a file that av does not parse stands for the
+  whole file, as an anchor's does. For each `code` quote the daemon adds the entry
+  itself: the smallest function or class that holds the quote, else the file. A verdict keeps at most 20, those
+  included. A `read` entry is no quote: the verdict still needs the one the table asks for.
+  The daemon adds, marked `"called": true`, the functions, methods and types that the anchored and the `read` symbols name, one level
+  deep and at most 40: those the index has on `main`, but for a name that more than 3 symbols share. They count as `read` when the code changes.
 
 | Verdict | Needs | Effect once a second look agrees |
 |---|---|---|
@@ -2313,6 +2342,15 @@ accepted; `av convention list` ends a promoted one with `(from vd:…)`.
 - **Taking it back.** `POST /v1/verdicts/{id}/retract` `{by}` writes a `retracted` row that names
   the verdict, whatever its state; `POST /v1/dreams/{id}/undo` `{by}` retracts everything a
   review run wrote. Packs are then what they were before, byte for byte.
+- **A dispute ends with the code it rests on.** When `main` moves (a merge, a revert, an undo, or
+  commits from a remote or a checkout), the daemon looks at the `disputed` verdicts in effect that rest on a changed file: the code
+  the record is anchored on and the verdict's `read` entries. When that code is no longer what the verdict saw, the daemon takes
+  the verdict back as `av`, with the reason `the code it rests on changed`. The record is shown with
+  `(was disputed, its code changed since, vd:…)` instead, until a newer verdict takes effect, and a later run may judge it again. A change elsewhere leaves the verdict as it is, so does
+  age, and so does a file that only moved. This holds also for a verdict a person accepted. A
+  verdict an older daemon stored without hashes stays. A failure here is logged and never stops
+  the merge. A `confirmed` is not taken back: when its code changes, `read` entries
+  included, its record no longer waits on the next run's list.
 - `POST /v1/dreams/{id}/finish` ends a run (`{failed: true}` to say it failed). `left_out`
   (`[{record, reason}]`, `[{verdict, reason}]` in a verify run, optional) is what the agent
   left out and why; the run keeps the entries that name one of its items it did not judge and
@@ -2335,18 +2373,60 @@ accepted; `av convention list` ends a promoted one with `(from vd:…)`.
   as they are. Once the record is released they show what was written; `av export` and
   `av held` read the stored text. Search and
   a task's records still list a hidden record, with `verdict: {kind, reason, handle}`. The feed
-  gets `dream:started`, `dream:finished` and `verdict` (with its state).
+  gets `dream:started`, `dream:finished` and `verdict` (with its state, and the `reason` when the
+  daemon took it back).
 - An extension's `MergeGuard` is asked before a review is written (`Guarded::MemoryWrite` with
   `MemoryAction::VerdictReview`, and with `Supersede` before a record supersedes another,
   `answer: true` when it is a person's answer to a question); its
   refusal is `422` and the verdict stays proposed. It is asked the same way before a verdict
-  is taken back (`MemoryAction::VerdictRetract`, with the verdict's author, its state and who
+  is taken back by a caller, not when the daemon ends a dispute itself (`MemoryAction::VerdictRetract`, with the verdict's author, its state and who
   reviewed it; an undo asks for each verdict of the run before it writes any) and before a run
   ends (`MemoryAction::DreamEnd`: `finish` and `undo`); and whether the caller may act as the
   run's agent (`Guarded::ActAs`) before a run starts and before its verdicts are written.
   Community's own guard allows all of them.
 - Verdicts apply to what other tasks' agents read. The reading task's own records and records
   mined from git are shown as before.
+
+### Checks that run by themselves (`av checks`)
+
+The two looks above, started by `av` with your own agent, once you said yes to what they cost. **Nothing runs and no token is
+spent before that yes.**
+
+```bash
+av checks on                 # shows the cost and asks; Enter alone is a no
+av checks on --limit 5       # at most 5 notes a day (default 10); --model M for another Claude model
+av checks                    # on or off, what it used today, what it found
+av checks off                # ends it; what it found stays
+```
+
+- **What it costs.** About 11,000 tokens a note for both looks. That is an estimate from agents that read small projects; a large project
+  takes more. With the default of 10 notes a day it makes about 110,000 tokens on a full day, and nothing on a
+  day without new notes. `av checks` then shows what Claude Code says it really used. The tokens come from whatever pays for your Claude Code: your plan, or, when
+  `ANTHROPIC_API_KEY` is set as you say yes, that key, and the question says so. When it was not set then, the agent is started without it later.
+- **The first time**, when more notes wait than a day allows, a second question offers to check all of them at once, with what that
+  costs. Enter alone is a no: then they wait for their day. An agent trusts a note nobody checked, a wrong one too.
+- **Who can say yes.** `av checks on` asks in a terminal only, and not in the shell of an agent it knows (Claude Code, Codex, Cursor,
+  Gemini CLI, Grok, Antigravity, OpenCode, Hermes). That stops an agent that tries, not one that works to get around it. `av init` names the command, and the first Claude Code session that finds 3 notes nobody checked tells
+  you once, above the conversation. The agent is not told.
+- **Where.** Only with a server on this computer. On a shared server a note of somebody else could send your agent to look for
+  something, and its answer would go to everybody.
+- **What runs.** When a session starts or ends in the project, `av` starts one background process (`$AV_HOME/checks.log`), which runs
+  `av dream` as `av-checker` and then `av dream --verify` as `av-second-look`, with Claude Code (`sonnet`). It can read
+  what `av` keeps of the projects on this computer and the files of its own run, and write its answer; your own Claude Code settings, and what they
+  allow, do not count there (`--restricted`, Claude Code 2.1.248 or newer). `AV_DREAM_TOOL_LIMITS` does not change that. One process at a time on a computer, at most 10 notes for one agent.
+- **Which notes.** Only those no run has looked at since they, or the code they rest on, changed; first those that were never
+  checked, and of these first those that were written after reading outside content, then drafts and those agents are shown most. Notes about code that is not on main yet wait until it is.
+- **The limit** counts notes, not tokens, for one project on this computer. One look ends after 15 minutes. Notes checked before, whose code
+  changed, get half of a day's number at most, so that busy code leaves room for notes nobody checked. It
+  is counted before an agent starts, so a failed look counts too, and by days in UTC. After 3 failed looks
+  in a row the checks turn themselves off, and the next session says so.
+- **Another agent:** `av checks on -- codex exec "Read DREAM.md and do what it says"` (any command that serves `av dream`; `av` limits
+  Claude Code only, and the question says so). The choice is kept per project in `$AV_HOME/checks.json`.
+- Notes whose checks are not done are shown as before, without a mark.
+
+`GET /v1/repos/{repo}/dreams/waiting` counts what is left: `{"review": n, "again": n, "verify": n}` (`again`: those of
+`review` a run has looked at before). `POST /v1/repos/{repo}/dreams` with
+`fresh: true` hands a review run those notes and no others, the never checked ones first.
 
 ### Drafted notes
 
@@ -2428,7 +2508,11 @@ Tasks are not needed to keep memory. In your own git checkout of a repository th
   task's pack is made for its goal. It is also silent when the daemon is on another machine (Margincode Cloud, a
   team's server): no message is sent there. The first 2,000 characters of the message go to the daemon on this machine, which uses them
   for this answer only and stores none of them; with a semantic layer, up to 16 of its words also go to the
-  embedder, as a search does. `AV_HOOK_PROMPT_SECS=0` turns the hook off.
+  embedder, as a search does. `AV_HOOK_PROMPT_SECS=0` turns the hook off. After those records come, once per
+  session, up to 8 notes and 900 tokens on tasks that are still under way, those nearest to the message first, whether or not they
+  share its words. When the session start had no room for all the project's notes, the first message also
+  brings those left out, at most 20 and 1,100 tokens, nearest to the message first. With disputed notes beside the message, all three parts together stay under
+  8,400 characters (Claude Code cuts a hook's answer at 10,000).
 - `av search` searches the repo's records for every word of the query, also inside a path or a dotted
   name (`nginx` finds `deploy/nginx.conf`). When no record has them all, it says so and shows the (at most 5) best of those with some of the words, where a word like
   `config/flags.yaml` also counts by its parts; the route (`GET /v1/repos/{name}/search`) then
@@ -4215,7 +4299,7 @@ Notes, each grouped by file (a deleted one marked `(deleted in this change)`) wi
 correcting a record with `--supersedes`.
 The records are the ones the `pre-read` hook would show at those files: from every task of the
 repository and its memory, superseded and hidden ones left out, review findings and handoffs not
-listed. Each carries the caveats the hook's answer gives it: `(draft, unchecked)`, `(disputed)`,
+listed. Each carries the caveats the hook's answer gives it: `(draft, unchecked)`, `(disputed)`, `(was disputed, its code changed since)`,
 `(its anchor is gone)`, `(code changed since recorded)`, `(overruled by art:1)`, `(mined from
 git abc1234)`, `(task still open)`, `(task abandoned)`, `(task reverted)`. Each file shows what
 fits the answer's 400-token cap, and a line says how many more dead ends, decisions and notes on

@@ -1395,14 +1395,25 @@ async fn a_nul_in_a_reason_does_not_keep_the_run_from_ending() {
 }
 
 /// Merges a task that writes `text` to `main`'s `app/greeter.py`.
-async fn merge_greeter(e: &Env, title: &str, text: &str) {
+async fn merge_greeter(e: &Env, title: &str, text: &str) -> Value {
+    merge_files(e, title, &[("app/greeter.py", Some(text))]).await
+}
+
+/// Merges a task that writes `files`, and takes away those without a text. The task.
+async fn merge_files(e: &Env, title: &str, files: &[(&str, Option<&str>)]) -> Value {
     let t = start_task(e, title).await;
-    std::fs::write(ws_dir(e, &t).join("app/greeter.py"), text).unwrap();
+    for (path, text) in files {
+        let path = ws_dir(e, &t).join(path);
+        match text {
+            Some(text) => std::fs::write(path, text).unwrap(),
+            None => std::fs::remove_file(path).unwrap(),
+        }
+    }
+    let anchors: Vec<Value> = files.iter().map(|(p, _)| json!({"path": p})).collect();
     for (op, body) in [
         (
             "records",
-            json!({"kind": "note", "summary": title, "agent": "claude",
-                   "anchors": [{"path": "app/greeter.py"}]}),
+            json!({"kind": "note", "summary": title, "agent": "claude", "anchors": anchors}),
         ),
         ("submit", json!({"agent": "claude"})),
         (
@@ -1418,6 +1429,7 @@ async fn merge_greeter(e: &Env, title: &str, text: &str) {
         let (status, got) = post_json(e, &format!("/v1/tasks/{}/{op}", id(&t)), body).await;
         assert_eq!(status, StatusCode::OK, "{op}: {got}");
     }
+    t
 }
 
 const SHOUTING_GREETER: &str = "from util import format_name\n\nclass Greeter:\n    def hello(self, name):\n        return format_name(name) + \"!\"\n";
@@ -1527,7 +1539,8 @@ async fn a_judged_record_leads_again_once_its_code_changes_after_the_verdict() {
             place(&wl, &a) < place(&wl, &note),
             "after an agreed {kind}: {wl}"
         );
-        assert_eq!(wl["judged_before"], 1, "{wl}");
+        let judged_before = usize::from(kind == "confirmed");
+        assert_eq!(wl["judged_before"], judged_before, "{kind}: {wl}");
     }
 }
 
@@ -1591,6 +1604,67 @@ fn item_of<'a>(d: &'a Value, rec: &Value) -> &'a Value {
         .iter()
         .find(|i| i["record"]["id"] == handle(rec))
         .unwrap_or_else(|| panic!("{} is not handed: {d}", handle(rec)))
+}
+
+async fn waiting(e: &Env) -> (u64, u64) {
+    let w = latest(e, "/waiting").await;
+    (w["review"].as_u64().unwrap(), w["verify"].as_u64().unwrap())
+}
+
+async fn start_fresh(e: &Env) -> Value {
+    let body = json!({"agent": "dreamer", "fresh": true});
+    let (status, d) = post_json(e, "/v1/repos/demo/dreams", body).await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    d
+}
+
+/// What `av checks` runs by itself costs its person tokens: nothing is looked at twice for nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_run_is_handed_only_what_no_run_has_looked_at_and_main_can_show() {
+    let (e, _, a, _) = judged("confirmed", Some(true), true).await;
+    let refunds = remember_on(&e, "refunds are whole", json!([{"path": "app/refunds.py"}])).await;
+    let d = start_fresh(&e).await;
+    let handed = d["items"].as_array().unwrap();
+    let ids: Vec<&Value> = handed.iter().map(|i| &i["record"]["id"]).collect();
+    assert!(!ids.contains(&&json!(handle(&a))), "judged: {ids:?}");
+    assert!(!ids.contains(&&json!(handle(&refunds))), "no code: {ids:?}");
+    assert_eq!(waiting(&e).await, (ids.len() as u64, 0));
+    let left = ids
+        .iter()
+        .map(|r| json!({"record": r, "reason": "the code is silent"}));
+    finish_left_out(&e, &d, left.collect()).await;
+    assert_eq!(waiting(&e).await, (0, 0));
+    assert_eq!(start_fresh(&e).await["dream"], Value::Null);
+
+    merge_greeter(
+        &e,
+        "Shouting hello twice",
+        &SHOUTING_GREETER.replace("+ \"!\"", "+ \"!!\""),
+    )
+    .await;
+    let new = remember_on(&e, "hello greets", json!([{"path": "app/greeter.py"}])).await;
+    let w = latest(&e, "/waiting").await;
+    let d = start_fresh(&e).await;
+    let handed = d["items"].as_array().unwrap();
+    let place = |r: &Value| handed.iter().position(|i| i["record"]["id"] == handle(r));
+    let (new, again) = (place(&new).unwrap(), place(&a).unwrap());
+    let before = w["review"].as_u64().unwrap() - w["again"].as_u64().unwrap();
+    assert!(
+        (new as u64) < before && again as u64 >= before,
+        "what no run looked at comes first: {w} {handed:?}"
+    );
+    propose(
+        &e,
+        &d,
+        json!({"record": handle(&a), "verdict": "confirmed", "evidence": [code_quote()]}),
+    )
+    .await;
+    assert_eq!(waiting(&e).await.1, 1);
+    finish_left_out(&e, &d, json!([])).await;
+    let v = start_dream(&e, "verify", "").await;
+    let left = json!([{"verdict": v["items"][0]["verdict"]["handle"], "reason": "no way to tell"}]);
+    finish_left_out(&e, &v, left).await;
+    assert_eq!(waiting(&e).await.1, 0, "a second look had it");
 }
 
 const REFUNDS: &str = "def refund(order):\n    return order.total\n";
@@ -1704,6 +1778,76 @@ async fn a_tasks_new_code_is_not_on_main_yet_until_the_task_ends() {
     let d = start_dream(&e, "review", "").await;
     let r = propose(&e, &d, hiding(&rec, "outdated")).await;
     assert_eq!(r["accepted"], true, "the work was given up: {r}");
+}
+
+/// A record of work under way may say what its own task changes: `main` still has the old code.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_under_way_is_not_disputed_by_the_code_it_changes() {
+    let e = env().await;
+    let t = start_task(&e, "Quiet greetings").await;
+    let file = ws_dir(&e, &t).join("app/greeter.py");
+    let old = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, old.replace(GREETER_LINE, "return name")).unwrap();
+    let (status, rec) = post_json(
+        &e,
+        &format!("/v1/tasks/{}/records", id(&t)),
+        json!({"kind": "decision", "summary": "hello never shouts", "agent": "claude",
+               "anchors": [{"path": "app/greeter.py", "symbol": "Greeter.hello"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rec}");
+
+    let d = start_dream(&e, "review", "").await;
+    let code = &item_of(&d, &rec)["code"][0];
+    assert!(code["text"].to_string().contains("format_name"), "{code}");
+    let text = code["in_its_task"].to_string();
+    assert!(text.contains("return name"), "{code}");
+    let by = |evidence: Value| json!({"record": handle(&rec), "verdict": "disputed", "reason": "it shouts", "evidence": evidence});
+    for evidence in [
+        json!([code_quote()]),
+        json!([{"code": "app/util.py", "quote": "def format_name("},
+               {"read": "app/greeter.py:Greeter.hello"}]),
+    ] {
+        let r = propose(&e, &d, by(evidence)).await;
+        assert_eq!(r["accepted"], false, "{r}");
+        let why = r["why"].as_str().unwrap();
+        assert!(why.contains("that task changes app/greeter.py"), "{why}");
+    }
+    // code the task leaves alone still can
+    let r = propose(
+        &e,
+        &d,
+        by(json!([{"code": "app/util.py", "quote": "def format_name("}])),
+    )
+    .await;
+    assert_eq!(r["accepted"], true, "{r}");
+    finish_left_out(&e, &d, json!([])).await;
+
+    // the task goes on and changes that too, before the second look
+    std::fs::write(
+        ws_dir(&e, &t).join("app/util.py"),
+        "def plain(n):\n    return n\n",
+    )
+    .unwrap();
+    let (status, body) =
+        post_json(&e, &format!("/v1/tasks/{}/checkpoint", id(&t)), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let d = start_dream(&e, "verify", "").await;
+    let (status, body) = post_json(
+        &e,
+        &format!(
+            "/v1/verdicts/{}/review",
+            r["verdict"]["id"].as_str().unwrap()
+        ),
+        json!({"reviewer": "checker", "agree": true, "dream": dream_id(&d),
+               "evidence": [{"code": "app/util.py", "quote": "def format_name("}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("Disagree"),
+        "{body}"
+    );
 }
 
 /// An import keeps no hashes, but it anchors only files `main` has.
@@ -4920,4 +5064,418 @@ async fn a_persons_hold_over_a_suspects_is_not_taken_back_by_a_retraction() {
     retract(&e, &b).await;
     assert!(!pack(&e, &reader, "r").await.contains("team mirror"));
     assert_eq!(held_list(&e).await["held"].as_array().unwrap().len(), 1);
+}
+
+const README: &str = "# Demo\n\nNames are printed in title case, always.\n";
+const RATES: &str = "gold,10\nsilver,5\n";
+
+/// `app/greeter.py` with `hello` (A), which builds on `app/util.py`, and main with a README and
+/// a data file beside them.
+async fn with_docs() -> Env {
+    let e = env().await;
+    let head = push(
+        &e,
+        &[
+            ("README.md", Some(README)),
+            ("app/rates.csv", Some(RATES)),
+            (
+                "app/util.py",
+                Some(
+                    "LIMIT = 10\n\ndef format_name(n):\n    return n.title()\n\n\
+                     def other(n):\n    return n\n",
+                ),
+            ),
+        ],
+    );
+    advance(&e, &head).await;
+    e
+}
+
+fn sha(text: &str) -> String {
+    margincode_pack::code_hash(text.as_bytes())
+}
+
+fn on_hello(summary: &str) -> (&str, Value) {
+    let anchor = json!([{"path": "app/greeter.py", "symbol": "Greeter.hello"}]);
+    (summary, anchor)
+}
+
+/// `verdict` of kind `kind` on `rec` that quotes the greeter and read `reads`.
+fn reading(rec: &Value, kind: &str, reads: &[&str]) -> Value {
+    let mut evidence = vec![code_quote()];
+    evidence.extend(reads.iter().map(|r| json!({"read": r})));
+    json!({"record": handle(rec), "verdict": kind, "reason": "names come out in title case",
+           "evidence": evidence})
+}
+
+/// A run judges `rec` as `kind` with these `reads`, and a person agrees. The verdict's handle.
+async fn agreed(e: &Env, rec: &Value, kind: &str, reads: &[&str]) -> String {
+    let d = start_dream(e, "review", "").await;
+    let r = propose(e, &d, reading(rec, kind, reads)).await;
+    accept(e, &r).await;
+    finish_left_out(e, &d, json!([])).await;
+    r["verdict"]["handle"].as_str().unwrap().to_owned()
+}
+
+async fn state_of(e: &Env, vd: &str) -> String {
+    let (status, v) = call(&e.app, "GET", &format!("/v1/verdicts/{vd}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    v["verdict"]["state"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_entry_is_kept_with_the_hash_the_daemon_takes() {
+    let e = with_docs().await;
+    let functions: String = (0..20)
+        .map(|n| format!("def name{n}():\n    pass\n"))
+        .collect();
+    let head = push(&e, &[("app/many.py", Some(&functions))]);
+    advance(&e, &head).await;
+    let (summary, anchors) = on_hello("hello prints names as they are");
+    let rec = remember_on(&e, summary, anchors).await;
+    let d = start_dream(&e, "review", "").await;
+
+    // and one for the quote
+    let many: Vec<String> = (0..20).map(|n| format!("app/many.py:name{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    for (reads, why) in [
+        (vec!["app/util.py:nope"], "app/util.py:nope"),
+        (vec!["app/none.py"], "app/none.py"),
+        (vec!["app/none.py:format_name"], "app/none.py:format_name"),
+        (vec![""], "read"),
+        (many, "at most 20"),
+    ] {
+        let r = propose(&e, &d, reading(&rec, "disputed", &reads)).await;
+        assert_eq!(r["accepted"], false, "{r}");
+        assert!(r["why"].as_str().unwrap().contains(why), "{why}: {r}");
+    }
+    // not in place of a quote, and not where nothing is kept of it
+    let mut bare = reading(&rec, "confirmed", &["app/util.py"]);
+    bare["evidence"].as_array_mut().unwrap().remove(0);
+    let r = propose(&e, &d, bare).await;
+    assert!(
+        r["why"].as_str().unwrap().contains("quote of the code"),
+        "{r}"
+    );
+    let r = propose(&e, &d, reading(&rec, "outdated", &["app/util.py"])).await;
+    assert!(
+        r["why"].as_str().unwrap().contains("confirmed or disputed"),
+        "{r}"
+    );
+
+    let mut verdict = reading(&rec, "disputed", &[]);
+    verdict["evidence"] = json!([
+        code_quote(),
+        {"read": "app/util.py:format_name", "hash": "00"},
+        {"read": "app/util.py:format_name"},
+        {"read": "app/util.py:LIMIT", "more": "x"},
+        {"read": "app/rates.csv"},
+        {"read": "app/greeter.py:Greeter.hello"},
+    ]);
+    let r = propose(&e, &d, verdict).await;
+    assert_eq!(r["accepted"], true, "{r}");
+    assert_eq!(
+        r["verdict"]["evidence"],
+        json!([
+            code_quote(),
+            {"read": "app/util.py:format_name",
+             "hash": sha("def format_name(n):\n    return n.title()")},
+            {"read": "app/util.py:LIMIT", "hash": sha("LIMIT = 10")},
+            {"read": "app/rates.csv", "hash": sha(RATES)},
+            {"read": "app/greeter.py:Greeter.hello",
+             "hash": sha("    def hello(self, name):\n        return format_name(name)")},
+        ]),
+        "no entry twice: {r}"
+    );
+    let vd = r["verdict"]["handle"].as_str().unwrap();
+    let (status, r) = post_json(
+        &e,
+        &format!("/v1/verdicts/{vd}/review"),
+        json!({"reviewer": "owner", "agree": true, "evidence": [{"read": "app/util.py"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a review quotes: {r}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quote_adds_the_smallest_symbol_that_holds_it_or_the_whole_file_and_what_that_calls() {
+    let e = with_docs().await;
+    let rec = remember_on(&e, "names are in title case", json!([])).await;
+    let d = start_dream(&e, "review", "").await;
+    let evidence = json!([
+        {"code": "README.md", "quote": "printed in title case, always."},
+        {"code": "app/greeter.py", "quote": GREETER_LINE},
+        {"code": "app/greeter.py", "quote": "from util import format_name"},
+    ]);
+    let r = propose(
+        &e,
+        &d,
+        json!({"record": handle(&rec), "verdict": "confirmed", "evidence": evidence}),
+    )
+    .await;
+    assert_eq!(r["accepted"], true, "{r}");
+    let greeter = std::fs::read_to_string(e.src_path.join("app/greeter.py")).unwrap();
+    assert_eq!(
+        r["verdict"]["evidence"].as_array().unwrap()[3..],
+        [
+            json!({"read": "README.md", "hash": sha(README)}),
+            json!({"read": "app/greeter.py:Greeter.hello",
+                   "hash": sha("    def hello(self, name):\n        return format_name(name)")}),
+            json!({"read": "app/greeter.py", "hash": sha(&greeter)}),
+            json!({"read": "app/util.py:format_name", "called": true,
+                   "hash": sha("def format_name(n):\n    return n.title()")}),
+        ],
+        "{r}"
+    );
+}
+
+/// What a run read is hashed as it was at the run's commit, also when main moved meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_entry_is_hashed_at_the_runs_own_commit() {
+    let e = with_docs().await;
+    let (summary, anchors) = on_hello("hello prints names as they are");
+    let rec = remember_on(&e, summary, anchors).await;
+    let d = start_dream(&e, "review", "").await;
+    let moved = "import os\n\n\ndef format_name(n):\n    return n.upper()\n";
+    merge_files(&e, "Upper case", &[("app/util.py", Some(moved))]).await;
+    let r = propose(
+        &e,
+        &d,
+        reading(&rec, "confirmed", &["app/util.py:format_name"]),
+    )
+    .await;
+    assert_eq!(
+        r["verdict"]["evidence"][1]["hash"],
+        sha("def format_name(n):\n    return n.title()"),
+        "{r}"
+    );
+}
+
+const UPPER_UTIL: &str = "LIMIT = 10\n\ndef format_name(n):\n    return n.upper()\n\n\
+                          def other(n):\n    return n\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dispute_is_dropped_when_what_it_read_changes_on_main_and_not_before() {
+    let e = with_docs().await;
+    let (_, reader) = two_tasks(&e).await;
+    let (summary, anchors) = on_hello("hello prints names as they are");
+    let rec = remember_on(&e, summary, anchors).await;
+    let vd = agreed(&e, &rec, "disputed", &["app/util.py:format_name"]).await;
+    let marked = pack(&e, &reader, "p1").await;
+    assert!(
+        line_of(&marked, summary).contains("(disputed: "),
+        "{marked}"
+    );
+
+    // C: another file, and another function of the same file
+    merge_files(&e, "Rates", &[("app/rates.csv", Some("gold,12\n"))]).await;
+    let other = "LIMIT = 11\n\ndef format_name(n):\n    return n.title()\n";
+    merge_files(&e, "Other", &[("app/util.py", Some(other))]).await;
+    assert_eq!(state_of(&e, &vd).await, "effective");
+
+    merge_files(&e, "Upper case", &[("app/util.py", Some(UPPER_UTIL))]).await;
+    assert_eq!(state_of(&e, &vd).await, "retracted");
+    let md = pack(&e, &reader, "p2").await;
+    let was = format!("(was disputed, its code changed since, {vd})");
+    assert!(line_of(&md, summary).contains(&was), "{md}");
+    assert!(
+        !md.contains("names come out in title case"),
+        "the old reason: {md}"
+    );
+
+    let back: Vec<(String, String)> = sqlx::query_as(
+        "SELECT author_agent, reason FROM record_verdicts WHERE verdict = 'retracted'",
+    )
+    .fetch_all(e.store.pool())
+    .await
+    .unwrap();
+    let why = "the code it rests on changed".to_owned();
+    assert_eq!(back, [("av".to_owned(), why)]);
+    let told: Vec<Value> = sqlx::query_scalar(
+        "SELECT payload FROM events WHERE kind = 'verdict' AND payload ->> 'by' = 'av'",
+    )
+    .fetch_all(e.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["state"], "retracted", "{told:?}");
+    assert_eq!(told[0]["reason"], "the code it rests on changed");
+
+    // a later run may dispute it again
+    let again = agreed(&e, &rec, "disputed", &["app/util.py:format_name"]).await;
+    assert_ne!(again, vd);
+    assert_eq!(state_of(&e, &again).await, "effective");
+    let md = pack(&e, &reader, "p3").await;
+    let line = line_of(&md, summary);
+    assert!(
+        line.contains("(disputed: ") && !line.contains("was disputed"),
+        "{md}"
+    );
+
+    // a later look that finds it holds takes the weaker mark away
+    merge_files(&e, "Title case", &[("app/util.py", Some(other))]).await;
+    assert!(line_of(&pack(&e, &reader, "p4").await, summary).contains("was disputed"));
+    agreed(&e, &rec, "confirmed", &["app/util.py:format_name"]).await;
+    let md = pack(&e, &reader, "p5").await;
+    assert!(!line_of(&md, summary).contains("disputed"), "{md}");
+}
+
+/// What a checker did not list: a function that the disputed one calls.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dispute_is_dropped_when_a_function_its_code_calls_changes() {
+    let e = env().await;
+    let greeter = SHOUTING_GREETER.replace("+ \"!\"", "+ mark(1)");
+    assert!(greeter.contains("mark(1)"), "{greeter}");
+    let marks = |one: &str, other: &str| {
+        format!("def mark(n):\n    return {one}\n\n\ndef unused(n):\n    return {other}\n")
+    };
+    let first = marks("n * '!'", "1");
+    merge_files(
+        &e,
+        "Marks",
+        &[
+            ("app/greeter.py", Some(&greeter)),
+            ("app/marks.py", Some(&first)),
+        ],
+    )
+    .await;
+    let (summary, anchors) = on_hello("hello adds no mark");
+    let rec = remember_on(&e, summary, anchors).await;
+    let vd = agreed(&e, &rec, "disputed", &[]).await;
+
+    let text = marks("n * '!'", "2");
+    merge_files(&e, "Another function", &[("app/marks.py", Some(&text))]).await;
+    assert_eq!(state_of(&e, &vd).await, "effective");
+    let text = marks("''", "2");
+    merge_files(&e, "No marks", &[("app/marks.py", Some(&text))]).await;
+    assert_eq!(state_of(&e, &vd).await, "retracted");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dispute_is_dropped_when_a_data_file_its_anchor_or_its_quoted_line_changes() {
+    let quiet = SHOUTING_GREETER.replace(" + \"!\"", " + \".\"");
+    for (reads, path, text) in [
+        (vec!["app/rates.csv"], "app/rates.csv", "gold,12\n"),
+        (vec![], "app/greeter.py", quiet.as_str()),
+    ] {
+        let e = with_docs().await;
+        let (summary, anchors) = on_hello("hello prints names as they are");
+        let rec = remember_on(&e, summary, anchors).await;
+        let vd = agreed(&e, &rec, "disputed", &reads).await;
+        merge_files(&e, "A change", &[(path, Some(text))]).await;
+        assert_eq!(state_of(&e, &vd).await, "retracted", "{path}");
+    }
+    // the anchor alone, as a verdict of an older daemon kept it, and one that kept nothing
+    for (hashes, state) in [(true, "retracted"), (false, "effective")] {
+        let e = with_docs().await;
+        let (summary, anchors) = on_hello("hello prints names as they are");
+        let rec = remember_on(&e, summary, anchors).await;
+        let vd = agreed(&e, &rec, "disputed", &[]).await;
+        sqlx::query(
+            "UPDATE record_verdicts SET evidence = '[]',
+                    anchor_hashes = CASE WHEN $1 THEN anchor_hashes ELSE '[]' END",
+        )
+        .bind(hashes)
+        .execute(e.store.pool())
+        .await
+        .unwrap();
+        merge_greeter(&e, "A change", &quiet).await;
+        assert_eq!(state_of(&e, &vd).await, state);
+    }
+}
+
+/// Every way main moves counts: a push to the remote it follows, a revert and an undo.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dispute_is_dropped_by_an_advance_a_revert_and_an_undo_too() {
+    for how in ["advance", "revert", "undo"] {
+        let e = with_docs().await;
+        let (summary, anchors) = on_hello("hello prints names as they are");
+        let rec = remember_on(&e, summary, anchors).await;
+        let merged = match how {
+            "advance" => None,
+            _ => Some(merge_files(&e, "Upper", &[("app/util.py", Some(UPPER_UTIL))]).await),
+        };
+        let vd = agreed(&e, &rec, "disputed", &["app/util.py:format_name"]).await;
+        match &merged {
+            None => {
+                let head = push(&e, &[("app/util.py", Some(UPPER_UTIL))]);
+                advance(&e, &head).await;
+            }
+            Some(t) => {
+                let uri = format!("/v1/tasks/{}/{how}", id(t));
+                let (status, r) = post_json(&e, &uri, json!({"agent": "merger"})).await;
+                assert_eq!(status, StatusCode::OK, "{how}: {r}");
+            }
+        }
+        assert_eq!(state_of(&e, &vd).await, "retracted", "{how}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dispute_follows_a_file_that_only_moved_and_is_dropped_once_it_changes() {
+    let e = with_docs().await;
+    let (summary, anchors) = on_hello("hello prints names as they are");
+    let rec = remember_on(&e, summary, anchors).await;
+    let vd = agreed(&e, &rec, "disputed", &["app/util.py:format_name"]).await;
+    let read = |p: &str| std::fs::read_to_string(e.src_path.join(p)).unwrap();
+    let (util, greeter) = (read("app/util.py"), read("app/greeter.py"));
+    let head = push(
+        &e,
+        &[
+            ("app/util.py", None),
+            ("app/names.py", Some(&util)),
+            ("app/greeter.py", None),
+            ("app/hello.py", Some(&greeter)),
+        ],
+    );
+    advance(&e, &head).await;
+    assert_eq!(state_of(&e, &vd).await, "effective");
+    // as the worklist sees it: judged, and waiting
+    let note = remember_on(&e, "names keep their case", json!([])).await;
+    let wl = next_worklist(&e).await;
+    assert!(place(&wl, &note) < place(&wl, &rec), "{wl}");
+
+    let head = push(&e, &[("app/names.py", Some(UPPER_UTIL))]);
+    advance(&e, &head).await;
+    assert_eq!(state_of(&e, &vd).await, "retracted");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirmed_note_is_looked_at_again_once_what_it_was_checked_by_changes() {
+    let e = with_docs().await;
+    let (summary, anchors) = on_hello("hello prints names in title case");
+    let rests = remember_on(&e, summary, anchors.clone()).await;
+    let plain = remember_on(&e, "hello takes one name", anchors).await;
+    let d = start_dream(&e, "review", "").await;
+    for (rec, reads) in [(&plain, vec![]), (&rests, vec!["app/rates.csv"])] {
+        let r = propose(&e, &d, reading(rec, "confirmed", &reads)).await;
+        accept(&e, &r).await;
+    }
+    finish_left_out(&e, &d, json!([])).await;
+    let wl = next_worklist(&e).await;
+    assert!(place(&wl, &plain) < place(&wl, &rests), "in turn: {wl}");
+
+    merge_files(&e, "Rates", &[("app/rates.csv", Some("gold,12\n"))]).await;
+    let wl = next_worklist(&e).await;
+    assert!(place(&wl, &rests) < place(&wl, &plain), "{wl}");
+    assert_eq!(wl["judged_before"], 2, "a confirmed stays: {wl}");
+}
+
+/// A run that left the note out before it was disputed does not keep it waiting afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_whose_dispute_was_dropped_does_not_wait_for_an_earlier_decline() {
+    let e = with_docs().await;
+    let (summary, anchors) = on_hello("hello prints names as they are");
+    let rec = remember_on(&e, summary, anchors).await;
+    let other = remember_on(&e, "rates are whole", json!([{"path": "app/rates.csv"}])).await;
+    let d = start_dream(&e, "review", "").await;
+    let left = json!([{"record": handle(&rec), "reason": "can not tell"}]);
+    finish_left_out(&e, &d, left).await;
+    agreed(&e, &rec, "disputed", &["app/util.py:format_name"]).await;
+    let d = start_dream(&e, "review", "").await;
+    let left = json!([{"record": handle(&other), "reason": "can not tell"}]);
+    finish_left_out(&e, &d, left).await;
+    merge_files(&e, "Upper case", &[("app/util.py", Some(UPPER_UTIL))]).await;
+    let wl = next_worklist(&e).await;
+    assert!(place(&wl, &rec) < place(&wl, &other), "{wl}");
 }

@@ -2,9 +2,27 @@
 
 ## Unreleased
 
+- **New notes can be checked against the code by themselves, with your own agent.** `av checks on` shows what it costs (an estimate: about
+  11,000 tokens a note, at most 10 notes a day) and asks. After your yes, two short looks of your own Claude Code check each new note
+  when a session starts or ends, and agents are told which notes are wrong. Nothing runs before the yes,
+  and it is asked in a terminal of your own, not in an agent's shell. When more notes wait than a day allows, it offers to check them all once.
+  The checks run only with a server on your computer.
+  `av checks` shows what was found and the tokens it used, `av checks off` ends it. `av init` names the command, and a session tells you once when 3 notes wait.
+- **A dispute ends when the code it rests on changes.** A check of old notes (`av dream`) can mark a note `disputed`. The
+  mark stayed after the code was changed to do what the note says. Now each such verdict keeps which functions and files it
+  rests on, and the functions these call, and once a merge or new commits change one of them, av takes the mark back. The note then says
+  `was disputed, its code changed since` until it is checked again. A note that was confirmed is looked at again
+  in that case. Verdicts from before this release keep only the code their note points at.
+- **The check of old notes is more careful.** It works one example through the code for each claim of a note. A note that says
+  what a person asked for is left out, unless the project itself says otherwise: code that does not do it yet is no longer a reason to dispute it.
+  When only a part of a note is wrong, the reason names that part.
+- **A note from work that is not merged is not marked wrong because `main` does not have that work.** The check of old
+  notes now sees the code as the note's own task leaves it, and a `disputed` or `outdated` that rests on code which that task changes is refused.
+- **An agent is told plainly to follow what other agents chose in work that is not merged yet,** also for another function,
+  that nobody has reviewed it yet, and to work one example through the code first. Where a disputed note is shown, the brief says what `disputed` means.
 - **An agent starts with all your project's notes, not the three newest.** A session with no task now begins with every
-  note agents and people wrote, in full, while they fit: about 30 notes. A bigger project gets the newest ones, and the
-  brief says how to search the rest. The line above them is new too: what a person, a reviewer or a test asked for
+  note agents and people wrote, in full, while they fit: about 30 notes. A bigger project gets the newest ones, and your
+  first message brings up to 20 of the others, those nearest to it first. The line above them is new too: what a person, a reviewer or a test asked for
   holds for the next similar case, and an earlier agent's own opinion is to be checked. The brief takes up to about
   3,000 tokens for that, where it took 800; any other `--budget` on the hook is kept to, such as `--budget 500`. Packs of a task are as before.
 - **What you answered yourself counts more than what an agent says you asked.** An agent's note can say "the owner asked
@@ -13,6 +31,9 @@
   it comes before every other note, however old it is; before, an older answer lost your reason and kept only the option.
   The other notes are read as before. Answer under a name that no agent uses (`--by`), or the mark stays off. It is no proof
   against an agent on your computer that types `av answer` itself.
+- **An agent is told what other agents chose in tasks that are not merged yet.** At a session start, and beside your
+  request, it sees the notes of open tasks in a section of their own: that code is not in its copy and no search finds it. Before,
+  those notes stood among the others, marked `(anchor_stale)` as if their code were gone.
 - **A short note shows its reason.** A note whose first line was short was shown without its text even when there was
   room for it.
 - **`CallerResolver::is_person`: an extension that knows its people says so.** A server that writes notes in a person's

@@ -16,6 +16,11 @@ use crate::pg::{
 };
 use crate::remove::refuse_removed;
 
+/// The name the daemon takes a dispute back under once the code it rests on changed.
+pub const DAEMON: &str = "av";
+/// And why, kept as the reason of that `retracted` row; a caller's own retraction has none.
+pub const CODE_CHANGED: &str = "the code it rests on changed";
+
 /// A verdict's state, by its newest review and whether a `retracted` row names it:
 /// `proposed` (no review yet, no effect), `effective` (the newest review agrees), `rejected`
 /// (it disagrees), `retracted`. A `retracted` row itself is a `retraction`. A `conflict` whose
@@ -205,7 +210,8 @@ pub struct DreamCandidate {
     pub had_verdict: bool,
     /// The highest score at which a review run that finished (`done`), and started after the
     /// verdict in effect if there is one, was handed it, wrote no verdict on it and left it out
-    /// (named it in `worklist.left_out`, or kept no `left_out`); `None` when no run did.
+    /// (named it in `worklist.left_out`, or kept no `left_out`); `None` when no run did, or only
+    /// before the daemon took a dispute of it back (`DAEMON`).
     pub declined_score: Option<f32>,
     /// When the newest of those runs started.
     pub declined_at: Option<DateTime<Utc>>,
@@ -968,6 +974,23 @@ impl PgStore {
         rows.iter().map(verdict_from).collect()
     }
 
+    /// The `disputed` verdicts on records of `repo` that are in effect, oldest first.
+    pub async fn disputes_in_effect(&self, repo: &str) -> Result<Vec<VerdictRow>> {
+        let rows = sqlx::query(&format!(
+            "SELECT * FROM (
+               SELECT {VERDICT_COLS}, {VERDICT_STATE} AS state
+               FROM record_verdicts v
+               JOIN records r ON r.id = v.record_id JOIN tasks t ON t.id = r.task_id
+               WHERE t.repo = $1 AND v.verdict = 'disputed'
+             ) q WHERE q.state = 'effective' ORDER BY q.created_at, q.id"
+        ))
+        .bind(repo)
+        .fetch_all(self.pool())
+        .await
+        .map_err(serr)?;
+        rows.iter().map(verdict_from).collect()
+    }
+
     /// The proposed verdicts of `repo` a verify run may be handed, at most `limit`, in the order
     /// it takes them: those no verify run that finished (`done`) left out, oldest first, then
     /// the others, the one left out longest ago first. Every kind but `promote`, `conflict` and
@@ -992,6 +1015,26 @@ impl PgStore {
         .await
         .map_err(serr)?;
         rows.iter().map(verdict_from).collect()
+    }
+
+    /// How many verdicts wait for a second look that none has declined to take.
+    pub async fn never_verified(&self, repo: &str) -> Result<i64> {
+        sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM (
+               SELECT v.id, {VERDICT_STATE} AS state
+               FROM record_verdicts v
+               JOIN records r ON r.id = v.record_id JOIN tasks t ON t.id = r.task_id
+               WHERE t.repo = $1
+                 AND v.verdict NOT IN ('promote', 'conflict', 'suspect', 'retracted')
+             ) q WHERE q.state = 'proposed'
+               AND NOT EXISTS (SELECT 1 FROM dreams d
+                               WHERE d.repo = $1 AND d.mode = 'verify' AND d.status = 'done'
+                                 AND jsonb_exists(d.worklist -> 'left_out', q.id::text))"
+        ))
+        .bind(repo)
+        .fetch_one(self.pool())
+        .await
+        .map_err(serr)
     }
 
     /// Every verdict on `records`, retractions too, oldest first, each with its reviews, oldest
@@ -1161,7 +1204,10 @@ impl PgStore {
                 WHERE d.repo = $1 AND d.mode = 'review' AND d.status = 'done'
                   AND (jv.created_at IS NULL OR d.started_at > jv.created_at)
                   AND NOT EXISTS (SELECT 1 FROM record_verdicts v
-                                  WHERE v.dream_id = d.id AND v.record_id = s.key::uuid)
+                                  WHERE v.record_id = s.key::uuid
+                                    AND (v.dream_id = d.id
+                                         OR (v.verdict = 'retracted' AND v.author_agent = $5
+                                             AND v.created_at > d.started_at)))
                   AND (NOT jsonb_exists(d.worklist, 'left_out')
                        OR jsonb_exists(d.worklist -> 'left_out', s.key))
                 GROUP BY s.key::uuid
@@ -1237,6 +1283,7 @@ impl PgStore {
         .bind(margincode_core::history::MINED_AUTHOR)
         .bind(area)
         .bind(scan)
+        .bind(DAEMON)
         .fetch_all(self.pool())
         .await
         .map_err(serr)?;

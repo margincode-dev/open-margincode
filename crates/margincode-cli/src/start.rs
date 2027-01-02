@@ -394,14 +394,23 @@ pub(crate) fn can_ask() -> bool {
 }
 
 pub(crate) fn yes(question: &str) -> Result<bool> {
-    print!("{question} [Y/n] ");
+    yes_to(question, true)
+}
+
+/// `unsaid`: what Enter alone means.
+pub(crate) fn yes_to(question: &str, unsaid: bool) -> Result<bool> {
+    print!("{question} {} ", if unsaid { "[Y/n]" } else { "[y/N]" });
     let mut answer = String::new();
     std::io::stdout()
         .flush()
         .and_then(|()| std::io::stdin().lock().read_line(&mut answer))
         .map_err(|e| fail(format!("no answer: {e}")))?;
     // no newline: the input ended without an answer
-    Ok(answer.ends_with('\n') && matches!(answer.trim(), "" | "y" | "Y" | "yes" | "Yes"))
+    Ok(answer.ends_with('\n')
+        && match answer.trim() {
+            "" => unsaid,
+            said => matches!(said, "y" | "Y" | "yes" | "Yes"),
+        })
 }
 
 /// What a server sent, fit to print: only what a person can see, and nothing moves the cursor.

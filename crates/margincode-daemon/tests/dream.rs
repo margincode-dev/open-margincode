@@ -1642,8 +1642,17 @@ async fn a_fresh_run_is_handed_only_what_no_run_has_looked_at_and_main_can_show(
         &SHOUTING_GREETER.replace("+ \"!\"", "+ \"!!\""),
     )
     .await;
+    let new = remember_on(&e, "hello greets", json!([{"path": "app/greeter.py"}])).await;
+    let w = latest(&e, "/waiting").await;
     let d = start_fresh(&e).await;
-    item_of(&d, &a);
+    let handed = d["items"].as_array().unwrap();
+    let place = |r: &Value| handed.iter().position(|i| i["record"]["id"] == handle(r));
+    let (new, again) = (place(&new).unwrap(), place(&a).unwrap());
+    let before = w["review"].as_u64().unwrap() - w["again"].as_u64().unwrap();
+    assert!(
+        (new as u64) < before && again as u64 >= before,
+        "what no run looked at comes first: {w} {handed:?}"
+    );
     propose(
         &e,
         &d,

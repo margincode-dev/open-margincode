@@ -2403,22 +2403,30 @@ av checks off                # ends it; what it found stays
   takes more. With the default of 10 notes a day it makes about 110,000 tokens on a full day, and nothing on a
   day without new notes. `av checks` then shows what Claude Code says it really used. The tokens come from whatever pays for your Claude Code: your plan, or, when
   `ANTHROPIC_API_KEY` is set as you say yes, that key, and the question says so. When it was not set then, the agent is started without it later.
-- **Who can say yes.** `av checks on` asks in a terminal only, so an agent's shell cannot turn it on. In a project of a server on
-  your computer, `av init` names the command, and the first Claude Code session that finds 3 notes nobody checked tells
+- **The first time**, when more notes wait than a day allows, a second question offers to check all of them at once, with what that
+  costs. Enter alone is a no: then they wait for their day. An agent trusts a note nobody checked, a wrong one too.
+- **Who can say yes.** `av checks on` asks in a terminal only, and not in the shell of an agent it knows (Claude Code, Codex, Cursor,
+  Gemini CLI, Grok, Antigravity, OpenCode, Hermes). That stops an agent that tries, not one that works to get around it. `av init` names the command, and the first Claude Code session that finds 3 notes nobody checked tells
   you once, above the conversation. The agent is not told.
+- **Where.** Only with a server on this computer. On a shared server a note of somebody else could send your agent to look for
+  something, and its answer would go to everybody.
 - **What runs.** When a session starts or ends in the project, `av` starts one background process (`$AV_HOME/checks.log`), which runs
-  `av dream` as `av-checker` and then `av dream --verify` as `av-second-look`, with Claude Code (`sonnet`) and the tool limits of
-  any dream: it reads and never changes your code. One process at a time on a computer, at most 10 notes for one agent.
-- **Which notes.** Only those no run has looked at since they, or the code they rest on, changed; first those
-  that were written after reading outside content, then drafts and those agents are shown most. Notes about code that is not on main yet wait until it is.
-- **The limit** is counted before an agent starts, so a failed look counts too, and by days in UTC. After 3 failed looks
+  `av dream` as `av-checker` and then `av dream --verify` as `av-second-look`, with Claude Code (`sonnet`). It can read
+  what `av` keeps of the projects on this computer and the files of its own run, and write its answer; your own Claude Code settings, and what they
+  allow, do not count there (`--restricted`, Claude Code 2.1.248 or newer). `AV_DREAM_TOOL_LIMITS` does not change that. One process at a time on a computer, at most 10 notes for one agent.
+- **Which notes.** Only those no run has looked at since they, or the code they rest on, changed; first those that were never
+  checked, and of these first those that were written after reading outside content, then drafts and those agents are shown most. Notes about code that is not on main yet wait until it is.
+- **The limit** counts notes, not tokens, for one project on this computer. One look ends after 15 minutes. Notes checked before, whose code
+  changed, get half of a day's number at most, so that busy code leaves room for notes nobody checked. It
+  is counted before an agent starts, so a failed look counts too, and by days in UTC. After 3 failed looks
   in a row the checks turn themselves off, and the next session says so.
-- **Another agent:** `av checks on -- codex exec "Read DREAM.md and do what it says"` (any command that serves `av dream`; `av` narrows
-  the tools of Claude Code only). The choice is kept per project in `$AV_HOME/checks.json`.
+- **Another agent:** `av checks on -- codex exec "Read DREAM.md and do what it says"` (any command that serves `av dream`; `av` limits
+  Claude Code only, and the question says so). The choice is kept per project in `$AV_HOME/checks.json`.
 - Notes whose checks are not done are shown as before, without a mark.
 
-`GET /v1/repos/{repo}/dreams/waiting` counts what is left: `{"review": n, "verify": n}`. `POST /v1/repos/{repo}/dreams` with
-`fresh: true` hands a review run those notes and no others.
+`GET /v1/repos/{repo}/dreams/waiting` counts what is left: `{"review": n, "again": n, "verify": n}` (`again`: those of
+`review` a run has looked at before). `POST /v1/repos/{repo}/dreams` with
+`fresh: true` hands a review run those notes and no others, the never checked ones first.
 
 ### Drafted notes
 

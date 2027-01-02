@@ -146,6 +146,16 @@ fn a_person_is_told_once_what_the_checks_cost_and_nothing_runs_before_their_yes(
     assert!(c.start("c")["systemMessage"].is_null(), "said once");
 
     c.session_ends();
+    let o = c.av(&[
+        "--url",
+        "http://av.example.com:7420",
+        "checks",
+        "--repo",
+        "demo",
+        "on",
+    ]);
+    let o = { o }.output().unwrap();
+    assert!(err(&o).contains("only with a server on this computer"));
     // an agent's shell is no terminal
     let o = c.av(&["checks", "on"]).output().unwrap();
     assert!(!o.status.success() && err(&o).contains("only you can turn them on"));
@@ -166,7 +176,10 @@ fn after_a_yes_a_sessions_end_has_new_notes_looked_at_twice_and_only_once() {
         said.contains("1,200 tokens used, and 18,000 read again"),
         "{said}"
     );
-    assert!(said.contains("0 notes nobody checked, 0 waiting"), "{said}");
+    assert!(
+        said.contains("0 notes nobody checked, 0 to check again, 0 waiting"),
+        "{said}"
+    );
     let looks = c.looks();
     assert_eq!(looks.len(), 2, "{looks:?}");
     assert!(
@@ -174,7 +187,7 @@ fn after_a_yes_a_sessions_end_has_new_notes_looked_at_twice_and_only_once() {
         "{looks:?}"
     );
     assert!(
-        looks[0].contains("--output-format json --model sonnet --tools"),
+        looks[0].contains("--output-format json --restricted --model sonnet --tools"),
         "{looks:?}"
     );
     assert!(
@@ -230,8 +243,9 @@ fn an_agent_that_keeps_failing_is_not_started_for_ever() {
 #[test]
 fn at_a_terminal_the_cost_is_shown_and_enter_alone_is_a_no() {
     let c = Checked::with_notes(1, FAKE_CLAUDE);
-    let answer = |line: &str| {
-        let av = c.av(&[]);
+    let answer_in = |line: &str, shell: &str| {
+        let mut av = c.av(&[]);
+        av.env(shell, "1").env("AV_DREAM_TOOL_LIMITS", "off");
         let mut cmd = Command::new("script");
         cmd.args([
             "-qec",
@@ -239,8 +253,9 @@ fn at_a_terminal_the_cost_is_shown_and_enter_alone_is_a_no() {
             "/dev/null",
         ])
         .current_dir(c.c.here())
+        // whoever runs the tests may be an agent
+        .env_clear()
         .envs(av.get_envs().filter_map(|(k, v)| Some((k, v?))))
-        .env_remove("ANTHROPIC_API_KEY")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
         let mut child = cmd.spawn().expect("script (util-linux)");
@@ -252,9 +267,13 @@ fn at_a_terminal_the_cost_is_shown_and_enter_alone_is_a_no() {
             .unwrap();
         out(&child.wait_with_output().unwrap())
     };
+    let answer = |line: &str| answer_in(line, "ANY_SHELL");
+    // some tools give their agent a terminal
+    let said = answer_in("y\n", "CODEX_THREAD_ID");
+    assert!(said.contains("only you can turn them on"), "{said}");
     let said = answer("\n");
     assert!(
-        said.contains("at most a day  5 notes, about 55,000 tokens"),
+        said.contains("at most a day  5 notes of this project, about 55,000 tokens"),
         "{said}"
     );
     assert!(
@@ -266,4 +285,16 @@ fn at_a_terminal_the_cost_is_shown_and_enter_alone_is_a_no() {
     assert!(said.contains("On for demo"), "{said}");
     c.says("on for demo: 0 of at most 5");
     assert!(c.looks().is_empty());
+
+    (0..6).for_each(|i| c.note(&format!("hello whispers, reason {i}")));
+    let said = answer("y\n\n");
+    assert!(
+        said.contains("7 notes wait already") && said.contains("about 77,000 tokens"),
+        "{said}"
+    );
+    let said = answer("y\ny\n");
+    assert!(said.contains("On for demo"), "{said}");
+    ok(c.av(&["checks", "run"]).output().unwrap());
+    let said = c.says("5 of at most 5 notes today, 7 in all");
+    assert!(said.contains("0 notes nobody checked"), "{said}");
 }

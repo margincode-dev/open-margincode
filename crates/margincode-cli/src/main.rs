@@ -5275,7 +5275,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
             match cmd {
                 None => checks::status(&client, &repo)?,
                 Some(ChecksCmd::On { limit, model, cmd }) => {
-                    checks::on(&url, &repo, *limit, model.as_deref(), cmd)?
+                    checks::on(&client, &repo, *limit, model.as_deref(), cmd)?
                 }
                 Some(ChecksCmd::Off) => checks::off(&url, &repo)?,
                 Some(ChecksCmd::Run) => checks::run(&client, &repo)?,

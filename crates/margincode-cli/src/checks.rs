@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::client::{CliError, Client, Result};
 use crate::dream::{self, Dream};
-use crate::{local, start, taskfile};
+use crate::{hook, local, start, taskfile};
 
 /// Whether a person is told of the checks, by `av init` and once at a session's start, when a
 /// project has notes nobody checked. `false`: only who types `av checks on` gets them.
@@ -27,7 +27,7 @@ const TOKENS_A_NOTE: u64 = 11_000;
 /// One agent reads at most this many: with more in one run the last ones are looked at less.
 const BATCH: u32 = 10;
 /// Fewer notes than this are not worth a question.
-const OFFER_FROM: u64 = 3;
+const OFFER_FROM: u32 = 3;
 /// So many looks in a row without an answer turn the checks off.
 const FAILURES: u32 = 3;
 const TIMEOUT: Duration = Duration::from_secs(900);
@@ -49,10 +49,15 @@ struct Project {
     cmd: Vec<String>,
     /// The person said yes while an API key was set, so they know it pays.
     key: bool,
-    /// The day (since 1970, UTC) the two counts are of.
+    /// The day (since 1970, UTC) the three counts are of.
     day: u64,
     first: u32,
     second: u32,
+    /// Of `first`, those that had been checked before.
+    again: u32,
+    /// Looks left over the day's number, first and second, for the notes that waited when the
+    /// person said yes to all of them.
+    backlog: (u32, u32),
     total: u64,
     /// What Claude Code said it used: new tokens, and those it read again from its cache.
     used: u64,
@@ -65,10 +70,19 @@ struct Project {
 }
 
 impl Project {
-    fn left(&self, second: bool, today: u64) -> u32 {
+    fn left_of_day(&self, second: bool, today: u64) -> u32 {
         let used = if second { self.second } else { self.first };
         self.limit
             .saturating_sub(if self.day == today { used } else { 0 })
+    }
+
+    fn left(&self, second: bool, today: u64) -> u32 {
+        let over = if second {
+            self.backlog.1
+        } else {
+            self.backlog.0
+        };
+        self.left_of_day(second, today) + over
     }
 
     fn spent(&self) -> String {
@@ -82,14 +96,34 @@ impl Project {
         }
     }
 
-    fn count(&mut self, second: bool, today: u64, notes: u32) {
-        if self.day != today {
-            (self.day, self.first, self.second) = (today, 0, 0);
-        }
+    /// How many of the notes that wait one agent gets now, and how many of those had been checked
+    /// before. They are half of a day at most: code that changes all the time would leave the
+    /// notes nobody checked without a turn.
+    fn share(&self, second: bool, today: u64, there: Waiting) -> (u32, u32) {
+        let left = self.left(second, today).min(BATCH);
         if second {
-            self.second += notes;
+            return (left.min(there.verify), 0);
+        }
+        let used = if self.day == today { self.again } else { 0 };
+        let new = left.min(there.review - there.again);
+        let again = (left - new)
+            .min(there.again)
+            .min(self.limit.div_ceil(2).saturating_sub(used));
+        (new + again, again)
+    }
+
+    fn count(&mut self, second: bool, today: u64, notes: u32, again: u32) {
+        if self.day != today {
+            (self.day, self.first, self.second, self.again) = (today, 0, 0, 0);
+        }
+        self.again += again;
+        let of_day = notes.min(self.left_of_day(second, today));
+        if second {
+            self.second += of_day;
+            self.backlog.1 = self.backlog.1.saturating_sub(notes - of_day);
         } else {
-            self.first += notes;
+            self.first += of_day;
+            self.backlog.0 = self.backlog.0.saturating_sub(notes - of_day);
             self.total += u64::from(notes);
             self.untold += notes;
         }
@@ -182,9 +216,16 @@ fn tokens(notes: u64) -> String {
 
 /// What the person says yes to.
 fn cost(p: &Project, key: bool) -> String {
-    let agent = match p.cmd.first() {
-        None => format!("your own Claude Code ({})", p.model),
-        Some(program) => format!("your own agent (`{program}`)"),
+    let looks = match p.cmd.first() {
+        None => format!(
+            "your own Claude Code ({}) looks at each note twice. It reads only what av \
+             keeps of your projects, and it changes no code.",
+            p.model
+        ),
+        Some(program) => format!(
+            "your own agent (`{program}`) looks at each note twice. It is told to only read the \
+             code, but av does not limit what that command may do."
+        ),
     };
     let pays = match (p.cmd.is_empty(), key) {
         (false, _) => "Whatever pays for that agent pays for it.".to_owned(),
@@ -193,27 +234,42 @@ fn cost(p: &Project, key: bool) -> String {
     };
     format!(
         "av can check each new note against the code, so that agents are told which ones are wrong.\n\
-         {agent} looks at each note twice and only reads the code.\n\n\
+         {looks}\n\n\
          \x20 a note         {}: an estimate from small projects, a large one takes more\n\
-         \x20 at most a day  {} notes, {}\n\
+         \x20 at most a day  {} notes of this project, {}: it counts notes, not tokens, and\n\
+         \x20                one look ends after {} minutes\n\
+         \x20 a note is checked again when its code changes: half of a day's notes at most\n\
          \x20 without new notes, nothing\n\
          \x20 `av checks` shows what it really used\n\n\
          {pays} `av checks off` ends it at any time.\n",
         tokens(1),
         p.limit,
         tokens(u64::from(p.limit)),
+        TIMEOUT.as_secs() / 60,
     )
 }
 
-/// `av checks on`: shows the cost and asks. An agent's shell is no terminal, so no agent can say
-/// yes to its person's money.
+/// A note of a teammate must not send a person's agent to look, nor its answer to the team.
+fn on_this_computer(url: &str) -> Result<()> {
+    match local::local_port(url) {
+        Some(_) => Ok(()),
+        None => Err(fail(format!(
+            "the checks run only with a server on this computer, and this project is at {url}"
+        ))),
+    }
+}
+
+/// `av checks on`: shows the cost and asks. Not in an agent's shell, which mostly is no terminal
+/// either: an agent does not say yes to its person's money.
 pub fn on(
-    url: &str,
+    client: &Client,
     repo: &str,
     limit: Option<u32>,
     model: Option<&str>,
     cmd: &[String],
 ) -> Result<()> {
+    let url = client.base();
+    on_this_computer(url)?;
     let mut wanted = of(url, repo)?;
     wanted.limit = limit.unwrap_or(match wanted.limit {
         0 => LIMIT,
@@ -234,10 +290,10 @@ pub fn on(
              do what it says\"`",
         ));
     }
-    if !start::can_ask() {
+    if !start::can_ask() || hook::in_an_agents_shell() {
         return Err(fail(
             "the checks use your own tokens, so only you can turn them on: run `av checks on` in a \
-             terminal",
+             terminal of your own",
         ));
     }
     let key = key_set();
@@ -246,8 +302,21 @@ pub fn on(
         println!("Nothing was turned on.");
         return Ok(());
     }
+    let there = waiting(client, repo)?;
+    let old = (there.review - there.again).saturating_sub(wanted.limit);
+    let all = old > 0
+        && start::yes_to(
+            &format!(
+                "{} notes wait already, and agents trust a note nobody checked. Check them all \
+                 now, once over the limit: {}, an estimate?",
+                there.review - there.again,
+                tokens(u64::from(old + wanted.limit)),
+            ),
+            false,
+        )?;
     change(url, repo, |p| {
         (p.on, p.offered, p.key, p.failed) = (true, true, key, 0);
+        p.backlog = if all { (old, old) } else { (0, 0) };
         (p.limit, p.model, p.cmd) = (wanted.limit, wanted.model, wanted.cmd);
     })?;
     println!(
@@ -258,25 +327,36 @@ pub fn on(
 }
 
 pub fn off(url: &str, repo: &str) -> Result<()> {
-    change(url, repo, |p| (p.on, p.offered) = (false, true))?;
+    change(url, repo, |p| {
+        (p.on, p.offered, p.backlog) = (false, true, (0, 0))
+    })?;
     println!("Off for {repo}: no agent is started to check notes. What was found stays.");
     Ok(())
 }
 
-/// Notes that wait for a first look and verdicts that wait for a second one.
-fn waiting(client: &Client, repo: &str) -> Result<(u64, u64)> {
+/// What waits for a look.
+#[derive(Clone, Copy, Deserialize)]
+struct Waiting {
+    /// Notes that wait for a first one.
+    review: u32,
+    /// Of those, the ones checked before, whose code changed since.
+    again: u32,
+    /// Verdicts that wait for a second one.
+    verify: u32,
+}
+
+fn waiting(client: &Client, repo: &str) -> Result<Waiting> {
     let r = client.get(&format!("/v1/repos/{repo}/dreams/waiting"), &[])?;
-    let of = |k: &str| r[k].as_u64().unwrap_or(0);
-    Ok((of("review"), of("verify")))
+    serde_json::from_value(r).map_err(fail)
 }
 
 /// `av checks`.
 pub fn status(client: &Client, repo: &str) -> Result<()> {
     let url = client.base();
     let p = of(url, repo)?;
-    let (new, second) = waiting(client, repo)?;
+    let there = waiting(client, repo)?;
     if p.on {
-        let used = p.limit - p.left(false, today());
+        let used = p.limit - p.left_of_day(false, today());
         println!(
             "on for {repo}: {used} of at most {} notes today, {} in all",
             p.limit, p.total,
@@ -285,7 +365,12 @@ pub fn status(client: &Client, repo: &str) -> Result<()> {
     } else {
         println!("off for {repo}: `av checks on` shows what it costs, and asks");
     }
-    println!("{new} notes nobody checked, {second} waiting for a second look");
+    println!(
+        "{} notes nobody checked, {} to check again, {} waiting for a second look",
+        there.review - there.again,
+        there.again,
+        there.verify
+    );
     let r = client.get(
         &format!("/v1/repos/{repo}/verdicts"),
         &[("state", "effective"), ("limit", "200")],
@@ -366,6 +451,7 @@ fn project_of(client: &Client, dir: &Path) -> Option<String> {
 /// reached. One at a time on this computer. A look that fails ends it, and counts.
 pub fn run(client: &Client, repo: &str) -> Result<()> {
     let url = client.base();
+    on_this_computer(url)?;
     if !of(url, repo)?.on {
         println!("checks: off for {repo}");
         return Ok(());
@@ -375,24 +461,26 @@ pub fn run(client: &Client, repo: &str) -> Result<()> {
         return Ok(());
     };
     loop {
-        let (new, _) = waiting(client, repo)?;
-        let looked = look(client, repo, false, new)?;
-        let (_, second) = waiting(client, repo)?;
-        if !look(client, repo, true, second)? && !looked {
-            return Ok(());
+        let looked = look(client, repo, false)?;
+        if !look(client, repo, true)? && !looked {
+            // what was asked for once is done
+            return change(url, repo, |p| p.backlog = (0, 0));
         }
     }
 }
 
-/// One agent's look at up to [`BATCH`] of the `there` that wait. `false`: none is left for today.
-fn look(client: &Client, repo: &str, second: bool, there: u64) -> Result<bool> {
+/// One agent's look at up to [`BATCH`] of those that wait. `false`: none is left for today.
+fn look(client: &Client, repo: &str, second: bool) -> Result<bool> {
     let url = client.base();
+    let there = waiting(client, repo)?;
     let today = today();
     let (p, notes) = change(url, repo, |p| {
-        let may = if p.on { p.left(second, today) } else { 0 };
-        let notes = may.min(BATCH).min(u32::try_from(there).unwrap_or(BATCH));
+        let (notes, again) = match p.on {
+            true => p.share(second, today, there),
+            false => (0, 0),
+        };
         if notes > 0 {
-            p.count(second, today, notes);
+            p.count(second, today, notes, again);
         }
         (p.clone(), notes)
     })?;
@@ -408,6 +496,9 @@ fn look(client: &Client, repo: &str, second: bool, there: u64) -> Result<bool> {
             "Read DREAM.md and do what it says".to_owned(),
             "--output-format".to_owned(),
             "json".to_owned(),
+            // keeps the file tools in the run's directory and leaves out the person's own
+            // settings, whose allow rules would widen what a note can ask for (from 2.1.248)
+            "--restricted".to_owned(),
         ])
     };
     let (cmd, model) = match p.cmd.is_empty() {
@@ -437,7 +528,7 @@ fn look(client: &Client, repo: &str, second: bool, there: u64) -> Result<bool> {
         conflicts: false,
         fresh: !second,
         also_read: &[],
-        tool_limits: dream::tool_limits_on(),
+        tool_limits: true,
         without: &without,
         printed: p.cmd.is_empty().then_some(printed.path()),
         slots_dir: Kind::Agents.host_dir(),
@@ -483,7 +574,8 @@ pub fn at_start(client: &Client, repo: &str) -> Option<String> {
     if p.on || p.offered || !offered_at(url) {
         return None;
     }
-    let (new, _) = waiting(client, repo).ok()?;
+    let there = waiting(client, repo).ok()?;
+    let new = there.review - there.again;
     if new < OFFER_FROM {
         return None;
     }
@@ -503,7 +595,7 @@ fn offered_at(url: &str) -> bool {
 
 /// The line of it in what `av init` says at its end.
 pub fn init_line(url: &str) -> Option<String> {
-    offered_at(url).then(|| {
+    (offered_at(url) && !hook::in_an_agents_shell()).then(|| {
         format!(
             "Your own Claude Code can check new notes against the code, {} a note (an estimate): `av checks on` \
              shows the cost and asks",
@@ -522,14 +614,71 @@ mod tests {
             limit: 10,
             ..Default::default()
         };
-        p.count(false, 5, 7);
+        p.count(false, 5, 7, 0);
         assert_eq!((p.left(false, 5), p.left(true, 5)), (3, 10));
-        p.count(true, 5, 10);
+        p.count(true, 5, 10, 0);
         assert_eq!((p.left(false, 5), p.left(true, 5)), (3, 0));
         assert_eq!((p.left(false, 6), p.left(true, 6)), (10, 10));
-        p.count(false, 6, 2);
+        p.count(false, 6, 2, 0);
         assert_eq!((p.left(false, 6), p.left(true, 6)), (8, 10));
         assert_eq!((p.total, p.untold), (9, 9));
+    }
+
+    #[test]
+    fn notes_checked_before_get_half_of_a_day_at_most_and_come_after_the_new_ones() {
+        let mut p = Project {
+            limit: 10,
+            ..Default::default()
+        };
+        let there = |review, again| Waiting {
+            review,
+            again,
+            verify: 4,
+        };
+        assert_eq!(p.share(false, 5, there(20, 20)), (5, 5));
+        assert_eq!(p.share(false, 5, there(23, 20)), (8, 5));
+        assert_eq!(p.share(false, 5, there(30, 2)), (10, 0));
+        p.count(false, 5, 5, 5);
+        assert_eq!(p.share(false, 5, there(20, 20)), (0, 0));
+        assert_eq!(p.share(false, 5, there(22, 20)), (2, 0));
+        assert_eq!(p.share(true, 5, there(20, 20)), (4, 0));
+        assert_eq!(p.share(false, 6, there(20, 20)), (5, 5));
+    }
+
+    #[test]
+    fn a_yes_to_all_that_waits_is_over_the_days_number_and_only_once() {
+        let mut p = Project {
+            limit: 10,
+            backlog: (15, 15),
+            ..Default::default()
+        };
+        let there = |review| Waiting {
+            review,
+            again: 0,
+            verify: 0,
+        };
+        for (waits, gets) in [(25, 10), (15, 10), (9, 5), (4, 0)] {
+            let (notes, again) = p.share(false, 5, there(waits));
+            assert_eq!(notes, gets, "{waits} wait");
+            p.count(false, 5, notes, again);
+        }
+        assert_eq!((p.first, p.backlog, p.total), (10, (0, 15), 25));
+        assert_eq!(p.share(false, 6, there(30)).0, 10, "a new day has its own");
+        assert_eq!(p.left(false, 6), 10);
+    }
+
+    #[test]
+    fn a_command_av_does_not_limit_is_said_to_have_no_limits() {
+        let p = Project {
+            limit: 10,
+            cmd: vec!["codex".into()],
+            ..Default::default()
+        };
+        let said = cost(&p, false);
+        assert!(
+            said.contains("av does not limit") && !said.contains("reads only what av"),
+            "{said}"
+        );
     }
 
     #[test]
@@ -551,7 +700,7 @@ mod tests {
         let plan = cost(&p, false);
         for said in [
             "about 11,000 tokens",
-            "10 notes, about 110,000 tokens",
+            "10 notes of this project, about 110,000 tokens",
             "your Claude plan",
             "av checks off",
         ] {

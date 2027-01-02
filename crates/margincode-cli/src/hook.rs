@@ -3210,8 +3210,18 @@ fn gemini_hook() -> bool {
 /// `GROK_AGENT`, its hooks the other two), Antigravity (1.6.4 names the conversation), OpenCode
 /// and Hermes (`hermes_cli/main.py`, 1.1.0). `None` when two do: one started the other, and nothing says which.
 fn shell_agent() -> Option<&'static str> {
+    let mut found = shell_agents();
+    found.next().filter(|_| found.next().is_none())
+}
+
+/// Whether an agent CLI runs this command, so that no person reads it or answers it.
+pub(crate) fn in_an_agents_shell() -> bool {
+    std::env::var_os("CLAUDECODE").is_some() || shell_agents().next().is_some()
+}
+
+fn shell_agents() -> impl Iterator<Item = &'static str> {
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    let mut found = [
+    [
         (set("CLAUDE_CODE_CHILD_SESSION"), "claude-code"),
         (set("CODEX_THREAD_ID"), "codex"),
         (
@@ -3228,8 +3238,7 @@ fn shell_agent() -> Option<&'static str> {
         (set("HERMES_AGENT"), "hermes"),
     ]
     .into_iter()
-    .filter_map(|(here, name)| here.then_some(name));
-    found.next().filter(|_| found.next().is_none())
+    .filter_map(|(here, name)| here.then_some(name))
 }
 
 /// Who a record or a question is by: the name this command was given, else the tool that runs

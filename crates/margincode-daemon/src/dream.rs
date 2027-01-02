@@ -214,7 +214,7 @@ pub(crate) fn changed_since(
 /// by id. So runs back to back with a small `limit` reach every record before they look again at
 /// one already judged or declined, and then look again at each in turn: when only waiting records
 /// are left, a run is handed them. Each entry says whether the record has a verdict in effect (a
-/// re-look).
+/// re-look), and whether a run ever looked at it.
 ///
 /// A record its verdict hides (`hides_record`) is listed only once its anchored code changed
 /// since, or once more when the verdict kept no hashes and no run has looked since: a wrong
@@ -222,7 +222,7 @@ pub(crate) fn changed_since(
 /// waits its turn like any judged record.
 ///
 /// `fresh`: no record that waits, and none about code that is not on `main` yet, which a run can
-/// only leave out.
+/// only leave out; those no run ever looked at come first.
 async fn worklist(
     st: &AppState,
     repo: &str,
@@ -230,7 +230,7 @@ async fn worklist(
     trunk: &ChangeId,
     limit: usize,
     fresh: bool,
-) -> Result<Vec<(Record, f32, bool, Vec<Option<String>>)>> {
+) -> Result<Vec<(Record, f32, bool, bool, Vec<Option<String>>)>> {
     let candidates = st.pg.dream_candidates(repo, area, WORKLIST_SCAN).await?;
     let ids: Vec<RecordId> = candidates.iter().map(|c| c.record.id).collect();
     let origins = st.store.record_origins(&ids).await?;
@@ -292,12 +292,13 @@ async fn worklist(
         }
         let looked = if waits { c.looked_at } else { None };
         ranked.push((
-            waits,
+            waits || (fresh && c.looked_at.is_some()),
             looked,
             steer_rank(rec),
             rec.clone(),
             score,
             judged,
+            c.looked_at.is_some(),
             now,
         ));
     }
@@ -310,7 +311,7 @@ async fn worklist(
     ranked.truncate(limit);
     Ok(ranked
         .into_iter()
-        .map(|(_, _, _, rec, score, judged, now)| (rec, score, judged, now))
+        .map(|(_, _, _, rec, score, judged, again, now)| (rec, score, judged, again, now))
         .collect())
 }
 
@@ -535,7 +536,7 @@ async fn start(
                 .iter()
                 .map(|(r, .., now)| (r.id.0.to_string(), json!(now)))
                 .collect();
-            let judged_before = ranked.iter().filter(|(_, _, judged, _)| *judged).count();
+            let judged_before = ranked.iter().filter(|(_, _, judged, ..)| *judged).count();
             let awaited = not_on_main_yet(ids.iter().copied(), &items);
             let mut worklist = json!({"commit": trunk.0, "records": ids, "scores": scores,
                                       "hashes": hashes, "judged_before": judged_before,
@@ -1845,12 +1846,16 @@ struct ListQuery {
 }
 
 /// What runs could look at now: `review`, records no run has looked at since they or their code
-/// changed; `verify`, proposed verdicts no second look was given.
+/// changed, `again` of them looked at before; `verify`, proposed verdicts no second look was
+/// given.
 async fn waiting(State(st): State<AppState>, Path(repo): Path<String>) -> ApiResult<Value> {
     let trunk = st.vcs.trunk(&repo).await?;
     let review = worklist(&st, &repo, "", &trunk, WORKLIST_SCAN as usize, true).await?;
+    let again = review.iter().filter(|(_, _, _, again, _)| *again).count();
     let verify = st.pg.never_verified(&repo).await?;
-    Ok(Json(json!({"review": review.len(), "verify": verify})))
+    Ok(Json(
+        json!({"review": review.len(), "again": again, "verify": verify}),
+    ))
 }
 
 async fn list(

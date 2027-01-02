@@ -28,7 +28,8 @@ It goes further only when you ask it to: `av login` (see [below](#if-you-connect
 `av repo backup --remote`, a pull request number given to `av notes` or `av pr-check`, or the address of
 a search model you run. `av start` talks to the website your
 line came from, can fetch your project from there, and, after your yes, runs Claude Code's own installer from
-`claude.ai`. `av dream`, `av start` and `av watch` start your own coding agent, which contacts its own provider.
+`claude.ai`. `av dream`, `av start`, `av watch` and, after your yes to `av checks on`, the checks of new notes start your own coding agent,
+which contacts its own provider.
 Your coding agent (Claude Code, Codex and so on) keeps its own connections. Those are not ours.
 
 ## What it changes
@@ -95,6 +96,12 @@ address and when, so that `av doctor` can tell you when an agent gets none. It i
 av tools use another key than your login, a starting session asks the server that key is for, once a day, whether it
 still takes the key, so that it can tell you when it does not; `~/.margincode/key-asked.json` keeps when it last asked.
 To find that key it reads the tool's own settings file, such as `~/.claude.json`.
+
+**Checks of your notes, only after your yes.** `av checks on` shows what it costs and asks. From then on, when a session starts
+or ends in that project, `av` starts your own Claude Code in the background. It reads the notes and the code they are about,
+so both go to your agent's provider, as in your own sessions, and it uses your plan or your key. It can read
+what `av` keeps of your projects and write its answer, and nothing else. `~/.margincode/checks.json` keeps your yes and the counts, `~/.margincode/checks.log` what was
+said, `~/.margincode/dreams` the files of each run. This works only with the server on your computer. `av checks off` ends it.
 
 ## If you connect to Margincode Cloud
 

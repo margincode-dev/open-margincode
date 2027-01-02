@@ -22,7 +22,7 @@ use crate::{local, start, taskfile};
 const OFFERED: bool = true;
 pub const LIMIT: u32 = 10;
 pub const MODEL: &str = "sonnet";
-/// Both looks at one note, measured on Claude Code agents that read small projects.
+/// Both looks at one note: an estimate, from agents that read small projects.
 const TOKENS_A_NOTE: u64 = 11_000;
 /// One agent reads at most this many: with more in one run the last ones are looked at less.
 const BATCH: u32 = 10;
@@ -54,6 +54,9 @@ struct Project {
     first: u32,
     second: u32,
     total: u64,
+    /// What Claude Code said it used: new tokens, and those it read again from its cache.
+    used: u64,
+    cached: u64,
     /// Checked since a session was last told.
     untold: u32,
     /// Looks in a row whose agent failed.
@@ -68,6 +71,17 @@ impl Project {
             .saturating_sub(if self.day == today { used } else { 0 })
     }
 
+    fn spent(&self) -> String {
+        match self.used {
+            0 => format!("{}, an estimate", tokens(self.total)),
+            used => format!(
+                "{} tokens used, and {} read again from Claude Code's cache",
+                thousands(used),
+                thousands(self.cached)
+            ),
+        }
+    }
+
     fn count(&mut self, second: bool, today: u64, notes: u32) {
         if self.day != today {
             (self.day, self.first, self.second) = (today, 0, 0);
@@ -80,6 +94,20 @@ impl Project {
             self.untold += notes;
         }
     }
+}
+
+/// What Claude Code printed for each round (`--output-format json`): new tokens, tokens read
+/// again from its cache, and its last words.
+fn usage(printed: &[u8]) -> (u64, u64, String) {
+    let (mut new, mut cached, mut said) = (0, 0, String::new());
+    let rounds = serde_json::Deserializer::from_slice(printed).into_iter::<Value>();
+    for r in rounds.map_while(|r| r.ok()) {
+        let of = |k: &str| r["usage"][k].as_u64().unwrap_or(0);
+        new += of("input_tokens") + of("cache_creation_input_tokens") + of("output_tokens");
+        cached += of("cache_read_input_tokens");
+        said = r["result"].as_str().unwrap_or_default().to_owned();
+    }
+    (new, cached, said)
 }
 
 fn today() -> u64 {
@@ -166,9 +194,10 @@ fn cost(p: &Project, key: bool) -> String {
     format!(
         "av can check each new note against the code, so that agents are told which ones are wrong.\n\
          {agent} looks at each note twice and only reads the code.\n\n\
-         \x20 a note         {} in our tests; more in a large project\n\
+         \x20 a note         {}: an estimate from small projects, a large one takes more\n\
          \x20 at most a day  {} notes, {}\n\
-         \x20 without new notes, nothing\n\n\
+         \x20 without new notes, nothing\n\
+         \x20 `av checks` shows what it really used\n\n\
          {pays} `av checks off` ends it at any time.\n",
         tokens(1),
         p.limit,
@@ -249,11 +278,10 @@ pub fn status(client: &Client, repo: &str) -> Result<()> {
     if p.on {
         let used = p.limit - p.left(false, today());
         println!(
-            "on for {repo}: {used} of at most {} notes today, {} in all ({})",
-            p.limit,
-            p.total,
-            tokens(p.total)
+            "on for {repo}: {used} of at most {} notes today, {} in all",
+            p.limit, p.total,
         );
+        println!("{}", p.spent());
     } else {
         println!("off for {repo}: `av checks on` shows what it costs, and asks");
     }
@@ -378,6 +406,8 @@ fn look(client: &Client, repo: &str, second: bool, there: u64) -> Result<bool> {
             program.to_string_lossy().into_owned(),
             "-p".to_owned(),
             "Read DREAM.md and do what it says".to_owned(),
+            "--output-format".to_owned(),
+            "json".to_owned(),
         ])
     };
     let (cmd, model) = match p.cmd.is_empty() {
@@ -389,6 +419,7 @@ fn look(client: &Client, repo: &str, second: bool, there: u64) -> Result<bool> {
     if !p.key {
         without.push(KEY);
     }
+    let printed = tempfile::NamedTempFile::new().map_err(fail)?;
     let d = Dream {
         agent: if second { SECOND } else { FIRST },
         url,
@@ -408,13 +439,18 @@ fn look(client: &Client, repo: &str, second: bool, there: u64) -> Result<bool> {
         also_read: &[],
         tool_limits: dream::tool_limits_on(),
         without: &without,
+        printed: p.cmd.is_empty().then_some(printed.path()),
         slots_dir: Kind::Agents.host_dir(),
         dreams_dir: slots::av_home().join("dreams"),
         cmd: &cmd,
     };
     let done = dream::run(client, &d);
     let worked = matches!(done, Ok(true));
+    let (new, cached, said) = usage(&std::fs::read(printed.path()).unwrap_or_default());
+    println!("{said}");
     change(url, repo, |p| {
+        p.used += new;
+        p.cached += cached;
         p.failed = if worked { 0 } else { p.failed + 1 };
         p.on &= p.failed < FAILURES;
     })?;
@@ -440,9 +476,8 @@ pub fn at_start(client: &Client, repo: &str) -> Option<String> {
     if p.untold > 0 {
         let n = change(url, repo, |p| std::mem::take(&mut p.untold)).ok()?;
         return Some(format!(
-            "av checked {n} notes of this project against the code since it last told you ({}). \
-             `av checks` shows what it found, `av checks off` ends it.",
-            tokens(u64::from(n))
+            "av checked {n} notes of this project against the code since it last told you. \
+             `av checks` shows what it found and what it used, `av checks off` ends it."
         ));
     }
     if p.on || p.offered || !offered_at(url) {
@@ -455,7 +490,7 @@ pub fn at_start(client: &Client, repo: &str) -> Option<String> {
     change(url, repo, |p| p.offered = true).ok()?;
     Some(format!(
         "av has {new} notes about this project that nobody checked against the code. Your own \
-         Claude Code can do it in the background: {} a note, at most {LIMIT} notes a day. Nothing \
+         Claude Code can do it in the background: {} a note (an estimate), at most {LIMIT} notes a day. Nothing \
          runs until you say yes: run `av checks on` in a terminal. This is said once.",
         tokens(1)
     ))
@@ -470,7 +505,7 @@ fn offered_at(url: &str) -> bool {
 pub fn init_line(url: &str) -> Option<String> {
     offered_at(url).then(|| {
         format!(
-            "Your own Claude Code can check new notes against the code, {} a note: `av checks on` \
+            "Your own Claude Code can check new notes against the code, {} a note (an estimate): `av checks on` \
              shows the cost and asks",
             tokens(1)
         )
@@ -495,6 +530,15 @@ mod tests {
         p.count(false, 6, 2);
         assert_eq!((p.left(false, 6), p.left(true, 6)), (8, 10));
         assert_eq!((p.total, p.untold), (9, 9));
+    }
+
+    #[test]
+    fn what_claude_code_says_it_used_is_added_up_over_its_rounds() {
+        let round = r#"{"result":"done","usage":{"input_tokens":5,"output_tokens":20,
+            "cache_creation_input_tokens":1000,"cache_read_input_tokens":7000}}"#;
+        let two = format!("{round}\n{round}\n");
+        assert_eq!(usage(two.as_bytes()), (2050, 14000, "done".to_owned()));
+        assert_eq!(usage(b"no json"), (0, 0, String::new()));
     }
 
     #[test]

@@ -2535,9 +2535,9 @@ av checks                    # on or off, what it used today, what it found
 av checks off                # ends it; what it found stays
 ```
 
-- **What it costs.** About 11,000 tokens a note for both looks, as measured on agents that read small projects; a large project takes
-  more. With the default of 10 notes a day that is about 110,000 tokens on a full day, and nothing on a
-  day without new notes. They come from whatever pays for your Claude Code: your plan, or, when
+- **What it costs.** About 11,000 tokens a note for both looks. That is an estimate from agents that read small projects; a large project
+  takes more. With the default of 10 notes a day it makes about 110,000 tokens on a full day, and nothing on a
+  day without new notes. `av checks` then shows what Claude Code says it really used. The tokens come from whatever pays for your Claude Code: your plan, or, when
   `ANTHROPIC_API_KEY` is set as you say yes, that key, and the question says so. When it was not set then, the agent is started without it later.
 - **Who can say yes.** `av checks on` asks in a terminal only, so an agent's shell cannot turn it on. In a project of a server on
   your computer, `av init` names the command, and the first Claude Code session that finds 3 notes nobody checked tells

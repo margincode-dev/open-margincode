@@ -27,6 +27,7 @@ else
   printf '{"verdicts": [%s]}' \
     "$(entries rec record '"verdict": "disputed", "reason": "hello returns the name as given"')" > verdicts.json
 fi
+echo '{"result": "done", "usage": {"input_tokens": 100, "output_tokens": 500, "cache_read_input_tokens": 9000}}'
 "#;
 
 struct Checked {
@@ -161,6 +162,10 @@ fn after_a_yes_a_sessions_end_has_new_notes_looked_at_twice_and_only_once() {
     c.session_ends();
     let said = c.says("0 found right, 2 not");
     assert!(said.contains("2 of at most 10 notes today"), "{said}");
+    assert!(
+        said.contains("1,200 tokens used, and 18,000 read again"),
+        "{said}"
+    );
     assert!(said.contains("0 notes nobody checked, 0 waiting"), "{said}");
     let looks = c.looks();
     assert_eq!(looks.len(), 2, "{looks:?}");
@@ -168,7 +173,10 @@ fn after_a_yes_a_sessions_end_has_new_notes_looked_at_twice_and_only_once() {
         looks[0].starts_with("review as av-checker key= inside= -p"),
         "{looks:?}"
     );
-    assert!(looks[0].contains("--model sonnet --tools"), "{looks:?}");
+    assert!(
+        looks[0].contains("--output-format json --model sonnet --tools"),
+        "{looks:?}"
+    );
     assert!(
         looks[1].starts_with("verify as av-second-look key= "),
         "{looks:?}"

@@ -5233,6 +5233,7 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
                 conflicts: *conflicts,
                 fresh: false,
                 without: &[],
+                printed: None,
                 also_read: &also_read,
                 tool_limits: !*no_tool_limits && dream::tool_limits_on(),
                 slots_dir: Kind::Agents.host_dir(),

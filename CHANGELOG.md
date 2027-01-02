@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- **New notes can be checked against the code by themselves, with your own agent.** `av checks on` shows what it costs (about
+- **New notes can be checked against the code by themselves, with your own agent.** `av checks on` shows what it costs (an estimate: about
   11,000 tokens a note, at most 10 notes a day) and asks. After your yes, two short looks of your own Claude Code check each new note
   when a session starts or ends, and agents are told which notes are wrong. Nothing runs before the yes, and no agent can give it.
-  `av checks` shows what was found, `av checks off` ends it. `av init` names the command, and a session tells you once when 3 notes wait.
+  `av checks` shows what was found and the tokens it used, `av checks off` ends it. `av init` names the command, and a session tells you once when 3 notes wait.
 - **A dispute ends when the code it rests on changes.** A check of old notes (`av dream`) can mark a note `disputed`. The
   mark stayed after the code was changed to do what the note says. Now each such verdict keeps which functions and files it
   rests on, and the functions these call, and once a merge or new commits change one of them, av takes the mark back. The note then says

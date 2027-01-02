@@ -375,6 +375,8 @@ pub struct Dream<'a> {
     pub fresh: bool,
     /// Variables the agent is started without.
     pub without: &'a [&'a str],
+    /// A file that gets what the agent prints, every round's after the last.
+    pub printed: Option<&'a Path>,
     /// Absolute directories the agent may read for context, from [`also_read_dirs`].
     pub also_read: &'a [PathBuf],
     /// Narrow a Claude Code command's tools ([`Dream::tool_limits`]); `--no-tool-limits` turns
@@ -698,6 +700,11 @@ fn agent_command(d: &Dream, dir: &Path, id: &str, round: u32) -> Result<Command>
         .env_remove("AV_GENERATION");
     for var in d.without {
         cmd.env_remove(var);
+    }
+    if let Some(file) = d.printed {
+        let mut options = std::fs::OpenOptions::new();
+        let file = options.create(true).append(true).open(file);
+        cmd.stdout(file.map_err(local)?);
     }
     Ok(cmd)
 }
@@ -1506,6 +1513,7 @@ mod tests {
             conflicts,
             fresh: false,
             without: &[],
+            printed: None,
             also_read: &[],
             tool_limits: true,
             slots_dir: PathBuf::new(),

@@ -99,6 +99,7 @@ fn dream_if_due(
         conflicts: false,
         fresh: false,
         without: &[],
+        printed: None,
         also_read: &[],
         tool_limits: dream::tool_limits_on(),
         slots_dir: w.slots_dir.clone(),

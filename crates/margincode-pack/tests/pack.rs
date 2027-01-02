@@ -4801,6 +4801,7 @@ async fn a_session_start_shows_all_the_notes_of_a_small_project_in_full() {
         "{hint}"
     );
     assert!(hint.contains("beats your own guess"), "{hint}");
+    assert!(hint.contains("the project wins"), "{hint}");
     assert!(!md.contains(CORRECT_HINT), "one line above the notes: {md}");
 
     // the hooks that speak later in the session do not say them again

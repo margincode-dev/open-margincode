@@ -1457,7 +1457,8 @@ The memory pack of a session with no task has a longer line (packer version 27, 
 with ``Everything settled in earlier work on this project.``, or ``The newest of what was settled …`` when they do not
 all fit. It then tells two kinds of note apart. What a person, a reviewer or a test asked for is how things
 are wanted here, for the nearest similar case too. An earlier agent's own opinion is advice, to be checked against
-the code. In our tests agents saw the right note under the short line and set it aside as made for another function.
+the code. Where a note and the project itself (its code, docstrings, settings, tests) say opposite things about
+the code, the project wins, and the agent names the note as wrong. In our tests agents saw the right note under the short line and set it aside as made for another function.
 
 What is settled in work that is not merged yet has its own section in that pack, `Settled in work that is not merged
 yet` (packer version 28), below the other records, and up to 8 of these notes are sure of their place in it. A note

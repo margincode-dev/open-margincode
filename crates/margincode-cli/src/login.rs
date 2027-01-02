@@ -202,17 +202,26 @@ fn save(path: &Path, creds: &Credentials) -> Result<()> {
         .map_err(failed)
 }
 
+/// How long one `av` waits for another that changes the stored file.
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+
 /// Changes the stored file, unless `change` fails. A session's `av send --newer` does so at the same
 /// time as what a person runs, so one waits for the other: nothing slow belongs in `change`.
 fn change<T>(path: &Path, change: impl FnOnce(&mut Credentials) -> Result<T>) -> Result<T> {
-    // without a lock (a folder that is not there yet, a file system that has none) it still works
+    // without a lock (a folder that is not there yet, a file system that has none, an `av` that
+    // hangs with it) it still works
     let lock = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .open(path.with_extension("lock"))
         .ok();
-    let _held = lock.as_ref().map(std::fs::File::lock);
+    let until = Instant::now() + LOCK_WAIT;
+    while let Some(Err(std::fs::TryLockError::WouldBlock)) = lock.as_ref().map(|l| l.try_lock())
+        && Instant::now() < until
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let mut creds = load(path)?.unwrap_or_default();
     let before = creds.clone();
     let done = change(&mut creds)?;

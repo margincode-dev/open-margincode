@@ -1,7 +1,6 @@
 mod agents;
 mod attention;
 mod claude_mem;
-mod clerk;
 mod client;
 mod containers;
 mod crates_scope;
@@ -865,12 +864,6 @@ enum Cmd {
     /// `av dream --repo demo --model opus -- claude -p "Read DREAM.md and do what it says"`.
     #[command(args_conflicts_with_subcommands = true)]
     Dream(DreamArgs),
-    /// Before you change code: a second agent reads every note of the project against your
-    /// request, checks them in the code and prints at most four points that bear on it. It runs
-    /// your own Claude Code (it costs what one short session costs and takes a minute or two),
-    /// or the command given after `--`, which reads CLERK.md in its folder. Experimental. E.g.
-    /// `av clerk "Add a CSV export of refunds"`.
-    Clerk(ClerkArgs),
     /// Verdicts on records: what dreams proposed, and the second look by name.
     Verdict {
         #[command(subcommand)]
@@ -919,24 +912,6 @@ struct SendCmd {
     /// Only new commits: never the whole project (what the session-start hook runs).
     #[arg(long, hide = true, conflicts_with_all = ["notes_only", "stop"])]
     newer: bool,
-}
-
-#[derive(Args)]
-struct ClerkArgs {
-    /// The request, word for word.
-    request: String,
-    /// Default: the repo of the task of this directory, else this directory's.
-    #[arg(long)]
-    repo: Option<String>,
-    /// The model Claude Code runs the clerk on.
-    #[arg(long, default_value = "haiku")]
-    model: String,
-    /// Seconds after which the clerk is stopped.
-    #[arg(long, default_value_t = 280)]
-    timeout: u64,
-    /// Another agent command, after `--`.
-    #[arg(last = true)]
-    cmd: Vec<String>,
 }
 
 #[derive(Args)]
@@ -5254,34 +5229,6 @@ fn run_cmd(mut cli: Cli, url: String, url_given: bool, token: Option<String>) ->
                     dream::interrupted,
                 ),
             };
-            dream::die_of_caught_signal(&outcome);
-            outcome?;
-        }
-        Cmd::Clerk(ClerkArgs {
-            request,
-            repo,
-            model,
-            timeout,
-            cmd,
-        }) => {
-            let repo = repo_for(&cli, &client, repo)?;
-            let here = std::env::current_dir().map_err(|e| CliError::Local(e.to_string()))?;
-            let root = taskfile::find(&here)
-                .map(|(dir, _)| dir)
-                .or_else(|| local::checkout_root(&here).map(Path::to_path_buf))
-                .unwrap_or(here);
-            let outcome = clerk::run(
-                &client,
-                &clerk::Clerk {
-                    repo: &repo,
-                    request,
-                    checkout: &root,
-                    timeout: std::time::Duration::from_secs((*timeout).max(1)),
-                    model,
-                    cmd,
-                    clerk_dir: margincode_agentrun::slots::av_home().join("clerk"),
-                },
-            );
             dream::die_of_caught_signal(&outcome);
             outcome?;
         }

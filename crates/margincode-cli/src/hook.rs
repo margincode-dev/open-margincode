@@ -2105,10 +2105,7 @@ fn prompt_in(client: &Client) {
     let route = format!("/v1/repos/{}/records/about", crate::urlencode(&repo));
     match client.post(&route, &body) {
         Ok(r) => {
-            let mut md = r["markdown"].as_str().unwrap_or_default().to_owned();
-            if std::env::var("AV_CLERK").is_ok_and(|v| v.trim() == "1") {
-                md = format!("{}\n{md}", crate::clerk::ASK).trim_end().to_owned();
-            }
+            let md = r["markdown"].as_str().unwrap_or_default();
             if !md.is_empty() {
                 println!(
                     "{}",

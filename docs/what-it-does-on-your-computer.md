@@ -64,9 +64,6 @@ conversations Claude Code keeps of this project in `~/.claude/projects`. A scrip
 last words before each to Claude, without what looks like a key, a password or an email address (by their shape, so it
 can miss one). It keeps no copy. Only the notes you pick are saved.
 
-**`av clerk`, only when you ask.** It starts your own agent a second time, and that agent reads the project's notes, your
-request and the code. They go to that agent's model provider, as in any of its sessions, and to nobody else.
-
 **What its hooks see.** Your agent runs `av` when a session starts, when it opens or edits a file, when
 it finishes, and when the session ends. `av` then learns which file it was. Claude Code and Codex also run it when
 you send a message: outside a task, `av` looks for notes about the message's first 2,000 characters, and keeps none

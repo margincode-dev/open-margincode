@@ -5,6 +5,10 @@
 - **`AppState::with_memory_hook`: an extension can add to what a session reads at its start.** Asked when an agent's
   session with no task reads a repository's memory; what it answers, one short paragraph, stands below the pack.
   Nothing changes without one.
+- **`av send --stop` is never lost.** A stop in the same moment as the end of a session's own send was taken back, and the
+  next session sent the new commits again.
+- **`av login` and `av logout` no longer clash with a session's send.** In the same moment the send could bring back the
+  login you had just removed, or one of the two failed with "cannot write".
 
 ## 0.0.21 (2027-01-01)
 

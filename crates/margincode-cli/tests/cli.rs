@@ -15910,6 +15910,45 @@ fn a_login_that_waits_keeps_what_another_one_stored_meanwhile() {
     }
 }
 
+/// A session's `av send` changes the same file: what it wrote stays, and it brings back nothing.
+#[test]
+fn a_login_and_a_logout_wait_for_another_av_that_writes_the_logins() {
+    let s = login_server(vec![granted("http://127.0.0.1:9/o/acme")]);
+    let (home, dir) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let url = "http://127.0.0.1:9/o/acme";
+    let file = home.path().join("av/credentials.json");
+    std::fs::create_dir_all(home.path().join("av")).unwrap();
+    let steps = [
+        (["login", s.url.as_str()], "POST /auth/cli/token"),
+        (["logout", url], "DELETE /auth/cli/token"),
+    ];
+    for (i, (args, asked)) in steps.into_iter().enumerate() {
+        let lock = std::fs::File::create(file.with_extension("lock")).unwrap();
+        lock.lock().unwrap();
+        let mut av = av_signed_command(home.path(), dir.path(), &[], &args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        while s.seen(asked).is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(av.try_wait().unwrap().is_none(), "{args:?} did not wait");
+
+        let mut creds = credentials(home.path()).unwrap_or_else(|| serde_json::json!({}));
+        let other = format!("/other/{i}");
+        creds["sent"][&other] = serde_json::json!({"url": "http://other.test", "name": "shop"});
+        std::fs::write(&file, creds.to_string()).unwrap();
+        drop(lock);
+        av.wait_with_output().unwrap();
+        let left = credentials(home.path()).unwrap();
+        assert!(!left["sent"][&other].is_null(), "{args:?}: {left}");
+        let signed_in = left["logins"][url].is_object();
+        assert_eq!(signed_in, args[0] == "login", "{args:?}: {left}");
+    }
+}
+
 #[test]
 fn login_at_a_daemon_without_sign_in_points_to_av_token() {
     for d in [start_daemon(), start_daemon_with(Some("sekrit"))] {

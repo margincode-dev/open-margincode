@@ -7,6 +7,9 @@
   kept as yours; a changed or made-up one is not. Such a note is marked `quotes a person` and ends with what you typed, and
   agents are told to go by your words, not by what the earlier agent made of them. Your messages are still not stored: the daemon on your machine keeps
   fingerprints of them in memory for a day, and no message leaves for a server.
+- **An agent checks a claim about what you asked for.** A note can say that you asked for something when you did not. At
+  the start of a session the agent is now told that such a note, without one of the two marks, has no proof: it looks in
+  the code, its data, examples and tests first, and leaves the note out if they say otherwise.
 - **An agent starts with all your project's notes, not the three newest.** A session with no task now begins with every
   note agents and people wrote, in full, while they fit: about 30 notes. A bigger project gets the newest ones, and the
   brief says how to search the rest. The line above them is new too: what a person, a reviewer or a test asked for
@@ -16,7 +19,7 @@
   to drop this limit" when nobody did. Your answer to an agent's question (`av answer`) is now marked `a person's answer`
   wherever an agent is shown it, with your own words beside it, and the agent is told to do as it says. At a session start
   it comes before every other note, however old it is; before, an older answer lost your reason and kept only the option.
-  The other notes are read as before. Answer under a name that no agent uses (`--by`), or the mark stays off. It is no proof
+  Answer under a name that no agent uses (`--by`), or the mark stays off. It is no proof
   against an agent on your computer that types `av answer` itself.
 - **A short note shows its reason.** A note whose first line was short was shown without its text even when there was
   room for it.

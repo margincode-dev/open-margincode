@@ -16,11 +16,11 @@ use crate::tokens::estimate_tokens;
 /// (`margincode_daemon::BESIDE_MEMORY_MAX`) and the hook's own lines.
 pub(crate) const MAX_CHARS: usize = 8_400;
 /// Most characters of notes, and of the constitution, which comes first.
-const NOTES_CHARS: usize = 6_900;
+const NOTES_CHARS: usize = 6_680;
 /// What the line above the notes takes more where it explains the mark (`render::WHOLE_MARKED`).
 const MARK_CHARS: usize = 200;
 /// And where it explains a checked quote (`render::WHOLE_QUOTED`).
-const QUOTE_CHARS: usize = 430;
+const QUOTE_CHARS: usize = 170;
 /// Of them, most for the answers of a person in all their words before any other note is counted.
 const SAID_CHARS: usize = 2_400;
 /// More notes than this never fit `NOTES_CHARS`.

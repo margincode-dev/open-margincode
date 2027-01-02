@@ -913,6 +913,12 @@ async fn propose_one(
             ));
         }
     }
+    let evidence = match reads {
+        true => reads::with_called(st, &d.repo, &commit, &rec, evidence)
+            .await
+            .map_err(|e| e.to_string())?,
+        false => evidence,
+    };
     let has_code = cited.iter().any(|c| matches!(c, Cited::Code));
     let has_event = cited.iter().any(|c| matches!(c, Cited::Event));
     let cites = |id: RecordId| {

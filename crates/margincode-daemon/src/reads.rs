@@ -1,10 +1,10 @@
 //! What a verdict rests on: the `read` entries of its evidence, each kept with the hash of that
 //! code, and the disputes taken back once it changes on `main`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use margincode_core::{Anchor, ChangeId, Result, Task, TaskStatus};
-use margincode_index::{anchored_code, is_indexable};
+use margincode_core::{Anchor, ChangeId, Record, Result, Task, TaskStatus};
+use margincode_index::{anchored_code, extract, is_indexable};
 use margincode_pack::{code_hash, symbol_code, symbol_hashes};
 use margincode_store::{CODE_CHANGED, DAEMON, VerdictRow};
 use serde_json::{Value, json};
@@ -14,6 +14,11 @@ use crate::dream::{quoted, retract_one, vd_handle};
 
 /// At most so many `read` entries a verdict keeps, those the daemon adds for its quotes included.
 pub(crate) const READS_MAX: usize = 20;
+
+/// At most so many functions the daemon adds that the code a verdict rests on calls.
+const CALLED_MAX: usize = 40;
+/// A name more symbols share says too little about which of them is called.
+const SHARED_BY: i64 = 3;
 
 fn whole_file(path: &str, bytes: &[u8]) -> Value {
     json!({"read": path, "hash": code_hash(bytes)})
@@ -57,6 +62,60 @@ pub(crate) fn holding(path: &str, bytes: &[u8], quote: &str) -> Value {
         .unwrap_or_else(|| whole_file(path, bytes))
 }
 
+/// `evidence`, with an entry (`called`) for each function, method or type that the code the
+/// verdict on `rec` rests on names, one level deep: what a function does changes with what it
+/// calls, and a checker does not list all of that.
+pub(crate) async fn with_called(
+    st: &AppState,
+    repo: &str,
+    commit: &ChangeId,
+    rec: &Record,
+    mut evidence: Value,
+) -> Result<Value> {
+    let (mut from, _) = kept(&evidence);
+    let anchors = rec.anchors.clone();
+    from.extend(st.pg.moved_since(repo, rec.created_at, anchors).await?);
+    let mut rests: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for a in from {
+        rests.entry(a.path).or_default().extend(a.symbol);
+    }
+    let mut names = BTreeSet::new();
+    for (path, symbols) in &rests {
+        if symbols.is_empty() || !is_indexable(path) {
+            continue;
+        }
+        let bytes = st.vcs.read_file(repo, commit, path).await;
+        for s in extract(path, &bytes.unwrap_or_default()).unwrap_or_default() {
+            if symbols.contains(&s.qname) {
+                names.extend(s.refs);
+            }
+        }
+    }
+    let names: Vec<String> = names.into_iter().collect();
+    let mut called: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (path, name) in st.index.defined_as(repo, &names, SHARED_BY).await? {
+        if !rests.get(&path).is_some_and(|known| known.contains(&name)) {
+            called.entry(path).or_default().push(name);
+        }
+    }
+    let mut left = CALLED_MAX;
+    for (path, symbols) in called {
+        let bytes = st.vcs.read_file(repo, commit, &path).await;
+        let hashes = symbol_hashes(&path, &bytes.unwrap_or_default());
+        for name in symbols {
+            // the index may be of a newer main
+            if let (Some(hash), true, Some(all)) =
+                (hashes.get(&name), left > 0, evidence.as_array_mut())
+            {
+                let read = format!("{path}:{name}");
+                all.push(json!({"read": read, "hash": hash, "called": true}));
+                left -= 1;
+            }
+        }
+    }
+    Ok(evidence)
+}
+
 /// The code `evidence` rests on that the open `task` itself changes: a quoted line it takes out,
 /// or a `read` function that it writes differently. `main` cannot show that such a record is
 /// wrong, for its own work is not there yet.
@@ -68,7 +127,8 @@ pub(crate) async fn changed_by_its_task(
     if matches!(task.status, TaskStatus::Merged | TaskStatus::Abandoned) {
         return None;
     }
-    for e in evidence.as_array().into_iter().flatten() {
+    let named = |e: &&Value| e["called"] != true;
+    for e in evidence.as_array().into_iter().flatten().filter(named) {
         if let (Some(path), Some(quote)) = (e["code"].as_str(), e["quote"].as_str()) {
             let (base, head) = before_and_in(st, task, path).await;
             let has = |bytes: &[u8]| quoted(&String::from_utf8_lossy(bytes), quote);

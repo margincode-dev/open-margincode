@@ -2389,6 +2389,8 @@ av --agent grok dream --verify --repo myrepo --every 24h -- grok -p "Read DREAM.
   whole file, as an anchor's does. For each `code` quote the daemon adds the entry
   itself: the smallest function or class that holds the quote, else the file. A verdict keeps at most 20, those
   included. A `read` entry is no quote: the verdict still needs the one the table asks for.
+  The daemon adds, marked `"called": true`, the functions, methods and types that the anchored and the `read` symbols name, one level
+  deep and at most 40: those the index has on `main`, but for a name that more than 3 symbols share. They count as `read` when the code changes.
 
 | Verdict | Needs | Effect once a second look agrees |
 |---|---|---|

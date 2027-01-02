@@ -8,7 +8,7 @@
   `av checks` shows what was found, `av checks off` ends it. `av init` names the command, and a session tells you once when 3 notes wait.
 - **A dispute ends when the code it rests on changes.** A check of old notes (`av dream`) can mark a note `disputed`. The
   mark stayed after the code was changed to do what the note says. Now each such verdict keeps which functions and files it
-  rests on, and once a merge or new commits change one of them, av takes the mark back. The note then says
+  rests on, and the functions these call, and once a merge or new commits change one of them, av takes the mark back. The note then says
   `was disputed, its code changed since` until it is checked again. A note that was confirmed is looked at again
   in that case. Verdicts from before this release keep only the code their note points at.
 - **The check of old notes is more careful.** It works one example through the code for each claim of a note. A note that says

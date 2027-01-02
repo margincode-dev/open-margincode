@@ -5189,7 +5189,7 @@ async fn a_read_entry_is_kept_with_the_hash_the_daemon_takes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_quote_adds_the_smallest_symbol_that_holds_it_or_the_whole_file() {
+async fn a_quote_adds_the_smallest_symbol_that_holds_it_or_the_whole_file_and_what_that_calls() {
     let e = with_docs().await;
     let rec = remember_on(&e, "names are in title case", json!([])).await;
     let d = start_dream(&e, "review", "").await;
@@ -5213,6 +5213,8 @@ async fn a_quote_adds_the_smallest_symbol_that_holds_it_or_the_whole_file() {
             json!({"read": "app/greeter.py:Greeter.hello",
                    "hash": sha("    def hello(self, name):\n        return format_name(name)")}),
             json!({"read": "app/greeter.py", "hash": sha(&greeter)}),
+            json!({"read": "app/util.py:format_name", "called": true,
+                   "hash": sha("def format_name(n):\n    return n.title()")}),
         ],
         "{r}"
     );
@@ -5307,6 +5309,37 @@ async fn a_dispute_is_dropped_when_what_it_read_changes_on_main_and_not_before()
     agreed(&e, &rec, "confirmed", &["app/util.py:format_name"]).await;
     let md = pack(&e, &reader, "p5").await;
     assert!(!line_of(&md, summary).contains("disputed"), "{md}");
+}
+
+/// What a checker did not list: a function that the disputed one calls.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dispute_is_dropped_when_a_function_its_code_calls_changes() {
+    let e = env().await;
+    let greeter = SHOUTING_GREETER.replace("+ \"!\"", "+ mark(1)");
+    assert!(greeter.contains("mark(1)"), "{greeter}");
+    let marks = |one: &str, other: &str| {
+        format!("def mark(n):\n    return {one}\n\n\ndef unused(n):\n    return {other}\n")
+    };
+    let first = marks("n * '!'", "1");
+    merge_files(
+        &e,
+        "Marks",
+        &[
+            ("app/greeter.py", Some(&greeter)),
+            ("app/marks.py", Some(&first)),
+        ],
+    )
+    .await;
+    let (summary, anchors) = on_hello("hello adds no mark");
+    let rec = remember_on(&e, summary, anchors).await;
+    let vd = agreed(&e, &rec, "disputed", &[]).await;
+
+    let text = marks("n * '!'", "2");
+    merge_files(&e, "Another function", &[("app/marks.py", Some(&text))]).await;
+    assert_eq!(state_of(&e, &vd).await, "effective");
+    let text = marks("''", "2");
+    merge_files(&e, "No marks", &[("app/marks.py", Some(&text))]).await;
+    assert_eq!(state_of(&e, &vd).await, "retracted");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5405,7 +5438,7 @@ async fn a_confirmed_note_is_looked_at_again_once_what_it_was_checked_by_changes
     let rests = remember_on(&e, summary, anchors.clone()).await;
     let plain = remember_on(&e, "hello takes one name", anchors).await;
     let d = start_dream(&e, "review", "").await;
-    for (rec, reads) in [(&plain, vec![]), (&rests, vec!["app/util.py:format_name"])] {
+    for (rec, reads) in [(&plain, vec![]), (&rests, vec!["app/rates.csv"])] {
         let r = propose(&e, &d, reading(rec, "confirmed", &reads)).await;
         accept(&e, &r).await;
     }
@@ -5413,7 +5446,7 @@ async fn a_confirmed_note_is_looked_at_again_once_what_it_was_checked_by_changes
     let wl = next_worklist(&e).await;
     assert!(place(&wl, &plain) < place(&wl, &rests), "in turn: {wl}");
 
-    merge_files(&e, "Upper case", &[("app/util.py", Some(UPPER_UTIL))]).await;
+    merge_files(&e, "Rates", &[("app/rates.csv", Some("gold,12\n"))]).await;
     let wl = next_worklist(&e).await;
     assert!(place(&wl, &rests) < place(&wl, &plain), "{wl}");
     assert_eq!(wl["judged_before"], 2, "a confirmed stays: {wl}");
